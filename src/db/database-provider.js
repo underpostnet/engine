@@ -10,7 +10,7 @@ import {
   recordConnectionSuccess,
   runtimeStatusWritable,
 } from '../server/runtime/runtime-status.js';
-import { recordServedDatabases } from './served-databases.js';
+import { recordServedDatabases, servedSignature } from './served-databases.js';
 
 /**
  * Module for managing and loading various database connections (e.g., Mongoose, MariaDB).
@@ -306,13 +306,7 @@ class DataBaseProviderService {
     bucket.served = served;
     recordServedDatabases(
       resolveHostKeyContext(context),
-      servedModels
-        ? Object.entries(served)
-            .filter(([name, servedDatabase]) => servedDatabase !== bucket.partitions[name]?.name)
-            .map(([name, servedDatabase]) => `${name}=${servedDatabase}`)
-            .sort()
-            .join(',')
-        : '',
+      servedModels ? servedSignature(served, bucket.partitions) : '',
     );
     logger.info('Partition serves another database', {
       key: resolveHostKeyContext(context),
