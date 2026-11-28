@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { githubCredential, isGithubHttpsUrl } from '../../../src/server/github/github-credential.js';
 import {
+  branchPullRequests,
   dispatchWorkflow,
   downloadDirectory,
+  githubGraphql,
   githubRequest,
+  issueMetadata,
   repositoryMetadata,
 } from '../../../src/server/github/github-client.js';
 import UnderpostGithub from '../../../src/cli/github.js';
@@ -132,6 +135,7 @@ describe('GitHub REST client', () => {
           archived: false,
           permissions: { push: true },
           html_url: 'https://github.com/o/r',
+          node_id: 'R_kgDO',
         },
       },
     });
@@ -143,8 +147,66 @@ describe('GitHub REST client', () => {
         archived: false,
         permissions: { push: true },
         url: 'https://github.com/o/r',
+        nodeId: 'R_kgDO',
       });
     await expect(repositoryMetadata('https://gitlab.com/o/r')).rejects.toThrow('names no GitHub repository');
+  });
+});
+
+describe('Issues, pull requests and GraphQL', () => {
+  it('reads an Issue, and refuses a pull request named as one', async () => {
+    github({
+      'GET /repos/o/r/issues/7': {
+        body: { number: 7, title: 'x', state: 'open', html_url: 'u', node_id: 'I_7', labels: [{ name: 'type: fix' }] },
+      },
+      'GET /repos/o/r/issues/8': { body: { number: 8, pull_request: {} } },
+    });
+    expect(await issueMetadata({ repository: 'o/r', number: '7' })).to.deep.equal({
+      repository: 'o/r',
+      number: 7,
+      title: 'x',
+      state: 'open',
+      url: 'u',
+      nodeId: 'I_7',
+      labels: ['type: fix'],
+    });
+    const error = await issueMetadata({ repository: 'o/r', number: 8 }).catch((thrown) => thrown);
+    expect(error).to.include({ reason: 'invalid', message: 'o/r#8 is a pull request, not an Issue' });
+  });
+
+  it('lists the pull requests of a branch in any state, merged ones told apart', async () => {
+    const requests = github({
+      'GET /repos/o/r/pulls?head=o%3Afeat%2Fx&base=master&state=all&per_page=100': {
+        body: [
+          { number: 2, state: 'closed', merged_at: '2026-11-01', head: { ref: 'feat/x' }, base: { ref: 'master' } },
+          { number: 1, state: 'closed', merged_at: null, head: { ref: 'feat/x' }, base: { ref: 'master' } },
+        ],
+      },
+    });
+    const pulls = await branchPullRequests({ repository: 'o/r', head: 'feat/x', base: 'master' });
+    expect(pulls.map(({ number, state }) => `${number}:${state}`)).to.deep.equal(['2:merged', '1:closed']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('throws on a GraphQL answer with errors, classified, even with partial data', async () => {
+    const cases = [
+      ['INSUFFICIENT_SCOPES', 'forbidden'],
+      ['FORBIDDEN', 'forbidden'],
+      ['NOT_FOUND', 'not-found'],
+      ['UNPROCESSABLE', 'invalid'],
+    ];
+    for (const [type, reason] of cases) {
+      github({
+        'POST /graphql': { body: { data: { repository: null }, errors: [{ type, message: `${type} said` }] } },
+      });
+      const error = await githubGraphql('query { viewer { login } }').catch((thrown) => thrown);
+      expect(error, type).to.include({ name: 'GithubError', reason, message: `graphql: ${type} said` });
+    }
+    const requests = github({ 'POST /graphql': { body: { data: { viewer: { login: 'u' } } } } });
+    expect(await githubGraphql('query($a: Int) { viewer { login } }', { a: 1 })).to.deep.equal({
+      viewer: { login: 'u' },
+    });
+    expect(requests[0].body).to.deep.equal({ query: 'query($a: Int) { viewer { login } }', variables: { a: 1 } });
   });
 });
 
