@@ -253,13 +253,13 @@ services:
       engine-cyberia-universe:
         condition: service_completed_successfully
     restart: unless-stopped
-  cyberia-server-test:
+  cyberia-server-beneath-leviathan:
     image: ${CYBERIA_SERVER_IMAGE:-underpost/cyberia-server-dev}:${CYBERIA_SERVER_TAG:-v4.5.0}
-    container_name: dd-cyberia-server-test
+    container_name: dd-cyberia-server-beneath-leviathan
     environment:
-      INSTANCE_CODE: test
-      CYBERIA_BASE_PATH: /test
-      CYBERIA_PUBLIC_URL: ${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}/test
+      INSTANCE_CODE: beneath-leviathan
+      CYBERIA_BASE_PATH: /beneath-leviathan
+      CYBERIA_PUBLIC_URL: ${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}/beneath-leviathan
       CYBERIA_SERVER_API_KEY: ${CYBERIA_SERVER_API_KEY:-}
       CYBERIA_DATA_SERVER_URL: ${CYBERIA_DATA_SERVER_URL:-http://engine-cyberia}
       CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-engine-cyberia-runtime:50051}
@@ -284,7 +284,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - curl -fsS http://127.0.0.1:8081/test/api/v1/health/ready >/dev/null || exit 1
+        - curl -fsS http://127.0.0.1:8081/beneath-leviathan/api/v1/health/ready >/dev/null || exit 1
       interval: 15s
       timeout: 5s
       retries: 5
@@ -320,13 +320,13 @@ services:
       cyberia-server-runtime:
         condition: service_healthy
     restart: unless-stopped
-  cyberia-client-test:
+  cyberia-client-beneath-leviathan:
     image: ${CYBERIA_CLIENT_IMAGE:-underpost/cyberia-client-dev}:${CYBERIA_CLIENT_TAG:-v4.5.0}
-    container_name: dd-cyberia-client-test
+    container_name: dd-cyberia-client-beneath-leviathan
     environment:
       CYBERIA_PORT: '8081'
-      CYBERIA_INSTANCE_CODE: test
-      CYBERIA_BASE_PATH: /test
+      CYBERIA_INSTANCE_CODE: beneath-leviathan
+      CYBERIA_BASE_PATH: /beneath-leviathan
       CYBERIA_WS_ORIGIN: ${CYBERIA_WS_ORIGIN:-ws://localhost:8081}
       CYBERIA_DATA_SERVER_URL: ${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}
     networks:
@@ -336,13 +336,13 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - curl -fsS http://127.0.0.1:8081/test/ >/dev/null || exit 1
+        - curl -fsS http://127.0.0.1:8081/beneath-leviathan/ >/dev/null || exit 1
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
     depends_on:
-      cyberia-server-test:
+      cyberia-server-beneath-leviathan:
         condition: service_healthy
     restart: unless-stopped
   proxy:
