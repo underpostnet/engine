@@ -40,10 +40,13 @@ import {
 import { compileEconomySnapshot, confEconomyCode, defaultEconomySnapshot } from './economy/economy-policy.js';
 import { worldMarkets } from './economy/market-profile.js';
 import {
+  ENTITY_TYPES,
   skillSummonedItemId,
   validateStats,
   validateEntityLevel,
   validateRespawnDuration,
+  WALLET_ITEM_ID,
+  walletIdentityProblem,
 } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { contentArtifact, servedContentArtifact } from './content/content-artifact.js';
 import { buildCyberiaMmoInstanceEnv } from './content/release-content.js';
@@ -647,31 +650,55 @@ async function loadWorld(models, instanceCode) {
 }
 
 /**
- * Full world-load payload for one instance (RPC: getFullInstance):
- * `{ instance, maps, objectLayers, config, version, actions, quests, releaseId, markets }`.
+ * Why a world breaks the wallet identity: a definition it runs, or a coin entity row that shows
+ * another item than the wallet item. The game server takes its wallet item from the coin row.
+ * @param {object[]} olDocs - The definitions the world runs.
+ * @param {object[]} entityDefaults - Every entity-type row the world runs.
+ * @returns {string[]}
+ */
+const walletProblems = (olDocs, entityDefaults) => [
+  ...olDocs.flatMap(({ cid, data }) => {
+    const problem = walletIdentityProblem(data?.item?.id, data?.item?.type);
+    return problem ? [`${data.item.id} runs ${cid}: ${problem}`] : [];
+  }),
+  ...entityDefaults
+    .filter(({ entityType }) => entityType === ENTITY_TYPES.coin)
+    .flatMap(({ liveItemIds = [] }) => liveItemIds.filter((itemId) => itemId !== WALLET_ITEM_ID))
+    .map((itemId) => `the coin entity shows ${itemId}, not the wallet item ${WALLET_ITEM_ID}`),
+];
+
+/**
+ * The content of one world as its load reads it, with `version`: the digest of everything the
+ * simulation reads. The world load sends this version, and a game server reports the version it runs.
  * @param {object} models - Instance models, see {@link getInstanceModels}.
  * @param {string} instanceCode
  * @param {{host: string, path: string}|string} context - The host the models belong to.
- * @throws {Error} When no CyberiaInstance holds that code.
+ * @throws {Error} When no CyberiaInstance holds that code; 409 when the world breaks the wallet identity.
  */
-async function fetchFullInstance(models, instanceCode, context) {
+async function worldContent(models, instanceCode, context) {
+  const world = await loadWorld(models, instanceCode);
   const {
     inst,
     conf,
     mapDocs,
     entityDefaultDocs,
-    entityDefaultsConfig,
     globalDefaultDocs,
-    globalDefaultsConfig,
     actionDocs,
     questDocs,
     skillDocs,
     itemIds,
     economy,
-  } = await loadWorld(models, instanceCode);
+  } = world;
 
   // The catalog is the one authority for the definition each item runs.
   const olDocs = await findBoundDefinitions(models, [...itemIds]);
+  const problems = walletProblems(olDocs, [
+    ...world.entityDefaultsConfig,
+    ...contentArtifact().baseline,
+    ...world.globalDefaultsConfig,
+  ]);
+  if (problems.length > 0)
+    throw Object.assign(new Error(`World ${instanceCode} does not load: ${problems.join('; ')}`), { status: 409 });
   const actions = actionDocs.map(toActionMsg);
   const quests = questDocs.map(toQuestMsg);
   const markets = await worldMarkets(instanceCode, actionDocs, context);
@@ -693,6 +720,55 @@ async function fetchFullInstance(models, instanceCode, context) {
   // a quest or a market profile.
   versionParts.push(JSON.stringify(economy), JSON.stringify(actions), JSON.stringify(quests), JSON.stringify(markets));
   const version = crypto.createHash('sha256').update(versionParts.join('|')).digest('hex');
+  return { ...world, olDocs, actions, quests, markets, version };
+}
+
+/**
+ * Every item id one world names, bound to a definition or not: what its maps place, its defaults wire,
+ * its actions and quests trade, its skills summon and its economy names. A change of the binding of
+ * one of them changes the world a game server loads.
+ * @param {object} models - Instance models, see {@link getInstanceModels}.
+ * @param {string} instanceCode
+ * @returns {Promise<string[]>}
+ * @throws {Error} When no CyberiaInstance holds that code.
+ */
+const worldItemIds = async (models, instanceCode) => [...(await loadWorld(models, instanceCode)).itemIds];
+
+/**
+ * The version of the world one instance loads now: what a game server that runs the current state
+ * of the database reports.
+ * @param {object} models - Instance models, see {@link getInstanceModels}.
+ * @param {string} instanceCode
+ * @param {{host: string, path: string}|string} context - The host the models belong to.
+ * @returns {Promise<string>}
+ * @throws {Error} When no CyberiaInstance holds that code.
+ */
+const worldVersion = async (models, instanceCode, context) =>
+  (await worldContent(models, instanceCode, context)).version;
+
+/**
+ * Full world-load payload for one instance (RPC: getFullInstance):
+ * `{ instance, maps, objectLayers, config, version, actions, quests, releaseId, markets }`.
+ * @param {object} models - Instance models, see {@link getInstanceModels}.
+ * @param {string} instanceCode
+ * @param {{host: string, path: string}|string} context - The host the models belong to.
+ * @throws {Error} When no CyberiaInstance holds that code.
+ */
+async function fetchFullInstance(models, instanceCode, context) {
+  const {
+    inst,
+    conf,
+    mapDocs,
+    entityDefaultsConfig,
+    globalDefaultsConfig,
+    skillDocs,
+    economy,
+    olDocs,
+    actions,
+    quests,
+    markets,
+    version,
+  } = await worldContent(models, instanceCode, context);
 
   const baseConfig = toInstanceConfig(conf);
   // The instance rows, the baseline and the global rows, in runtime order. Every variant — each
@@ -755,6 +831,8 @@ export {
   buildInstanceEnv,
   ssrData,
   fetchInstanceObjectLayerItemIds,
+  worldItemIds,
+  worldVersion,
   getInstanceModels,
   itemTypesOf,
   normalizeEntityDefault,

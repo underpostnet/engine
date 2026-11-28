@@ -48,7 +48,8 @@ class CyberiaDialogueService {
     // An item with no stored dialogue speaks the flavor text of its definition.
     const flavor = contentArtifact().foundation.dialogues.filter((d) => d.code === code);
     if (flavor.length) return flavor;
-    throw new Error(`No dialogue found for code: ${code}`);
+    // The client asks `default-<itemId>` of every item it shows: an item with no lore answers 404.
+    throw Object.assign(new Error(`No dialogue found for code: ${code}`), { status: 404, expected: true });
   };
 }
 

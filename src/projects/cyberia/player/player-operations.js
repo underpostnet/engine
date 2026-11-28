@@ -26,6 +26,7 @@ import { commonAdminGuard } from '../../../client/components/core/CommonJs.js';
 import {
   CONTAINER_CAPACITY,
   ITEM_TYPES,
+  WALLET_ITEM_ID,
   containerSlots,
 } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { PROFILE_CONTAINERS } from '../../../api/cyberia-player/cyberia-player.model.js';
@@ -254,7 +255,7 @@ function stackChange(profile, change, { boundCid, typeOf }) {
   const named = namedStacks(stacks, change);
   if (op === 'add') {
     if (!boundCid) return { refusal: 'unknown_item' };
-    if (typeOf(boundCid) === ITEM_TYPES.coin) return { refusal: 'coin' };
+    if (itemId === WALLET_ITEM_ID) return { refusal: 'coin' };
     const used = new Set(stacks.map(({ slot }) => slot));
     const slot = Number.isInteger(change.slot)
       ? change.slot

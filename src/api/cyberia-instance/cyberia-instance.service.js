@@ -2,7 +2,7 @@ import { DataBaseProviderService } from '../../db/database-provider.js';
 import { loggerFactory } from '../../server/ops/logger.js';
 import { DataQuery } from '../../server/storage/data-query.js';
 import { connectPortals, portalTopology } from './cyberia-portal-connector.js';
-import { contentArtifact } from '../../projects/cyberia/content/content-artifact.js';
+import { contentArtifact, ignoredSagas } from '../../projects/cyberia/content/content-artifact.js';
 import { reloadContentServers } from '../../projects/cyberia/content/content-release.js';
 import { CacheService } from '../../server/storage/cache.js';
 import { revisionGuard } from '../../server/storage/revision.js';
@@ -10,6 +10,7 @@ import { assertOwnerOrAdmin } from '../../server/security/auth.js';
 import { graphLayoutDefect } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { removeUniverseMember } from '../cyberia-universe/cyberia-universe.service.js';
 import { registryModels, registryTransaction } from '../../projects/cyberia/instance/map-registry.js';
+import { worldEntry } from '../../projects/cyberia/instance/world-topology.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -148,13 +149,18 @@ class CyberiaInstanceService {
   /**
    * GET `/map-sources`: the maps an instance takes in one step: the maps of the Foundation and the
    * maps of each saga, each with whether this host stores it. A map it does not store needs the
-   * content imported first.
+   * content imported first. A saga the content configuration ignores is left out.
    */
   static mapSources = async (req, res, options) => {
     const CyberiaMap = DataBaseProviderService.getModel('CyberiaMap', options);
     const CyberiaSaga = DataBaseProviderService.getModel('CyberiaSaga', options);
     const foundation = contentArtifact().foundation.maps.map(({ code }) => code);
-    const sagas = await CyberiaSaga.find({}, { _id: 0, code: 1, name: 1, mapCodes: 1 }).sort({ code: 1 }).lean();
+    const sagas = await CyberiaSaga.find(
+      { code: { $nin: [...ignoredSagas()] } },
+      { _id: 0, code: 1, name: 1, mapCodes: 1 },
+    )
+      .sort({ code: 1 })
+      .lean();
     const codes = [...new Set([...foundation, ...sagas.flatMap(({ mapCodes }) => mapCodes)])];
     const stored = new Map(
       (await CyberiaMap.find({ code: { $in: codes } }, { _id: 0, code: 1, name: 1 }).lean()).map(({ code, name }) => [
@@ -170,16 +176,23 @@ class CyberiaInstanceService {
   };
 
   /**
-   * POST `/topology`: what `{ mapCodes, portals }` connect, from the portal entities the maps hold.
-   * Unsaved edits check as they are; nothing is stored.
+   * POST `/topology`: what `{ mapCodes, portals, playerSpawn }` connect, from the portal entities the maps
+   * hold, walked from the spawn. Unsaved edits check as they are; nothing is stored.
    */
   static topology = async (req, res, options) => {
-    const { mapCodes, portals } = req.body ?? {};
+    const { mapCodes, portals, playerSpawn = {} } = req.body ?? {};
     if (!Array.isArray(mapCodes) || !Array.isArray(portals))
       throw httpError(400, 'A topology names mapCodes and portals');
     const CyberiaMap = DataBaseProviderService.getModel('CyberiaMap', options);
-    const maps = await CyberiaMap.find({ code: { $in: mapCodes } }, { code: 1, entities: 1 }).lean();
-    return portalTopology(mapCodes, maps, portals);
+    const maps = await CyberiaMap.find(
+      { code: { $in: mapCodes } },
+      { code: 1, gridX: 1, gridY: 1, entities: 1 },
+    ).lean();
+    const { maps: entries } = worldEntry(
+      { cyberiaMapCodes: mapCodes, playerSpawn },
+      new Map(maps.map((map) => [map.code, map])),
+    );
+    return portalTopology(mapCodes, maps, portals, { entries });
   };
 
   /**
@@ -189,8 +202,8 @@ class CyberiaInstanceService {
    * from cyberia-portal-connector.js so the same logic can be used by the
    * GUI without a DB dependency.
    *
-   * Builds a minimal ring connecting all maps and assigns random portal
-   * subtypes to remaining portals.
+   * Builds a minimal ring connecting all maps and connects the remaining
+   * portals by their subtype, seeded by the maps.
    *
    *   ?persist=true  — save generated portals to DB
    */

@@ -20,8 +20,9 @@ vi.mock('../../../src/projects/cyberia/content/content-artifact.js', async (impo
   },
 }));
 
-const { LISTED_STATUS, PUBLIC_SITE_CLIENT, artifactProvenance, listedWorlds, ssrData, worldThumbnail } =
+const { PUBLIC_SITE_CLIENT, artifactProvenance, listedWorlds, ssrData, worldThumbnail } =
   await import('../../../src/projects/cyberia/instance/public-worlds.js');
+const { LISTED_STATUS } = await import('../../../src/client/components/cyberia/SharedDefaultsCyberia.js');
 const { ssrFactory } = await import('../../../src/client-builder/ssr.js');
 
 const services = 'https://services.fixture.test';
@@ -61,12 +62,12 @@ const writeLock = (digest) =>
   fs.writeFileSync(
     path.join(process.env.CYBERIA_DEPLOYMENT_ROOT, 'underpost.lock.json'),
     JSON.stringify({
-      lockVersion: 1,
+      lockVersion: 2,
       sources: {
         'cyberia-content': {
           repository: MANIFEST.repository,
           revision: MANIFEST.sourceRevision,
-          artifact: { version: MANIFEST.contentVersion, digest },
+          artifact: { digest },
         },
       },
     }),

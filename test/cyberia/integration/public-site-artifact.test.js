@@ -136,12 +136,12 @@ describe('public website build from a content artifact', () => {
       fs.writeFileSync(
         path.join(deployment, 'underpost.lock.json'),
         JSON.stringify({
-          lockVersion: 1,
+          lockVersion: 2,
           sources: {
             'cyberia-content': {
               repository: manifest.repository,
               revision: manifest.sourceRevision,
-              artifact: { version: manifest.contentVersion, digest },
+              artifact: { digest },
             },
           },
         }),

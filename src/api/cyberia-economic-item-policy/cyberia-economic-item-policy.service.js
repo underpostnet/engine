@@ -1,14 +1,15 @@
 /**
  * @module src/api/cyberia-economic-item-policy/cyberia-economic-item-policy.service.js
  *
- * Item policies: one row per economy and item. A write checks the row against its economy and
- * the catalog, and raises the economy revision in the same transaction.
+ * Item policies: one row per economy and item. A write names the economy revision it read, checks the
+ * row against its economy and the catalog, and raises that revision in the same transaction: a write
+ * of an older read changes nothing.
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { DataQuery } from '../../server/storage/data-query.js';
 import { ITEM_POLICY_ROW_FIELDS, effectiveItemPolicy } from '../cyberia-server-defaults/cyberia-server-defaults.js';
-import { assertItemPolicy } from '../../projects/cyberia/economy/economy-policy.js';
+import { assertItemPolicy, economyRevisionConflict } from '../../projects/cyberia/economy/economy-policy.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -26,15 +27,29 @@ const contentModels = (options) => ({
   CyberiaItemCatalog: model('CyberiaItemCatalog', options),
 });
 
-/** Runs a write and the revision rise of its economy in one transaction. */
-const withRevision = async (economyCode, options, write) => {
+/**
+ * Runs a write and the revision rise of its economy in one transaction, while the economy is at the
+ * revision the writer read.
+ */
+const withRevision = async ({ economyCode, revision }, options, write) => {
+  if (!Number.isInteger(revision))
+    throw httpError(400, `A write of an item policy names the revision of economy ${economyCode} it read`);
+  const Economy = model('CyberiaEconomy', options);
   const Policy = model('CyberiaEconomicItemPolicy', options);
   const session = await Policy.db.startSession();
   try {
     let result;
     await session.withTransaction(async () => {
       result = await write(Policy, session);
-      await model('CyberiaEconomy', options).updateOne({ code: economyCode }, { $inc: { revision: 1 } }, { session });
+      const { matchedCount } = await Economy.updateOne(
+        { code: economyCode, revision },
+        { $inc: { revision: 1 } },
+        { session },
+      );
+      if (matchedCount === 0) {
+        const stored = await Economy.findOne({ code: economyCode }, { revision: 1 }, { session }).lean();
+        throw economyRevisionConflict(economyCode, stored?.revision ?? null, revision);
+      }
     });
     return result;
   } finally {
@@ -43,11 +58,14 @@ const withRevision = async (economyCode, options, write) => {
 };
 
 class CyberiaEconomicItemPolicyService {
-  /** Creates or replaces the row of `{economyCode, itemId}`: a field the body leaves out inherits. */
+  /**
+   * Creates or replaces the row of `{economyCode, itemId}`: a field the body leaves out inherits. The
+   * body names the economy `revision` it read.
+   */
   static post = async (req, res, options) => {
     const row = rowOf(req.body);
     await assertItemPolicy(contentModels(options), row);
-    return await withRevision(row.economyCode, options, async (Policy, session) => {
+    return await withRevision({ ...row, revision: req.body?.revision }, options, async (Policy, session) => {
       await Policy.replaceOne({ economyCode: row.economyCode, itemId: row.itemId }, row, {
         upsert: true,
         session,
@@ -91,24 +109,25 @@ class CyberiaEconomicItemPolicyService {
     };
   };
 
-  /** Replaces one row by id; its economy and item never change. */
+  /** Replaces one row by id; its economy and item never change. The body names the economy `revision` it read. */
   static put = async (req, res, options) => {
     const Policy = model('CyberiaEconomicItemPolicy', options);
     const stored = await Policy.findById(req.params.id).lean();
     if (!stored) throw httpError(404, 'item policy not found');
     const row = rowOf({ ...req.body, economyCode: stored.economyCode, itemId: stored.itemId });
     await assertItemPolicy(contentModels(options), row);
-    return await withRevision(stored.economyCode, options, async (Policy, session) => {
+    return await withRevision({ ...row, revision: req.body?.revision }, options, async (Policy, session) => {
       await Policy.replaceOne({ _id: stored._id }, row, { session, runValidators: true });
       return await Policy.findById(stored._id, null, { session }).lean();
     });
   };
 
+  /** Deletes one row by id. The body names the economy `revision` it read. */
   static delete = async (req, res, options) => {
     if (!req.params.id) throw httpError(400, 'Name the item policy to delete');
     const stored = await model('CyberiaEconomicItemPolicy', options).findById(req.params.id).lean();
     if (!stored) throw httpError(404, 'item policy not found');
-    await withRevision(stored.economyCode, options, (Policy, session) =>
+    await withRevision({ economyCode: stored.economyCode, revision: req.body?.revision }, options, (Policy, session) =>
       Policy.deleteOne({ _id: stored._id }, { session }),
     );
     return stored;

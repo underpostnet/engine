@@ -159,9 +159,22 @@ class CyberiaMapAudioConfService {
   };
 
   /**
-   * Writes the default audio configuration of one map: the default bed, the map-wide settings and
-   * every default binding, in place of the bindings the map had. `run-workflow seed-audio` writes
-   * it to each map of an instance.
+   * The default audio configuration of one map: the default bed, the map-wide settings and every
+   * default binding.
+   *
+   * @param {string} mapCode - CyberiaMap code.
+   * @returns {{mapCode: string, defaultMusic: string, settings: object, events: Array<object>}}
+   */
+  static defaultConf = (mapCode) => ({
+    mapCode,
+    defaultMusic: DEFAULT_MAP_MUSIC,
+    settings: DEFAULT_AUDIO_SETTINGS,
+    events: buildAudioEventBindings(),
+  });
+
+  /**
+   * Writes the default audio configuration of one map, in place of the bindings the map had.
+   * `run-workflow seed-audio` writes it to each map of an instance.
    *
    * @param {string} mapCode - CyberiaMap code.
    * @param {{host: string, path: string}} options - Provider context.
@@ -169,15 +182,31 @@ class CyberiaMapAudioConfService {
    */
   static seedDefault = async (mapCode, options) =>
     await CyberiaMapAudioConfService.assign(
-      {
-        mapCode,
-        defaultMusic: DEFAULT_MAP_MUSIC,
-        settings: DEFAULT_AUDIO_SETTINGS,
-        events: buildAudioEventBindings(),
-        replaceEvents: true,
-      },
+      { ...CyberiaMapAudioConfService.defaultConf(mapCode), replaceEvents: true },
       options,
     );
+
+  /**
+   * Which maps take the default audio: each map with no configuration of its own, and the audio codes
+   * of the default the audio bank lacks, which keep a seed from writing.
+   *
+   * @param {string[]} mapCodes - CyberiaMap codes.
+   * @param {{host: string, path: string}} options - Provider context.
+   * @returns {Promise<{seeds: string[], kept: string[], missing: string[]}>}
+   */
+  static seedPlan = async (mapCodes, options) => {
+    const { defaultMusic, events } = CyberiaMapAudioConfService.defaultConf('');
+    const codes = [...new Set([defaultMusic, ...events.map(({ audioCode }) => audioCode)])];
+    const [stored, banked] = await Promise.all([
+      getConfModel(options).distinct('mapCode', { mapCode: { $in: mapCodes } }),
+      getAudioModel(options).distinct('code', { code: { $in: codes } }),
+    ]);
+    return {
+      seeds: mapCodes.filter((mapCode) => !stored.includes(mapCode)),
+      kept: mapCodes.filter((mapCode) => stored.includes(mapCode)),
+      missing: codes.filter((code) => !banked.includes(code)),
+    };
+  };
 
   static post = async (req, res, options) => {
     /** @type {import('./cyberia-map-audio-conf.model.js').CyberiaMapAudioConfModel} */

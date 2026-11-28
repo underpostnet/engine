@@ -471,6 +471,29 @@ describe.skipIf(!contentBuilt)('full world load', () => {
     expect(await version([])).not.toBe(bound);
   });
 
+  it('refuses to load a world that runs a coin under another id than the wallet item', async () => {
+    const world = (definitions) => ({
+      CyberiaInstance: {
+        findOne: () => lean({ _id: 'i1', code: 'FOREST', cyberiaMapCodes: ['forest-1'], conf: { _id: 'c1' } }),
+      },
+      CyberiaMap: {
+        find: () => lean([{ _id: 'm1', code: 'forest-1', entities: [{ objectLayerItemIds: ['trading-card'] }] }]),
+      },
+      CyberiaInstanceConf: noInstanceRows,
+      CyberiaEntityTypeDefault: { find: () => lean([]) },
+      CyberiaAction: { find: () => lean([]) },
+      CyberiaQuest: { find: () => lean([]) },
+      CyberiaSkill: { find: () => lean([]) },
+      ...catalog(definitions),
+      ...economyStore(),
+    });
+    await expect(fetchFullInstance(world([ol('trading-card', 'coin')]), 'FOREST')).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/World FOREST does not load: trading-card runs cid-trading-card: only the wallet/),
+    });
+    await expect(fetchFullInstance(world([ol('trading-card', 'resource')]), 'FOREST')).resolves.toBeTruthy();
+  });
+
   // A quest names the definition it means; rebinding the label never moves it.
   it('loads the definition the catalog binds, whatever a legacy quest still pins', async () => {
     const store = catalog([ol('hatchet', 'weapon')]);

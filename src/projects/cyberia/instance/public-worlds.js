@@ -14,7 +14,7 @@ import { RELEASE_CONTENT } from '../content/release-content.js';
 import { gameOrigins } from '../runtime/game-origins.js';
 import { DOMAIN_HOSTS } from '../stack/domain-ownership.js';
 import { fileFromBackup } from './instance-backup.js';
-import { CONTENT_CODE_PATTERN } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
+import { CONTENT_CODE_PATTERN, LISTED_STATUS } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { SOURCE_LOCK_FILE, readSourceLockFile, verifyLockedSource } from '../../../server/release/source-lock.js';
 import { loggerFactory } from '../../../server/ops/logger.js';
 
@@ -22,9 +22,6 @@ const logger = loggerFactory(import.meta);
 
 /** The client of the Cyberia public website. */
 export const PUBLIC_SITE_CLIENT = 'cyberia-public';
-
-/** The content status of a world the public website lists. */
-export const LISTED_STATUS = 'published';
 
 /** The directory of the world images, under the root of the public client. */
 const IMAGE_DIRECTORY = 'worlds';

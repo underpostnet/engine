@@ -195,6 +195,22 @@ describe.skipIf(!mongodBinary || !hasContentArtifact())(
       );
     }, 360000);
 
+    it('carries each item a baseline entity default wires, also one no row of the instance names', async () => {
+      const source = contentArtifact().instanceDir(CODE);
+      const [skin] = contentArtifact().baseline.find(({ entityType }) => entityType === 'player').liveItemIds;
+      expect(jsonFiles(path.join(source, 'object-layers'))).not.toContain(`${skin}.json`);
+      const [held] = jsonFiles(path.join(source, 'object-layers')).map((file) => path.basename(file, '.json'));
+      await withContent(async (db) => {
+        const { objectLayerCid } = await db.collection('cyberiaitemcatalogs').findOne({ itemId: held });
+        await db.collection('cyberiaitemcatalogs').insertOne({ itemId: skin, objectLayerCid, history: [] });
+      });
+
+      const out = path.join(pod, 'export-baseline', CODE);
+      const exported = await run('--export', out);
+      expect(exported.status, exported.output).toBe(0);
+      expect(jsonFiles(path.join(out, 'object-layers'))).toContain(`${skin}.json`);
+    }, 360000);
+
     it('replaces the whole snapshot of the world, and nothing beside it', async () => {
       const exports = path.join(pod, 'export-replace');
       const out = path.join(exports, CODE);

@@ -15,9 +15,15 @@ import {
   liveEndpoints,
   liveServers,
   reportServer,
+  requestReload,
   worldAvailable,
   SERVER_LIST_LIMIT,
 } from '../../../src/api/cyberia-server-registry/cyberia-server-registry.service.js';
+import {
+  RELOAD_WAIT_MS,
+  requestWorldReloads,
+  worldRuntime,
+} from '../../../src/projects/cyberia/runtime/world-convergence.js';
 import { ApiModule as CyberiaServerRegistryModule } from '../../../src/api/cyberia-server-registry/cyberia-server-registry.router.js';
 import { testApiContext } from '../../support/api-module.js';
 import {
@@ -251,6 +257,121 @@ describe.skipIf(!mongodBinary)('server registry and universes', () => {
     });
   });
 
+  describe('world runtime', () => {
+    beforeEach(async () => await model('CyberiaServerRegistry').deleteMany({}));
+    const V1 = 'a'.repeat(64);
+    const V2 = 'b'.repeat(64);
+    const URL = 'https://server.cyberia.test';
+    const versions = { root: V2 };
+    /** One report of a process: its state, the world it runs, and the last reload it ran. */
+    const runs = (serverId, worldVersion, { instanceCode = 'root', state = 'ready', reloaded } = {}) =>
+      reportServer({ serverId, url: URL, instanceCode, state, seq: ++seq, worldVersion, reloaded }, CONTEXT);
+    const ask = () =>
+      requestWorldReloads({ options: CONTEXT, versions, generation: 'publication-1', requestedBy: 'moderator' });
+    const asked = (serverId, attempt) => ({ serverId, instanceCode: 'root', id: `publication-1:${attempt}` });
+    const world = async () => (await worldRuntime({ options: CONTEXT, versions }))[0];
+    const statuses = async () => (await world()).processes.map(({ serverId, status }) => [serverId, status]);
+
+    it('asks each replica behind one URL for its own reload, and counts only its own report of the new world', async () => {
+      await runs('root-a', V1);
+      await runs('root-b', V1);
+      await runs('test-a', V1, { instanceCode: 'test' });
+      expect(await ask()).toEqual([asked('root-a', 1), asked('root-b', 1)]);
+      const answer = await runs('root-a', V1);
+      expect(answer.reload).toEqual({ id: 'publication-1:1', mode: 'full' });
+      expect((await runs('test-a', V1, { instanceCode: 'test' })).reload).toBe(null);
+      expect(await statuses()).toEqual([
+        ['root-a', 'reload-pending'],
+        ['root-b', 'reload-requested'],
+      ]);
+      await runs('root-a', V2, { reloaded: { id: 'publication-1:1', ok: true } });
+      expect(await statuses()).toEqual([
+        ['root-a', 'ready'],
+        ['root-b', 'reload-requested'],
+      ]);
+      expect(await world()).toMatchObject({ status: 'partial', available: true });
+      expect(await ask()).toEqual([]);
+      expect((await runs('root-a', V2)).reload).toBe(null);
+      await runs('root-b', V2, { reloaded: { id: 'publication-1:1', ok: true } });
+      const converged = await world();
+      expect(converged).toMatchObject({ status: 'ready', available: true });
+      expect(converged.endpoints).toEqual([
+        { url: URL, processes: 2, ready: 2, draining: 0, stale: 0, converged: true },
+      ]);
+    });
+
+    it('names a failed reload, asks again with the next attempt, never twice, and again once a request waited too long', async () => {
+      await runs('root-a', V1);
+      await ask();
+      await runs('root-a', V1, { reloaded: { id: 'publication-1:1', ok: false, message: 'engine unreachable' } });
+      expect(await statuses()).toEqual([['root-a', 'reload-failed']]);
+      expect((await world()).processes[0].reloaded).toMatchObject({ id: 'publication-1:1', ok: false });
+      expect(await ask()).toEqual([asked('root-a', 2)]);
+      expect(await ask()).toEqual([]);
+      await model('CyberiaServerRegistry').updateOne(
+        { serverId: 'root-a' },
+        { 'reload.requestedAt': new Date(Date.now() - RELOAD_WAIT_MS - 1000) },
+      );
+      expect(await ask()).toEqual([asked('root-a', 3)]);
+    });
+
+    it('never asks a draining process, names a silent one stale, and offers sessions only through a ready one', async () => {
+      await runs('root-a', V1, { state: 'draining' });
+      await runs('root-b', V2);
+      expect(await ask()).toEqual([]);
+      expect(await statuses()).toEqual([
+        ['root-a', 'draining'],
+        ['root-b', 'ready'],
+      ]);
+      await model('CyberiaServerRegistry').updateOne(
+        { serverId: 'root-b' },
+        { lastSeen: new Date(Date.now() - 120000) },
+      );
+      const silent = await world();
+      expect(silent).toMatchObject({ status: 'degraded', available: false });
+      expect(silent.processes.map(({ serverId, status }) => [serverId, status])).toEqual([
+        ['root-a', 'draining'],
+        ['root-b', 'stale'],
+      ]);
+      expect(silent.endpoints[0]).toMatchObject({ processes: 2, ready: 0, draining: 1, stale: 1 });
+    });
+
+    it('awaits a boot with no process, makes a process that boots later ready, and never one that reports no world version', async () => {
+      expect(await world()).toMatchObject({ status: 'awaiting-boot', processes: [], endpoints: [], available: false });
+      await runs('root-late', V2);
+      await reportServer({ serverId: 'root-old', url: URL, instanceCode: 'root', state: 'ready', seq: ++seq }, CONTEXT);
+      expect(await statuses()).toEqual([
+        ['root-late', 'ready'],
+        ['root-old', 'unverifiable'],
+      ]);
+      expect(await ask()).toEqual([]);
+    });
+
+    it('keeps the newest world version of a process: a late report carries an older sequence and changes nothing', async () => {
+      await reportServer(
+        { serverId: 'root-a', url: URL, instanceCode: 'root', state: 'ready', seq: 10, worldVersion: V2 },
+        CONTEXT,
+      );
+      const late = await reportServer(
+        { serverId: 'root-a', url: URL, instanceCode: 'root', state: 'ready', seq: 9, worldVersion: V1 },
+        CONTEXT,
+      );
+      expect(late).toMatchObject({ stale: true, server: { worldVersion: V2, seq: 10 } });
+      expect(await statuses()).toEqual([['root-a', 'ready']]);
+    });
+
+    it('asks only a live process, and creates no registry document', async () => {
+      await runs('root-a', V1);
+      expect(await requestReload({ serverIds: ['root-a', 'root-ghost'], id: 'publication-2:1' }, CONTEXT)).toEqual([
+        'root-a',
+      ]);
+      expect(await model('CyberiaServerRegistry').countDocuments({})).toBe(1);
+      await expect(requestReload({ serverIds: ['root-a'], id: 'bad id' }, CONTEXT)).rejects.toMatchObject({
+        status: 400,
+      });
+    });
+  });
+
   describe('the registry route', () => {
     let server;
     let base;
@@ -466,9 +587,12 @@ describe.skipIf(!mongodBinary)('server registry and universes', () => {
     };
     const rows = {
       post: (body) => CyberiaEconomicItemPolicyService.post(request(moderator, body), {}, CONTEXT),
+      remove: (id, revision) =>
+        CyberiaEconomicItemPolicyService.delete(request(moderator, { revision }, { id }), {}, CONTEXT),
       view: (economyCode) =>
         CyberiaEconomicItemPolicyService.view({ ...request(null), query: { economyCode, limit: 10 } }, {}, CONTEXT),
     };
+    const revisionOf = async (code) => (await model('CyberiaEconomy').findOne({ code }).lean()).revision;
 
     it('names the worlds that run an economy and the wallet of each of their universes', async () => {
       const view = await economies.view('tolls');
@@ -479,12 +603,50 @@ describe.skipIf(!mongodBinary)('server registry and universes', () => {
 
     it('shows each item row with the definition the catalog binds and the policy it runs', async () => {
       await model('CyberiaItemCatalog').create({ itemId: 'gel', objectLayerCid: GEL_CID });
-      await rows.post({ economyCode: 'tolls', itemId: 'gel', market: true, portalFee: 0 });
+      await rows.post({
+        economyCode: 'tolls',
+        itemId: 'gel',
+        revision: await revisionOf('tolls'),
+        market: true,
+        portalFee: 0,
+      });
       const { data, total } = await rows.view('tolls');
       expect(total).toBe(1);
       expect(data[0]).toMatchObject({ itemId: 'gel', objectLayerCid: GEL_CID });
       expect(data[0].effective).toMatchObject({ trade: true, market: true, portalFee: 0, buyback: false });
       await expect(rows.view('nowhere')).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('writes an item row only at the economy revision it read, and raises that revision in the same write', async () => {
+      const read = await revisionOf('tolls');
+      const row = await rows.post({ economyCode: 'tolls', itemId: 'gel', revision: read, market: true, burn: true });
+      expect(await revisionOf('tolls')).toBe(read + 1);
+      await expect(
+        rows.post({ economyCode: 'tolls', itemId: 'gel', revision: read, burn: false }),
+      ).rejects.toMatchObject({
+        status: 409,
+        message: `Economy tolls is at revision ${read + 1}, not at revision ${read}: read it again`,
+      });
+      await expect(rows.post({ economyCode: 'tolls', itemId: 'gel', burn: false })).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(await model('CyberiaEconomicItemPolicy').findById(row._id).lean()).toMatchObject({ burn: true });
+      expect(await revisionOf('tolls')).toBe(read + 1);
+
+      const writes = await Promise.allSettled([
+        rows.post({ economyCode: 'tolls', itemId: 'gel', revision: read + 1, burn: false }),
+        rows.post({ economyCode: 'tolls', itemId: 'gel', revision: read + 1, market: false }),
+      ]);
+      expect(writes.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+      expect(writes.find(({ status }) => status === 'rejected').reason).toMatchObject({ status: 409 });
+      expect(await revisionOf('tolls')).toBe(read + 2);
+
+      await expect(rows.remove(String(row._id), read + 1)).rejects.toMatchObject({ status: 409 });
+      expect(await model('CyberiaEconomicItemPolicy').exists({ _id: row._id })).toBeTruthy();
+      await rows.remove(String(row._id), read + 2);
+      expect(await model('CyberiaEconomicItemPolicy').exists({ _id: row._id })).toBe(null);
+      expect(await revisionOf('tolls')).toBe(read + 3);
+      await rows.post({ economyCode: 'tolls', itemId: 'gel', revision: read + 3, market: true, portalFee: 0 });
     });
 
     it('clones a profile with its item rows under a new code', async () => {

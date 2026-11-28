@@ -52,7 +52,7 @@ const CyberiaActionSchema = new Schema(
       },
     ],
 
-    // ── Craft payload (type="craft") ───────────────────────────────────────
+    // ── Craft payload ─────────────────────────────────────────────────────
     craftRecipes: [
       {
         outputItems: [
@@ -73,7 +73,7 @@ const CyberiaActionSchema = new Schema(
       },
     ],
 
-    // ── Storage payload (type="storage") ──────────────────────────────────
+    // ── Storage payload: the NPC vault capacity ───────────────────────────
     storageSlots: { type: Number, default: 0, min: 0 },
 
     // ── Economy capabilities ──────────────────────────────────────────────

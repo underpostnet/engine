@@ -1,8 +1,9 @@
 /**
  * What the economy capabilities of a terminal do in each world of its map: for every buyback, burn
  * and market item, the permission of the action, the effective policy of the economy the world
- * runs, the catalog binding, the amount, and the reason it is blocked. The Studio shows it; nothing
- * here writes.
+ * runs, the catalog binding, the amount, and the reason it is blocked. One evaluator holds these
+ * rules: the stored worlds feed it, and so does a saga candidate before its publication. The Studio
+ * shows it; nothing here writes.
  *
  * @module src/projects/cyberia/economy/terminal-diagnostics.js
  * @namespace CyberiaTerminalDiagnostics
@@ -36,12 +37,34 @@ const warningOf = (label, rows) =>
     ? `${label} names ${rows.length} item${rows.length === 1 ? '' : 's'} and none is usable here`
     : '';
 
-/** The diagnostics of one world: its economy, its market and each capability. */
-const worldDiagnostics = async (action, instanceCode, options) => {
+/**
+ * What a stored world runs for a terminal: the code of its economy, the economy with its item policy
+ * rows, and the market the terminal opens there.
+ * @param {Object} action - Lean `CyberiaAction`.
+ * @param {string} instanceCode
+ * @param {{host: string, path: string}|string} options
+ * @returns {Promise<{economyCode:string, economy:Object|null, market:Object|undefined}>}
+ * @memberof CyberiaTerminalDiagnostics
+ */
+export async function storedWorld(action, instanceCode, options) {
   const conf = await model('CyberiaInstanceConf', options).findOne({ instanceCode }).lean();
   const economyCode = confEconomyCode(conf);
   const economy = await model('CyberiaEconomy', options).findOne({ code: economyCode }).lean();
+  const items = economy ? await model('CyberiaEconomicItemPolicy', options).find({ economyCode }).lean() : [];
   const [market] = await worldMarkets(instanceCode, [action], options);
+  return { economyCode, economy: economy && { ...economy, items }, market };
+}
+
+/**
+ * The diagnostics of a terminal in one world: its economy, its market and each capability.
+ * @param {Object} action - The terminal: `buybackItems`, `burnItems` and `market`.
+ * @param {string} instanceCode
+ * @param {{economyCode:string, economy:Object|null, market:Object|undefined}} world - {@link storedWorld}.
+ * @param {Map<string,string>} bindings - The definition each item runs, by item id.
+ * @returns {Object}
+ * @memberof CyberiaTerminalDiagnostics
+ */
+export function worldDiagnostics(action, instanceCode, { economyCode, economy, market }, bindings) {
   const out = {
     instanceCode,
     economy: { code: economyCode, revision: economy?.revision ?? 0, authorityId: economyAuthorityId(), defect: '' },
@@ -58,14 +81,12 @@ const worldDiagnostics = async (action, instanceCode, options) => {
     out.economy.defect = error.message;
     return out;
   }
-  const rows = await model('CyberiaEconomicItemPolicy', options).find({ economyCode }).lean();
+  const rows = economy.items;
   const rowOf = new Map(rows.map((row) => [row.itemId, row]));
   const listed =
     action.market?.selection === 'policy'
       ? rows.filter((row) => effectiveItemPolicy(row, profile.itemDefaults).market).map(({ itemId }) => itemId)
       : (action.market?.itemIds ?? []);
-  const ids = [...new Set([...(action.buybackItems ?? []), ...(action.burnItems ?? []), ...listed])];
-  const bindings = await model('CyberiaItemCatalog', options).resolve(ids);
   const policyOf = (itemId) => effectiveItemPolicy(rowOf.get(itemId), profile.itemDefaults);
   const buyback = (action.buybackItems ?? []).map((itemId) =>
     itemRow({
@@ -121,7 +142,23 @@ const worldDiagnostics = async (action, instanceCode, options) => {
     },
   };
   return out;
-};
+}
+
+/**
+ * The item ids the economy capabilities of a terminal name in a world, before its market selection.
+ * @param {Object} action
+ * @param {Object|null} economy - With its item rows.
+ * @returns {string[]}
+ * @memberof CyberiaTerminalDiagnostics
+ */
+export const terminalItemIds = (action, economy) => [
+  ...new Set([
+    ...(action.buybackItems ?? []),
+    ...(action.burnItems ?? []),
+    ...(action.market?.itemIds ?? []),
+    ...(action.market?.selection === 'policy' ? (economy?.items ?? []).map(({ itemId }) => itemId) : []),
+  ]),
+];
 
 /**
  * The diagnostics of a terminal in every world that holds its map.
@@ -137,7 +174,13 @@ export async function terminalDiagnostics(action, options) {
     .lean();
   return {
     action: { code: action.code, revision: action.revision ?? 1 },
-    worlds: await Promise.all(worlds.map(({ code }) => worldDiagnostics(action, code, options))),
+    worlds: await Promise.all(
+      worlds.map(async ({ code }) => {
+        const world = await storedWorld(action, code, options);
+        const bindings = await model('CyberiaItemCatalog', options).resolve(terminalItemIds(action, world.economy));
+        return worldDiagnostics(action, code, world, bindings);
+      }),
+    ),
     defects:
       worlds.length === 0 ? [`map ${action.sourceMapCode || '(none)'} is in no world: the terminal runs nowhere`] : [],
   };

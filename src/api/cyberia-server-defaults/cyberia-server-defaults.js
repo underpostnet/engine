@@ -13,7 +13,6 @@
 
 // Shared vocabulary lives under src/client/ so the browser bundler resolves it.
 import {
-  ITEM_TYPES,
   STAT_TYPES,
   STAT_EFFECTIVE_FLOORS,
   STAT_MODIFIER_MAX,
@@ -25,6 +24,8 @@ import {
   AUDIO_LOGIC_ID_BUSES,
   AUDIO_LOGIC_ID_VALUES,
   isCanonicalAudioLogicId,
+  WEARABLE_ITEM_TYPES,
+  WALLET_ITEM_ID,
 } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -37,7 +38,7 @@ import {
  * of the entity state: liveItemIds while alive, deadItemIds while dead.
  */
 export const EQUIPMENT_RULES_DEFAULTS = Object.freeze({
-  activeItemTypes: [ITEM_TYPES.skin, ITEM_TYPES.breastplate, ITEM_TYPES.weapon],
+  activeItemTypes: [...WEARABLE_ITEM_TYPES],
   onePerType: true,
   requireSkin: true,
 });
@@ -264,27 +265,40 @@ export function resolveSpawnLoadout(
 }
 
 /**
- * The stat sum the server shows over an entity: each stat is its base at `level` plus what every
- * worn layer adds, floored, then the sum is cut to a whole number. Mirrors `StatBreakdown` in
- * cyberia-server/game/content/stats.go for an entity with no temporary stats.
+ * The effective stats of an entity: each stat is its base at `level` plus what every worn layer adds,
+ * floored. Mirrors `StatBreakdown` in cyberia-server/game/content/stats.go. A summon inherits the base
+ * and the layers of its caster as `temporary` stats, over its own layers.
  *
  * @param {Array<{itemId:string,active:boolean,quantity:number}>} layers - The layers it wears.
- * @param {{level?:number, rules:object, statsOf:(itemId:string)=>object|undefined}} context - Its
- *   placed level (0 or none: the default bot level), the progression rules and the stats of an item.
- * @returns {number}
+ * @param {{level?:number, rules:object, statsOf:(itemId:string)=>object|undefined, temporary?:Object<string,number>}} context -
+ *   Its placed level (0 or none: the default bot level), the progression rules, the stats of an item,
+ *   and the stats a caster adds.
+ * @returns {Object<string,number>} Each stat, in contract order.
  */
-export function effectiveStatsSum(layers, { level, rules, statsOf }) {
+export function effectiveStats(layers, { level, rules, statsOf, temporary = {} }) {
   const at = Math.max(1, Math.min(level || rules.defaultBotLevel, rules.maxLevel));
   const worn = layers.filter(({ active, quantity }) => active && 0 < quantity);
-  const sum = STAT_TYPES.reduce((total, key) => {
-    const value = worn.reduce(
-      (stat, { itemId }) => stat + (statsOf(itemId)?.[key] || 0),
-      rules.baseStats[key] + (at - 1) * rules.perLevelStats[key],
-    );
-    return total + Math.max(STAT_EFFECTIVE_FLOORS[key], value);
-  }, 0);
-  return Math.trunc(sum);
+  return Object.fromEntries(
+    STAT_TYPES.map((key) => {
+      const value = worn.reduce(
+        (stat, { itemId }) => stat + (statsOf(itemId)?.[key] || 0),
+        rules.baseStats[key] + (at - 1) * rules.perLevelStats[key] + (temporary[key] || 0),
+      );
+      return [key, Math.max(STAT_EFFECTIVE_FLOORS[key], value)];
+    }),
+  );
 }
+
+/**
+ * The stat sum the server shows over an entity with no temporary stats: its {@link effectiveStats},
+ * summed and cut to a whole number.
+ *
+ * @param {Array<{itemId:string,active:boolean,quantity:number}>} layers - The layers it wears.
+ * @param {{level?:number, rules:object, statsOf:(itemId:string)=>object|undefined}} context
+ * @returns {number}
+ */
+export const effectiveStatsSum = (layers, context) =>
+  Math.trunc(Object.values(effectiveStats(layers, context)).reduce((total, value) => total + value, 0));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Audio seed content
@@ -538,10 +552,13 @@ export const ECONOMY_DEFAULT_CODE = 'standard';
 
 export const ECONOMY_STATUSES = Object.freeze(['active', 'retired']);
 
-/** The wallet currencies. The coin balance is an unsigned 32-bit integer; a credit past the maximum is refused. */
-export const CURRENCY_CODES = Object.freeze(['coin']);
+/**
+ * The wallet currencies: the code of each one is its wallet item. The coin balance is an unsigned 32-bit
+ * integer; a credit past the maximum is refused.
+ */
+export const CURRENCY_CODES = Object.freeze([WALLET_ITEM_ID]);
 export const COIN_BALANCE_MAX = 0xffffffff;
-export const CURRENCY_DEFAULTS = Object.freeze({ code: 'coin', maxBalance: COIN_BALANCE_MAX });
+export const CURRENCY_DEFAULTS = Object.freeze({ code: WALLET_ITEM_ID, maxBalance: COIN_BALANCE_MAX });
 
 /** Coins one operation that succeeds charges once: a portal transit and an assembly. A market profile owns its fees. */
 export const OPERATION_FEE_DEFAULTS = Object.freeze({ portal: 0, craft: 0 });

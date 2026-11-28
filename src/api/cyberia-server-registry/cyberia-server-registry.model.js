@@ -6,6 +6,10 @@
  * startup and on every heartbeat; `seq` orders its reports, so a late report never undoes a newer
  * one. Mongo removes a document SERVER_TTL_SECONDS after the last report.
  *
+ * A report names the world version the process runs (`worldVersion`) and the last reload request it
+ * ran (`reloaded`). The engine writes one field of its own: the reload it asks of the process
+ * (`reload`). The answer to the next report carries that request until the process reports it ran.
+ *
  * @module src/api/cyberia-server-registry/cyberia-server-registry.model.js
  */
 
@@ -19,6 +23,31 @@ const SERVER_TTL_SECONDS = 60;
 
 /** A ready process takes new sessions; a draining one keeps its players and takes none. */
 const SERVER_STATES = Object.freeze(['ready', 'draining']);
+
+/** How much of the world a reload rebuilds: the modes of the hot reload of the game server. */
+const RELOAD_MODES = Object.freeze(['full', 'incremental']);
+
+/** A reload the engine asks of one process. */
+const ReloadRequestSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    mode: { type: String, enum: RELOAD_MODES, default: 'full' },
+    requestedBy: { type: String, default: '' },
+    requestedAt: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
+/** The last reload request a process ran, as it reports it. */
+const ReloadOutcomeSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    ok: { type: Boolean, required: true },
+    message: { type: String, default: '' },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+);
 
 const CyberiaServerRegistrySchema = new Schema(
   {
@@ -34,6 +63,10 @@ const CyberiaServerRegistrySchema = new Schema(
     build: { type: String, default: '' },
     // The content release its world was built from, '' for the workspace.
     releaseId: { type: String, default: '' },
+    // The version of the world it runs: the digest of its last world load (fetchFullInstance).
+    worldVersion: { type: String, default: '' },
+    reload: { type: ReloadRequestSchema, default: null },
+    reloaded: { type: ReloadOutcomeSchema, default: null },
     startedAt: { type: Date, required: true },
     // Every report rewrites this; the TTL index reads it.
     lastSeen: { type: Date, required: true, expires: SERVER_TTL_SECONDS },
@@ -51,6 +84,7 @@ export {
   CyberiaServerRegistrySchema,
   CyberiaServerRegistryModel,
   ProviderSchema,
+  RELOAD_MODES,
   SERVER_REPORT_SECONDS,
   SERVER_STATES,
   SERVER_TTL_SECONDS,
