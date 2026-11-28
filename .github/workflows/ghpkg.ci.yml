@@ -2,8 +2,6 @@ name: CI | Publish github repository package
 on:
   push:
     branches: ['master']
-  pull_request:
-    branches: ['master']
   workflow_dispatch:
     inputs:
       conf_id:
@@ -14,27 +12,18 @@ on:
         description: 'Change summary to commit: its JSON, or a plain message'
         required: false
         default: ''
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+permissions: {}
 jobs:
+  # The template repository is generated: only the publication pipeline writes its master, so each push is a publication.
   pwa-microservices-template-ghpk:
-    if: >-
-      (github.repository == 'underpostnet/pwa-microservices-template') &&
-       (
-         startsWith(github.event.head_commit.message, 'ci(package-pwa-microservices-template-ghpkg)')
-         || 
-         github.event_name == 'workflow_dispatch'
-       )
+    if: github.repository == 'underpostnet/pwa-microservices-template'
     name: Update github repo package Jobs
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
+    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
-      contents: write
-      packages: write
-      id-token: write
+      contents: read
     steps:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
@@ -43,7 +32,7 @@ jobs:
           dnf install -y curl --allowerasing
 
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git
@@ -70,11 +59,13 @@ jobs:
         run: |
           CHANGE_SUMMARY=$(node ./bin release --change-summary --fallback "update package")
           CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node ./bin release --change-summary --format message)
+          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
+          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
           {
             echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<CHANGE_SUMMARY_EOF"
+            echo "CHANGE_MESSAGE<<$DELIMITER"
             echo "$CHANGE_MESSAGE"
-            echo "CHANGE_SUMMARY_EOF"
+            echo "$DELIMITER"
           } >> "$GITHUB_ENV"
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
 
@@ -116,10 +107,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
+    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
-      contents: write
-      packages: write
-      id-token: write
+      contents: read
     steps:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
@@ -128,7 +118,7 @@ jobs:
           dnf install -y curl --allowerasing
 
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git
@@ -143,9 +133,15 @@ jobs:
         run: npm install
 
       - name: Resolve canonical github package repo
+        env:
+          # Never interpolated into the script, and checked before it reaches GITHUB_ENV.
+          CONF_ID: ${{ github.event.inputs.conf_id }}
         run: |
-          CONF_ID="${{ github.event.inputs.conf_id }}"
           CONF_ID="${CONF_ID:-cyberia}"
+          if ! [[ "$CONF_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::'$CONF_ID' is not a conf id."
+            exit 1
+          fi
           echo "CONF_ID=$CONF_ID" >> $GITHUB_ENV
           echo "GHPKG_REPO=engine-ghpkg-$CONF_ID" >> $GITHUB_ENV
           echo "PACKAGE_NAME=@underpostnet/$CONF_ID" >> $GITHUB_ENV
@@ -159,11 +155,13 @@ jobs:
         run: |
           CHANGE_SUMMARY=$(node bin release --change-summary --fallback "Update canonical github package repo")
           CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
+          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
+          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
           {
             echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<CHANGE_SUMMARY_EOF"
+            echo "CHANGE_MESSAGE<<$DELIMITER"
             echo "$CHANGE_MESSAGE"
-            echo "CHANGE_SUMMARY_EOF"
+            echo "$DELIMITER"
           } >> "$GITHUB_ENV"
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
 

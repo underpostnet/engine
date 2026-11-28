@@ -1,0 +1,41 @@
+name: CI | Pull request protocol
+# Validation only: the pull request event runs the code of the pull request with a read-only token
+# and no secrets. Publication starts after the merge, in npmpkg.ci.yml; coverall.ci.yml runs the tests.
+on:
+  pull_request:
+    branches: ['master']
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+concurrency:
+  group: pull-request-protocol-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  protocol:
+    if: >-
+      (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine') &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    name: Branch, title and Issue
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the pull request against the development lifecycle
+        env:
+          # Never interpolated into the script: a title and a body are free text.
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node bin github pr-check --branch="$PR_BRANCH" --title="$PR_TITLE" --body="$PR_BODY"

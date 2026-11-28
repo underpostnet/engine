@@ -1,23 +1,20 @@
 name: CD | Release deployment | remote ssh
 
+# Started only on request: publish.ci.yml dispatches it after the npm publish. No push deploys.
 on:
-  push:
-    branches: [main, master]
-
   workflow_call:
 
   workflow_dispatch:
 
+# The job reaches the host over SSH with its own secrets; the job token reads nothing.
+permissions: {}
+
 jobs:
   after-publish:
-    if: |
-      github.event_name == 'workflow_dispatch'
-      || github.event_name == 'workflow_call'
-      || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'cd(ssh-release)'))
     runs-on: ubuntu-latest
     steps:
       - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           # Remote host (secret)
           host: ${{ secrets.SSH_HOST }}
