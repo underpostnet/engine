@@ -29,18 +29,18 @@ hold the token; a trace names its source only.
 Every command takes any repository Git reaches: `owner/repo` names a GitHub repository over HTTPS, and
 a URL, an SSH address or a path stays as given.
 
-| Command                           | Contract                                                                                                     |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `clone <repository> [dest]`       | Into a directory that does not exist or is empty. `--replace` clones beside it and swaps it in on success.   |
-| `fetch [path]`                    | Remote-tracking refs only; `--prune` drops the ones the remote lost. The work tree stays.                    |
-| `pull [path] [repository]`        | Fast-forward only. A diverged history fails as `non-fast-forward`; an overwritten change as `conflict`.      |
-| `push [path] [repository]`        | HEAD to the remote branch. `--force-with-lease` replaces only what the tracking ref last saw; `-f` replaces. |
-| `sync <path> <repository>`        | Replaces a managed checkout with a branch tip, reporting the commits, changes and files it discards.         |
-| `discard <paths...>`              | Lists the changes under each path with its repository root; `--force` discards them, ignored files stay.     |
-| `init [path]`                     | A repository with the commit identity of `GITHUB_USERNAME` and `GITHUB_EMAIL`, and `--origin`.               |
-| `status [path]`                   | One read-only query: `--branch`, `--log`, `--unpushed`, `--diff`, `--message`, `--changes`, `--reachable`.   |
-| `cmt [path] [type] [scope] [msg]` | Commits the staged changes as `type(scope): description`. The index is never changed.                        |
-| `merge-dependabot [path]`         | Merges each `origin/dependabot/*` branch into the default branch, or `--base`, and prints `ok` or `failed`.  |
+| Command                           | Contract                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `clone <repository> [dest]`       | Into a directory that does not exist or is empty. `--replace` clones beside it and swaps it in on success.    |
+| `fetch [path]`                    | Remote-tracking refs only; `--prune` drops the ones the remote lost. The work tree stays.                     |
+| `pull [path] [repository]`        | Fast-forward only. A diverged history fails as `non-fast-forward`; an overwritten change as `conflict`.       |
+| `push [path] [repository]`        | HEAD to the remote branch. `--force-with-lease` replaces only what the tracking ref last saw; `-f` replaces.  |
+| `sync <path> <repository>`        | Replaces a managed checkout with a branch tip, reporting the commits, changes and files it discards.          |
+| `discard <paths...>`              | Lists the changes under each path with its repository root; `--force` discards them, ignored files stay.      |
+| `init [path]`                     | A repository with the commit identity of `GITHUB_USERNAME` and `GITHUB_EMAIL`, and `--origin`.                |
+| `status [path]`                   | One read-only query: `--branch`, `--log`, `--unpushed`, `--diff`, `--message`, `--changes`, `--reachable`.    |
+| `cmt [path] [type] [scope] [msg]` | Commits the staged changes as `type(scope): description`; `--issue` adds the `Refs:` footer. The index stays. |
+| `merge-dependabot [path]`         | Merges each `origin/dependabot/*` branch into the default branch, or `--base`, and prints `ok` or `failed`.   |
 
 ```bash
 underpost clone underpostnet/engine-private ./engine-private --depth 1 --sparse conf/dd-core
@@ -71,8 +71,10 @@ also exists locally is deleted; the remote branches stay.
 
 ## Change summaries
 
-A change summary is the list of tagged commits (`[scope] subject`) a pipeline carries from repository to
-repository, generated once from the source history:
+A change summary is the list of commit entries a pipeline carries from repository to repository,
+generated once from the source history. A tagged subject (`[scope] subject`) and a Conventional Commit
+subject (`type(scope): description`, scoped by its scope or else its type, without the emoji of the
+type) are one entry each:
 
 ```json
 {
@@ -94,14 +96,34 @@ git commit -m "$CHANGE_MESSAGE"
 node bin github dispatch underpostnet/engine engine-core.ci.yml --input change_summary="$CHANGE_SUMMARY"
 ```
 
-Without a received summary, `--change-summary` summarizes the latest commits (`--from-n-commit`). The
-formats are `json` to forward, `message` to commit (one line per entry, then the trailer) and
-`markdown` to read. `release --changelog` writes `CHANGELOG.md` from the same tagged commits.
+Without a received summary, `--change-summary` summarizes the commits after `--since <revision>`, as
+a push names what it brought, else the latest commits (`--from-n-commit`). A `--since` revision that
+HEAD does not hold falls back to `--from-n-commit`. The formats are `json` to forward, `message` to
+commit (one line per entry, then the trailer) and `markdown` to read. `release --changelog` writes
+`CHANGELOG.md` from the same entries.
 
 ## GitHub automation
 
 `github dispatch <repository> <workflow>` runs on the default branch unless `--ref` names one, and prints
 the run GitHub created. An accepted dispatch is a created run, not a finished one.
+
+`github pr-check --branch <b> --title <t> --body <text>` checks a pull request against the development
+lifecycle: a branch `<type>/<slug>` (`feat`, `chg`, `fix`, `chore`, `exp`), a Conventional Commit title
+and an Issue keyword (`Closes owner/repo#123`, or `Refs` for one step). It prints `ok` or `failed` per
+check and exits 1 on a failure; `pull-request.ci.yml` runs it.
+
+`run template-deploy --pr --issue <n>` publishes the development branch and opens or updates its pull
+request, through the REST and GraphQL APIs with the same credential: Issues, pull requests, labels, the
+branch GitHub links to an Issue, and the Status of the Issue in the Project of `GITHUB_PROJECT_NUMBER`
+(and `GITHUB_PROJECT_OWNER`). See [the development lifecycle](../../underpost/lab-notes/github-development-lifecycle.md).
+
+## The publication trigger
+
+`npmpkg.ci.yml` starts on a push to `master` that a merged pull request brought, and on dispatch. Its
+job `merged-pull-request` asks GitHub for the merged pull request of the pushed commit; the commit
+message never decides the run. A direct push, such as `release --deploy` or the deploy mode of
+`template-deploy`, publishes through the dispatch its sender makes. The push summary covers the commits
+after `github.event.before`, so a squash, a merge commit and a rebase each give their own entries.
 
 ## Trace records
 

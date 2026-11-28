@@ -318,22 +318,44 @@ node bin run cluster-build --node-name worker-01
 
 **Command:** `node bin run template-deploy [path] [options]`
 
-Pushes `engine-private` and `engine` repositories with CI commit tags for PWA microservices template deployment. The optional `path` argument uses the `engine-<conf-id>` repo name pattern prefixed with `sync-`.
+Two modes with separate responsibilities. The procedure is in
+[the development lifecycle](../../underpost/lab-notes/github-development-lifecycle.md).
+
+**Deploy mode** publishes `master`. It pushes `engine-private` to its private repository and the engine,
+then dispatches `npmpkg.ci.yml`, which builds `pwa-microservices-template` and then every
+`engine-<conf-id>` CI. The optional `path` uses the `engine-<conf-id>` repo name pattern: `sync-` also
+dispatches the CD `sync-and-deploy` of that conf after its build, and `init-` the CD `init`.
 
 ```bash
 node bin run template-deploy
-node bin run template-deploy --dev
 node bin run template-deploy --force
-node bin run template-deploy sync-engine-core --dev
-node bin run template-deploy sync-engine-cyberia --dev
+node bin run template-deploy sync-engine-core
+node bin run template-deploy sync-engine-cyberia --build
+node bin run template-deploy init-engine-core
 ```
 
-When a `sync-engine-<conf-id>` path is provided, the commit tag becomes `ci package-pwa-microservices-template-sync-engine-<conf-id>`, targeting a specific deployment sync in the CI pipeline.
+It stops on any branch other than the default branch, and it refuses an `engine-private` origin that
+is not private.
 
-| Option    | Description                                                                               |
-| --------- | ----------------------------------------------------------------------------------------- |
-| `--dev`   | Development mode                                                                          |
-| `--force` | Replaces the remote branches only while they hold what the checkouts last fetched (lease) |
+**Pull request mode** publishes the checked out development branch (`feat/`, `chg/`, `fix/`, `chore/`,
+`exp/`) and opens or updates its pull request into the default branch. It pushes no default branch and
+no private configuration, and dispatches no workflow: the merge into `master` starts `npmpkg.ci.yml`.
+
+```bash
+node bin run template-deploy --pr --issue 123 --dry-run
+node bin run template-deploy --pr --issue 123
+node bin run template-deploy --pr --issue underpost/cyberia-server#45 --keep-issue-open
+```
+
+| Option              | Description                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `--pr`              | Pull request mode; takes no `path` and no `--build`                                               |
+| `--issue <ref>`     | With `--pr`: the open Issue, `123`, `owner/repo#123` or its URL                                   |
+| `--keep-issue-open` | With `--pr`: `Refs` instead of `Closes`, for one step of a development                            |
+| `--dry-run`         | With `--pr`: runs every check and reads GitHub, writes nothing                                    |
+| `--force`           | Replaces a remote branch only while it holds what the checkout last fetched (lease)               |
+| `--from-n-commit`   | Deploy mode: how many latest commits the change summary covers (default: 1)                       |
+| `--build`           | Deploy mode, with `sync-engine-<conf-id>`: pushes the pre-built client bundle before the dispatch |
 
 ---
 
