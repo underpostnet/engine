@@ -845,7 +845,7 @@ describe('private conf sync', () => {
       'migrations/20261108T120000Z-production-recommended/plan.json',
     ])
       expect(filter(`./engine-private/deploy/${path}`), path).to.equal(false);
-    for (const path of ['dd.router', 'dd.cron', 'capture-notes.md'])
+    for (const path of ['dd.routes', 'dd.cron', 'capture-notes.md'])
       expect(filter(`./engine-private/deploy/${path}`), path).to.equal(true);
   });
 

@@ -95,7 +95,7 @@ describe('the cluster deployment manifest build runs without a cluster', () => {
 
   it('re-enters this checkout rather than any globally installed underpost', () => {
     // Regression: auto-resolution prefers a global install, which on a root shell runs a
-    // different package against this repo's cwd — it failed on a missing dd.router.
+    // different package against this repo's cwd — it failed on a missing dd.routes.
     expect(runner).to.include(`cli('underpost', { local: true })`);
     expect(runner).to.not.match(/\bcli\(\)/);
   });
