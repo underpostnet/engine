@@ -2,7 +2,7 @@
  * UnderpostDbCollection CLI module
  * @module src/cli/db-collection.js
  * @namespace UnderpostDbCollection
- * @description `underpost db collection`: inspect, clone, move and rename one application
+ * @description `underpost db collection`: inspect, clone, move, rename and empty one application
  * collection. This module resolves each target from the deployment configuration and hands the
  * operation to the provider of its database (`src/db/data-operations.js`). A plan is the default;
  * `--apply` writes.
@@ -78,19 +78,6 @@ const resolveTarget = (selector, flag = '--') => {
   return collectionTargetOf(loadConfServerJson(confPath, { resolve: true }), selector, flag);
 };
 
-/**
- * The API whose model owns a collection, named by the API or by its collection.
- * @param {string} name
- * @returns {Promise<{owner:string, collection:string}>} `owner` is `''` for a collection no model owns.
- * @memberof UnderpostDbCollection
- */
-export const collectionOwnerOf = async (name) => {
-  const apis = MongooseDB.apis();
-  if (apis.includes(name)) return { owner: name, collection: await MongooseDB.collectionName(name) };
-  for (const api of apis) if ((await MongooseDB.collectionName(api)) === name) return { owner: api, collection: name };
-  return { owner: '', collection: name };
-};
-
 /** The selector of one side from the parsed options: `source`, `target`, or the plain flags. */
 const selectorOf = (options, side = '') => {
   const key = (name) => (side ? `${side}${name[0].toUpperCase()}${name.slice(1)}` : name);
@@ -151,7 +138,7 @@ class UnderpostDbCollection {
       const provider = dataOperationsProvider(source.db.provider, operation);
       if (target && target.db.provider !== source.db.provider)
         throw new Error(`The source is a ${source.db.provider} database and the target a ${target.db.provider} one`);
-      const { owner, collection } = await collectionOwnerOf(name);
+      const { owner, collection } = await MongooseDB.collectionOwner(name);
       const layout = await provider.layoutOf({ collection, owner, aggregates: list(options.aggregate) });
       logger.info(`Collection ${operation}`, {
         collection,
@@ -197,6 +184,18 @@ class UnderpostDbCollection {
           });
           print('Collection report', report);
           return report;
+        }
+        if (operation === 'empty') {
+          const outcome = await provider.emptyCollection({
+            source: sourceEndpoint,
+            layout,
+            batchSize,
+            apply: !!options.apply,
+            log,
+          });
+          if (!options.apply) print('Plan (add --apply to empty)', outcome.plan);
+          else print('Emptied', outcome.result);
+          return outcome;
         }
         if (operation === 'rename') {
           const outcome = await provider.renameCollection({

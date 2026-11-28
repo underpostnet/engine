@@ -257,6 +257,20 @@ class MongooseDBService {
   }
 
   /**
+   * The API whose model owns a collection, named by the API or by its collection.
+   *
+   * @async
+   * @param {string} name - Such as `document` or `documents`.
+   * @returns {Promise<{owner:string, collection:string}>} `owner` is `''` for a collection no model owns.
+   */
+  async collectionOwner(name) {
+    const apis = this.apis();
+    if (apis.includes(name)) return { owner: name, collection: await this.collectionName(name) };
+    for (const api of apis) if ((await this.collectionName(api)) === name) return { owner: api, collection: name };
+    return { owner: '', collection: name };
+  }
+
+  /**
    * The schema of an API's model, without binding it to a connection.
    *
    * @async

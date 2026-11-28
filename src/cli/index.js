@@ -885,7 +885,7 @@ const allowMissingFilesOption = [
 const collectionCommand = dbCommand
   .command('collection')
   .description(
-    'Inspects, clones, moves and renames one application collection with the File documents it references. ' +
+    'Inspects, clones, moves, renames and empties one application collection with the File documents it references. ' +
       'Each command prints its plan; --apply writes. Credentials never appear in the output. Outside a container ' +
       'the command reaches the MongoDB primary through a port-forward; with --dev, the MongoDB of the development sandbox.',
   );
@@ -972,6 +972,20 @@ collectionSelectors(
       'Update the model or its configuration to read the new name.',
   )
   .action(collectionAction('rename'));
+
+collectionSelectors(
+  collectionCommand.command('empty').argument('<collection>', 'The collection, or the API whose model owns it.'),
+  '',
+  'collection',
+)
+  .option(...batchSizeOption)
+  .option('--apply', 'Empties the collection. Without it, the command prints the plan only.')
+  .description(
+    'Deletes every document of a collection and keeps the collection and its indexes, then deletes each File ' +
+      'document they referenced that no registered collection references. An interrupted empty resumes when the ' +
+      'same command runs again.',
+  )
+  .action(collectionAction('empty'));
 
 program
   .command('metadata')

@@ -774,35 +774,38 @@ async function verifyTransfer({ source, target, layout, allowMissingFiles, batch
   return verified;
 }
 
-/** Opens the operation record of a transfer, or reopens the one it resumes. */
-async function openRecord({ plan, key, resumable, target, layout }) {
-  const { collection: records } = recordsOf(target);
+/**
+ * Opens the record of an operation in the records collection of a side, or reopens the one it resumes.
+ * @param {Object} params
+ * @param {ReturnType<typeof sideOf>} params.side - The side whose base database holds the record.
+ * @param {string} params.key - The key the same operation resumes under.
+ * @param {Object|null} params.resumable - The record it resumes.
+ * @param {string} params.operation
+ * @param {string} params.stage - The first stage.
+ * @param {Object} params.fields - What a new record holds besides its key, operation, status and stage.
+ */
+async function openRecord({ side, key, resumable, operation, stage: first, fields }) {
+  const { collection: records } = recordsOf(side);
   const now = new Date();
   const _id =
     resumable?._id ??
-    `${plan.operation}-${now.toISOString().replace(/[-:.]/g, '')}-${crypto.randomBytes(3).toString('hex')}`;
+    `${operation}-${now.toISOString().replace(/[-:.]/g, '')}-${crypto.randomBytes(3).toString('hex')}`;
   if (resumable)
     await records.updateOne({ _id }, { $set: { status: 'running', updatedAt: now }, $unset: { failure: '' } });
   else
     await records.insertOne({
       _id,
       key,
-      operation: plan.operation,
-      source: plan.source,
-      target: plan.target,
-      collection: layout.collection,
-      aggregates: layout.aggregates.map(({ api }) => api),
-      fileSync: plan.fileSync,
-      allowMissingFiles: plan.allowMissingFiles,
-      planned: { documents: plan.documents, files: plan.fileReferences.distinct },
+      operation,
+      ...fields,
       status: 'running',
-      stage: 'copy',
+      stage: first,
       createdAt: now,
       updatedAt: now,
     });
   return {
     operationId: _id,
-    stage: resumable?.stage ?? 'copy',
+    stage: resumable?.stage ?? first,
     update: (fields) => records.updateOne({ _id }, { $set: { ...fields, updatedAt: new Date() } }),
     fail: (stage, error) =>
       records.updateOne(
@@ -840,12 +843,12 @@ async function orphanedFiles({ source, candidates }) {
   return orphans;
 }
 
-/** The File ids the transferred documents reference, read from the target copy. */
-async function transferredFileIds({ target, layout, batchSize }) {
+/** The File ids the documents of a side reference: of the target copy after a transfer, of a collection to empty. */
+async function referencedFileIds({ side, layout, batchSize }) {
   const seen = new Set();
   const ids = [];
   if (layout.fileFields.length)
-    for await (const batch of batchesOf(target.main, { projection: projectionOf(layout.fileFields), batchSize }))
+    for await (const batch of batchesOf(side.main, { projection: projectionOf(layout.fileFields), batchSize }))
       ids.push(...unseen(seen, documentFileRefs(batch, layout.fileFields)));
   return ids;
 }
@@ -858,7 +861,7 @@ async function deleteSource({ source, target, layout, batchSize, record }) {
   await record.update({ stage: 'delete-source' });
   if (await infoOf(source.main)) await source.main.collection.drop();
   await record.update({ stage: 'clean-files' });
-  const candidates = await transferredFileIds({ target, layout, batchSize });
+  const candidates = await referencedFileIds({ side: target, layout, batchSize });
   const orphans = await orphanedFiles({ source, candidates });
   let removed = 0;
   for (const group of chunks(orphans, ID_BATCH))
@@ -885,7 +888,22 @@ async function runTransfer({
   confirmSourceDelete,
   log,
 }) {
-  const record = await openRecord({ plan, key, resumable, target, layout });
+  const record = await openRecord({
+    side: target,
+    key,
+    resumable,
+    operation: plan.operation,
+    stage: 'copy',
+    fields: {
+      source: plan.source,
+      target: plan.target,
+      collection: layout.collection,
+      aggregates: layout.aggregates.map(({ api }) => api),
+      fileSync: plan.fileSync,
+      allowMissingFiles: plan.allowMissingFiles,
+      planned: { documents: plan.documents, files: plan.fileReferences.distinct },
+    },
+  });
   let stage = record.stage;
   log(`${resumable ? 'Resuming' : 'Starting'} operation ${record.operationId}`, { stage });
   const result = { operationId: record.operationId, status: 'running', copied: null, verified: null, cleanup: null };
@@ -1000,6 +1018,89 @@ export const cloneCollection = (params) => transferCollection({ ...params, opera
  * @memberof MongoCollectionOperations
  */
 export const moveCollection = (params) => transferCollection({ ...params, operation: 'move' });
+
+/**
+ * Empties a collection: deletes every document, keeps the collection and its indexes, then deletes each
+ * File those documents referenced that no registered collection of any database of the endpoint
+ * references any more. A plan reads only. An apply records the File ids before it deletes a document, in
+ * `underpost-data-operations` of the base database, so a rerun after an interruption completes the File
+ * cleanup; a rerun after a completed operation finds nothing to do.
+ * @param {Object} params
+ * @param {MongoEndpoint} params.source
+ * @param {CollectionLayout} params.layout
+ * @param {number} [params.batchSize]
+ * @param {boolean} [params.apply=false]
+ * @param {(message:string, detail?:Object) => void} [params.log]
+ * @returns {Promise<{plan:Object, result:Object|null}>} The plan names the database, the collection, its
+ *   documents and the File ids its documents reference; the result the documents and Files it deleted.
+ * @throws {Error} With `defects` for a view or an unsupported collection.
+ * @memberof MongoCollectionOperations
+ */
+export async function emptyCollection({
+  source,
+  layout,
+  batchSize = DEFAULT_BATCH_SIZE,
+  apply = false,
+  log = () => {},
+}) {
+  const side = sideOf(source, layout);
+  const info = await infoOf(side.main);
+  const key = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(['empty', describe(side), layout.collection]))
+    .digest('hex');
+  const resumable = await recordsOf(side).collection.findOne({ key, status: { $in: ['running', 'failed'] } });
+  const references = info ? await referencedFileIds({ side, layout, batchSize }) : [];
+  const candidates = [
+    ...new Map([...(resumable?.candidates ?? []), ...references].map((id) => [idKey(id), id])).values(),
+  ];
+  const plan = {
+    operation: 'empty',
+    ...describe(side),
+    collection: layout.collection,
+    owner: layout.owner || null,
+    exists: !!info,
+    documents: info ? await side.main.collection.countDocuments() : 0,
+    fileReferences: { paths: layout.fileFields, distinct: candidates.length },
+    resumes: resumable?._id ?? null,
+    conflicts: unsupported(info),
+  };
+  if (!apply) return { plan, result: null };
+  if (plan.conflicts.length) throw blocked('The empty is blocked', plan.conflicts);
+  const record = await openRecord({
+    side,
+    key,
+    resumable,
+    operation: 'empty',
+    stage: 'delete-documents',
+    fields: { source: describe(side), collection: layout.collection, candidates },
+  });
+  let stage = record.stage;
+  log(`${resumable ? 'Resuming' : 'Starting'} operation ${record.operationId}`, { stage });
+  try {
+    await record.update({ candidates });
+    const documents = info ? ((await side.main.collection.deleteMany({})).deletedCount ?? 0) : 0;
+    stage = 'clean-files';
+    await record.update({ stage });
+    const orphans = await orphanedFiles({ source: side, candidates });
+    let files = 0;
+    for (const group of chunks(orphans, ID_BATCH))
+      files += (await side.files.collection.deleteMany({ _id: { $in: group } })).deletedCount ?? 0;
+    const result = {
+      operationId: record.operationId,
+      status: 'completed',
+      documents,
+      files,
+      kept: candidates.length - orphans.length,
+    };
+    await record.update({ status: 'completed', stage: 'completed', cleanup: result });
+    return { plan, result };
+  } catch (error) {
+    await record.fail(stage, error);
+    error.operationId = record.operationId;
+    throw error;
+  }
+}
 
 /**
  * Renames a collection inside its database. Documents and indexes stay; no File moves. Plans only,
@@ -1147,7 +1248,7 @@ export async function stageArchives({ server, of, label, archives, collections }
  */
 export const MongoCollectionOperations = Object.freeze({
   provider: 'mongoose',
-  capabilities: Object.freeze({ inspect: true, clone: true, move: true, rename: true }),
+  capabilities: Object.freeze({ inspect: true, clone: true, move: true, rename: true, empty: true }),
   databaseLayout,
   openEndpoint,
   stageArchives,
@@ -1156,4 +1257,5 @@ export const MongoCollectionOperations = Object.freeze({
   cloneCollection,
   moveCollection,
   renameCollection,
+  emptyCollection,
 });

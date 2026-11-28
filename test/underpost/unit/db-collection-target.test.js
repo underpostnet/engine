@@ -3,7 +3,8 @@
  * with a database and an optional database override. The resolution never picks among several.
  */
 import { describe, expect, it } from 'vitest';
-import { collectionOwnerOf, collectionTargetOf } from '../../../src/cli/db-collection.js';
+import { collectionTargetOf } from '../../../src/cli/db-collection.js';
+import { MongooseDB } from '../../../src/db/mongo/mongoose-db.js';
 import { dataOperationsProvider } from '../../../src/db/data-operations.js';
 
 const db = (name) => ({ provider: 'mongoose', host: 'mongodb-0.mongodb-service:27017', name, password: 'secret' });
@@ -57,9 +58,9 @@ describe('a collection target', () => {
   });
 
   it('names the API that owns a collection by API or by collection', async () => {
-    expect(await collectionOwnerOf('user')).toEqual({ owner: 'user', collection: 'users' });
-    expect(await collectionOwnerOf('documents')).toEqual({ owner: 'document', collection: 'documents' });
-    expect(await collectionOwnerOf('loose')).toEqual({ owner: '', collection: 'loose' });
+    expect(await MongooseDB.collectionOwner('user')).toEqual({ owner: 'user', collection: 'users' });
+    expect(await MongooseDB.collectionOwner('documents')).toEqual({ owner: 'document', collection: 'documents' });
+    expect(await MongooseDB.collectionOwner('loose')).toEqual({ owner: '', collection: 'loose' });
   });
 
   it('selects a provider by its capabilities', () => {
