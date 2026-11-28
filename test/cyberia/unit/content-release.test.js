@@ -471,6 +471,15 @@ describe('candidate validation', () => {
     expect(errors.instances).toEqual(['instance FOREST: conf missing', 'Instance FOREST lists missing map forest-2']);
   });
 
+  it('fails on an instance that links the conf of another world', async () => {
+    const { models, hatchet, sword } = content();
+    models.CyberiaInstanceConf.docs[0].instanceCode = 'DESERT';
+    const errors = failing(await validateContentRelease(models, { resolveCanonical: canonicalFrom([hatchet, sword]) }));
+    expect(errors.instances).toEqual([
+      `instance FOREST: its conf ${models.CyberiaInstanceConf.docs[0]._id} is the conf of world DESERT`,
+    ]);
+  });
+
   it('fails a release that holds no content artifact, or another one, and skips the workspace', async () => {
     const { models, hatchet, sword } = content();
     const resolveCanonical = canonicalFrom([hatchet, sword]);
@@ -1305,8 +1314,12 @@ describe('deploy pipeline', () => {
     for (const action of ['ol --drop', 'instance --drop'])
       expect(cli).toContain(`assertDestructiveConfirmation(options, deployId, '${action}')`);
     const drop = cli.slice(cli.indexOf('const dropWorkspace = '), cli.indexOf('const importWorkspace = '));
-    expect(drop.indexOf('if (options.confirm !== deployId)')).toBeLessThan(drop.indexOf('deleteMany'));
+    expect(drop.indexOf('if (options.confirm !== deployId)')).toBeLessThan(drop.indexOf('cleanWorkspace('));
+    expect(drop.indexOf('if (options.includeSagaEngine && (!options.dev || options.release))')).toBeLessThan(
+      drop.indexOf('cleanWorkspace('),
+    );
     expect(cli).toMatch(/\.option\('--include-runtime'/);
+    expect(cli).toMatch(/\.option\(\s*'--include-saga-engine'/);
   });
 
   it('imports each release from the artifact it built, into its own database', () => {

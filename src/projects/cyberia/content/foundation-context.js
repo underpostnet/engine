@@ -176,6 +176,8 @@ export function mapContext({ code, map = {}, instances = [] }, index = contentAr
     (definition?.composition ?? []).map(({ entity: entityId, count }) => {
       const entity = index.entities[entityId];
       return {
+        id: entityId,
+        name: entityId,
         ...summary(entityId),
         entity,
         count,

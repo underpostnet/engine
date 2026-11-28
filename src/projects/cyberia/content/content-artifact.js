@@ -32,11 +32,11 @@ import {
   findBoundDefinition,
   publishItemDefinition,
 } from '../catalog/object-layer-catalog.js';
-import { readEconomy, replaceEconomy } from '../economy/economy-policy.js';
+import { economyDocument, readEconomy, replaceEconomy } from '../economy/economy-policy.js';
 import { bindingConflicts, releaseInstanceCodes, snapshotBindings } from './release-content.js';
 
 /** The artifact layout and document shapes this engine reads. */
-export const CONTENT_SCHEMA_VERSION = 12;
+export const CONTENT_SCHEMA_VERSION = 13;
 
 /**
  * The document families of the artifact by file name, in import order: a family names only what
@@ -57,8 +57,14 @@ export const CONTENT_FAMILIES = Object.freeze({
 
 const ENGINE_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 
-/** A checkout the engine works with: the path its variable names, or the one nested in the engine. */
-const checkoutRoot = (variable, name) => path.resolve(process.env[variable] || path.join(ENGINE_ROOT, name));
+/**
+ * A checkout the engine works with: the path its variable names, or the one nested in the engine.
+ * @param {string} variable - The environment variable that overrides it.
+ * @param {string} name - The directory of the nested checkout.
+ * @returns {string}
+ * @memberof CyberiaContentArtifact
+ */
+export const checkoutRoot = (variable, name) => path.resolve(process.env[variable] || path.join(ENGINE_ROOT, name));
 
 /**
  * The content artifact root: `CYBERIA_CONTENT_ROOT`, or the nested `cyberia-content` checkout.
@@ -78,6 +84,14 @@ export const deploymentRoot = () => checkoutRoot('CYBERIA_DEPLOYMENT_ROOT', 'cyb
  * @memberof CyberiaContentArtifact
  */
 export const hasContentSources = () => fs.existsSync(path.join(contentRoot(), 'src'));
+
+/**
+ * Whether the content sources are a git checkout: a copy someone commits. An image carries the
+ * sources without their history, so it can generate and check but holds nothing a commit keeps.
+ * @returns {boolean}
+ * @memberof CyberiaContentArtifact
+ */
+export const hasContentCheckout = () => hasContentSources() && fs.existsSync(path.join(contentRoot(), '.git'));
 
 /**
  * The sources of the content root: where an export and the runtime contract land. A packed
@@ -115,6 +129,52 @@ export const sourceBindingConflicts = () =>
  * @memberof CyberiaContentArtifact
  */
 export const sagaSourceDir = () => path.join(contentSources(), 'content', 'sagas');
+
+/** The configuration file of a content checkout. */
+const CONTENT_CONFIG_FILE = 'cyberia-content.config.js';
+
+/** The ignored saga codes of the configuration file as the content loader last read it, by file stamp. */
+let ignoredRead = { stamp: '', codes: new Set() };
+
+/**
+ * The saga codes the configuration of the content checkout ignores (`ignoreSagas`), as the content
+ * loader reads them: `cyberia-content config` runs again only when the file changes. None on a host
+ * with no content sources or no configuration file: an artifact holds no ignored saga.
+ * @returns {Set<string>}
+ * @memberof CyberiaContentArtifact
+ */
+export function ignoredSagas() {
+  const root = contentRoot();
+  const file = path.join(root, CONTENT_CONFIG_FILE);
+  if (!hasContentSources() || !fs.existsSync(file)) return new Set();
+  const { mtimeMs, size } = fs.statSync(file);
+  const stamp = `${root}:${mtimeMs}:${size}`;
+  if (ignoredRead.stamp !== stamp) {
+    const out = execFileSync(process.execPath, [path.join(root, 'bin', 'cyberia-content.js'), 'config'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    ignoredRead = { stamp, codes: new Set(JSON.parse(out).ignoreSagas.map(({ code }) => code)) };
+  }
+  return ignoredRead.codes;
+}
+
+/**
+ * Refuses a saga the content configuration ignores: it exists for no import, workflow or publication.
+ * @param {string} code
+ * @throws {Error} 409 for an ignored saga.
+ * @memberof CyberiaContentArtifact
+ */
+export function assertSagaOperable(code) {
+  if (ignoredSagas().has(code))
+    throw Object.assign(
+      new Error(
+        `Saga ${code} is ignored by ${CONTENT_CONFIG_FILE} (ignoreSagas): remove it from that list to import or author it`,
+      ),
+      { status: 409, expected: true },
+    );
+}
 
 /** The directory of global content in the artifact and in the content sources. */
 export const GLOBAL_CONTENT_DIR = 'global';
@@ -586,15 +646,15 @@ export const servedContentArtifact = () => ({
 });
 
 /**
- * The source lock entry of an artifact: its repository, its source revision and its identity.
+ * The source lock entry of an artifact: its repository, its source revision and its content digest.
  * @param {Object} manifest - Artifact manifest.
- * @returns {{repository:string, revision:string, artifact:{version:string, digest:string}}}
+ * @returns {{repository:string, revision:string, artifact:{digest:string}}}
  * @memberof CyberiaContentArtifact
  */
-export const contentLockEntry = ({ repository, sourceRevision, contentVersion, contentDigest }) => ({
+export const contentLockEntry = ({ repository, sourceRevision, contentDigest }) => ({
   repository,
   revision: sourceRevision,
-  artifact: { version: contentVersion, digest: contentDigest },
+  artifact: { digest: contentDigest },
 });
 
 /** What a new label starts with: no render until an artist draws it. */
@@ -613,6 +673,38 @@ function changedFields(bound, next) {
   return fields;
 }
 
+/** The definition an import stores for an artifact item, composed over the one its label is bound to. */
+const composedOf = (item, bound) =>
+  composeItemDefinition({ boundData: bound?.data ?? null, payload: item.payload, setOnInsert: RENDERLESS });
+
+/**
+ * The draft of an artifact item the catalog does not bind: the definition and the cid an import
+ * stores for it, read without a write. The Procedural Engine draws from it before the publication.
+ * @param {{payload:Object}} item - An artifact Object Layer item.
+ * @returns {{cid:string, data:Object}}
+ * @memberof CyberiaContentArtifact
+ */
+export function draftDefinition(item) {
+  const definition = composedOf(item, null);
+  return { cid: objectLayerIdentity(definition).cid, data: definition.data };
+}
+
+/**
+ * The Object Layer item one source of an artifact defines for an item label: the foundation, or a
+ * saga the artifact holds.
+ * @param {ReturnType<typeof contentArtifact>|null} artifact
+ * @param {string} itemId - The item label.
+ * @param {string} source - `foundation` or a saga code.
+ * @returns {{id:string, itemId:string, payload:Object}|null} Null when that source defines no such label.
+ * @memberof CyberiaContentArtifact
+ */
+export function sourceObjectLayer(artifact, itemId, source) {
+  if (!artifact) return null;
+  if (source === 'foundation') return artifact.byItemId.get(itemId) ?? null;
+  if (!artifact.manifest.sagas.includes(source)) return null;
+  return artifact.saga(source).families.objectLayers.find((item) => item.itemId === itemId) ?? null;
+}
+
 /**
  * How one artifact item stands against the definition its label is bound to.
  * @param {{id:string, itemId:string, payload:Object}} item - An artifact Object Layer item.
@@ -621,11 +713,7 @@ function changedFields(bound, next) {
  * @memberof CyberiaContentArtifact
  */
 export function planObjectLayer(item, bound) {
-  const next = composeItemDefinition({
-    boundData: bound?.data ?? null,
-    payload: item.payload,
-    setOnInsert: RENDERLESS,
-  });
+  const next = composedOf(item, bound);
   const { cid } = objectLayerIdentity(next);
   const entry = { id: item.id, itemId: item.itemId, cid, boundCid: bound?.cid ?? '', fields: [] };
   if (!bound) return { ...entry, status: 'absent' };
@@ -716,7 +804,13 @@ export const entityTypeDefaultKey = ({ entityType, liveItemIds }) => ({ entityTy
 /** Placement fields of a quest or an action: Studio sets them, and an import writes them only on insert. */
 const PLACEMENT_FIELDS = Object.freeze(['sourceMapCode', 'sourceCellX', 'sourceCellY']);
 
-const withoutPlacement = (doc) =>
+/**
+ * A quest or an action without its placement fields: what an import writes over a stored document.
+ * @param {Object} doc
+ * @returns {Object}
+ * @memberof CyberiaContentArtifact
+ */
+export const withoutPlacement = (doc) =>
   Object.fromEntries(Object.entries(doc).filter(([key]) => !PLACEMENT_FIELDS.includes(key)));
 
 /**
@@ -747,7 +841,8 @@ const findStored = (Model, family, key, session) =>
 
 /**
  * The plan of compiled families against a store. A document or an Object Layer item is absent,
- * in sync, or differs. A stored document of a revised family also gives its id and revision.
+ * in sync, or differs. A stored document of a revised family also gives its id and revision; an economy
+ * gives its revision, null when absent.
  * @param {Object} params
  * @param {Object<string,Object[]>} params.families - Compiled families, as {@link contentArtifact} reads them.
  * @param {Object} params.models - The content models and the catalog models.
@@ -770,16 +865,80 @@ export async function planContent({ families, models, session = null }) {
       });
     }
   }
-  // An economy is one profile with its item rows, stored apart and compared whole.
+  // An economy is one profile with its item rows, stored apart and compared whole in its canonical form.
   documents.economies = [];
   for (const doc of families.economies) {
-    const stored = await readEconomy(models, doc.code);
-    documents.economies.push({ doc, status: !stored ? 'absent' : holdsContent(stored, doc) ? 'in-sync' : 'differs' });
+    const [stored, profile] = await Promise.all([
+      readEconomy(models, doc.code),
+      models.CyberiaEconomy.findOne({ code: doc.code }, { revision: 1 }).lean(),
+    ]);
+    documents.economies.push({
+      doc,
+      status: !stored ? 'absent' : holdsContent(stored, economyDocument(doc)) ? 'in-sync' : 'differs',
+      stored: { revision: profile?.revision ?? null },
+    });
   }
   return {
     objectLayers: await planMaterialization({ items: families.objectLayers, models: catalogOf(models) }),
     documents,
   };
+}
+
+/** The natural key of a planned document: its family store key, the code of an economy. */
+const documentKey = (family, doc) => JSON.stringify(FAMILY_STORES[family]?.key(doc) ?? { code: doc.code });
+
+/**
+ * Each entry of a content plan as a later import checks it: its key, its status against the store, the
+ * version it writes (the cid of an item, the digest of a document) and the version it replaces (the
+ * bound cid of an item, the stored revision of a revised document or an economy).
+ * @param {{objectLayers:Object[], documents:Object<string,Object[]>}} plan - {@link planContent}.
+ * @returns {Array<{key:string, status:string, target:string, base:(string|number|null)}>}
+ * @memberof CyberiaContentArtifact
+ */
+export const contentPlanEntries = ({ objectLayers, documents }) => [
+  ...objectLayers.map(({ id, status, cid, boundCid }) => ({
+    key: `objectLayers:${id}`,
+    status,
+    target: cid,
+    base: boundCid,
+  })),
+  ...Object.keys(documents)
+    .sort()
+    .flatMap((family) =>
+      documents[family].map(({ doc, status, stored }) => ({
+        key: `${family}:${documentKey(family, doc)}`,
+        status,
+        target: sha256(JSON.stringify(doc)),
+        base: stored?.revision ?? null,
+      })),
+    ),
+];
+
+/**
+ * The digest of a content plan: its {@link contentPlanEntries}. Two plans of the same documents have the
+ * same digest only while the store did not change under them: a review publishes what it saw.
+ * @param {{objectLayers:Object[], documents:Object<string,Object[]>}} plan - {@link planContent}.
+ * @returns {string}
+ * @memberof CyberiaContentArtifact
+ */
+export const contentPlanDigest = (plan) => sha256(JSON.stringify(contentPlanEntries(plan)));
+
+/**
+ * The planned entries the store holds neither as planned nor as written: what another writer changed
+ * after the plan. An entry an import of the plan wrote since is in sync with the version it writes.
+ * @param {Object[]} planned - {@link contentPlanEntries} of the plan.
+ * @param {Object[]} current - {@link contentPlanEntries} of a plan of the same families now.
+ * @returns {Array<{key:string, expected:Object, current:(Object|null)}>}
+ * @memberof CyberiaContentArtifact
+ */
+export function unplannedEntries(planned, current) {
+  const now = new Map(current.map((entry) => [entry.key, entry]));
+  return planned.flatMap((entry) => {
+    const live = now.get(entry.key) ?? null;
+    const asPlanned = live?.status === entry.status && live.target === entry.target && live.base === entry.base;
+    const written = live?.status === 'in-sync' && live.target === entry.target;
+    return asPlanned || written ? [] : [{ key: entry.key, expected: entry, current: live }];
+  });
 }
 
 /** What an import does with the planned entries of one family; `conflict` counts the rebinds it lost. */
@@ -817,7 +976,7 @@ export const contentSummary = (plan, rebind, conflicts = []) => ({
  * entity-type defaults, skills, maps, quests, dialogues, markets, actions, then economies with their item rows. It inserts what is absent,
  * and with `rebind` moves differing labels and documents to the artifact. Studio's work stays: an
  * item keeps its render, a quest or action its source, and a map its entities. A rebind of a
- * revised document writes only the revision it planned against. Idempotent.
+ * revised document or an economy writes only the revision it planned against. Idempotent.
  * @param {Object} params
  * @param {Object<string,Object[]>} params.families - Compiled families.
  * @param {Object} params.models - The content models and the catalog models.
@@ -872,8 +1031,15 @@ export async function importContent({ families, models, context, rebind = false,
       }
     }
   }
-  for (const { doc, status } of plan.documents.economies)
-    if (status === 'absent' || (status === 'differs' && rebind)) await replaceEconomy(models, doc);
+  for (const { doc, status, stored } of plan.documents.economies) {
+    if (status === 'in-sync' || (status === 'differs' && !rebind)) continue;
+    try {
+      await replaceEconomy(models, doc, { expectedRevision: stored.revision });
+    } catch (error) {
+      if (error?.status !== 409) throw error;
+      conflicts.push({ family: 'economies', code: doc.code, message: error.message });
+    }
+  }
   const entityTypeDefaultIds = [];
   for (const row of families.entityTypeDefaults)
     entityTypeDefaultIds.push(

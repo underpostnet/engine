@@ -22,11 +22,11 @@ import {
  */
 const RELEASE_CONTENT = Object.freeze({
   foundation: true,
-  sagas: Object.freeze(['amethyst-strata-expansion']),
+  sagas: Object.freeze(['amethyst-strata-expansion', 'beneath-leviathan']),
   instances: Object.freeze(
     [
       { path: '/', instanceCode: DEFAULT_INSTANCE_CODE },
-      { path: '/test', instanceCode: 'test' },
+      { path: '/beneath-leviathan', instanceCode: 'beneath-leviathan' },
     ].map((instance) => Object.freeze(instance)),
   ),
 });

@@ -426,7 +426,7 @@ describe.skipIf(!mongodBinary)('a content lifecycle on a real database', () => {
           'cyberia-content': {
             repository: 'acme/cyberia-content',
             revision,
-            artifact: { version: '1.2.3', digest: DIGEST },
+            artifact: { digest: DIGEST },
           },
         });
 
@@ -458,7 +458,6 @@ describe.skipIf(!mongodBinary)('a content lifecycle on a real database', () => {
             lockDigest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
             deploymentRevision: git(deployment, 'rev-parse', 'HEAD'),
             sources: { 'cyberia-content': contentRevision },
-            contentVersion: '1.2.3',
             contentDigest: DIGEST,
           },
           references: { lockDigest: released.evidence.lockDigest, contentDigest: DIGEST },
@@ -802,7 +801,14 @@ describe.skipIf(!mongodBinary)('the content lifecycle CLI across nodes', () => {
     expect(unconfirmed.status, unconfirmed.output).toBe(3);
     const counted = await run('workstation', 'content', 'workspace', 'drop', '--confirm', 'dd-x', '--dry-run', '--dev');
     expect(counted.status, counted.output).toBe(0);
-    expect(json(counted)).toMatchObject({ dryRun: true, counts: { 'cyberia-map': 1 } });
+    const plan = json(counted);
+    expect(plan).toMatchObject({ dryRun: true, target: { kind: 'workspace', database: 'cyberia-content' } });
+    expect(plan.plan.databases.find(({ database }) => database === 'cyberia-content').empties).toContainEqual(
+      expect.objectContaining({ api: 'cyberia-map', collection: 'cyberiamaps', documents: 1 }),
+    );
+    expect(plan.plan.kept).toContainEqual(
+      expect.objectContaining({ owner: 'cyberia-content-lifecycle-event', class: 'runtime records' }),
+    );
     expect(await client.db('cyberia-content').collection('cyberiamaps').countDocuments()).toBe(1);
     // A drop outside a sandbox session refuses before it writes.
     const unserved = await run('workstation', 'content', 'workspace', 'drop', '--confirm', 'dd-x', '--dev');
@@ -824,7 +830,11 @@ describe.skipIf(!mongodBinary)('the content lifecycle CLI across nodes', () => {
       '--dev',
     );
     expect(dropped.status, dropped.output).toBe(0);
-    expect(json(dropped)).toMatchObject({ dryRun: false, dropped: { 'cyberia-map': 1 } });
+    const { result } = json(dropped);
+    expect(result).toMatchObject({ failed: null, remaining: [] });
+    expect(result.completed).toContainEqual(
+      expect.objectContaining({ scope: 'content', api: 'cyberia-map', collection: 'cyberiamaps', documents: 1 }),
+    );
     expect(await client.db('cyberia-content').collection('cyberiamaps').countDocuments()).toBe(0);
     const after = await events(cycleId);
     expect(after.slice(0, before.length)).toEqual(before);

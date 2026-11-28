@@ -23,7 +23,8 @@ vi.mock('../../../src/server/storage/cache.js', () => ({ CacheService: { invalid
 
 const { objectLayerIdentity } = await import('../../../src/api/object-layer/object-layer.identity.js');
 const { composeItemDefinition } = await import('../../../src/projects/cyberia/catalog/object-layer-catalog.js');
-const { readSourceLock, verifyLockedSource } = await import('../../../src/server/release/source-lock.js');
+const { SOURCE_LOCK_VERSION, readSourceLock, verifyLockedSource } =
+  await import('../../../src/server/release/source-lock.js');
 const {
   CONTENT_FAMILIES,
   CONTENT_SCHEMA_VERSION,
@@ -31,6 +32,8 @@ const {
   auditContent,
   contentArtifact,
   contentLockEntry,
+  contentPlanDigest,
+  contentPlanEntries,
   contentRoot,
   contentSources,
   deploymentRoot,
@@ -40,6 +43,7 @@ const {
   loadContentArtifact,
   materializeObjectLayers,
   openContentArtifact,
+  planContent,
   planMaterialization,
   planObjectLayer,
   readBackupContent,
@@ -47,6 +51,7 @@ const {
   serveContentArtifact,
   servedContentArtifact,
   storeContentArtifact,
+  unplannedEntries,
 } = await import('../../../src/projects/cyberia/content/content-artifact.js');
 const { resolveTemplate, templateProblems } = await import('../../../src/projects/cyberia/procedural/templates.js');
 const { validatePalette } = await import('../../../src/projects/cyberia/procedural/palettes/catalog.js');
@@ -388,23 +393,25 @@ describe('the source lock entry of the content artifact', () => {
   const { manifest } = openContentArtifact(writeArtifact(FILES));
   const entry = contentLockEntry(manifest);
 
-  it('pins the repository, the source revision and the identity of the artifact', () => {
+  it('pins the repository, the source revision and the content digest', () => {
     expect(entry).toEqual({
       repository: manifest.repository,
       revision: manifest.sourceRevision,
-      artifact: { version: manifest.contentVersion, digest: manifest.contentDigest },
+      artifact: { digest: manifest.contentDigest },
     });
     expect(
-      readSourceLock({ lockVersion: 1, sources: { 'cyberia-content': entry } }).sources['cyberia-content'],
+      readSourceLock({ lockVersion: SOURCE_LOCK_VERSION, sources: { 'cyberia-content': entry } }).sources[
+        'cyberia-content'
+      ],
     ).toEqual(entry);
   });
 
   it('matches the lock that pins it, and names every field another artifact changes', () => {
-    const lock = readSourceLock({ lockVersion: 1, sources: { 'cyberia-content': entry } });
+    const lock = readSourceLock({ lockVersion: SOURCE_LOCK_VERSION, sources: { 'cyberia-content': entry } });
     expect(() => verifyLockedSource(lock, 'cyberia-content', entry)).not.toThrow();
-    const other = { ...entry, artifact: { version: '0.0.1', digest: `sha256:${'0'.repeat(64)}` } };
+    const other = { ...entry, artifact: { digest: `sha256:${'0'.repeat(64)}` } };
     expect(() => verifyLockedSource(lock, 'cyberia-content', other)).toThrow(
-      `artifact version 0.0.1 (lock: ${manifest.contentVersion}), artifact digest ${other.artifact.digest} (lock: ${manifest.contentDigest})`,
+      `artifact digest ${other.artifact.digest} (lock: ${manifest.contentDigest})`,
     );
   });
 });
@@ -532,11 +539,12 @@ const collection = (seed = []) => {
       const query = { lean: async () => structuredClone(docs.find((doc) => matches(doc, filter)) ?? null) };
       return { ...query, sort: () => query };
     },
-    find: (filter) => ({
-      sort: () => ({
+    find: (filter) => {
+      const query = {
         lean: async () => structuredClone(docs.filter((doc) => matches(doc, filter)).sort((a, b) => a.order - b.order)),
-      }),
-    }),
+      };
+      return { ...query, sort: () => query };
+    },
     create: async (doc) => add(doc),
     insertMany: async (list) => list.forEach(add),
     updateOne: async (filter, { $set, $setOnInsert }, { upsert } = {}) => {
@@ -754,12 +762,96 @@ describe('content import', () => {
     expect(models.CyberiaQuest.docs[0]).toMatchObject({ title: 'Old', revision: 5 });
   });
 
+  it('finds an economy in sync whatever the order of its rows, and replaces it only at the revision it planned', async () => {
+    const economy = {
+      ...FAMILIES.economies[0],
+      items: [
+        { itemId: 'pistol', buyback: true, buybackPayout: 5 },
+        { itemId: 'coin', burn: true, burnCoinFee: 1 },
+      ],
+    };
+    const families = { ...FAMILIES, economies: [economy] };
+    const models = contentStore();
+    await importContent({ families, models });
+    const again = await importContent({ families, models });
+    expect(statuses(again.plan).economies).toEqual(['in-sync']);
+    expect(again.plan.documents.economies[0].stored).toEqual({ revision: 1 });
+
+    const session = models.CyberiaEconomy.db.startSession;
+    models.CyberiaEconomy.db = {
+      startSession: async () => {
+        models.CyberiaEconomy.docs[0].revision = 7;
+        return await session();
+      },
+    };
+    const changed = { ...families, economies: [{ ...economy, name: 'Frontier' }] };
+    const result = await importContent({ families: changed, models, rebind: true });
+    expect(result.families.economies).toMatchObject({ rebound: 0, conflict: 1 });
+    expect(result.conflicts).toEqual([
+      {
+        family: 'economies',
+        code: 'standard',
+        message: 'Economy standard is at revision 7, not at revision 1: read it again',
+      },
+    ]);
+    expect(models.CyberiaEconomy.docs[0].name).toBe('Standard');
+  });
+
+  it('names each planned entry with the version it writes and replaces, and digests them', async () => {
+    const models = contentStore({ quests: [{ ...FAMILIES.quests[0], title: 'Old', revision: 4 }] });
+    const first = await planContent({ families: FAMILIES, models });
+    const entries = contentPlanEntries(first);
+    expect(entries.find(({ key }) => key === `quests:{"code":"${FAMILIES.quests[0].code}"}`)).toMatchObject({
+      status: 'differs',
+      base: 4,
+    });
+    expect(entries.find(({ key }) => key === 'economies:{"code":"standard"}')).toMatchObject({
+      status: 'absent',
+      base: null,
+    });
+    expect(contentPlanDigest(first)).toBe(contentPlanDigest(structuredClone(first)));
+    models.CyberiaQuest.docs[0].revision = 5;
+    expect(contentPlanDigest(await planContent({ families: FAMILIES, models }))).not.toBe(contentPlanDigest(first));
+  });
+
   it('compares only what the artifact compiles: stored extras never differ', () => {
     expect(holdsContent({ _id: 'x', a: [{ _id: 'y', b: 1, active: true }], c: null }, { a: [{ b: 1 }], c: null })).toBe(
       true,
     );
     expect(holdsContent({ a: [{ b: 1 }, { b: 2 }] }, { a: [{ b: 1 }] })).toBe(false);
     expect(holdsContent({}, { c: null })).toBe(true);
+  });
+});
+
+describe('unplanned entries', () => {
+  const planned = [
+    { key: 'quests:a', status: 'differs', target: 'doc-a', base: 1 },
+    { key: 'quests:b', status: 'in-sync', target: 'doc-b', base: 2 },
+    { key: 'economies:c', status: 'absent', target: 'doc-c', base: null },
+    { key: 'objectLayers:d', status: 'differs', target: 'cid-new', base: 'cid-old' },
+  ];
+
+  it('accepts an entry as planned, or as the import of the plan wrote it', () => {
+    const current = [
+      { key: 'quests:a', status: 'in-sync', target: 'doc-a', base: 2 },
+      { key: 'quests:b', status: 'in-sync', target: 'doc-b', base: 2 },
+      { key: 'economies:c', status: 'absent', target: 'doc-c', base: null },
+      { key: 'objectLayers:d', status: 'in-sync', target: 'cid-new', base: 'cid-new' },
+    ];
+    expect(unplannedEntries(planned, current)).toEqual([]);
+  });
+
+  it('names each entry another writer changed, with the version planned and the version stored', () => {
+    const current = [
+      { key: 'quests:a', status: 'differs', target: 'doc-a', base: 3 },
+      { key: 'quests:b', status: 'in-sync', target: 'doc-b', base: 2 },
+      { key: 'economies:c', status: 'differs', target: 'doc-c', base: 1 },
+    ];
+    expect(unplannedEntries(planned, current)).toEqual([
+      { key: 'quests:a', expected: planned[0], current: current[0] },
+      { key: 'economies:c', expected: planned[2], current: current[2] },
+      { key: 'objectLayers:d', expected: planned[3], current: null },
+    ]);
   });
 });
 

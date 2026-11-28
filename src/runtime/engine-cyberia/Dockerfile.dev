@@ -88,20 +88,21 @@ RUN --mount=type=secret,id=github_token \
     cd /home/dd/engine; \
     npm install; \
     if [ "$CYBERIA_SOURCE" = clone ]; then \
-      # The content artifact the deployment lock pins: cyberia-content at its locked revision, packed
-      # by cyberia-content itself, then checked against the lock. The packed copy holds data only.
+      # cyberia-content at the revision the deployment lock pins: its artifact, built by cyberia-content
+      # itself and checked against the lock, beside its sources, so the Saga Engine runs its CLI.
       CONTENT_REVISION="$(CYBERIA_DEPLOYMENT_ROOT="$DEPLOYMENT_DIR" node bin/cyberia release list --locked \
         | awk '$1 == "cyberia-content" { print $4 }')"; \
       CONTENT_DIR="/home/dd/${CONTENT_REPOSITORY##*/}"; \
       ( cd /home/dd && underpost clone "$CONTENT_REPOSITORY" \
         && git -C "$CONTENT_DIR" checkout --detach "$CONTENT_REVISION" \
-        && cd "$CONTENT_DIR" && npm ci --include=dev && node bin/cyberia-content.js pack ); \
-      tar -xzf "$CONTENT_DIR"/artifacts/cyberia-content-*.tgz -C /home/dd/engine/cyberia-content --strip-components=1; \
+        && cd "$CONTENT_DIR" && npm ci --include=dev && node bin/cyberia-content.js build && npm prune --omit=dev ); \
+      cp -a "$CONTENT_DIR"/. /home/dd/engine/cyberia-content/; \
       CYBERIA_DEPLOYMENT_ROOT="$DEPLOYMENT_DIR" node bin/cyberia release verify; \
       rm -rf "$CONTENT_DIR" "$DEPLOYMENT_DIR"; \
     else \
-      # The working content artifact, unpinned: a local stack tests what the workspace holds.
+      # The working content, unpinned: a local stack tests what the workspace holds, sources and artifact.
       cp -a /home/dd/source/cyberia-content/. /home/dd/engine/cyberia-content/; \
+      ( cd /home/dd/engine/cyberia-content && npm ci --omit=dev ); \
     fi; \
     node bin app load --env development --args deploy-id=dd-cyberia; \
     # --- build the client bundle (assets are now in place) --------------------

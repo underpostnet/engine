@@ -64,15 +64,16 @@ RUN --mount=type=secret,id=github_username \
     cd /home/dd/engine; \
     # --- install deps + env, then replay build-safe itc provisioning ----------
     npm install; \
-    # The content artifact the deployment lock pins: cyberia-content at its locked revision, packed
-    # by cyberia-content itself, then checked against the lock. The packed copy holds data only.
+    # cyberia-content at the revision the deployment lock pins: its artifact, built by cyberia-content
+    # itself and checked against the lock, beside its sources and runtime dependencies, so the Saga
+    # Engine runs its CLI. The scrub below removes its history: the image applies no saga.
     CONTENT_REVISION="$(CYBERIA_DEPLOYMENT_ROOT=/home/dd/cyberia-deployment node bin/cyberia release list --locked \
       | awk '$1 == "cyberia-content" { print $4 }')"; \
     ( cd /home/dd && underpost clone "$GITHUB_USERNAME/cyberia-content" \
       && git -C ./cyberia-content checkout --detach "$CONTENT_REVISION" \
-      && cd ./cyberia-content && npm ci --include=dev && node bin/cyberia-content.js pack ); \
+      && cd ./cyberia-content && npm ci --include=dev && node bin/cyberia-content.js build && npm prune --omit=dev ); \
     mkdir -p /home/dd/engine/cyberia-content; \
-    tar -xzf /home/dd/cyberia-content/artifacts/cyberia-content-*.tgz -C /home/dd/engine/cyberia-content --strip-components=1; \
+    cp -a /home/dd/cyberia-content/. /home/dd/engine/cyberia-content/; \
     rm -rf /home/dd/cyberia-content; \
     CYBERIA_DEPLOYMENT_ROOT=/home/dd/cyberia-deployment node bin/cyberia release verify; \
     node bin app load --env production --args deploy-id=dd-cyberia; \
