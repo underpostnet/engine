@@ -173,6 +173,24 @@ const readResponse = async (res) => {
     throw error;
   }
 };
+/** The reads in flight, by URL. */
+const readsInFlight = new Map();
+/**
+ * Runs a read of a URL once while it is in flight: concurrent callers share one request, and each
+ * one gets its own copy of the answer. Nothing stays once the request ends, so a later read asks again.
+ * @memberof CoreServiceClient
+ * @param {string} url - The URL the read fetches: its identity.
+ * @param {() => Promise<Object>} read - The request.
+ * @return {Promise<Object>}
+ */
+const sharedRead = (url, read) => {
+  if (!readsInFlight.has(url))
+    readsInFlight.set(
+      url,
+      read().finally(() => readsInFlight.delete(url)),
+    );
+  return readsInFlight.get(url).then((answer) => structuredClone(answer));
+};
 /**
  * Core Service object providing CRUD operations for the core API endpoint.
  * @memberof CoreServiceClient
@@ -317,6 +335,7 @@ export {
   headersFactory,
   payloadFactory,
   readResponse,
+  sharedRead,
   buildQueryUrl,
   getBaseHost,
   getEndpointHost,
