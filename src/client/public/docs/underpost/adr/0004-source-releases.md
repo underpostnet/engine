@@ -20,7 +20,7 @@ fetched from. It is provenance, never a lifecycle, an environment or a target. E
 resolves every repository through the same channel to an exact revision.
 
 The deployment repository pins that revision for every other repository in one source lock,
-`underpost.lock.json`, with the version and digest of each built artifact. A repository never pins
+`underpost.lock.json`, with the digest of each built artifact. A repository never pins
 itself, so the deployment is the one source a deploy takes at its branch tip.
 
 Each repository has one release profile:
