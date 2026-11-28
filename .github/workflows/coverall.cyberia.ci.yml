@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: ['master', 'main']
 
+# The suite runs the code of a pull request: the job token only reads, and Coveralls takes it as an identity.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Coverall Cyberia Test
@@ -31,7 +35,7 @@ jobs:
           dnf install -y curl --allowerasing
 
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git
@@ -86,7 +90,7 @@ jobs:
       # job, but without the report the badge freezes at the last passing build.
       - name: Store coverage report
         if: '!cancelled()'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverall-cyberia-lcov
           path: ./coverage/lcov.info
@@ -111,16 +115,16 @@ jobs:
     steps:
       # Coveralls reads the commit and branch metadata from the checkout.
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore coverage report
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverall-cyberia-lcov
           path: ./coverage
 
       - name: Upload coverage to Coveralls
-        uses: coverallsapp/github-action@v2
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           file: ./coverage/lcov.info
@@ -145,7 +149,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Notify Coveralls Finished
-        uses: coverallsapp/github-action@v2
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           parallel-finished: true

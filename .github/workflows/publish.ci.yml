@@ -3,29 +3,26 @@ on:
   push:
     tags:
       - 'v*'
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+permissions: {}
 jobs:
   build-and-publish:
     # The unscoped `underpost` package has one publisher: a version can be published once, and
     # the organization mirror publishes the owner-scoped package from its ghpkg repository.
     if: (github.repository == 'underpostnet/pwa-microservices-template' || github.repository == 'underpost/pwa-microservices-template')
     runs-on: ubuntu-latest
+    # npm provenance needs the OIDC token; GitHub Packages and dispatches take GIT_AUTH_TOKEN.
     permissions:
-      contents: write
-      packages: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install required packages
         run: |
           sudo apt-get update -y
           sudo apt-get install -y sudo tar gzip bzip2 git curl
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
@@ -66,14 +63,14 @@ jobs:
       github.event.repository.name == 'pwa-microservices-template-ghpkg' &&
       contains(fromJSON('["underpostnet","underpost"]'), github.repository_owner)
     runs-on: ubuntu-latest
+    # npm provenance needs the OIDC token; GitHub Packages and dispatches take GIT_AUTH_TOKEN.
     permissions:
-      contents: write
-      packages: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.x'
           registry-url: 'https://registry.npmjs.org'
@@ -110,7 +107,7 @@ jobs:
         run: npm publish --provenance --access public
 
       - name: Setup node to publish to GitHub Packages
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.x'
           registry-url: 'https://npm.pkg.github.com'

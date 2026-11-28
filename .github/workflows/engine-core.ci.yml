@@ -22,20 +22,16 @@ on:
         options:
           - sync-and-deploy
           - init
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+permissions: {}
 jobs:
   pwa-microservices-template:
     name: Update github repo package Jobs
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
+    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
-      contents: write
-      packages: write
-      id-token: write
+      contents: read
     steps:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
@@ -44,7 +40,7 @@ jobs:
           dnf install -y curl --allowerasing
 
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git
@@ -74,12 +70,12 @@ jobs:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
           CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
+          SHOULD_CD: ${{ github.event.inputs.sync }}
+          DEPLOY_TYPE: ${{ github.event.inputs.deploy_type }}
         run: |
           cd .. && node engine/bin clone underpostnet/pwa-microservices-template
           CHANGE_SUMMARY=$(cd engine && node bin release --change-summary --fallback "Update engine core repository")
           CHANGE_MESSAGE=$(cd engine && CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
-          SHOULD_CD="${{ github.event.inputs.sync }}"
-          DEPLOY_TYPE="${{ github.event.inputs.deploy_type }}"
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
           echo "[INFO] Should CD: $SHOULD_CD, Deploy type: $DEPLOY_TYPE"
           node engine/bin clone --bare underpostnet/engine-core
