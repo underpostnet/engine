@@ -25,27 +25,106 @@ async function lineageOf({ CyberiaProceduralJobItem }, sourceCid, generationRunI
   };
 }
 
+/** The candidate states that hold a new item id. */
+const LIVE = Object.freeze({ $nin: ['rejected', 'cancelled', 'failed'] });
+/** How long a reservation holds with no live candidate: the window of the job that takes the id. */
+const RESERVATION_GRACE_MS = 5 * 60 * 1000;
+/** The tries to take a reservation a stale holder releases meanwhile. */
+const RESERVE_TRIES = 3;
+
 /**
- * Refuses a proposed item id some definition or live candidate already holds. The runs of one map
- * population share the new item ids of its targets.
+ * Whether a map population still holds a new item id it reserved: it is open, it still has the item,
+ * and a candidate of the item lives or the reservation is younger than the grace of a new job.
  */
-async function assertIdsFree(
-  { CyberiaItemCatalog, CyberiaProceduralJob, CyberiaProceduralJobItem },
-  itemIds,
-  populationId,
-) {
+async function stillHolds({ CyberiaProceduralJob, CyberiaProceduralJobItem }, holder, itemId, now) {
+  if (holder.cancelledAt || holder.publication?.commit || !holder.targets.some((target) => target.itemId === itemId))
+    return false;
+  const { at } = holder.reservations.find((entry) => entry.itemId === itemId);
+  if (now.getTime() - new Date(at).getTime() < RESERVATION_GRACE_MS) return true;
+  const jobs = await CyberiaProceduralJob.distinct('_id', { populationId: holder._id });
+  return Boolean(await CyberiaProceduralJobItem.exists({ jobId: { $in: jobs }, targetItemId: itemId, status: LIVE }));
+}
+
+/**
+ * The map population that holds a new item id, or null. A holder that no longer holds it releases it.
+ * @returns {Promise<Object|null>}
+ */
+async function holderOf(models, itemId, now) {
+  const { CyberiaProceduralPopulation: Population } = models;
+  const holder = await Population.findOne(
+    { 'reservations.itemId': itemId },
+    { mapCode: 1, cancelledAt: 1, 'publication.commit': 1, 'targets.itemId': 1, reservations: 1 },
+  ).lean();
+  if (!holder || (await stillHolds(models, holder, itemId, now))) return holder;
+  await Population.updateOne({ _id: holder._id }, { $pull: { reservations: { itemId } } }, { timestamps: false });
+  return null;
+}
+
+/** The refusal of a new item id another map population holds. */
+const reservedError = (holder, itemId) =>
+  Object.assign(
+    requestError(`Item ${itemId} is reserved by the map population of ${holder.mapCode} (${holder._id})`, 409),
+    { reservation: { itemId, populationId: String(holder._id), mapCode: holder.mapCode } },
+  );
+
+/**
+ * Reserves new item ids for a map population: one population holds a canonical item id at a time, by
+ * the unique index on `reservations.itemId`, so two populations never create competing definitions of
+ * one id. A holder that closed, removed the item, or keeps no live candidate of it past the grace of a
+ * new job releases it to the population that asks. Reserving an id the population holds changes nothing.
+ * @param {Object} models
+ * @param {string[]} itemIds
+ * @param {import('mongoose').Types.ObjectId|string} populationId
+ * @param {Date} [now]
+ * @returns {Promise<void>}
+ * @throws {Error} 409 with `reservation` for an id another population holds.
+ * @memberof CyberiaProceduralJob
+ */
+export async function reserveItems(models, itemIds, populationId, now = new Date()) {
+  const { CyberiaProceduralPopulation: Population } = models;
+  for (const itemId of itemIds) {
+    let reserved = false;
+    for (let attempt = 0; attempt < RESERVE_TRIES && !reserved; attempt++)
+      try {
+        await Population.updateOne(
+          { _id: populationId, 'reservations.itemId': { $ne: itemId } },
+          { $push: { reservations: { itemId, at: now } } },
+          { timestamps: false },
+        );
+        reserved = true;
+      } catch (error) {
+        if (error?.code !== 11000) throw error;
+        const holder = await holderOf(models, itemId, now);
+        if (holder) throw reservedError(holder, itemId);
+      }
+    if (!reserved) throw requestError(`Item ${itemId} changed hands while it was reserved: try again`, 409);
+  }
+}
+
+/**
+ * Refuses new item ids a definition runs, another map population reserved, or a generation of no map
+ * population holds with a live candidate. The runs of one map population share the new item ids of
+ * its targets; the reservation alone decides between map populations.
+ */
+async function assertItemsFree(models, itemIds, populationId, now) {
+  const { CyberiaItemCatalog, CyberiaProceduralJob, CyberiaProceduralJobItem } = models;
   const bound = await CyberiaItemCatalog.findOne({ itemId: { $in: itemIds } }, { itemId: 1 }).lean();
   if (bound) throw requestError(`Item ${bound.itemId} already runs a definition`, 409);
-  const shared = populationId ? await CyberiaProceduralJob.distinct('_id', { populationId }) : [];
+  if (populationId) await reserveItems(models, itemIds, populationId, now);
+  else
+    for (const itemId of itemIds) {
+      const holder = await holderOf(models, itemId, now);
+      if (holder) throw reservedError(holder, itemId);
+    }
+  const standalone = await CyberiaProceduralJob.distinct('_id', { populationId: null });
   const live = await CyberiaProceduralJobItem.findOne(
-    {
-      targetItemId: { $in: itemIds },
-      status: { $nin: ['rejected', 'cancelled', 'failed'] },
-      jobId: { $nin: shared },
-    },
-    { targetItemId: 1 },
+    { targetItemId: { $in: itemIds }, status: LIVE, jobId: { $in: standalone } },
+    { targetItemId: 1, jobId: 1 },
   ).lean();
-  if (live) throw requestError(`Item ${live.targetItemId} belongs to another generation`, 409);
+  if (live)
+    throw Object.assign(requestError(`Item ${live.targetItemId} belongs to another generation`, 409), {
+      reservation: { itemId: live.targetItemId, jobId: String(live.jobId) },
+    });
 }
 
 /** Stores the items of a job that are not stored yet; safe to run again. */
@@ -103,14 +182,10 @@ async function ensureItems(models, job) {
 export async function storeJob({ models, spec, actor, populationId = null, populationItemId = '' }) {
   const { CyberiaProceduralJob } = models;
   const requestFingerprint = createHash('sha256').update(canonicalize(spec)).digest('hex');
+  const creates = spec.mode === 'create-new' ? spec.candidates.map(({ targetItemId }) => targetItemId) : [];
   let job = await CyberiaProceduralJob.findOne({ requestFingerprint }).lean();
   if (!job) {
-    if (spec.mode === 'create-new')
-      await assertIdsFree(
-        models,
-        spec.candidates.map(({ targetItemId }) => targetItemId),
-        populationId,
-      );
+    if (creates.length > 0) await assertItemsFree(models, creates, populationId, new Date());
     try {
       job = (
         await CyberiaProceduralJob.create({
@@ -142,9 +217,10 @@ export async function storeJob({ models, spec, actor, populationId = null, popul
  * @param {Object} params.models
  * @param {Object} params.request - See {@link module:src/projects/cyberia/procedural/spec.js}.
  * @param {string} params.actor - User id of the moderator.
+ * @param {Object} [params.drafts] - Draft definitions by item id: see `resolveSpec`.
  * @returns {Promise<Object>} The job.
  * @throws {Error} 400 for an invalid request; 409 when a proposed item id is taken.
  * @memberof CyberiaProceduralJob
  */
-export const createJob = async ({ models, request, actor }) =>
-  await storeJob({ models, spec: (await resolveSpec(models, request)).spec, actor });
+export const createJob = async ({ models, request, actor, drafts }) =>
+  await storeJob({ models, spec: (await resolveSpec(models, request, drafts)).spec, actor });

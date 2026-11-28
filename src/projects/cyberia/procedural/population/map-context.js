@@ -28,6 +28,8 @@
  * @module src/projects/cyberia/procedural/population/map-context.js
  * @namespace CyberiaPopulationMapContext
  */
+import { createHash } from 'node:crypto';
+import canonicalize from 'canonicalize';
 import { DataBaseProviderService } from '../../../../db/database-provider.js';
 import { POPULATION_VERSION } from '../../../../api/cyberia-procedural-population/cyberia-procedural-population.model.js';
 import {
@@ -76,13 +78,13 @@ const contentIndex = () => {
   }
 };
 
-/** The foundation definition of a map, or null. */
-const definitionOf = (code, artifact) => artifact?.context.definitions[`map.${code}`] ?? null;
+/** The definition of a map in a content index, or null. */
+const definitionOf = (code, index) => index?.definitions[`map.${code}`] ?? null;
 
-/** The biome the foundation gives a map, or null. */
-const biomeOfMap = (code, artifact) => {
-  const id = definitionOf(code, artifact)?.biome;
-  const biome = id && artifact.context.definitions[id];
+/** The biome a content index gives a map, or null. */
+const biomeOfMap = (code, index) => {
+  const id = definitionOf(code, index)?.biome;
+  const biome = id && index.definitions[id];
   return biome ? { id, name: biome.name, slug: id.slice(id.indexOf('.') + 1) } : null;
 };
 
@@ -136,15 +138,15 @@ export async function listMapSummaries({ CyberiaMap, CyberiaInstance, CyberiaPro
       },
     ]),
   ]);
-  const artifact = contentIndex();
+  const index = contentIndex()?.context;
   const latest = new Map(populations.map((entry) => [entry._id, entry]));
   return {
     data: data.map((row) => {
       const population = latest.get(row.code);
       return {
         ...row,
-        biome: biomeOfMap(row.code, artifact)?.name ?? '',
-        composition: definitionOf(row.code, artifact)?.composition.length ?? 0,
+        biome: biomeOfMap(row.code, index)?.name ?? '',
+        composition: definitionOf(row.code, index)?.composition.length ?? 0,
         instances: instances
           .filter(({ cyberiaMapCodes }) => cyberiaMapCodes.includes(row.code))
           .map(({ name, code }) => name || code),
@@ -206,9 +208,9 @@ export async function targetUsage(models, itemIds, { mapCode, biomeId }) {
     ]),
     playerItems(models, itemIds),
   ]);
-  const artifact = contentIndex();
+  const index = contentIndex()?.context;
   for (const { _id, name, placements } of rows)
-    usage.get(_id.itemId).maps.push({ code: _id.code, name, biome: biomeOfMap(_id.code, artifact), placements });
+    usage.get(_id.itemId).maps.push({ code: _id.code, name, biome: biomeOfMap(_id.code, index), placements });
   for (const [itemId, entry] of usage) {
     entry.players = players.has(itemId);
     const elsewhere = entry.maps.some(({ biome }) => !biome || biome.id !== biomeId);
@@ -260,14 +262,16 @@ export const observedOf = ({ cid, revision }) => ({ cid, bindingRevision: revisi
 /**
  * The targets of item ids, each with its stage, sources, counts, binding, render and the
  * configuration it starts with: the recommended resolution, the first usable template, the palette
- * defaults of the item and no variation of its own.
+ * defaults of the item and no variation of its own. An item the catalog does not bind starts from its
+ * draft definition, when the population holds one.
  * @param {Object} models - {@link populationModels}.
  * @param {Array<{itemId:string,entityTypes?:Set<string>,sources:Set<string>,foundation?:Object[],placements?:number,stage?:string,itemType?:string,definitionCid?:string}>} entries
+ * @param {Object<string,{cid:string,data:Object}>} [drafts] - Draft definitions by item id.
  * @returns {Promise<{targets:Object[],findings:Object[]}>}
  * @throws {Error} 400 for a manual target no stage takes.
  * @memberof CyberiaPopulationMapContext
  */
-export async function resolveTargets(models, entries) {
+export async function resolveTargets(models, entries, drafts = {}) {
   const findings = new Map();
   const find = (level, message, itemId) => findings.set(message, { level, message, ...(itemId && { itemId }) });
   const bindings = await models.CyberiaItemCatalog.bindingsOf(entries.map(({ itemId }) => itemId));
@@ -278,13 +282,13 @@ export async function resolveTargets(models, entries) {
     renderedCids(models, cids),
     itemSupport(models),
   ]);
-  const typeOf = new Map(definitions.map(({ cid, data }) => [cid, data.item.type]));
+  const typeOf = new Map([...definitions, ...Object.values(drafts)].map(({ cid, data }) => [cid, data.item.type]));
   const contentType = (itemId) => contentIndex()?.byItemId.get(itemId)?.payload.data.item.type;
   const targets = [];
   for (const entry of [...entries].sort((left, right) => (left.itemId < right.itemId ? -1 : 1))) {
     const { itemId, definitionCid = '' } = entry;
     const manual = entry.sources.has('manual');
-    const cid = bindings.get(itemId)?.cid ?? null;
+    const cid = bindings.get(itemId)?.cid ?? drafts[itemId]?.cid ?? null;
     const named = entry.stage ? stageOf(entry.stage) : null;
     const known = (cid && typeOf.get(cid)) || typeOf.get(definitionCid) || contentType(itemId);
     if (manual && !known && !ITEM_ID_PATTERN.test(itemId))
@@ -355,15 +359,26 @@ export async function resolveTargets(models, entries) {
  * The map context of a population: the map, the instances that run it, its foundation definition,
  * biome, palettes and composition, the targets its composition and placements name, whether the
  * served content is behind the content checkout, and the findings: `blocker` stops a target or the
- * map, `action` asks for a choice, `info` informs.
+ * map, `action` asks for a choice, `info` informs. The served artifact defines the map; a saga
+ * revision that defines it gives its own content index, and the context then holds the composition
+ * it read, with its digest. A saga revision also gives its drafts: the map the database lacks, as the
+ * saga import will store it (`map.draft`), the definitions of the items the catalog does not bind, and
+ * the entity-type defaults the saga import stores, and the artwork the saga resolved once for the items
+ * several of its maps place: each of those targets uses that definition. The context holds them, so
+ * nothing is written before the publication; the digest covers the composition, those defaults and
+ * that artwork.
  * @param {Object} models - {@link populationModels}.
  * @param {string} code - Map code.
+ * @param {Object|null} [content] - The content index of a saga revision that defines the map.
+ * @param {{map:Object|null, items:Object<string,{cid:string,data:Object}>, defaults?:Object[],
+ *   artwork?:Object<string,string>}|null} [drafts] - The compiled map, the draft item definitions, the
+ *   entity-type defaults of that revision and the shared artwork by item id.
  * @returns {Promise<Object>}
  * @throws {Error} 404 for an unknown map.
  * @memberof CyberiaPopulationMapContext
  */
-export async function resolveMapContext(models, code) {
-  const map = await models.CyberiaMap.findOne(
+export async function resolveMapContext(models, code, content = null, drafts = null) {
+  const stored = await models.CyberiaMap.findOne(
     { code },
     {
       code: 1,
@@ -378,30 +393,43 @@ export async function resolveMapContext(models, code) {
       'entities.objectLayerItemIds': 1,
     },
   ).lean();
+  const draft = !stored && drafts?.map ? new models.CyberiaMap({ ...drafts.map, entities: [] }).toObject() : null;
+  const map = stored ?? draft;
   if (!map) throw requestError(`Map ${code} not found`, 404);
+  const items = drafts?.items ?? {};
+  const defaults = drafts?.defaults ?? [];
+  const artwork = drafts?.artwork ?? {};
   const artifact = contentIndex();
-  const definition = definitionOf(code, artifact);
-  const biome = biomeOfMap(code, artifact);
-  const foundation = artifact && definition ? mapContext({ code, map }, artifact.context) : null;
+  const index = content ?? artifact?.context ?? null;
+  const definition = definitionOf(code, index);
+  const biome = biomeOfMap(code, index);
+  const foundation = definition ? mapContext({ code, map }, index) : null;
+  const composition = content ? (foundation?.composition ?? []).map(({ placed, ...entry }) => entry) : null;
   const named = namedItems({ composition: foundation?.composition ?? [], entities: map.entities });
   const [instances, { targets, findings }] = await Promise.all([
     models.CyberiaInstance.find({ cyberiaMapCodes: code }, { _id: 0, code: 1, name: 1 }).sort({ code: 1 }).lean(),
-    resolveTargets(models, [...named.values()]),
+    resolveTargets(
+      models,
+      [...named.values()].map((entry) =>
+        artwork[entry.itemId] ? { ...entry, definitionCid: artwork[entry.itemId] } : entry,
+      ),
+      items,
+    ),
   ]);
-  const content = artifact ? contentFreshness() : null;
+  const freshness = artifact ? contentFreshness() : null;
   const notices = [
     ...(!artifact
       ? [{ level: 'blocker', message: 'This host serves no content artifact: it holds no Genesis Template' }]
       : []),
-    ...(content?.stale
+    ...(freshness?.stale
       ? [
           {
             level: 'action',
-            message: `The served content is built from ${content.sourceRevision.slice(0, 7)}; the content checkout is at ${content.checkoutRevision.slice(0, 7)}. Build cyberia-content and release it to use its latest templates`,
+            message: `The served content is built from ${freshness.sourceRevision.slice(0, 7)}; the content checkout is at ${freshness.checkoutRevision.slice(0, 7)}. Build cyberia-content and release it to use its latest templates`,
           },
         ]
       : []),
-    ...(artifact && !definition
+    ...(index && !definition
       ? [{ level: 'info', message: `The foundation defines no map ${code}: add its targets by hand` }]
       : []),
     ...(definition && !biome?.id
@@ -409,6 +437,9 @@ export async function resolveMapContext(models, code) {
       : []),
     ...(map.entities.length === 0
       ? [{ level: 'info', message: 'No placed entities yet: prepare the visual assets, then compose the map' }]
+      : []),
+    ...(draft
+      ? [{ level: 'info', message: 'The map is a draft of a saga: its publication stores it, then this population' }]
       : []),
   ];
   return {
@@ -419,6 +450,7 @@ export async function resolveMapContext(models, code) {
       revision: map.revision,
       grid: { gridX: map.gridX, gridY: map.gridY, cellWidth: map.cellWidth, cellHeight: map.cellHeight },
       entityCount: map.entities.length,
+      ...(draft && { draft: true }),
     },
     instances,
     foundation: definition
@@ -426,7 +458,14 @@ export async function resolveMapContext(models, code) {
       : null,
     biome,
     palettes: foundation?.palettes ?? [],
-    contentDigest: artifact?.manifest.contentDigest ?? '',
+    contentDigest: composition
+      ? createHash('sha256')
+          .update(canonicalize({ composition, defaults, ...(Object.keys(artwork).length > 0 && { artwork }) }))
+          .digest('hex')
+      : (artifact?.manifest.contentDigest ?? ''),
+    ...(composition && { composition }),
+    ...(Object.keys(items).length > 0 && { drafts: items }),
+    ...(defaults.length > 0 && { defaults }),
     targets,
     findings: [...notices, ...findings],
   };

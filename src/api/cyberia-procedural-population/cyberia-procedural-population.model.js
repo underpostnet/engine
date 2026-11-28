@@ -20,7 +20,12 @@
  * @namespace CyberiaProceduralPopulationModel
  */
 import { Schema, model } from 'mongoose';
-import { CONTENT_CODE_PATTERN } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
+import {
+  AUTO_RUN_STATUS,
+  AUTO_RUN_STEP_STATUS,
+  CONTENT_CODE_PATTERN,
+  FALLBACK_STRATEGIES,
+} from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { CyberiaEntityTypeDefaultSchema } from '../cyberia-entity-type-default/cyberia-entity-type-default.model.js';
 import { CyberiaInstanceConfSchema } from '../cyberia-instance-conf/cyberia-instance-conf.model.js';
 import { CyberiaInstanceSchema } from '../cyberia-instance/cyberia-instance.model.js';
@@ -71,6 +76,43 @@ export const PUBLICATION_STATUS = Object.freeze([
  * @memberof CyberiaProceduralPopulationModel
  */
 export const CLOSED_BEFORE_COMMIT = Object.freeze(['preflight_failed', 'cancelled_before_commit']);
+
+/**
+ * The phases of an automatic run, in order: each step belongs to one.
+ * @constant {ReadonlyArray<string>}
+ * @memberof CyberiaProceduralPopulationModel
+ */
+export const AUTO_RUN_PHASES = Object.freeze([
+  'analyze',
+  'resolve',
+  'generate',
+  'defaults',
+  'reconcile',
+  'fill',
+  'place',
+  'validate',
+  'audit',
+  'review',
+]);
+
+/**
+ * The readiness levels of a map a run reports, in order: every item has valid artwork, every placed
+ * item draws, every placement is spatially valid with the minimum portals, the composition counts are
+ * met, the runtime checks pass, every machine check ended, every criterion before is met for a human
+ * review, and a human published it.
+ * @constant {ReadonlyArray<string>}
+ * @memberof CyberiaProceduralPopulationModel
+ */
+export const READINESS_LEVELS = Object.freeze([
+  'content',
+  'renderable',
+  'placement',
+  'composition',
+  'runtime',
+  'checks',
+  'review',
+  'production',
+]);
 
 /**
  * The fields of an instance a draft proposes: what the Instance Studio edits.
@@ -247,6 +289,180 @@ MapDraftSchema.add({
   ...saved(),
 });
 
+const FindingSchema = new Schema(
+  {
+    level: { type: String, required: true, enum: ['blocker', 'warning', 'info'] },
+    message: { type: String, required: true },
+    ref: { type: String, default: '' },
+  },
+  { _id: false },
+);
+
+const RunErrorSchema = new Schema(
+  { message: { type: String, required: true }, retryable: { type: Boolean, default: false }, at: { type: Date } },
+  { _id: false },
+);
+
+/** One operation of an automatic run: what it does and why, what it decided, read and wrote. */
+const RunStepSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    phase: { type: String, required: true, enum: AUTO_RUN_PHASES },
+    kind: { type: String, required: true },
+    itemId: { type: String, default: '' },
+    title: { type: String, required: true },
+    reason: { type: String, default: '' },
+    status: { type: String, required: true, enum: AUTO_RUN_STEP_STATUS, default: 'pending' },
+    decision: {
+      type: new Schema(
+        {
+          action: { type: String, required: true },
+          reason: { type: String, default: '' },
+          resolution: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    // A step that holds a mandatory map requirement: a moderator fixes it, never skips it.
+    required: { type: Boolean, default: false },
+    attempts: { type: Number, default: 0, min: 0 },
+    startedAt: { type: Date, default: null },
+    finishedAt: { type: Date, default: null },
+    nextAttemptAt: { type: Date, default: null },
+    output: { type: Schema.Types.Mixed, default: null },
+    findings: { type: [FindingSchema], default: [] },
+    error: { type: RunErrorSchema, default: null },
+    skippedBy: { type: String, default: '' },
+  },
+  { _id: false, minimize: false },
+);
+
+/**
+ * The automatic run of a population. A request writes it `queued`; a moderator writes only a resume
+ * and a `request` to pause or stop, which the worker applies at its next checkpoint. Every other write
+ * is the worker's, under a filter on `id` and `lease.holder`, so a worker that lost its lease changes
+ * nothing.
+ */
+const AutoRunSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    status: { type: String, required: true, enum: AUTO_RUN_STATUS },
+    requestedBy: { type: String, default: '' },
+    requestedAt: { type: Date, required: true },
+    startedAt: { type: Date, default: null },
+    finishedAt: { type: Date, default: null },
+    seed: { type: Number, required: true, min: 0 },
+    plannerVersion: { type: Number, required: true },
+    policyVersion: { type: Number, required: true },
+    fingerprint: { type: String, default: '' },
+    basis: {
+      type: new Schema({ populationRevision: Number, draftRevision: Number, mapRevision: Number }, { _id: false }),
+      default: null,
+    },
+    steps: { type: [RunStepSchema], default: [] },
+    sequence: { type: Number, default: 0, min: 0 },
+    replans: { type: Number, default: 0, min: 0 },
+    lease: {
+      type: new Schema(
+        { holder: { type: String, required: true }, expiresAt: { type: Date, required: true } },
+        { _id: false },
+      ),
+      default: null,
+    },
+    request: {
+      type: new Schema(
+        {
+          action: { type: String, required: true, enum: ['pause', 'stop'] },
+          by: { type: String, default: '' },
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    waiting: {
+      type: new Schema(
+        { stepId: { type: String, required: true }, reason: { type: String, default: '' } },
+        { _id: false },
+      ),
+      default: null,
+    },
+    summary: {
+      type: new Schema(
+        {
+          label: { type: String, required: true },
+          outcome: { type: String, required: true, enum: ['ready', 'blocked'] },
+          levels: {
+            type: [
+              new Schema(
+                {
+                  id: { type: String, required: true, enum: READINESS_LEVELS },
+                  met: { type: Boolean, required: true },
+                  warnings: { type: Number, default: 0, min: 0 },
+                  detail: { type: String, default: '' },
+                },
+                { _id: false },
+              ),
+            ],
+            default: [],
+          },
+          blockers: { type: [FindingSchema], default: [] },
+          warnings: { type: [FindingSchema], default: [] },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    error: { type: RunErrorSchema, default: null },
+  },
+  { _id: false, minimize: false },
+);
+
+/** Who chose the resolution of a target and when; null while it is the recommendation of the system. */
+const ChoiceSchema = new Schema(
+  { by: { type: String, required: true }, at: { type: Date, required: true } },
+  { _id: false },
+);
+
+const isPrimitive = function () {
+  return this.strategy === 'primitive-fallback';
+};
+const isMutation = function () {
+  return this.strategy === 'mutate-item-type-ref';
+};
+
+/**
+ * The fallback render of a target: its revision, its strategy and how it was drawn. A primitive has a
+ * shape and a color; a mutation has its reference, its palette and its contour metrics.
+ */
+const FallbackSchema = new Schema(
+  {
+    strategy: { type: String, enum: FALLBACK_STRATEGIES, default: 'primitive-fallback' },
+    cid: { type: String, required: true },
+    version: { type: Number, required: true },
+    contractVersion: { type: Number, required: true },
+    seed: { type: Number, required: true },
+    shape: { type: String, required: isPrimitive },
+    color: { type: String, required: isPrimitive },
+    colorSource: { type: String, required: isPrimitive },
+    reference: {
+      type: new Schema({ itemId: String, cid: String }, { _id: false }),
+      required: isMutation,
+      default: undefined,
+    },
+    paletteId: { type: String, required: isMutation },
+    factor: { type: Number, required: isMutation },
+    frames: { type: Number, required: isMutation },
+    accepted: { type: Number, required: isMutation },
+    rejected: { type: Number, required: isMutation },
+    semantics: { type: String, required: true },
+    by: { type: String, default: '' },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
 const TargetSchema = new Schema(
   {
     itemId: { type: String, required: true },
@@ -265,6 +481,8 @@ const TargetSchema = new Schema(
     palette: { type: Schema.Types.Mixed, default: () => ({ slots: {} }) },
     variation: { type: Number, default: null, min: 0, max: 1 },
     drafts: { type: [String], default: [] },
+    chosen: { type: ChoiceSchema, default: null },
+    fallback: { type: FallbackSchema, default: null },
   },
   { _id: false, minimize: false },
 );
@@ -297,6 +515,7 @@ const DefaultsSchema = new Schema(
  * @property {Date} requestedAt
  * @property {string} requestedBy - User id of the moderator
  * @property {string[]} acknowledged - The item ids whose global change the moderator accepted
+ * @property {boolean} [reload] - False when the refresh reloads no game server: a saga publication reloads them at its end
  * @property {{holder:string,expiresAt:Date}|null} lease - The worker that runs it, until `expiresAt`
  * @property {Date|null} cancelRequestedAt - A cancel the worker applies at its next phase, before the commit
  * @property {number} reloadTries - Reloads of the game servers tried; see `RELOAD_TRIES`
@@ -326,7 +545,8 @@ const DefaultsSchema = new Schema(
  * @property {number} nextRun - The run index the next run of any target takes: no two runs share a seed
  * @property {Object[]} targets - Each item id with its sources, decision and configuration; a `keep`
  *   decision holds the `observed` binding `{cid, bindingRevision}`; `drafts` lists the definitions its
- *   Studio saves stored, and `definitionCid` the one it uses
+ *   Studio saves stored, and `definitionCid` the one it uses; `chosen` names the moderator who chose
+ *   its resolution, null while it is the recommendation; `fallback` is its primitive fallback
  * @property {Object[]} removed - Each target a moderator removed, with who removed it, when and why
  * @property {{grid:{gridX:number,gridY:number,cellWidth:number,cellHeight:number},entities:Object[],baseRevision:number,revision:number,savedAt:Date,savedBy:string}|null} draft - The map to publish: its grid and placements, and the map revision they start from
  * @property {Object[]} instanceDrafts - The instances to publish, one entry per code: `document`, `conf`,
@@ -340,6 +560,10 @@ const DefaultsSchema = new Schema(
  *   added to the defaults workspace, and the rows of the staged items the moderator removed from it
  * @property {Object|null} migration - What the migration from an earlier version changed and kept
  * @property {PopulationPublication|null} publication - The publication that runs or ran
+ * @property {Object|null} autoRun - The automatic run that runs or ran: its plan as steps, its lease,
+ *   its requests and its summary; see `population/auto-run.js`
+ * @property {Array<{itemId:string,at:Date}>} reservations - The new item ids it reserved to create: one
+ *   population holds an id at a time (a unique index); see `jobs/job.js`
  * @property {Date|null} cancelledAt - When a moderator cancelled it
  * @property {Date|null} draftsPrunedAt - When a cleanup cleared the working copies of the closed population
  * @property {string} createdBy - User id of the moderator who created it
@@ -364,6 +588,13 @@ const CyberiaProceduralPopulationSchema = new Schema(
     defaults: { type: DefaultsSchema, default: () => ({ added: [], removed: [] }) },
     // TODO: give `publication` a typed contract; its writers set it by path under the lease filter.
     publication: { type: Schema.Types.Mixed, default: null },
+    autoRun: { type: AutoRunSchema, default: null },
+    reservations: {
+      type: [
+        new Schema({ itemId: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+      ],
+      default: [],
+    },
     migration: { type: Schema.Types.Mixed, default: null },
     cancelledAt: { type: Date, default: null },
     draftsPrunedAt: { type: Date, default: null },
@@ -375,6 +606,11 @@ const CyberiaProceduralPopulationSchema = new Schema(
 CyberiaProceduralPopulationSchema.index({ mapCode: 1, createdAt: -1 });
 CyberiaProceduralPopulationSchema.index({ createdAt: -1 });
 CyberiaProceduralPopulationSchema.index({ 'publication.status': 1, 'publication.lease.expiresAt': 1 });
+CyberiaProceduralPopulationSchema.index({ 'autoRun.status': 1, 'autoRun.lease.expiresAt': 1 });
+CyberiaProceduralPopulationSchema.index(
+  { 'reservations.itemId': 1 },
+  { unique: true, partialFilterExpression: { 'reservations.itemId': { $type: 'string' } } },
+);
 
 const CyberiaProceduralPopulationModel = model('CyberiaProceduralPopulation', CyberiaProceduralPopulationSchema);
 

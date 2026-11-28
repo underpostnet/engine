@@ -2,7 +2,8 @@
  * CyberiaProceduralPopulation service: the map population API of the Procedural Engine. A moderator
  * reads a map context, creates a population, configures each item, generates or authors its results,
  * uses one and deletes the rest, reviews the entity-type defaults of its items, composes the map draft
- * in the Map Studio, validates, and publishes onto the same map in the background.
+ * in the Map Studio, validates, and publishes onto the same map in the background. An automatic run
+ * does the same work on the drafts, step by step, and stops for the moderator's review.
  *
  * @module src/api/cyberia-procedural-population/cyberia-procedural-population.service.js
  * @namespace CyberiaProceduralPopulationService
@@ -74,6 +75,14 @@ import {
   retryPublication,
   validatePublication,
 } from '../../projects/cyberia/procedural/population/publication.js';
+import {
+  autoRunEvents,
+  getAutoRun,
+  pauseAutoRun,
+  resumeAutoRun,
+  startAutoRun,
+  stopAutoRun,
+} from '../../projects/cyberia/procedural/population/auto-run.js';
 
 const actorOf = (req) => String(req.auth.user._id);
 const paged = (page, { data, total }) => ({ data, total, page: page.page, totalPages: Math.ceil(total / page.limit) });
@@ -317,12 +326,13 @@ class CyberiaProceduralPopulationService {
    * @returns {Promise<Object>}
    */
   static topology = async (req, res, options) => {
-    const { mapCodes, portals } = req.body ?? {};
+    const { mapCodes, portals, playerSpawn = {} } = req.body ?? {};
     if (!Array.isArray(mapCodes) || !Array.isArray(portals))
       throw Object.assign(new Error('A topology names mapCodes and portals'), { status: 400 });
     return graphTopology(await populationGraph(populationModels(options), req.params.id, options), {
       mapCodes,
       portals,
+      playerSpawn,
     });
   };
 
@@ -636,6 +646,66 @@ class CyberiaProceduralPopulationService {
    */
   static cancelPublication = async (req, res, options) =>
     await cancelPublication({ models: populationModels(options), id: req.params.id });
+
+  /**
+   * GET `/:id/auto-run`: the automatic run of the population; POST `/:id/auto-run`: starts it at the
+   * population revision the moderator read, or answers the run that holds the population.
+   * @param {Object} req - Express request; POST body `{ revision }`.
+   * @param {Object} res - Express response.
+   * @param {import('../types.js').ApiRouterContext} options - The API context.
+   * @returns {Promise<Object|null>}
+   */
+  static autoRun = async (req, res, options) => {
+    const models = populationModels(options);
+    const { id } = req.params;
+    if (req.method === 'GET') return await getAutoRun(models, id);
+    return await startAutoRun({ models, id, actor: actorOf(req), body: req.body ?? {} });
+  };
+
+  /**
+   * GET `/:id/auto-run/events`: the events of a run after a sequence.
+   * @param {Object} req - Express request with query `{ afterSequence?, runId?, limit? }`.
+   * @param {Object} res - Express response.
+   * @param {import('../types.js').ApiRouterContext} options - The API context.
+   * @returns {Promise<{runId:string,events:Object[],last:number,sequence:number,more:boolean}>}
+   */
+  static autoRunEvents = async (req, res, options) =>
+    await autoRunEvents(populationModels(options), req.params.id, req.query);
+
+  /**
+   * POST `/:id/auto-run/pause`: asks the run to pause after the operation that runs.
+   * @param {Object} req - Express request.
+   * @param {Object} res - Express response.
+   * @param {import('../types.js').ApiRouterContext} options - The API context.
+   * @returns {Promise<Object>}
+   */
+  static pauseAutoRun = async (req, res, options) =>
+    await pauseAutoRun({ models: populationModels(options), id: req.params.id, actor: actorOf(req) });
+
+  /**
+   * POST `/:id/auto-run/resume`: resumes a paused run, or one that waits for a human.
+   * @param {Object} req - Express request with body `{ skip? }`.
+   * @param {Object} res - Express response.
+   * @param {import('../types.js').ApiRouterContext} options - The API context.
+   * @returns {Promise<Object>}
+   */
+  static resumeAutoRun = async (req, res, options) =>
+    await resumeAutoRun({
+      models: populationModels(options),
+      id: req.params.id,
+      actor: actorOf(req),
+      body: req.body ?? {},
+    });
+
+  /**
+   * POST `/:id/auto-run/stop`: asks the run to stop after the operation that runs.
+   * @param {Object} req - Express request.
+   * @param {Object} res - Express response.
+   * @param {import('../types.js').ApiRouterContext} options - The API context.
+   * @returns {Promise<Object|null>}
+   */
+  static stopAutoRun = async (req, res, options) =>
+    await stopAutoRun({ models: populationModels(options), id: req.params.id, actor: actorOf(req) });
 
   /**
    * POST `/:id/cancel`: cancels a population.

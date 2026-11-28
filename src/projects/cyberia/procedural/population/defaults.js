@@ -362,6 +362,30 @@ export async function removeDefault({ models, id, rowId }) {
   return await populationDefaults(models, id);
 }
 
+/**
+ * The default of a placed entity no row matches: the type default of the content baseline, with its
+ * behavior and dead items, drawing the items the entity carries. It drops and stocks nothing.
+ * @param {{entityType:string,objectLayerItemIds:string[]}} entity
+ * @param {Object[]} baseline - The entity-type defaults of the content baseline.
+ * @returns {{row:Object,base:Object|null}} The row, and the baseline default it starts from.
+ * @memberof CyberiaPopulationDefaults
+ */
+export function derivedDefault(entity, baseline) {
+  const base = resolveEntityDefaultBuild({ entityType: entity.entityType }, baseline) ?? null;
+  return {
+    row: {
+      entityType: entity.entityType,
+      liveItemIds: [...entity.objectLayerItemIds],
+      deadItemIds: [...(base?.deadItemIds ?? [])],
+      dropItemIds: [],
+      inventoryItemsIds: [],
+      overrideItemsIdsState: [],
+      behavior: base?.behavior ?? '',
+    },
+    base,
+  };
+}
+
 /** The fields of a row a request names: an object of the row fields only. */
 function rowOf(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw requestError('A row is an object');

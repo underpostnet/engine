@@ -457,6 +457,60 @@ export const ApiModule = {
       */
       return await handle('cancelPublication')(req, res);
     });
+    router.post(`/:id/auto-run`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Start an automatic run'
+        #swagger.description = 'Starts the automatic run of the population at { revision } the moderator read: the worker plans it, then resolves the artwork of each item, checks the entity-type defaults, fills the floor, places the composition and audits the draft, one operation at a time. It ends ready for review and never publishes. A request repeated while a run holds the population answers that run; a population that changed since answers 409.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run'
+        #swagger.method = 'post'
+      */
+      return await handle('autoRun')(req, res);
+    });
+    router.get(`/:id/auto-run`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Read the automatic run'
+        #swagger.description = 'The run the population holds: its status, its plan as steps with their decisions, outputs and findings, the step that waits for a human, and its summary. Null when it never ran.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run'
+        #swagger.method = 'get'
+      */
+      return await handle('autoRun')(req, res);
+    });
+    router.get(`/:id/auto-run/events`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Read the events of an automatic run'
+        #swagger.description = 'The events of the run after the sequence ?afterSequence=, in order, at most ?limit= (200). ?runId= reads an earlier run. Answers { runId, events, last, sequence, more }: more tells that events after last wait for the next read. A client that reconnects reads from the last sequence it holds.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run/events'
+        #swagger.method = 'get'
+      */
+      return await handle('autoRunEvents')(req, res);
+    });
+    router.post(`/:id/auto-run/pause`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Pause the automatic run'
+        #swagger.description = 'Asks the run to pause: the worker pauses it after the operation that runs. Every result and draft stays.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run/pause'
+        #swagger.method = 'post'
+      */
+      return await handle('pauseAutoRun')(req, res);
+    });
+    router.post(`/:id/auto-run/resume`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Resume the automatic run'
+        #swagger.description = 'Resumes a paused run, or a run that waits for a human, from its last recorded step; { skip: true } continues without the step that waits. The worker compares the revisions first and plans again after a change it did not make.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run/resume'
+        #swagger.method = 'post'
+      */
+      return await handle('resumeAutoRun')(req, res);
+    });
+    router.post(`/:id/auto-run/stop`, ...guards, async (req, res) => {
+      /*
+        #swagger.summary = 'Stop the automatic run'
+        #swagger.description = 'Asks the run to stop: the worker stops it after the operation that runs and stops the generations it started that still run. Every result, draft and record stays; nothing is published.'
+        #swagger.path = '/cyberia-procedural-population/{id}/auto-run/stop'
+        #swagger.method = 'post'
+      */
+      return await handle('stopAutoRun')(req, res);
+    });
     router.post(`/:id/cancel`, ...guards, async (req, res) => {
       /*
         #swagger.summary = 'Cancel a population'

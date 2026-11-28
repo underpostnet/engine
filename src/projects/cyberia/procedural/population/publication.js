@@ -43,9 +43,9 @@ import { CacheService } from '../../../../server/storage/cache.js';
 import { revisionGuard } from '../../../../server/storage/revision.js';
 import { instanceCache } from '../../../../api/cyberia-instance/cyberia-instance.service.js';
 import { CLOSED_BEFORE_COMMIT } from '../../../../api/cyberia-procedural-population/cyberia-procedural-population.model.js';
-import { runsAnother } from '../../../../api/cyberia-item-catalog/cyberia-item-catalog.model.js';
+import { AUTO_RUN_HOLDS } from '../../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { mapCache, pendingMedia } from '../../../../api/cyberia-map/cyberia-map.service.js';
-import { bindItem, exactDefinitionCid, renderedCids } from '../../catalog/object-layer-catalog.js';
+import { REVISION_GAPS, bindItem, exactDefinitionCid, renderedCids } from '../../catalog/object-layer-catalog.js';
 import { reloadContentServers } from '../../content/content-release.js';
 import { refreshMapMedia, refreshMapPreviews } from '../../instance/map-preview-generator.js';
 import { reconcileMapRegistry, registryModels } from '../../instance/map-registry.js';
@@ -54,6 +54,7 @@ import { commitPromotion, publishRevision } from '../jobs/promotion.js';
 import { targetUsage } from './map-context.js';
 import {
   READY_STATES,
+  bindingProblem,
   draftProblems,
   findPopulation,
   getPopulation,
@@ -64,6 +65,8 @@ import {
 import {
   changedWorlds,
   defaultKeyOf,
+  documentChanged,
+  draftConf,
   graphProblems,
   servedModel,
   variantKeyOf,
@@ -117,6 +120,10 @@ const failureOf = (error, at = new Date()) => ({ message: messageOf(error), retr
 const changedSinceReview = () =>
   requestError('The population changed since you reviewed it: review it again, then publish', 409);
 
+/** Why a publication does not start: an automatic run holds the population. */
+const heldByRun = () =>
+  requestError('An automatic run holds this population: let it finish, or stop it, then publish', 409);
+
 function acknowledgementsOf({ acknowledged = [] }) {
   if (!Array.isArray(acknowledged) || acknowledged.some((itemId) => typeof itemId !== 'string'))
     throw requestError('acknowledged lists item ids');
@@ -154,13 +161,24 @@ export async function validatePublication({ models, id, body = {}, options }) {
  * @param {string} params.actor
  * @param {number} params.revision - The population revision the moderator reviewed.
  * @param {string[]} [params.acknowledged] - Item ids whose global change the moderator accepts.
+ * @param {boolean} [params.reload=true] - Whether the refresh reloads the game servers; a saga
+ *   publication reloads them once its whole database publication ends.
  * @param {Date} [params.now]
  * @returns {Promise<Object>} {@link populationView}.
  * @throws {Error} 400 for an invalid acknowledgement or revision; 409 for a cancelled or published
- *   population, an item that is not decided, or a population that changed since the review.
+ *   population, an automatic run that holds it, an item that is not decided, or a population that
+ *   changed since the review.
  * @memberof CyberiaPopulationPublication
  */
-export async function requestPublication({ models, id, actor, revision, acknowledged = [], now = new Date() }) {
+export async function requestPublication({
+  models,
+  id,
+  actor,
+  revision,
+  acknowledged = [],
+  reload = true,
+  now = new Date(),
+}) {
   acknowledgementsOf({ acknowledged });
   if (!Number.isInteger(revision)) throw requestError('A publication names the population revision it reviewed');
   const population = await findPopulation(models, id);
@@ -170,6 +188,7 @@ export async function requestPublication({ models, id, actor, revision, acknowle
   if (publication && !CLOSED_BEFORE_COMMIT.includes(publication.status))
     return await populationView(models, population);
   if (population.revision !== revision) throw changedSinceReview();
+  if (AUTO_RUN_HOLDS.includes(population.autoRun?.status)) throw heldByRun();
   const view = await populationView(models, population);
   if (view.steps.items.state !== 'ready')
     throw requestError(`Decide every item first: ${view.steps.items.detail}`, 409);
@@ -177,7 +196,10 @@ export async function requestPublication({ models, id, actor, revision, acknowle
     {
       _id: population._id,
       revision,
-      $or: [{ publication: null }, { 'publication.status': { $in: CLOSED_BEFORE_COMMIT } }],
+      $and: [
+        { $or: [{ publication: null }, { 'publication.status': { $in: CLOSED_BEFORE_COMMIT } }] },
+        { $or: [{ autoRun: null }, { 'autoRun.status': { $nin: AUTO_RUN_HOLDS } }] },
+      ],
     },
     {
       $set: {
@@ -187,6 +209,7 @@ export async function requestPublication({ models, id, actor, revision, acknowle
           requestedAt: now,
           requestedBy: actor,
           acknowledged,
+          reload,
           lease: null,
           cancelRequestedAt: null,
           reloadTries: 0,
@@ -201,8 +224,12 @@ export async function requestPublication({ models, id, actor, revision, acknowle
     },
   );
   if (!started.modifiedCount) {
-    const stored = await models.CyberiaProceduralPopulation.findById(population._id, { revision: 1 }).lean();
+    const stored = await models.CyberiaProceduralPopulation.findById(population._id, {
+      revision: 1,
+      'autoRun.status': 1,
+    }).lean();
     if (stored.revision !== revision) throw changedSinceReview();
+    if (AUTO_RUN_HOLDS.includes(stored.autoRun?.status)) throw heldByRun();
     logger.info('A publication of the population started meanwhile', { id });
   }
   return await getPopulation(models, id);
@@ -239,14 +266,19 @@ async function transition(models, population, { holder, from, to, set = {}, now 
  * defect ({@link graphProblems}). The plan freezes the population revision, the kept bindings, the
  * assets with the binding revision each replaces, the map and draft revisions, the grid, the map
  * revision whose media the refresh draws, each instance and universe draft with the revision it starts
- * from, and the worlds the commit changes.
+ * from, and the worlds the commit changes. An asset whose item runs its revision already, as another
+ * map population or the saga publication bound it, is kept at that binding. An item a saga drafts
+ * (`context.drafts`) runs no definition, and a map it drafts (`context.map.draft`) is not stored, until
+ * the saga publication stores them; `drafted` checks as if it had, as the audit of a run does before
+ * that publication.
  * @param {Object} models
  * @param {Object} population
  * @param {Object} options - The API context.
+ * @param {{drafted?: boolean}} [assume] - `drafted` takes each draft of the saga as stored.
  * @returns {Promise<{plan:Object|null,problems:string[],warnings:string[]}>}
  * @memberof CyberiaPopulationPublication
  */
-export async function preflight(models, population, options) {
+export async function preflight(models, population, options, { drafted = false } = {}) {
   const { publication, draft } = population;
   const view = await populationView(models, { ...population, publication: null });
   const problems = [];
@@ -263,7 +295,7 @@ export async function preflight(models, population, options) {
   const kept = view.targets
     .filter(({ resolution }) => resolution === 'keep')
     .map(({ itemId, observed }) => ({ itemId, cid: observed.cid, bindingRevision: observed.bindingRevision }));
-  const map = await liveMap(models, population.mapCode);
+  const map = await liveMap(models, population.mapCode, drafted ? population : null);
   if (draft && map.revision !== draft.baseRevision)
     problems.push(
       `Map ${map.code} is at revision ${map.revision}; the draft starts from revision ${draft.baseRevision}. Review the live map and rebase the draft`,
@@ -303,17 +335,29 @@ export async function preflight(models, population, options) {
       ...PENDING,
     });
   }
-  const itemIds = assets.map(({ itemId }) => itemId);
   const revisionCids = assets.map(({ revisionCid }) => revisionCid);
   const [bindings, rendered, revisions] = await Promise.all([
-    models.CyberiaItemCatalog.bindingsOf([...itemIds, ...kept.map(({ itemId }) => itemId)]),
+    models.CyberiaItemCatalog.bindingsOf([...assets, ...kept].map(({ itemId }) => itemId)),
     renderedCids(models, revisionCids),
     models.ObjectLayer.find({ cid: { $in: revisionCids } }, { cid: 1, data: 1 }).lean(),
   ]);
-  for (const asset of assets) {
+  // An item that runs the revision already, bound by another map population or the saga, is kept as it runs.
+  const applied = (asset) => bindings.get(asset.itemId)?.cid === asset.revisionCid;
+  const pending = assets.filter((asset) => !applied(asset));
+  const held = [
+    ...kept,
+    ...assets.filter(applied).map(({ itemId }) => ({
+      itemId,
+      cid: bindings.get(itemId).cid,
+      bindingRevision: bindings.get(itemId).revision,
+    })),
+  ];
+  const itemIds = pending.map(({ itemId }) => itemId);
+  const itemDrafts = population.context?.drafts ?? {};
+  for (const asset of pending) {
     const binding = bindings.get(asset.itemId);
-    if ((binding?.cid ?? '') !== asset.previousCid)
-      problems.push(runsAnother(asset.itemId, binding?.cid, asset.previousCid));
+    const problem = bindingProblem(asset, binding?.cid ?? '', itemDrafts[asset.itemId]?.cid ?? '', drafted);
+    if (problem) problems.push(problem);
     asset.bindingRevision = binding?.revision ?? 0;
     problems.push(
       ...revisionProblems(
@@ -326,8 +370,8 @@ export async function preflight(models, population, options) {
   if (draft)
     problems.push(
       ...(
-        await draftProblems(models, draft.entities, new Map(assets.map(({ itemId, itemType }) => [itemId, itemType])))
-      ).map((problem) => `The draft places what cannot run: ${problem}`),
+        await draftProblems(models, draft.entities, new Map(pending.map(({ itemId, itemType }) => [itemId, itemType])))
+      ).map((problem) => `The map places what cannot run: ${problem}`),
     );
   const usage = await targetUsage(models, itemIds, {
     mapCode: population.mapCode,
@@ -349,8 +393,8 @@ export async function preflight(models, population, options) {
     draftRevision: draft?.revision ?? null,
     grid: draft?.grid ?? null,
     placements: draft ? draft.entities.length : null,
-    kept,
-    assets,
+    kept: held,
+    assets: pending,
     media: draft ? { mapCode: map.code, revision: map.revision + 1 } : null,
     instances: drafts(population.instanceDrafts ?? []),
     universes: drafts(population.universeDrafts ?? []),
@@ -376,9 +420,9 @@ export async function preflight(models, population, options) {
  */
 function revisionProblems(asset, revision, rendered) {
   const { itemId, revisionCid } = asset;
-  if (!revision) return [`Revision ${revisionCid} of ${itemId} is not stored`];
+  if (!revision) return [`Revision ${revisionCid} of ${itemId}: ${REVISION_GAPS.missing}`];
   const problems = [];
-  if (!rendered.has(revisionCid)) problems.push(`Revision ${revisionCid} of ${itemId} has no stored render frames`);
+  if (!rendered.has(revisionCid)) problems.push(`Revision ${revisionCid} of ${itemId}: ${REVISION_GAPS.unrendered}`);
   let exact = '';
   try {
     exact = exactDefinitionCid(revision);
@@ -503,11 +547,12 @@ const conflictOf = (error) =>
 /**
  * Writes the default, instance and universe drafts of a population in the commit transaction: each
  * edit of a stored default row at the `updatedAt` it read, each new row with the references the
- * instance drafts hold to it (`draft:<key>`), and each instance and
- * universe at the revision its draft starts from, a new one only where no document holds its code.
- * Each variant an instance references becomes an entity-type default in the same write as its
- * reference, so none runs as a global row. The map registry then follows the maps and instances, and a
- * defect it did not hold before stops the commit.
+ * instance drafts hold to it (`draft:<key>`), each instance conf merged over the conf stored now
+ * ({@link draftConf}), and each instance and universe at the revision its draft starts from, a new one
+ * only where no document holds its code. An instance draft that changes only the conf writes no
+ * instance field. Each variant an instance references becomes an entity-type default in the same write
+ * as its reference, so none runs as a global row. The map registry then follows the maps and
+ * instances, and a defect it did not hold before stops the commit.
  * @returns {Promise<{defaults:Object[], instances:Object[], universes:Object[], variants:Object[]}>} What was written.
  */
 async function commitDocuments(models, population, { session, actor, options }) {
@@ -532,16 +577,23 @@ async function commitDocuments(models, population, { session, actor, options }) 
     }
   }
   for (const entry of population.instanceDrafts ?? []) {
+    const storedConf = await models.CyberiaInstanceConf.findOne({ instanceCode: entry.code }).session(session).lean();
+    const { conf: merged, conflicts } = draftConf(models, entry, storedConf);
+    if (conflicts.length > 0)
+      throw requestError(
+        `Instance ${entry.code}: ${conflicts.map(({ field }) => field).join(', ')} changed in the draft and in the stored conf after the preflight`,
+        409,
+      );
     const ids = new Map();
-    for (const variant of entry.variants.filter(({ key }) => entry.conf.entityDefaults.includes(variantRef(key)))) {
+    for (const variant of entry.variants.filter(({ key }) => merged.entityDefaults.includes(variantRef(key)))) {
       const [row] = await models.CyberiaEntityTypeDefault.create([variant.row], { session });
       ids.set(variant.key, row._id);
       written.variants.push({ instanceCode: entry.code, key: variant.key, from: variant.from, rowId: String(row._id) });
     }
     const conf = {
-      aoiRadius: entry.conf.aoiRadius,
-      economyCode: entry.conf.economyCode,
-      entityDefaults: entry.conf.entityDefaults.map((ref) =>
+      aoiRadius: merged.aoiRadius,
+      economyCode: merged.economyCode,
+      entityDefaults: merged.entityDefaults.map((ref) =>
         variantKeyOf(ref)
           ? ids.get(variantKeyOf(ref))
           : defaultKeyOf(ref)
@@ -555,6 +607,22 @@ async function commitDocuments(models, population, { session, actor, options }) 
       { $set: conf, $setOnInsert: { instanceCode: entry.code } },
       { upsert: true, returnDocument: 'after', runValidators: true, session },
     );
+    if (stored && !documentChanged(entry)) {
+      const revision = stored.revision ?? 1;
+      if (String(stored.conf ?? '') === String(confId)) {
+        written.instances.push({ code: entry.code, from: revision, to: revision });
+        continue;
+      }
+      const { filter, next } = revisionGuard(stored);
+      const linked = await models.CyberiaInstance.updateOne(
+        filter,
+        { $set: { conf: confId, revision: next } },
+        { session },
+      );
+      if (!linked.modifiedCount) throw requestError(`Instance ${entry.code} moved after the preflight`, 409);
+      written.instances.push({ code: entry.code, from: revision, to: next });
+      continue;
+    }
     if (entry.baseRevision === null) {
       if (stored) throw requestError(`Instance ${entry.code} was created after the preflight`, 409);
       await models.CyberiaInstance.create(
@@ -741,7 +809,8 @@ async function mediaOfCommit(media, options) {
  * Refreshes what a commit leaves to refresh: the map and instance caches, the media of the map
  * revision it wrote, the previews of every map the assets reach, and the game servers: each world the
  * commit changed rebuilds, and every world reloads its object layers after a binding. A map no
- * instance lists rebuilds no world.
+ * instance lists rebuilds no world. A publication that defers the reload (`reload: false`) reloads no
+ * game server.
  * @param {Object} params
  * @param {Object} params.models
  * @param {Object} params.population
@@ -761,14 +830,17 @@ export async function refreshPublication({ models, population, options }) {
   } catch (error) {
     previews = messageOf(error);
   }
-  const servers = [
-    ...(
-      await Promise.all(
-        commit.worlds.map((code) => reloadContentServers(options, { mode: 'full', instanceCode: code })),
-      )
-    ).flat(),
-    ...(itemIds.length > 0 ? await reloadContentServers(options, { mode: 'incremental' }) : []),
-  ];
+  const servers =
+    population.publication.reload === false
+      ? []
+      : [
+          ...(
+            await Promise.all(
+              commit.worlds.map((code) => reloadContentServers(options, { mode: 'full', instanceCode: code })),
+            )
+          ).flat(),
+          ...(itemIds.length > 0 ? await reloadContentServers(options, { mode: 'incremental' }) : []),
+        ];
   return { cache: true, media, previews, servers };
 }
 

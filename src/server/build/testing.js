@@ -254,6 +254,8 @@ const TEST_PROJECTS = [
       'src/projects/cyberia/procedural/context.js',
       'src/projects/cyberia/procedural/core/*.js',
       'src/projects/cyberia/procedural/generators/**/*.js',
+      'src/projects/cyberia/procedural/population/auto-run-planner.js',
+      'src/projects/cyberia/procedural/population/placement-planner.js',
       'src/projects/cyberia/procedural/palettes/*.js',
       'src/projects/cyberia/procedural/profiles/*.js',
       'src/api/cyberia-server-defaults/*.js',
@@ -457,7 +459,7 @@ const TEST_PROJECTS = [
       'and the CLI — the Saga Engine — saga workflows, durable generations under a lease, ' +
       'candidate checks and application, the completeness report of sagas that share maps and items, and the ' +
       'revision-safe synchronization of providers — the Procedural Engine — the two generation modes, jobs, the background worker, ' +
-      'leases, human review and promotion, map populations, their working graph and background publication — accounts, launch tickets, gameplay leases and their handover, universe ' +
+      'leases, human review and promotion, map populations, their working graph, their automatic runs and background publication — accounts, launch tickets, gameplay leases and their handover, universe ' +
       'profiles across worlds, Google sign-in, player state commits, the runtime index sync, the operator view of ' +
       'profiles and sessions, friendships and status notes over the player gRPC service, market profiles, ' +
       'terminals, listings and settlement, the server registry ' +

@@ -1,7 +1,7 @@
 /**
  * The background worker of the Procedural Engine: it claims queued candidates, runs their generator,
  * stores each result as a draft Object Layer and validates it. It also runs the publications of map
- * populations, phase by phase, under the same kind of lease.
+ * populations, phase by phase, and advances their automatic runs, under the same kind of lease.
  *
  * Every candidate is a task of its own. A claim is one atomic update that leases the candidate to a
  * worker for a time; a worker that dies loses it when the lease expires, and it runs again up to
@@ -11,24 +11,29 @@
  * content alone. The analysis of a target item is the same for a whole job, so the worker keeps it
  * for the last few items.
  *
+ * The generations, the publications and the automatic runs drain apart: a subsystem that fails waits
+ * a doubling time before its next drain, and the others still run. The Prometheus metrics
+ * `cyberia_procedural_worker_*` show the health of each one.
+ *
  * @module src/projects/cyberia/procedural/jobs/worker.js
  * @namespace CyberiaProceduralWorker
  */
 import { randomUUID } from 'node:crypto';
 import { loggerFactory } from '../../../../server/ops/logger.js';
-import { objectLayerIdentity } from '../../../../api/object-layer/object-layer.identity.js';
+import { counter, gauge } from '../../../../server/ops/metrics.js';
 import { SYSTEM_ACTOR } from '../../../../api/cyberia-procedural-audit/cyberia-procedural-audit.model.js';
 import { EMPTY_REVIEW } from '../../../../api/cyberia-procedural-job-item/cyberia-procedural-job-item.model.js';
-import { CyberiaObjectLayerProfile } from '../../../../client/components/cyberia/ObjectLayerProfileCyberia.js';
+import { storedRenderProblems } from '../../catalog/object-layer-catalog.js';
 import { ObjectLayerEngine } from '../../object-layer/object-layer.js';
 import { resolveProceduralContext } from '../context.js';
 import { proceduralModels, purgeRevisions, recordAudit, syncJob } from '../engine.js';
 import { GENERATORS } from '../generator-registry.js';
 import { candidatePalette } from '../palettes/resolver.js';
+import { drainAutoRuns } from '../population/auto-run.js';
 import { populationModels } from '../population/map-context.js';
 import { drainPublications } from '../population/publication.js';
 import { ensureDefaultProfiles } from '../profiles/registry.js';
-import { baselineSource, loadSource } from '../source.js';
+import { baselineSource, specSource } from '../source.js';
 import { specChoice, specPalette, specTemplate } from '../spec.js';
 import { compatibilityProblems } from '../templates.js';
 
@@ -40,6 +45,8 @@ export const MAX_ATTEMPTS = 3;
 const LEASE_MS = 5 * 60 * 1000;
 /** How often the worker looks for work. */
 const POLL_MS = 2000;
+/** The longest a failing subsystem waits before its next drain. */
+const MAX_BACKOFF_MS = 60 * 1000;
 /** The waiting items a claim looks through for one it may take. */
 const CLAIM_WINDOW = 50;
 /** The target items whose source analysis the worker keeps. */
@@ -80,31 +87,12 @@ export const persistCandidate = async ({ models, result, createdBy, options }) =
  * @memberof CyberiaProceduralWorker
  */
 export async function validateRevision({ models, cid, item, spec, now = new Date() }) {
-  const { ObjectLayer, ObjectLayerRenderFrames } = models;
-  const itemId = item.targetItemId;
-  const template = specTemplate(spec, item.templateId);
-  const problems = [];
-  const definition = await ObjectLayer.findByCid(cid).lean();
-  if (!definition) problems.push('the definition is not stored');
-  else {
-    if (objectLayerIdentity(definition).cid !== cid) problems.push('its content does not hash to its cid');
-    if (definition.data.item.id !== itemId) problems.push(`its item id is ${definition.data.item.id}, not ${itemId}`);
-    try {
-      CyberiaObjectLayerProfile.validateStats(definition.data.stats);
-    } catch (error) {
-      problems.push(messageOf(error));
-    }
-    if (!definition.data.render?.cid) problems.push('it names no render');
-    const frames = await ObjectLayerRenderFrames.findOne({ objectLayerCid: cid }).lean();
-    if (!frames) problems.push('its render frames are not stored');
-    else {
-      const source = ObjectLayerRenderFrames.sourceOf(frames);
-      problems.push(
-        ...compatibilityProblems(template, source, definition.data.item.type),
-        ...(GENERATORS[spec.generator.id]?.renderProblems?.(source) ?? []),
-      );
-    }
-  }
+  const { problems, definition, source } = await storedRenderProblems(models, { cid, itemId: item.targetItemId });
+  if (source)
+    problems.push(
+      ...compatibilityProblems(specTemplate(spec, item.templateId), source, definition.data.item.type),
+      ...(GENERATORS[spec.generator.id]?.renderProblems?.(source) ?? []),
+    );
   return { ok: problems.length === 0, checkedAt: now, problems };
 }
 
@@ -227,8 +215,8 @@ const batches = new Map();
 
 /**
  * The source analysis of a candidate: the same for every candidate of one target item in a job, so it is
- * built once. It reads the spec, and the stored definition of an existing item; a spec never changes,
- * so the cache never goes stale.
+ * built once. It reads the spec, with the draft definition it holds or the stored definition of an
+ * existing item; a spec never changes, so the cache never goes stale.
  * @param {Object} models
  * @param {Object} job
  * @param {Object} item
@@ -243,7 +231,7 @@ async function batchOf(models, job, item) {
     const generator = GENERATORS[spec.generator.id];
     if (!generator) throw new RangeError(`Generator ${spec.generator.id} is not available`);
     const context = resolveProceduralContext({
-      source: entry ? await loadSource(models, entry.cid) : baselineSource(spec.itemType, spec.baseline),
+      source: entry ? await specSource(models, entry) : baselineSource(spec.itemType, spec.baseline),
       template: specTemplate(spec, item.templateId),
       profile: spec.profile,
       artDirection: entry?.artDirection ?? null,
@@ -416,9 +404,60 @@ export async function drainQueue({
 
 const workers = new Map();
 
+const drains = counter({
+  name: 'cyberia_procedural_worker_drains_total',
+  help: 'Drains of each subsystem of the Procedural Engine worker, by outcome.',
+  labelNames: ['context', 'subsystem', 'outcome'],
+});
+const lastSuccess = gauge({
+  name: 'cyberia_procedural_worker_last_success_seconds',
+  help: 'Unix time of the last drain of each worker subsystem that completed.',
+  labelNames: ['context', 'subsystem'],
+});
+const failing = gauge({
+  name: 'cyberia_procedural_worker_consecutive_failures',
+  help: 'Drains in a row of each worker subsystem that failed.',
+  labelNames: ['context', 'subsystem'],
+});
+
+/**
+ * One tick of a worker: the drain of each subsystem in order, each on its own. A drain that fails is
+ * logged and counted, and its subsystem waits a doubling time, at most {@link MAX_BACKOFF_MS}, before
+ * its next drain; the other subsystems still run.
+ * @param {Object} params
+ * @param {string} params.context - The deployment context, a metric label.
+ * @param {Array<[string,()=>Promise<unknown>]>} params.subsystems - Each subsystem with its drain.
+ * @param {Map<string,{failures:number,nextAt:number}>} params.backoff - The failing subsystems; the tick updates it.
+ * @param {number} params.intervalMs - The first wait after a failure.
+ * @param {number} [params.now] - Epoch milliseconds.
+ * @returns {Promise<void>}
+ * @memberof CyberiaProceduralWorker
+ */
+export async function workerTick({ context, subsystems, backoff, intervalMs, now = Date.now() }) {
+  for (const [subsystem, drain] of subsystems) {
+    const failed = backoff.get(subsystem);
+    if (failed && now < failed.nextAt) continue;
+    const labels = { context, subsystem };
+    try {
+      await drain();
+      drains.inc({ ...labels, outcome: 'success' });
+      lastSuccess.set(labels, Date.now() / 1000);
+      failing.set(labels, 0);
+      backoff.delete(subsystem);
+    } catch (error) {
+      const failures = (failed?.failures ?? 0) + 1;
+      drains.inc({ ...labels, outcome: 'failure' });
+      failing.set(labels, failures);
+      backoff.set(subsystem, { failures, nextAt: now + Math.min(intervalMs * 2 ** failures, MAX_BACKOFF_MS) });
+      logger.warn(`Procedural worker ${subsystem} failed ${failures} drains in a row: ${messageOf(error)}`);
+    }
+  }
+}
+
 /**
  * Starts the worker of a deployment context: it stores the shipped profiles once, then drains the
- * queue and the publications on an interval. A second start for the same context returns the first worker.
+ * queue, the publications and the automatic runs on an interval. A second start for the same context
+ * returns the first worker.
  * @param {{host:string,path:string}} options - The API context.
  * @param {Object} [params]
  * @param {number} [params.intervalMs]
@@ -432,19 +471,27 @@ export function startProceduralWorker(options, { intervalMs = POLL_MS, concurren
   const holder = randomUUID();
   let seeded = false;
   let busy = false;
+  const subsystems = [
+    [
+      'generations',
+      async () => {
+        const models = proceduralModels(options);
+        if (!seeded) {
+          await ensureDefaultProfiles(models);
+          seeded = true;
+        }
+        await drainQueue({ models, options, holder, concurrency });
+      },
+    ],
+    ['publications', () => drainPublications({ models: populationModels(options), options, holder })],
+    ['auto-runs', () => drainAutoRuns({ models: populationModels(options), options, holder })],
+  ];
+  const backoff = new Map();
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
-      const models = proceduralModels(options);
-      if (!seeded) {
-        await ensureDefaultProfiles(models);
-        seeded = true;
-      }
-      await drainQueue({ models, options, holder, concurrency });
-      await drainPublications({ models: populationModels(options), options, holder });
-    } catch (error) {
-      logger.warn(`Procedural worker failed: ${messageOf(error)}`);
+      await workerTick({ context: key, subsystems, backoff, intervalMs });
     } finally {
       busy = false;
     }
