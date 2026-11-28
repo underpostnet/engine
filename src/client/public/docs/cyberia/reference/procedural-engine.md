@@ -83,6 +83,12 @@ The map population API is `cyberia-procedural-population`:
 | `POST /:id/publish`                                | Starts the publication of the reviewed revision: `{ revision, acknowledged? }`.                                                                         |
 | `POST /:id/publication/retry`                      | Resumes the phase of the publication that failed.                                                                                                       |
 | `POST /:id/publication/cancel`                     | Cancels the publication before its commit.                                                                                                              |
+| `POST /:id/auto-run`                               | Starts the automatic run at `{ revision }`, or answers the run that holds the population. See [Automatic run](#automatic-run).                          |
+| `GET /:id/auto-run`                                | Answers the automatic run: status, steps, waiting step and summary; null when it never ran.                                                             |
+| `GET /:id/auto-run/events`                         | Answers the events of the run after `?after=`, at most `?limit=` (200); `?runId=` reads an earlier run.                                                 |
+| `POST /:id/auto-run/pause`                         | Asks the run to pause after the operation that runs.                                                                                                    |
+| `POST /:id/auto-run/resume`                        | Resumes a paused run, or one that waits for a human; `{ skip: true }` continues without the step that waits.                                            |
+| `POST /:id/auto-run/stop`                          | Asks the run to stop after the operation that runs. Every result, draft and record stays.                                                               |
 | `POST /:id/cancel`                                 | Stops the active work of the job of each target. Deletes nothing.                                                                                       |
 | `DELETE /:id`                                      | Deletes the population and the jobs of its targets. A publication keeps what it wrote.                                                                  |
 
@@ -416,6 +422,7 @@ An item has these fields:
 | `definitionCid`                        | The definition authored by hand that it uses under `author`; it stays under any other resolution |
 | `observed`                             | For `keep`: the binding kept, `{ cid, bindingRevision }`; else null                              |
 | `drafts`                               | The draft definitions its Studio saves created: the drafts the workflow owns                     |
+| `fallbackCid`                          | The fallback render an automatic run drew for it; empty when none                                |
 
 The runs of an item are the jobs whose `populationId` and `populationItemId` name the population and
 the item; nothing else lists them.
@@ -423,7 +430,8 @@ the item; nothing else lists them.
 A read of a population adds to each item `binding` (`{ cid, revision, hasRender }` it runs now, or
 null; `hasRender` tells whether that definition has stored render frames), `artwork` (`{ cid, source }`,
 the artwork every view shows), `resolutions` and `templates` (the Genesis Templates of its type the
-generator of its group serves now). `source` is `kept` (the binding of a kept item), `authored`,
+generator of its group serves now), and `fallback`: true while it uses the fallback render an
+automatic run drew. `source` is `kept` (the binding of a kept item), `authored`,
 `selected` or `published` (its entry), `draft` (its newest stored entry, not selected), `bound` (the
 binding it runs now), `unrendered` (it runs a binding with no render: `cid` empty) or `missing`
 (`cid` empty). An artwork `cid` always has a render, so no view asks for a render that does not
@@ -475,6 +483,7 @@ counts the generated results and the drafts it stored; `limit` is 16. A result h
 | `templateId`, `paletteId`                 | The template and palette of a generated result                                         |
 | `valid`, `problems`, `error`, `retryable` | Its validation, the error of a failure, and whether a run under the same seed can pass |
 | `origin`, `createdBy`                     | The origin of a definition and who stored it                                           |
+| `fallback`                                | True for the fallback render an automatic run drew for the item                        |
 | `keptBy`                                  | What keeps it from a delete besides the item, empty when nothing does                  |
 | `createdAt`, `updatedAt`                  | When it was stored and changed                                                         |
 | `actions`                                 | `use`, `edit`, `delete` and, for a failure, `retry`: each `{ id, available, reason }`  |
@@ -635,6 +644,184 @@ working graph, `standard` when empty. The checks read it from the content databa
 Impact: `local` runs on this map only; `shared` also runs on maps of the same biome; `global` also
 runs on a map of another biome or with no biome, or a player entity-type default carries it.
 
+## Automatic run
+
+`autoRun` on the population is the automatic run that runs or ran
+(`src/projects/cyberia/procedural/population/auto-run.js`). One run at a time holds a population.
+
+| Field                             | Holds                                                                                                                             |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `status`                    | The run, and `queued`, `planning`, `running`, `paused`, `waiting_for_human`, `ready_for_review`, `failed` or `cancelled`          |
+| `requestedBy`, `requestedAt`      | The moderator who started it, and when                                                                                            |
+| `startedAt`, `finishedAt`         | When the worker planned it first, and when it ended                                                                               |
+| `seed`                            | The seed of its placements: `deriveSeed(rootSeed, 'auto-run')`                                                                    |
+| `plannerVersion`, `policyVersion` | The versions of the placement rules and of the item policy                                                                        |
+| `fingerprint`                     | SHA-256 of the versions, the seed, `basis` and each step with its decision                                                        |
+| `basis`                           | `{ populationRevision, draftRevision, mapRevision }` after its last operation                                                     |
+| `steps`                           | The plan: each operation with its status, decision, output and findings                                                           |
+| `sequence`                        | The sequence of its last event                                                                                                    |
+| `replans`                         | The plans in a row with no step done                                                                                              |
+| `request`                         | A pause or a stop the worker applies next: `{ action, by, at }`, or null                                                          |
+| `waiting`                         | The step that waits for a human: `{ stepId, reason }`, or null                                                                    |
+| `summary`                         | For review: `{ label, outcome, levels, blockers, warnings }`; `levels` lists each readiness level `{ id, met, warnings, detail }` |
+| `error`                           | The transient failure that ended the run, or null                                                                                 |
+| `lease`                           | The worker that runs an operation, until `expiresAt`. A read leaves it out                                                        |
+
+A read answers `requested`: `pause`, `stop` or empty. A step has these fields:
+
+| Field                       | Holds                                                                                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`, `kind`, `phase`       | `analyze`, `artwork:<itemId>`, `defaults`, `reconcile`, `fill`, `place:<pass>`, `validate` or `audit`; its phase                                                               |
+| `itemId`, `title`, `reason` | The item of an artwork step, what the step does, and why the map needs it                                                                                                      |
+| `status`                    | `pending`, `running`, `done`, `blocked` or `skipped`                                                                                                                           |
+| `decision`                  | `{ action, reason, resolution }` of an artwork step: the path the policy chose and why                                                                                         |
+| `required`                  | It holds a mandatory map requirement: `reconcile`, `fill`, `place:portals`, `place:interactive` and `validate`. A skip of it answers 409                                       |
+| `attempts`, `nextAttemptAt` | Tries after a transient failure, and when the step is due again                                                                                                                |
+| `output`                    | What it read and wrote: runs, generations, a reservation it waits for, the result it used, the fallback, footprints, requested and placed counts, portals, cells, the analysis |
+| `findings`                  | Each `{ level, message, ref }`, `level` `blocker`, `warning` or `info`                                                                                                         |
+| `error`, `skippedBy`        | The last failure, and the moderator who continued without it                                                                                                                   |
+
+The phases are `analyze`, `resolve`, `generate`, `defaults`, `reconcile`, `fill`, `place`, `validate`,
+`audit` and `review`. The policy (`POLICY_VERSION` 3) decides each item (`itemDecision` in
+`src/projects/cyberia/procedural/population/auto-run-planner.js`), in this order:
+
+| Item                                                                        | Decision                          | What the run does                                         |
+| --------------------------------------------------------------------------- | --------------------------------- | --------------------------------------------------------- |
+| `conflict`                                                                  | `human`                           | Waits: the binding moved after the keep                   |
+| `generating`                                                                | `await`                           | Waits for the run                                         |
+| `kept`, `authored`, `selected`, `published` with a render                   | `reuse`                           | Nothing                                                   |
+| `choose`, with a valid result of its resolution                             | `select`                          | Uses the newest result whose Use is available             |
+| `failed`, with Retry available and generations left                         | `retry`                           | Retries the result under its own seed                     |
+| any other, its resolution generates now, generations left                   | `generate` (`render`, `template`) | Generates one run under its resolution                    |
+| any other, a usable template, generations left, not authored by a moderator | `generate` (`template`)           | Switches to `template`, then generates                    |
+| any other, with live references of its type (`mutationReferences`)          | `mutate`                          | Draws the item-type reference mutation; the item is ready |
+| any other                                                                   | `fallback`                        | Draws the primitive fallback; the item is ready           |
+
+The target takes the fallback render under `author`. `mutate` and `fallback` draw the same way
+(`fallbackRender`): a mutation that breaks a contract leaves the primitive fallback. A resolution the system changes is a recommendation
+(`chosen` null); an `author` resolution a moderator chose stays chosen. A run starts at most 3
+generations for one item (`MAX_GENERATIONS`), across its plans. A fallback the contracts refuse, or
+an item with no semantics, waits for a human.
+
+A new item id is created by one population at a time: `reservations` on the population holds
+`{ itemId, at }` under a unique index on `reservations.itemId`. A holder that is closed, no longer
+has the item, and keeps no live candidate past 5 minutes releases it. A step whose item id another
+population holds asks again every 30 seconds (`item.generation.waiting`), and waits for a human after
+10 minutes.
+
+`POST /:id/auto-run` takes `{ revision }`, the population revision the moderator read: another revision
+answers 409, and so does a closed population or a publication that runs. A request while a run holds
+the population answers that run. `POST /:id/publish` answers 409 while a run holds the population.
+`pause` answers 409 when no run is active; `resume` answers 409 for a run that is not paused and not
+waiting, and 400 for `skip` when nothing waits; `stop` of a run that ended answers the run.
+
+`GET /:id/auto-run/events?afterSequence=&limit=&runId=` answers `{ runId, events, last, sequence,
+more }`: at most 200 events after `afterSequence`, and `more` when others wait. Each event is a record of
+`CyberiaProceduralAudit` with `runId`, `sequence`, `action`, `actor`, `itemId`, `reason`, `detail` and
+`createdAt`. The actions are `run.started`, `plan.completed`, `run.replanned`, `item.resolved`,
+`item.generation.started`, `item.generation.waiting`, `item.generation.completed`,
+`item.generation.failed`, `item.fallback.created`, `defaults.resolved`, `defaults.drafted`, `defaults.needs_attention`,
+`map.resized`, `placement.reconciled`, `map.fill.started`, `map.fill.completed`, `placement.started`, `placement.completed`,
+`placement.blocked`, `placement.shortfall`, `audit.completed`, `run.waiting_for_human`, `run.paused`,
+`run.resumed`, `run.stopped`, `run.failed` and `run.ready_for_review`. The actor is the moderator of a
+request, else `system:map-auto-run`. The `detail.cells` of `map.fill.completed`, `placement.completed`
+and `placement.reconciled` record each cell the run placed an entity on: a later run reads them as
+`generated` placements.
+
+The `analyze` step output holds `contract`: each problem of the composition contract
+(`compositionProblems` in `src/projects/cyberia/procedural/population/composition-contract.js`), as
+`{ rule, ref, message, role? }`, and the step shows each one as a warning. The Saga Engine checks each
+map of a saga revision with the same contract.
+
+| Rule        | The problem                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `entity`    | An entry names no entity definition                                                                         |
+| `count`     | An entry asks for less than one                                                                             |
+| `placement` | The population places no entity of its type: no placement default sizes it                                  |
+| `item`      | An item has no item type, or its entity type does not carry it                                              |
+| `role`      | No valid entry is a floor, or neither a valid entry nor a placement is a portal (`MANDATORY_ROLES`, `role`) |
+| `anchor`    | A topology anchor lies outside the grid                                                                     |
+
+The `reconcile` step (`reconcile` in
+`src/projects/cyberia/procedural/population/placement-planner.js`, `PLANNER_VERSION` 4) runs before the
+Map Fill. Its `output` holds:
+
+| Field        | Holds                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `grid`       | `{ from, to }`, each `{ gridX, gridY }`                                                                                                |
+| `provenance` | How many placements are `stored` (on the live map), `draft` (a moderator's) and `generated` (an automatic run's)                       |
+| `entries`    | Each composition entry outside the floor: `{ key, name, count, before, kept, rebound, replaced, retained, missing }`                   |
+| `changes`    | Each change: `{ outcome, provenance, review, from, to, reason }`; `from` and `to` are `{ key, cellX, cellY }`, `to` null for a removal |
+| `resizes`    | Each growth of the grid: `{ from, to, reason }`                                                                                        |
+| `overlaps`   | `{ resolved, invalid, visual }`: the invalid overlaps it repaired and left, and the overlaps that only draw                            |
+| `capacity`   | `{ free, required, missing, fits, critical }`: the free cells, the cells the missing entities need, and whether they fit               |
+
+A change outcome is `rebound`, `relocated`, `replaced`, `removed_obsolete_draft` or `needs_human_review`;
+the entries count `kept` and `retained` (an excess). `review` is true for a change of a human placement.
+A rebind needs the entity type and the role of the entry; a placement with no known role rebinds only
+to a portal entry (`ONE_ROLE`).
+A saga map grows to `MAP_MINIMUM` (64 × 64); growth keeps the origin and stops at `MAP_LIMIT`
+(256 × 256), 8 cells a round. The `fill` step output adds `floors`, each floor entry
+`{ key, name, count, before, after }`, and `changes`, each tile it gave a floor item.
+
+| Overlap                                 | Runtime rule              | Planner |
+| --------------------------------------- | ------------------------- | ------- |
+| obstacle and an entity a player reaches | the obstacle blocks it    | invalid |
+| two portals                             | one cell, two triggers    | invalid |
+| obstacle on a topology anchor           | the anchor is unreachable | invalid |
+| footprint past the grid                 | outside the map           | invalid |
+| floor, static or foreground with any    | it only draws             | visual  |
+| two obstacles, two bots, two resources  | both stay walkable or not | visual  |
+
+The placement planner runs these passes:
+
+| Pass          | Entity types                               | Rule                                                                                                         |
+| ------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `portals`     | `portal`                                   | At least `PORTAL_MINIMUM` (2) on the map: a free topology anchor it fits on, else as `interactive`. Critical |
+| `interactive` | `bot`, `resource`, `loot`, `coin`, `skill` | Best of 12 seeded valid origins, farthest from the others. Critical                                          |
+| `obstacles`   | `obstacle`                                 | The same, and it cuts no required point off                                                                  |
+| `decoration`  | `static`, `foreground`                     | The same as `interactive`                                                                                    |
+
+A shortfall of a critical pass waits for a human (`placement.blocked`); one of another pass is a
+warning (`placement.shortfall`), and the run goes on with what it placed. The portal item is the one of
+the composition, else one the draft places, else the portal item of the population; with none, the
+portals pass waits for a human. The run connects no portal and writes no instance.
+
+A new entity keeps its footprint inside the grid and one cell away from every other entity and from
+each anchor. A footprint is the most common one of the same entity in the draft (source `draft`),
+else the one `PLACEMENT_DEFAULTS` version 1 gives its type (source `placement-defaults v1`): floor
+4 × 4, obstacle and static 3 × 3, foreground 5 × 5, portal, bot and resource 2 × 2, loot, coin and skill
+1 × 1, any other type 1 × 1.
+
+The summary levels are `content`, `renderable`, `placement`, `composition`, `runtime`, `checks`, `review`
+and `production` (`READINESS_LEVELS`), each `{ id, met, warnings, detail }`. `checks` is met once every
+step ended; `review` is met only when every level before `checks` is met. A non-critical composition
+shortfall, a map no instance runs yet and a skipped step are warnings, not unmet levels. The
+`outcome` is `blocked` with the label "Blocked · Artwork incomplete", "· Not renderable", "· Placement
+invalid", "· Composition incomplete" or "· Runtime checks fail" for the first level not met, else
+`ready` with "Ready · With warnings" or "Ready". `production` is never met by a run.
+
+The primitive fallback (`src/projects/cyberia/procedural/generators/primitive/generator.js`,
+`PRIMITIVE_VERSION` 1) draws a 24 × 24 canvas, one frame of 500 ms under `08`: a square, circle,
+triangle, diamond or hexagon three cells from the edge. The item-type reference mutation
+(`src/projects/cyberia/procedural/fallback.js`, `MUTATION_VERSION` 1) keeps the canvas, directions,
+frames and frame duration of its reference. `fallback` on a target holds:
+
+| Field                              | Holds                                                                       |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `strategy`                         | `mutate-item-type-ref` or `primitive-fallback`                              |
+| `cid`                              | The fallback revision, a draft the target lists                             |
+| `version`, `contractVersion`       | The version of its strategy, and the version of `MINIMUM_RENDER_CONTRACT`   |
+| `seed`                             | `deriveSeed(version, 'primitive' or 'mutate-item-type-ref', itemId)`        |
+| `shape`, `color`, `colorSource`    | A primitive: the shape, the fill, and `item`, `biome`, `catalog` or `seed`  |
+| `reference`, `paletteId`, `factor` | A mutation: the reference `{ itemId, cid }`, the palette and the factor 0.5 |
+| `frames`, `accepted`, `rejected`   | A mutation: its frames, and the contour moves it kept and refused           |
+| `semantics`                        | Where its item and stats come from: `binding`, `content` or `baseline`      |
+| `by`, `at`                         | Who drew it, and when                                                       |
+
+A target that uses its fallback render shows `artwork.source` `fallback`; it is ready like any authored item.
+`chosen` `{ by, at }` names the moderator who chose the resolution, null for a recommendation.
+
 ## Map media
 
 A map save answers with the media of its new revision `pending` and draws its preview after the
@@ -781,20 +968,21 @@ with. When it is promoted, `promotion` holds the cid it runs on and the cid it r
 
 ## Audit actions
 
-`job.created`, `job.started`, `job.completed`, `job.cancelled`, `item.generated`,
+The events of an automatic run are in [Automatic run](#automatic-run). The other actions are `job.created`, `job.started`, `job.completed`, `job.cancelled`, `item.generated`,
 `item.validation_failed`, `item.regenerated`, `item.opened_for_edit`, `item.revision_created`,
 `item.approved`, `item.approval_withdrawn`, `item.rejected`, `item.promoted` and `item.created`.
 
 ## Worker settings
 
-| Setting      | Value                                                          |
-| ------------ | -------------------------------------------------------------- |
-| Concurrency  | 1 candidate at a time. `startProceduralWorker` takes a number. |
-| Poll         | 2 seconds                                                      |
-| Lease        | 5 minutes                                                      |
-| Attempts     | 3 for each generation; 5 diversity tries for each attempt      |
-| Source cache | The analysis of the last 4 target items                        |
-| Publications | One at a time, each phase under a 2-minute lease               |
+| Setting        | Value                                                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Concurrency    | 1 candidate at a time. `startProceduralWorker` takes a number.                                                                                                                        |
+| Poll           | 2 seconds                                                                                                                                                                             |
+| Lease          | 5 minutes                                                                                                                                                                             |
+| Attempts       | 3 for each generation; 5 diversity tries for each attempt                                                                                                                             |
+| Source cache   | The analysis of the last 4 target items                                                                                                                                               |
+| Publications   | One at a time, each phase under a 2-minute lease                                                                                                                                      |
+| Automatic runs | One operation of each run per poll, under a 2-minute lease; a transient failure tries 3 times, after 5 seconds doubled each try; 20 plans in a row with no step done wait for a human |
 
 ## Deploy configuration
 

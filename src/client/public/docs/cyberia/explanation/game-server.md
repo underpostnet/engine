@@ -273,6 +273,25 @@ caster:
 
 A bot casts through the same `ActivateSkill`. At its decision points it picks one manual skill of
 its active items at random and aims it straight at its target. A projectile in flight casts nothing.
+A hostile bot pursues the nearest living player in its aggro range, or a clone a player summoned
+there, which draws its fire.
+
+### Doppelganger
+
+The `doppelganger` handler spawns a temporary combat clone of its caster, a player or a bot, with the
+runtime behavior `clone`. It wears a snapshot of the caster: the first active skin and the first
+active weapon, one unit each, never its stock. It takes the aggro range of a bot caster, else
+`botAggroRange`, and expires after `doppelgangerLifetimeMs`. It stays near its caster and fights the
+enemies of its caster (`updateClone`): a clone of a player fights the nearest hostile bot, and a clone
+of a bot fights the player its caster pursues, else the nearest player. It fires only skills that aim
+at a direction, so a clone never summons a clone.
+
+A projectile, a clone and the projectiles of a clone fight for one summoner (`summonerOf`): the player
+behind them, else their first caster. A projectile never hits its own side, and its damage counts in
+the ledger of its summoner, so a kill earns one share of experience, loot and quest credit, never two.
+A clone that falls leaves the map at once: it drops nothing, carries no coin, earns no experience,
+gives no quest credit and never respawns. The clone of a player shows the passive status, and the
+clone of a bot the hostile one.
 
 A projectile flies straight at the velocity of its launch (`Brain.Velocity`): its aim times its
 speed. It spawns one tick back along that line, so its first snapshot shows it at the caster. Its

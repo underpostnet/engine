@@ -106,8 +106,9 @@ A complete instance snapshot (`instances/<code>/` of the content artifact, with 
 is frozen runtime state. `object-layers/<itemId>.json` is the definition the item ran when the
 snapshot was exported: that file set is the binding state of the snapshot.
 
-- `cyberia instance snapshot <code> --export` writes, for each item the instance names, the definition the
-  catalog binds it to now. Quests and actions travel with item ids only.
+- `cyberia instance snapshot <code> --export` writes, for each item the world load names, the definition
+  the catalog binds it to now. The baseline and global entity-type defaults count: a world with no
+  `player` row of its own runs the baseline player items. Quests and actions travel with item ids only.
 - `cyberia instance snapshot <code> --import` restores each definition exactly and binds the item to it,
   whatever the item ran before. This is an explicit restore, not runtime wiring.
 

@@ -306,13 +306,18 @@ work in five steps:
 Each step shows a state the server derives from what is stored: not started, optional, in progress,
 needs attention, ready or published. Opening a step, a default template or a run is not progress.
 
+**A live map.** A map with no open population opens to read: its live revision and its preview, from
+the map list or from a link with its code (`?workflow=map&mapCode=<code>`). The Saga Engine opens a
+map it reused this way. Nothing is drafted until a moderator starts a population.
+
 **Three states.** The asset source is the definition an item has: from the foundation, an Object
 Layer revision, or a definition a human made. The population item is what one population does with
 the item. The runtime binding is the CID `CyberiaItemCatalog` selects. A decision of a population
 changes no definition, no binding and no placement. Only its publication does.
 
 **Items.** An item comes from the foundation composition of the map, from its placed entities, or
-from the moderator. The item type and the entity type decide its group, by
+from the moderator. The served artifact gives the composition; a population the Saga Engine creates
+for a saga revision freezes the composition of that revision instead (`context.composition`). The item type and the entity type decide its group, by
 `ENTITY_TYPE_TO_ITEM_TYPES` of the shared vocabulary. A generator stage takes the item type its
 generator draws; the **Other** group takes every canonical item type no generator draws, for example
 a weapon, a static or a resource. A new generator takes its item type out of Other, with no
@@ -500,7 +505,10 @@ the grid (cells across and down, and the pixels of a cell, as the runtime receiv
 placements, from the map revision it read. Each save names the draft revision it read, so no save
 overwrites a newer one; a reload, another browser or another moderator opens the saved draft. When
 the live map moves to a new revision, the draft keeps its base revision and the publication refuses
-it; after a review, a rebase moves the draft onto the new revision.
+it; after a review, a rebase moves the draft onto the new revision. One move needs no review: the
+revision a saga import makes when the Saga Engine publishes. An import writes the name, the
+description and the tags of a map, never its grid or placements, so the draft follows that one
+revision with every placement and its own revision.
 
 **Map preview.** The Studio, the map step and the gallery draw every item as the game client does:
 from the atlas of its CID (`layout/:cid` and `render/:cid`), the idle frames facing down, at the
@@ -624,7 +632,9 @@ queued → preflight → publishing_objects → committing_runtime → refreshin
    binding revision each replaces, the map revision,
    the draft revision and its grid, the map revision whose media the refresh draws, each instance and
    universe draft with the stored revision it starts from, each variant, and the worlds the commit
-   changes. The plan holds only what changes: a kept item publishes and binds nothing. Each drafted
+   changes. The plan holds only what changes: a kept item publishes and binds nothing, and an asset
+   whose item runs its revision already, as another map population or a saga publication bound it, is
+   kept at that binding. Each drafted
    world names an Economy (`economyCode`, `standard` when empty): the check reads it from the content
    database the server serves, as the runtime does, and a missing or retired Economy stops the
    publication. A conf that names no stored Economy is never repaired by a new one.
@@ -679,6 +689,288 @@ role, and the spec, its candidates and its items name the new ids. The fingerpri
 seeds and the candidates stay, so a retry, a regeneration or a Studio edit of an earlier item gives
 what it gave before. A job whose items still generate waits, a spec the content cannot map stays as
 it is, and the command reports both and exits 1 until they settle.
+
+## Automatic population
+
+A moderator can let the engine run the map population workflow. **Auto-populate map** starts an
+automatic run of the open population. The run does the work a moderator does by hand, with the same
+operations, on the same drafts: it resolves the artwork of each item, generates what is missing,
+checks the entity-type defaults, reconciles the placements the map holds, fills the floor, places
+what the composition still misses and audits the result. It
+stops for the moderator's review. It never publishes: the publish step stays the one way to publish,
+and it refuses to start while a run holds the population. The manual workflow works as before, and
+a moderator uses it during a run too.
+
+**Durable.** The run lives on its population (`autoRun`), not in the browser or in a request. The
+worker of the Procedural Engine advances each run one operation per poll, under a lease of 2 minutes,
+and records the step before it releases the lease. A worker that stops loses its lease; another
+worker continues from the last recorded step. A browser that closes or reconnects reads the run and
+its events again.
+
+```text
+queued → planning → running → ready_for_review
+                    ⇅       ↘ waiting_for_human → running
+                  paused    ↘ failed | cancelled
+```
+
+**The plan.** The run first reads the map, its items, the defaults, the foundation composition and
+the topology, and plans one step for each operation, in this order: the analysis, the artwork of each
+item (floors, NPC skins, portals, obstacles, then other items), the entity-type defaults, the
+reconciliation, the Map Fill, four placement passes, the composition validation and the runtime
+audit. Each step names what it does, why the map needs it and, for an item, what the policy decided
+and why. The plan records the seed, the versions of the planner and the policy, the revisions it
+starts from and a fingerprint. The analysis checks the composition of the map against the
+composition contract, and shows each problem as a warning.
+
+**The composition contract.** One contract says what a composition must hold for the run to process
+it (`composition-contract.js`), and it places nothing. Each entry names an entity definition and asks
+for at least one. Its entity type is one the population places, with a placement default. Each item
+it carries has an item type, so at least the primitive fallback draws it, and its entity type
+carries that item type. The composition names a valid floor entity: a floor the map holds, or a floor
+item a moderator adds to the population, does not fill it. A valid portal entity of the composition,
+or a portal the map holds, gives the portal item; several floors are fine. Each topology anchor lies
+inside the grid. The Map Fill takes its floor and the portals pass takes its portal item through the
+same contract, and the Saga Engine checks each map of a saga revision with it before the approval.
+
+**The item policy.** One server function decides each item from its state and its resolutions
+(`itemDecision`); the client keeps no list of its own. It keeps valid artwork, then takes the first
+path that gives the item a render:
+
+| Priority | The item                                                      | The run                                       |
+| -------- | ------------------------------------------------------------- | --------------------------------------------- |
+| 1        | is ready with a render: kept, authored, selected or published | reuses it                                     |
+| 2        | waits on a valid result of its resolution                     | uses its newest valid result                  |
+| 3        | generates                                                     | waits for the generation                      |
+| 4        | failed on a step a second run can pass                        | retries it                                    |
+| 5        | can generate under its resolution                             | generates a variation or a template rebuild   |
+| 6        | has a usable template, and is not authored by a moderator     | rebuilds it from its Genesis Template         |
+| 7        | needs a render, and live references of its type exist         | mutates one: the item-type reference mutation |
+| 8        | needs a render no other path gives                            | gives it the primitive fallback               |
+| 9        | has a binding that moved, or a fallback the contract refuses  | waits for a human                             |
+
+A run starts at most three generations for one item, and the count holds across every plan of the
+run. A missing render is never a kept item: a definition with no render takes a path above.
+
+**Who chose the resolution.** A target records the moderator who chose its resolution (`chosen`); it
+is null while the resolution is the recommendation of the system. The run never replaces valid
+artwork a moderator chose. It changes a resolution only when that resolution gives no render; the
+resolution it gives is then a recommendation. An item a moderator chose to author by hand takes its
+fallback render, never a template: the choice stays `author`, and the fallback is the start of that work.
+
+**The fallback render.** An item no generator and no Genesis Template draws takes a fallback render,
+by the first strategy that draws it (`fallback.js`, one path for a map population and for the Saga
+Engine): the item-type reference mutation, else the primitive fallback. Both keep the semantics of the
+item, store a draft and meet the same contracts. The run shows the strategy it takes as its decision.
+
+**The item-type reference mutation** (`mutate-item-type-ref`). The live content holds references of
+the item type: each published, unarchived definition the catalog binds, with render frames, other than
+the item itself. When their frames add up to more than one, the item takes the frames of one reference
+in a new palette and with a new contour, as the Studio imports frames with Mutate
+(`transformImportedFrames`). The seed of the item picks the reference, each weighted by its frame
+count so multi-frame artwork leads, and a palette of the content (`randomPalette`). Every frame takes
+the palette, and its silhouette takes a seeded contour mutation of factor 0.5. Directions, frame order,
+frame count, frame size and frame duration stay. A mutation that breaks a contract leaves the
+primitive fallback, and the run shows that `refusal`.
+
+**The primitive fallback.** The fallback is the universal minimum render of an item: it serves every
+item type, and needs no generator, no Genesis Template and no reference. It draws
+one of five shapes (square, circle, triangle, diamond, hexagon) in one solid color, as one idle frame
+facing down (`08`), with no animation. The item id and the version of the algorithm choose the shape
+and the color, so a retry, a plan, a restart and another population give the same CID while the
+content stays the same. The color comes from the item's own foundation palettes, else its biome
+palettes, else the global palette catalog, else the seed; the ground contrasts with it. The
+background is clear; a type whose render contract refuses a clear cell, such as a floor, takes an
+opaque ground on every edge, so the tile repeats without a seam. The fallback keeps every semantic
+field: the definition the item runs, else the draft definition of a saga revision, else its content
+definition, else the content baseline of its type. An item with none of these waits for a human.
+
+The Studio persistence path stores the fallback as a draft, a normal immutable revision. Before the
+target takes it, the stored revision must meet the minimum render contract (`MINIMUM_RENDER_CONTRACT`
+in `RenderSource.js`: a positive canvas, a valid palette and frames, a positive frame duration, an
+idle frame facing down that shows a pixel) and the contract of its item type, and its atlas must
+resolve through the render path the game client reads. The target records the fallback render with
+its strategy and provenance (`fallback`: CID, algorithm and contract versions, seed, semantics source,
+and the shape, color and color source of a primitive, or the reference, palette, factor and contour
+moves of a mutation), and the audit records it.
+
+**A fallback is ready.** A fallback render that meets the render contracts is valid artwork: the item
+is ready, the map composes and audits with it, and it publishes with it. The item shows "Ready ·
+Primitive fallback" or "Ready · Item-type reference mutation" with its provenance, as information. A
+moderator can refine it in the Object Layer Studio: the save is a new revision, which is authored
+artwork.
+
+**One creation per item id.** One map population at a time reserves a new item id to create it
+(`reservations`, a unique index), so two populations never create competing definitions of one id.
+A run whose item id another population holds asks again every 30 seconds while the other items go on,
+and after 10 minutes waits for a human with the name of that population. The holder lets the id go
+when it closes, removes the item, or keeps no live candidate of it. Only a new item reserves: an item
+with a binding or a saga draft updates its definition. A target of an item a saga drafts generates from
+that draft while the catalog binds nothing: the spec of its job holds the draft definition, so its
+worker reads no stored definition. A saga run gives an item several of its maps place one
+render, and each of those populations uses it as an authored definition.
+
+**Defaults.** The run checks each placed entity with a behavior against the defaults by the rule of
+the runtime: the rows of the workspace, the defaults of a saga revision (`context.defaults`) and the
+content baseline. A matched default keeps its scope and its behavior. An entity no default matches
+would run the first default of its type, so the run saves a draft default for it in the worlds that
+list the map: the type default of the content baseline, with its behavior and dead items, drawing the
+items the entity carries, with no drops and no stock (`derivedDefault`). It saves through the one
+default save of the Entity Studio, so the draft and its references never part, and a second run finds
+the draft and saves nothing. A map no world lists waits for a human.
+
+**Reconciliation.** Before the run adds anything, it makes the most of what the map holds
+(`reconcile` in `placement-planner.js`). It knows where each placement comes from: one with the type,
+cell and footprint of a placement of the live map is _stored_, even with other items; one an
+automatic run of the population recorded at its cell (the cells of its placement events) is
+_generated_; any other is a moderator's _draft_. Stored and draft placements are human work. Then:
+
+1. A saga map grows to at least 64 × 64 cells (`MAP_MINIMUM`). A smaller side grows; no side
+   shrinks. A map the foundation defines keeps its grid.
+2. Each composition entry takes the human placements of the same entity first. An extra one stays,
+   as an excess.
+3. An entry that still misses entities takes a compatible human placement, which keeps its cell,
+   footprint and fields and takes the item of the entry: a rebind. A compatible placement has the
+   entity type of the entry and its role, the kind of its definition, such as `structure` or
+   `vegetation`: a wall never becomes a plant. Every portal plays one role, so a portal with no known
+   role is compatible with every portal entry. Any other placement with no known role keeps its item,
+   and the entry places a new entity. A bot is a character: it keeps its items. The nearest footprint
+   and the placement order break ties. So two portals of another item become the two gates the
+   composition asks for, and the map holds no extra portal.
+4. Then the entry takes what an earlier run placed of the same entity. A placement an earlier run
+   made that no entry needs gives its cell to an entry of its type that still misses one, else it
+   leaves the draft, unless the map needs it for its portal minimum. A human placement never leaves.
+5. Each invalid overlap and each footprint past the grid is repaired. The game server decides what is
+   invalid: an obstacle on an entity a player reaches, two portals that share cells, an obstacle on a
+   topology anchor. A scenery layer, a composite structure of obstacles and a crowd of bots only draw
+   over each other: they stay. The less protected entity moves to the nearest cell that keeps its gap
+   and every route: an automatic placement before a human one; between two human ones, the one a player
+   reaches. A portal on a topology anchor never moves. A human placement past the grid grows the grid
+   to hold it, so no human structure moves.
+6. The run plays the placement passes on a copy of the draft. When the composition does not fit, the
+   grid grows in rounds of 8 cells on the side that keeps the aspect ratio closest, up to 256 × 256
+   (`MAP_LIMIT`), until it fits.
+
+Growth adds cells at the right and bottom edges: no coordinate, anchor, portal cell or provider cell
+moves, and the cell size stays. The map model holds rectangular grids only. A rebind, a relocation of
+a human placement and a growth are structural changes: the step records each one with where it starts
+and ends and why, and a reviewer sees them. A repair the planner cannot make (a portal on an anchor,
+or no cell inside the limit) waits for a human; so does a critical composition that does not fit
+inside the limit. A reconciled draft reconciles to itself: a second run changes nothing.
+
+**Map Fill.** The floor is the first map operation after the reconciliation. The run fills with the
+first floor entry of the foundation composition, else the one floor item of the population. The Map
+Studio and the run tile the grid by one rule (`fillTiles` in `MapPlacementCyberia.js`): one tile each
+footprint from the top left, each origin inside the grid. The run adds only the tiles with a cell no
+floor covers, so a second run adds nothing. It puts the new floors first in the draft: a floor the
+moderator placed, and every other entity, draw over them. A grid every floor covers is not complete
+while it misses a floor item of its composition: each floor entry then takes the tiles it asks for
+(`reconcileFloors`). A tile the run placed goes first, then a moderator's, then one of the live map;
+a tile keeps its cell and footprint.
+
+**Placement.** The placement planner reads an occupancy grid of the draft
+(`placement-planner.js`). A floor occupies no cell; an obstacle blocks movement, as the game server
+blocks it. Portals come first: every map holds at least two portal entities (`PORTAL_MINIMUM`), though
+the composition asks for one. The portals of the draft count. The portal item is the one of the
+composition, else one the draft places, else the portal item of the population. A portal takes a free
+topology anchor of the map when one fits, else a free cell like any entity. The run places portal
+entities only: it connects none, chooses no destination and changes no instance. The Instance Engine
+adds the map to an instance, and its Portal Connector builds and checks the topology. Then come NPCs
+and interactive entities, obstacles, and decoration. A footprint is the one the same entity has in
+the draft, else the versioned placement defaults (`PLACEMENT_DEFAULTS`); each footprint names its
+source. The content gives no footprint yet. Each new entity keeps its
+footprint inside the grid and one cell away from the others and from each anchor. Among the first
+valid candidates of a seeded order, it takes the one farthest from the entities before it, so the
+same plan and seed give the same placements. An obstacle never cuts a portal, the player spawn or an
+entity a player reaches off the others; scenery needs no route. Each pass places only what the
+composition still misses after the reconciliation: it counts the placements of the draft, a
+moderator's too.
+
+**Shortfalls.** The planner never bypasses a footprint, a gap or a route to meet a count, and the
+reconciliation grows the grid first. A shortfall stays only at the size limit. Portals and NPCs with
+interactive entities are critical: a shortfall waits for a human, with the counts and the reason.
+Obstacles and decoration are not: the run keeps what it placed, reports each count as a warning, and
+goes on to review.
+
+**Audit.** The composition validation runs the map integrity contract below on the draft. It counts
+the overlaps that only draw apart. The runtime audit reports what the publication would
+check, each item whose artwork changes and that runs on other maps or on players, each primitive
+fallback, and whether an instance runs the map. Blockers and warnings stay apart. The run ends
+`ready_for_review` with the readiness of the map, level by level:
+
+| Level                | Met when                                                   | Warnings                              |
+| -------------------- | ---------------------------------------------------------- | ------------------------------------- |
+| Artwork ready        | every item has valid artwork, a fallback render too        |                                       |
+| Renderable           | every placed item draws                                    |                                       |
+| Placement valid      | grid, floor, bounds, overlaps and routes hold, two portals |                                       |
+| Composition complete | every critical count is met, each floor entry too          | each obstacle or decoration shortfall |
+| Runtime valid        | the defaults match and the publication checks pass         | no instance runs the map yet          |
+| Checks executed      | every machine check ended                                  | each step a moderator skipped         |
+| Ready for review     | every level above it is met                                |                                       |
+| Production approved  | a human published it: never by the run                     |                                       |
+
+Each level names its counts, such as "4 of 4 items ready · 1 fallback render" or "Rock 6 of 8
+placed". The outcome is **Ready** ("Ready" or "Ready · With warnings"), or **Blocked** with the first
+level not met, such as "Blocked · Composition incomplete": the run records it (`summary.outcome`), and
+the Saga Engine shows the same words. A run that executed every check is not ready while a criterion
+is unmet. Review readiness is not publication: a human still publishes. A map no
+instance runs is never called playable. A complete map is not a complete saga: quests and actions stay
+with their own workflow.
+
+### Map integrity
+
+One contract says when the placements of a map are valid (`map-integrity.js`). The validation of a
+population draft, the reuse of a live map by the Saga Engine, the completeness report and the
+publication run it, so **Ready** means the same for a draft and for a live map. Every placement
+counts, not only the ones the composition asks for, and a human placement keeps its place but takes
+no exemption. Each blocker names its cause:
+
+- an entity type no map places, or a cell or footprint that is no whole number;
+- an **unassigned** placement: it carries no item, as the Map Studio adds it before a moderator
+  assigns one;
+- cells with no floor, a floor that starts outside the grid, an invalid overlap or a footprint past
+  the grid, by the runtime rules;
+- a saga map under 64 × 64 cells, fewer than two portals, and a required point no walkable route
+  reaches;
+- an item no artwork draws, and an item that cannot run: no binding, or an item type its entity type
+  does not take.
+
+Composition counts not met, anchors with no portal and floors that draw over entities are warnings.
+The contract also counts the placements, the blockers, the overlaps and the portals, and gives each
+composition entry with its count and how many the map places.
+
+**Order of work.** The artwork steps share the worker: while one item waits for its generation, the
+due item that waited longest goes on. An item that needs a human waits until the other items settle,
+so the moderator sees one complete picture. The defaults, the fill, the placement and the audits run
+after every item.
+
+**Pause, resume and stop.** A pause and a stop are requests: the worker applies them after the
+operation that runs. A paused run keeps every result and draft; the moderator edits, then resumes.
+A step that needs a human holds the run in `waiting_for_human` with the reason. The moderator fixes
+the cause and resumes, or continues without the step: the step is skipped under the moderator's name
+and its findings stay. A step that holds a mandatory map requirement is required, and the moderator
+fixes it: the reconciliation, the Map Fill, the portals pass, the pass of NPCs and interactive
+entities, and the composition validation. "Continue without this step" stays off for it. A resume runs every step that waited again. A stop also stops the generations
+the run started that still run, and no generation of a moderator or another population. Nothing is
+deleted or published, and a new run reuses what the stopped one did.
+
+**Changes during a run.** Before each step, the run compares the revisions of the population, its
+draft and the live map with the ones it recorded after its last write. A change it did not make plans
+the run again from what is stored. Each step reconciles what is stored with what the map needs, so a
+completed step does no work twice. Each write keeps its own revision check, so the run never writes
+over a newer edit. A conflict tries the step once more on fresh reads; the same refusal twice waits
+for a human.
+
+**Observable.** Each event goes to the audit trail with the run id and its sequence: the plan, each
+resolution, generation, fill, placement and audit, each request and each wait. The panel above the
+steps shows the controls, the phases with their steps, the map draft as the run composes it and the
+events. It reads the events after the last sequence it holds, a bounded page at a time, so it shows
+the whole history after a reconnection. It reads again soon after a change and less often while
+nothing changes, and stops while the page is hidden.
+
+**Worker health.** The generations, the publications and the automatic runs drain apart: a subsystem
+that fails waits a doubling time, at most one minute, and the others still run. The Prometheus
+metrics `cyberia_procedural_worker_drains_total`, `cyberia_procedural_worker_last_success_seconds` and
+`cyberia_procedural_worker_consecutive_failures` show the health of each one.
 
 ## Instance maps and portals
 
@@ -824,11 +1116,19 @@ the commit.
 An instance draft holds the fields the Instance Studio edits and its conf fields (`aoiRadius`,
 `economyCode`, `entityDefaults`); a universe draft holds name, description, members and links. Each
 draft records the revision of the stored document it starts from and a copy of that document. When
-the stored document moves on, the draft is stale and the publication refuses it. **Rebase** moves the
-draft onto the stored revision: a field only one side changed takes that change; a field both changed
-stops the rebase (409) until the moderator keeps the draft values (`prefer: 'draft'`) or discards the
-draft. **Discard** removes the draft, and the graph shows the stored document again. A thumbnail
-that only a draft shows goes with the draft.
+the stored document moves on, a draft that changes its fields is stale and the publication refuses
+it. **Rebase** moves the draft onto the stored revision: a field only one side changed takes that
+change; a field both changed stops the rebase (409) until the moderator keeps the draft values
+(`prefer: 'draft'`) or discards the draft. **Discard** removes the draft, and the graph shows the
+stored document again. A thumbnail that only a draft shows goes with the draft.
+
+The conf of an instance draft is a change over its base (`mergeConf`). The graph, the checks and the
+commit merge it over the conf stored then: the references keep the draft order, lose each one the
+store dropped, and gain each one the store added, such as the row a saga import adds; a scalar the
+draft changed keeps the draft value, any other takes the stored one. A scalar the draft and the store
+both changed to different values is an error until a rebase or a save sets it. A draft that changes
+only the conf writes no instance field and needs no instance revision, so the drafts of several
+populations, a saga import and an Entity Studio save of one conf all land.
 
 **Typed drafts.** Each draft is a typed subdocument of the population model, copied from the fields of
 its canonical schema (`draftContract`): an instance draft from `CyberiaInstance` and
@@ -850,11 +1150,15 @@ population revision its review read.
 
 `graphProblems` checks the graph as the stored records are checked. An error stops the publication:
 
-- a draft whose stored document was created, deleted or moved after the draft started;
+- a draft whose stored document was created, deleted or moved after the draft started, when the
+  draft changes its fields;
+- a conf scalar the draft and the store both changed to different values;
 - a map that two instances list, or that two worlds overlap with, as the map registry refuses it;
 - a portal of a changed world to a map outside its instance or to a deleted map;
 - a reference to an entity-type default that does not exist;
-- a stored default that loses its last instance reference, because it would run in every world;
+- a stored default whose last instance reference an instance draft drops, because it would run in
+  every world: the error names the row and the instance, and the moderator keeps the reference or
+  chooses that every world runs it;
 - an edit of a stored default that changed or was deleted after the draft;
 - an instance in two universes, a universe member that neither exists nor is drafted, an invalid
   universe, or a universe whose worlds use different wallets.
@@ -1043,8 +1347,11 @@ src/projects/cyberia/procedural/
 ├── core/                  frame analysis and mutation, morphology, diversity, OKLab, seeds
 ├── generators/sprite/     the sprite generator of skins and portals, its operators and hair growth
 ├── generators/floor/      the floor generator and its torus operators
+├── fallback.js            the fallback render of one item: reference mutation, else primitive
+├── generators/primitive/  the shapes and colors of the primitive fallback
 ├── jobs/                  job creation, the worker, review and promotion
-├── population/            map context, targets, results, draft, theme, entity defaults, publication
+├── population/            map context, targets, results, draft, theme, entity defaults, publication,
+│                          the automatic run, its plan, and the placement planner with its reconciliation
 ├── profiles/registry.js   profile validation and the shipped profiles
 └── palettes/              the palette catalog from content, and palette resolution
 ```

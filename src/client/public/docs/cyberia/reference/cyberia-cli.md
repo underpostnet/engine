@@ -45,7 +45,7 @@ checks the tables below against that registry.
 | `content release`      | Build, validate, promote and roll back the versioned content data         |
 | `content baseline`     | Capture and restore production content baselines                          |
 | `content source`       | Export the content a production baseline served into `cyberia-content`    |
-| `content workspace`    | Import, drop or reset the content workspace of this host                  |
+| `content workspace`    | Inspect, import, drop or reset the content workspace of this host         |
 | `content lifecycle`    | One content cycle across the hosts of a deployment: stages and journal    |
 | `instance list`        | List the worlds with their maps, conf link and sagas                      |
 | `instance snapshot`    | Export, import or drop a world and its documents as a backup directory    |
@@ -387,7 +387,7 @@ cyberia content audio [audio-code] [options]
 | Option                                                | Description                                                          |
 | ----------------------------------------------------- | -------------------------------------------------------------------- |
 | `--import`                                            | Import WAV + manifest pairs; all of them when no code is given       |
-| `--records-path <path>`                               | Records directory to import from (default `./cyberia-audio/records`) |
+| `--records-path <path>`                               | Records directory to import from (default: cyberia-audio `records/`) |
 | `--map <map-code>`                                    | Target `cyberia-map` code to read or configure                       |
 | `--set-default-music <audio-code>`                    | Default background music for `--map`                                 |
 | `--set-event <logic-event-id:audio-code>`             | Bind an asset to a logic event (e.g. `combat`, `shoot`); repeatable  |
@@ -655,22 +655,50 @@ baseline, the release it served, the files it wrote and the digest of the source
 The content database of this host: the documents the portal authors and serves while no release
 is active.
 
-| Subcommand | Description                                                                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `import`   | Import the release content of the artifact: its foundation, the release sagas, then the release instances. Adds what is absent and keeps what is stored               |
-| `drop`     | Bootstrap only: drop the content collections and the File documents they own. Needs `--confirm <deploy-id>`; `--include-runtime` also drops the player records        |
-| `reset`    | On a development host (`--dev`): drop the content collections and every Object Layer definition, then `import` and check the workspace. Needs `--confirm <deploy-id>` |
+| Subcommand | Description                                                                                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inspect`  | Report the Cyberia collections of this host by cleanup scope, the Saga Engine workflows of each moderator, and every collection a cleanup keeps. Reads only |
+| `import`   | Import the release content of the artifact: its foundation, the release sagas, then the release instances. Adds what is absent and keeps what is stored     |
+| `drop`     | Bootstrap only: empty the content collections and the File documents only they referenced. Needs `--confirm <deploy-id>`                                    |
+| `reset`    | On a development host (`--dev`): `drop` with the Object Layer purge, then `import` and check the workspace. Needs `--confirm <deploy-id>`                   |
 
 ```bash
-cyberia content workspace reset --confirm dd-cyberia --dry-run --dev   # count what the reset drops
+cyberia content workspace inspect --dev
+cyberia content workspace drop --confirm dd-cyberia --dry-run --dev                        # what each database loses and keeps
+cyberia content workspace drop --confirm dd-cyberia --dev
+cyberia content workspace drop --confirm dd-cyberia --include-saga-engine --dry-run --dev  # the workflows too
+cyberia content workspace drop --confirm dd-cyberia --release local-1 --dev
+cyberia content workspace reset --confirm dd-cyberia --dry-run --dev
 cyberia content workspace reset --confirm dd-cyberia --dev
 cyberia content workspace import --dev
-cyberia content workspace drop --confirm dd-cyberia --release local-1 --dev
 ```
 
-`drop --release <release-id>` drops the content of one release database instead. `drop` and `reset`
-take `--dry-run`: they count what they remove and remove nothing. Neither touches the records of a
-content lifecycle. `reset` refuses without `--dev`; `drop` is never part of a deploy.
+`drop` empties a workspace; `reset` rebuilds it from the artifact. A cleanup works over the Underpost
+collection operations (`underpost db collection empty`, the same code) by scope:
+
+| Scope          | Collections                                                                                       | Taken by                                       |
+| -------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `content`      | Each `cyberia-*` API the host mounts that is neither runtime state nor an item definition         | `drop`, `reset`                                |
+| `runtime`      | The player records: players, sessions, tickets, drops, market listings and claims, quest progress | `--include-runtime`                            |
+| `object-layer` | Item definitions, render frames, atlases, their Files, IPFS pins and MFS paths, by the purge      | `reset`, `content object-layer --drop`         |
+| `saga-engine`  | The Saga Engine workflows of every moderator, in the main database                                | `--include-saga-engine`, development host only |
+
+Every cleanup keeps users and moderators, platform collections, content releases, lifecycle
+journals, the server and map registries and the procedural records. A File goes only when no
+registered collection of any database of the host references it. The Object Layer purge keeps
+each definition ItemLedger registers, and keeps them all while ItemLedger does not answer.
+
+The plan (`--dry-run`, and the `plan` of every run) names the server, each database with each
+collection it empties, its documents and File references, the purge, the workflows of each
+moderator, and each collection it keeps with its class. The target resolves again before the first
+write and must still be the one the plan read. Databases take no single transaction: the `result`
+names each step it `completed`, the step that `failed` and the steps that `remain`, and the command
+exits 1. Run the same command again to complete it; a completed cleanup finds nothing to do. A drop
+of the workspace then invalidates the content caches of the host (`cache`).
+
+`content audit` compares the stored labels with the artifact; `inspect` reports what each
+collection holds and who owns it. Neither writes. `reset` refuses without `--dev`; `drop` is never
+part of a deploy; `--include-saga-engine` refuses without `--dev` and with `--release`.
 
 With `--dev`, `content baseline restore`, `content workspace drop` and `reset`, and
 `content source export-live` write only to the MongoDB of a Development Sandbox session of this host
@@ -936,19 +964,24 @@ cyberia content saga check amethyst-strata-expansion --dev
 cyberia content import --saga amethyst-strata-expansion --dry-run --dev
 cyberia content import --saga amethyst-strata-expansion --dev
 cyberia content import --saga amethyst-strata-expansion --instance cyberia-main --dev
+cyberia content import --saga amethyst-strata-expansion --saga-engine --dev
+cyberia content import --saga amethyst-strata-expansion --saga-engine-only --moderator admin --dry-run --dev
 cyberia content saga sync amethyst-strata-expansion --dev
 cyberia content saga sync amethyst-strata-expansion --apply --dev
+cyberia content saga consolidate --dev
+cyberia content saga consolidate --apply --dev
 ```
 
-| Subcommand            | Description                                                                                                                                                          |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`              | Print the artifact identity                                                                                                                                          |
-| `audit`               | Classify every label the database (or `--backup <dirs>`) names or stores, and plan each artifact label                                                               |
-| `import`              | Add the foundation; `--saga <code>` adds one saga and the world it joins; `--global` restores the global content; `--release <id>` writes into that release database |
-| `saga list`           | Every saga of the content checkout, the artifact, the workspace and the Saga Engine workflows, with the state of each source; filters as in the API                  |
-| `saga inspect <code>` | One saga: each source, its worlds, its counts, its shared maps and items, and its placement                                                                          |
-| `saga check <code>`   | The gates and the blocking rows of the completeness report of a saga of the artifact; exits 1 while a gate is blocked                                                |
-| `saga sync <code>`    | Plan the provider of each quest and action of a stored saga; `--apply` writes it; exits 1 while a provider waits for a choice, conflicts or fails                    |
+| Subcommand            | Description                                                                                                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`              | Print the artifact identity                                                                                                                                                                                                  |
+| `audit`               | Classify every label the database (or `--backup <dirs>`) names or stores, and plan each artifact label                                                                                                                       |
+| `import`              | Add the foundation; `--saga <code>` adds one saga and the world it joins (`--saga-engine` also creates its Saga Engine workflow); `--global` restores the global content; `--release <id>` writes into that release database |
+| `saga list`           | Every saga of the content checkout, the artifact, the workspace and the Saga Engine workflows, with the state of each source; filters as in the API                                                                          |
+| `saga inspect <code>` | One saga: each source, its worlds, its counts, its shared maps and items, and its placement                                                                                                                                  |
+| `saga check <code>`   | The gates and the blocking rows of the completeness report of a saga of the artifact; exits 1 while a gate is blocked                                                                                                        |
+| `saga sync <code>`    | Plan the provider of each quest and action of a stored saga; `--apply` writes it; exits 1 while a provider waits for a choice, conflicts or fails                                                                            |
+| `saga consolidate`    | Merge the Saga Engine workflows each moderator kept for one saga into one; `--apply` writes the merge. Run it before the runtime index sync                                                                                  |
 
 `import` writes Object Layer definitions and their catalog bindings, entity-type defaults, skills,
 maps, quests, dialogues, market profiles and actions, in that order. An Object Layer item is
@@ -956,8 +989,13 @@ planned by identity against the definition its label is bound to: absent, in syn
 label or a document that differs is reported and kept; `--rebind` moves it to the artifact, and a
 rebound label gets a new definition beside the earlier one. A rebind of a quest, an action, a map
 or a market writes only the revision it planned against. Render, quest and action sources, and
-placed maps stay as Studio set them. `--dry-run` plans and writes nothing. The command prints its
-report as JSON and exits 1 on an error or a lost rebind.
+placed maps stay as Studio set them. `--dry-run` plans and writes nothing. After a write to the
+workspace it invalidates the content caches of the host; the report names them in `cache`. The
+command prints its report as JSON and exits 1 on an error or a lost rebind.
+
+`content import --saga` imports one saga of the artifact into the domain. `content workspace import`
+imports the whole release content of the artifact: the foundation, every release saga and every
+release instance.
 
 ### Import a saga
 
@@ -985,14 +1023,68 @@ this database, `saga`, `targetInstance` (`created`, `confLinked`), `instanceConf
 `places`, `families` (per family: `inserted`, `inSync`, `differsKept`, `rebound`, `conflict`),
 `conflicts`, `registry` and `errors`.
 
+#### Create the saga in the Saga Engine
+
+The import writes the saga record and its document shells, but a moderator works on a saga in the
+Saga Engine through a workflow, and each moderator has their own. No start, list or read creates a
+workflow: only this command or Create from seed in the Saga Engine does. Two options create it:
+
+| Command                                           | Domain documents | Saga Engine workflow |
+| ------------------------------------------------- | ---------------- | -------------------- |
+| `content import --saga <code>`                    | Imported         | None                 |
+| `content import --saga <code> --saga-engine`      | Imported         | Ensured              |
+| `content import --saga <code> --saga-engine-only` | Skipped          | Ensured              |
+
+The workflow belongs to `--moderator <username>` (`admin` by default), a user with the moderator or
+admin role. It opens on the seed the content source holds, else the stable publication of the saga,
+else the empty package. `--saga-engine-only` writes no domain document, world, conf or map registry
+entry. The two options take `--saga` and author in the workspace: no `--release`. They exclude each
+other: the command refuses both with exit 1. A saga that `cyberia-content.config.js` names in
+`ignoreSagas` is refused in all three modes, with exit 1. A rerun creates nothing new: `sagaEngine.status` is `in-sync` when the
+newest revision of the workflow is that package. A workflow with another revision keeps it:
+`differs` names both digests, and a package replaces it only from the Saga Engine. `--dry-run` reports
+`planned` and writes nothing.
+
+The report adds `sagaEngine`: `context` (`<host><path>`), `database` (the database of the workflows),
+`moderator`, `status` (`planned`, `created`, `in-sync`, `differs`), `workflowId`, `revision`, `digest`
+and `source` (`kind`: `content`, `published` or `shell`; `digest`). `--saga-engine-only` reports
+`documents: "skipped"` beside `database`, `dryRun` and `sagaEngine`. The workflows live in the main
+database of the host, so Studio lists them whichever content release the host serves.
+
 ## `cyberia cache` — platform cache
 
-```
+```bash
+cyberia cache status --dev
+cyberia cache status --metrics-url http://localhost:4008/metrics --dev
+cyberia cache clear --scope content --dry-run --dev
+cyberia cache clear --scope content --dev
 cyberia cache clear --dev
 ```
 
-Removes every cached value of this host in this environment from Valkey. MongoDB is untouched.
-See [the development cache](../how-to/develop-content-locally.md#cache).
+| Subcommand | Description                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| `status`   | What Valkey holds for this host in this environment, the content data the engine serves, and the measurements        |
+| `clear`    | `--scope host` (default): remove every value of this host. `--scope content`: invalidate the content namespaces only |
+
+`status` reads no cached value. It reports Valkey connectivity, each namespace with its scope
+(`content` or `host`), version, keys and the content data its keys belong to, the content data the
+engine serves (the active content release, else `base`) and `matches` when every cached content key
+belongs to it, and the invalidations this process holds back (`pending`). With `--metrics-url`, it
+reads the metrics endpoint of the running engine: per namespace, reads by outcome, the hit ratio, the
+mean load and write times, provider errors, bypasses and invalidations, applied and held back.
+
+The content scope is the instance, map, client hint and Object Layer namespaces, each declared by
+its owner. A content clear gives each one a new version: no key is scanned, and every other
+namespace stays. A host clear scans and removes every key of the host. `--dry-run` counts and
+changes nothing. MongoDB is untouched. A write the engine owns invalidates its own namespaces after
+it commits; an import, a workspace drop and a saga publication invalidate the content scope.
+
+A Valkey that does not answer holds an invalidation back in the process. That process applies it once
+Valkey answers again; a process that ends first loses it, and the values stay until their TTL ends:
+30 seconds for mutable data, 5 minutes for registries. A key named by an immutable identity, such as
+a render by CID, is never stale. `clear --scope content` exits 1 while an invalidation is held back.
+Saga workflows, revisions, approvals and publications are never cached. See [the development
+cache](../how-to/develop-content-locally.md#cache).
 
 ## `cyberia debug` — debug run
 

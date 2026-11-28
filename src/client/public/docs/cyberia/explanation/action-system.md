@@ -6,9 +6,17 @@
 
 ## Overview
 
-The Action System defines how NPC entities interact with players. An **Action** is a spatial, typed payload attached to a map entity that the player activates by tapping the NPC. Actions drive dialogue, shops, crafting, storage, and quest grant events.
+The Action System defines how NPC entities interact with players. An **Action** is a spatial payload attached to a map entity that the player activates by tapping the NPC. Actions drive dialogue, quest grants, shops, assembly, NPC vaults, buyback, burn and market terminals.
 
-> **Implementation status — Alpha (talk / quest-talk / shop):** The CyberiaAction and CyberiaDialogue MongoDB schemas and Engine REST API (`src/api/cyberia-action`, `src/api/cyberia-dialogue`) are defined. The `talk` and `quest-talk` paths are wired end-to-end: the Go server binds actions to entities at instance init, validates dialogue completion, grants quests, and advances `talk` objectives (see **Dialogue Interaction Protocol** below). The `shop` path is wired end-to-end as well (see **Shop Transaction Flow**). Craft / storage transaction processing remains planned for a later Alpha increment. The `freeze_start`/`freeze_end` WS messages for modal protection are implemented; dialogue freeze now rides on the `dlg_*` frames.
+> **Implementation status — Alpha:** every capability of the schema runs end to end. The Go server binds
+> actions to entities at instance init and owns every transaction; the C client renders one tab per
+> capability. `talk` and `quest-talk` validate dialogue completion, grant quests and advance `talk`
+> objectives ([Dialogue Interaction Protocol](#dialogue-interaction-protocol-talk--quest-talk)). `shop`
+> sells for a currency ([Shop Transaction Flow](#shop-transaction-flow)). `craft` runs timed, refundable
+> assemblies with a quoted fee ([Craft Transaction Flow](#craft-transaction-flow)). `storage` opens a
+> per-player NPC vault ([NPC Vault](#npc-vault)). `buyback`, `burn` and `market` follow the
+> [off-chain economy](off-chain-economy.md#market). The `freeze_start`/`freeze_end` WS messages protect a
+> modal; the dialogue freeze rides on the `dlg_*` frames.
 
 ---
 
@@ -36,7 +44,10 @@ CyberiaAction {
 
   // Dialogue
   dialogCode:        String    // greeting dialogue shown on tap
-  questDialogueCodes: [String] // ordered dialogue codes that satisfy 'talk' quest objectives
+  questDialogueCodes: [{       // the quest talk of each quest, bound to the skin this action's bot wears
+    questCode:  String
+    dialogCode: String
+  }]
 
   // Type-specific payloads:
   shopItems: [{
@@ -48,9 +59,11 @@ CyberiaAction {
   craftRecipes: [{
     outputItems: [{ itemId: String, qty: Number }]
     ingredients: [{ itemId: String, qty: Number }]
+    craftTimeMs: Number  // assembly duration; the server clamps it to 0..60000
+    fee:         Number  // coins per assembly; unset, the economy decides
   }]
 
-  storageSlots: Number  // NPC vault capacity in slots; 0 disables the capability
+  storageSlots: Number  // NPC vault capacity in slots, clamped to 64; 0 disables the capability
 
   buybackItems: [String]  // items this merchant buys back
   burnItems:    [String]  // items this terminal burns
@@ -93,14 +106,17 @@ quest-talk giver at once.
 
 | Capability   | Active when                                                    | Payload                                                  |
 | ------------ | -------------------------------------------------------------- | -------------------------------------------------------- |
+| `talk`       | `dialogCode` is set — the greeting of the NPC                  | `dialogCode`                                             |
 | `quest-talk` | CyberiaQuests are bound to this action's cell                  | quests bound by cell, `dialogCode`, `questDialogueCodes` |
-| `talk`       | always — satisfies `talk` quest objectives                     | `dialogCode`, `questDialogueCodes`                       |
 | `shop`       | `shopItems[]` is non-empty — player buys items with a currency | `shopItems[]`                                            |
 | `craft`      | `craftRecipes[]` is non-empty — player assembles outputs       | `craftRecipes[]`                                         |
 | `storage`    | `storageSlots > 0` — player banks items in an NPC vault        | `storageSlots`                                           |
 | `buyback`    | `buybackItems[]` is non-empty — the merchant pays coins        | `buybackItems[]`                                         |
 | `burn`       | `burnItems[]` is non-empty — the terminal burns for salvage    | `burnItems[]`                                            |
 | `market`     | `market.marketCode` is set — players list, buy and bid         | `market`                                                 |
+
+`ACTION_CAPABILITIES` of `SharedDefaultsCyberia.js` is the one list of these capabilities. The runtime
+contract of cyberia-content carries its ids as `actionCapabilities`.
 
 The item policy of the economy must allow `buyback`, `burn` and `market` too: a list never grants
 what the policy refuses ([off-chain economy](off-chain-economy.md#market)). The interact modal
@@ -133,7 +149,7 @@ active **skin** (which `talk` objectives match):
 ```mermaid
 graph LR
     Quest["CyberiaQuest\nsource cell: (12,10)\nstep.objective: { type: 'talk', itemId: 'wason' }"]
-    Action["CyberiaAction\nsource cell: (12,10)\nquestDialogueCodes: ['default-wason']"]
+    Action["CyberiaAction\nsource cell: (12,10)\nquestDialogueCodes: [{ questCode, dialogCode }]"]
     Progress["CyberiaQuestProgress\nstep.objectiveProgress[i].current++"]
 
     Quest -->|same source cell| Action
@@ -145,7 +161,7 @@ graph LR
 1. Player taps NPC → interaction bubble shown.
 2. Player taps interaction bubble → `modal_interact` opens; the offered quest is the one bound to the NPC's cell.
 3. Accepting is explicit: the **Take Quest** button sends `quest_accept` and the server grants the acceptable quest bound to that cell (prerequisites met, not active/completed).
-4. Talk objectives advance only after the player reads **all** `questDialogueCodes` lines (`dlg_complete`), validated server-side; never by a button.
+4. Talk objectives advance only after the player reads every line of a dialogue (`dlg_complete`), validated server-side; never by a button. Only the quest talk advances a quest: the dialogue an action maps to it in `questDialogueCodes`, bound to the skin the bot of that action wears. Every bot that wears that skin gives it, and a greeting never advances a quest.
 
 ---
 
@@ -208,34 +224,61 @@ ack costs the player nothing.
 ## NPC Vault
 
 An action with `storageSlots > 0` makes its NPC a vault terminal. Each player owns its own vault at
-each terminal, with the fixed `storageSlots` capacity. The player's [personal
-storage](player-storage.md) is a separate container that opens from the own profile. Both share the
-transfer rules, and every withdrawal needs a free bag slot ([inventory capacity](inventory-capacity.md#grant-paths)).
+each terminal, keyed by the action code, with the fixed `storageSlots` capacity (clamped to 64, the
+client grid). The player's [personal storage](player-storage.md) is a separate container that opens
+from the own profile. Both share the transfer rules, and every withdrawal needs a free bag slot
+([inventory capacity](inventory-capacity.md#grant-paths)).
+
+The server owns every move (`game/content/storage.go`):
+
+1. The client sends `item_move { from, fromSlot, to, toSlot, qty, entityId }`; `entityId` names the
+   terminal of a vault move.
+2. The server checks that the terminal is a live vault inside the player's view, that the target slot
+   is open and takes the item, that a worn stack may come off, and that the bag and the wallet fit.
+3. A move that breaks a rule changes nothing. There is no ack: the next snapshot carries the bag,
+   `self.vaults` and `self.storage`.
+4. A withdrawal to the bag advances the collect objectives it satisfies.
+
+An account player keeps its vaults in its profile; a guest loses them with the session
+([accounts and persistence](accounts-and-persistence.md)).
 
 ---
 
 ## Craft Transaction Flow
 
+An action with a non-empty `craftRecipes[]` is an **assembler**. The recipes reach the Go server with
+the world over gRPC and the C client by action code over REST, which renders the **Craft** tab. The
+client addresses a recipe by its index and never decides whether an assembly is affordable
+(`game/content/craft.go`).
+
 ```mermaid
 sequenceDiagram
-    participant P as Player
+    participant P as Player (C client)
     participant G as Go Server
-    participant E as Engine (Node.js)
-    participant BC as ObjectLayerToken
 
-    P->>G: Tap craft NPC
-    G-->>P: FrozenInteractionState
-    P->>G: Craft request { recipeIndex }
-    Note over G: Verify player has all ingredients
-    G->>E: Deduct ingredient quantities from inventory
-    G->>E: Grant output items to inventory
-    opt Item has on-chain token (ERC-1155)
-        G->>BC: burn(ingredientTokenId, qty) per ingredient
-        G->>BC: mint(outputTokenId, qty)
+    P->>G: craft_item { entityId, recipeIndex, quote }
+    Note over G: assembler bound and in view? recipe at the index?<br/>quote == CraftFee? outputs fit the bag?<br/>every ingredient and the fee held?
+    alt a check fails
+        G-->>P: craft_ack { reason }
+    else every check passes
+        G->>G: remove the ingredients and the fee
+        G->>G: arm the timer (craftTimeMs, clamped to 0..60000)
+        G-->>P: snapshot self.craft (the running assembly)
+        alt the timer elapses (phaseLifecycle)
+            G->>G: grant the outputs + collect-objective reconcile
+        else craft_cancel, or the session ends
+            G->>G: refund the ingredients and the fee
+        end
     end
-    G-->>P: FCT: ItemLoss per ingredient + ItemGain per output
-    G-->>P: ThawPlayer
 ```
+
+- The fee is the recipe `fee`, else the economy rule ([craft fee](off-chain-economy.md#craft-fee)).
+  The client shows it on the recipe card and sends it as `quote`.
+- An assembly is all-or-nothing. It holds the bag slots of its ingredients and outputs, so its payout
+  and its refund always fit.
+- One assembly runs per player at a time. A running assembly blocks a trade.
+- Rejection reasons on `craft_ack`: `quote_changed`, `inventory_full`, `no_stack`,
+  `insufficient_funds`.
 
 ---
 
@@ -264,7 +307,8 @@ content taps are ignored.
 The client is identical for `talk` and `quest-talk`; the **server** branches after
 `dlg_complete`. The client never declares the action type, quest code, or quest
 dialogue codes — the server resolves the bound action from its own
-`entityId → CyberiaAction` cache (bound at instance init).
+`entityId → CyberiaAction` cache, and the quest talk from its
+`(questCode, skin) → dialogCode` index (both bound at instance init).
 
 ### Wire messages
 
@@ -305,19 +349,20 @@ freeze, so there is never a thawed frame between them.
 
 1. Validate `player.activeDialogueEntityID == msg.entityId`; drop otherwise.
 2. Clear the dialogue context and thaw the player (modal protection off).
-3. Resolve the action from `actionCache[entityId]`. `talk` → ack only.
+3. Read the active skin of the bot. A greeting → ack only.
 4. `quest-talk`: `dlg_complete` NEVER grants — it advances every active quest
    whose **current step** has a `{ type: 'talk', itemId == bot active skin }`
-   objective, **only** when `msg.dialogCode` is in the action's
-   `questDialogueCodes`. Granting is a separate explicit `quest_accept`, which
+   objective, when the finished dialogue is the quest talk bound to that skin.
+   No other dialogue advances it, and a talk with no bound quest talk never
+   completes. Granting is a separate explicit `quest_accept`, which
    grants the acceptable quest bound to the NPC's cell. On quest completion,
    deliver rewards (FCT); successors are NOT auto-granted (the player accepts
    each from its NPC).
 
 > **Dialogue-code contract.** The C client fetches dialogue groups at
 > `/api/v1/cyberia-dialogue/code/default-<itemId>`, so the code it reports on
-> `dlg_complete` is `default-<skin>`, the NPC's active skin. For a `quest-talk` objective to
-> advance, the action's `questDialogueCodes` must contain that code.
+> `dlg_complete` is `default-<skin>`, the NPC's active skin, or the quest talk the server sends for
+> the bot (`questTalkDialogCodes`). Only the quest talk advances a talk objective.
 
 ### Freeze semantics
 

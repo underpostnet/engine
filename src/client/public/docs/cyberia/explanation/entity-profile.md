@@ -99,7 +99,7 @@ Equipment rules govern which item types may be simultaneously active on a charac
 
 ```javascript
 EQUIPMENT_RULES_DEFAULTS = {
-  activeItemTypes: ['skin', 'breastplate', 'weapon'], // only these types may be activated
+  activeItemTypes: [...WEARABLE_ITEM_TYPES], // skin, breastplate, weapon: only these types may be activated
   onePerType: true, // at most one active item per type
   requireSkin: true, // player must always have an active skin if they own any
 };
@@ -110,6 +110,15 @@ EQUIPMENT_RULES_DEFAULTS = {
 1. Reject if `item.type` not in `activeItemTypes`.
 2. If `onePerType`, deactivate any currently active item of the same type before activating the new one.
 3. If `requireSkin`, ensure a skin remains active after the change.
+
+Three ideas stay apart. `data.item.activable` is a fact of the item definition: the item is of a type an
+entity wears (`WEARABLE_ITEM_TYPES`, `isActivableItemType`). The content rules set it from the item
+type and refuse any other value, and the client offers **Equip** only for an activable item. The
+equipment rules of a world decide which activable types a player of that world may wear. `active` is
+the runtime state of one carried stack: worn now or not. A skill, a consumable, a resource, the coin and
+world content are never activable: a manual skill runs from a worn trigger item, an automatic skill
+runs on held units, an event skill on its gameplay event. A change of `activable` makes a new
+definition with a new CID; the catalog binds the label to it and the old definition stays.
 
 ---
 

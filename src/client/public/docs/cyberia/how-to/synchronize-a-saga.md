@@ -32,7 +32,7 @@ it never guesses data that is not stored.
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
 | quest or action               | The candidates are the cells of the entities that carry the provider skin, on the linked map, or else on any stored map. One candidate is proposed; several wait for a choice. | `sourceMapCode`, `sourceCellX`, `sourceCellY` |
 | default dialogue of an action | An action without a `dialogCode` takes `default-<provider skin>` when that dialogue is stored.                                                                                 | `dialogCode`                                  |
-| talk dialogue of a quest      | Each quest of the same provider gets a `questDialogueCodes` entry, `quest-talk-<quest code>`, when that dialogue is stored.                                                    | `questDialogueCodes`                          |
+| talk dialogue of a quest      | Each quest that has you talk to the provider gets a `questDialogueCodes` entry, `quest-talk-<quest code>`, when that dialogue is stored.                                       | `questDialogueCodes`                          |
 | skill of a saga item          | Its trigger item and each item it summons must run. A `$` placeholder is not checked.                                                                                          | none                                          |
 
 A synchronization writes only these fields. It never changes a map, a saga or a dialogue. A quest

@@ -168,6 +168,12 @@ whose server does not run shows as offline.
    `itemId → olCid` binding. Nothing is dropped. The import needs no Release Job: it is not a
    release and promotes nothing.
 
+   Starting the engine imports nothing: a new database holds no saga and no Saga Engine workflow
+   until you import or create one. To work on a saga in the Saga Engine, create its workflow with
+   `content import --saga <code> --saga-engine-only`, or in Studio with Create from seed (see
+   [Author a saga](author-a-saga.md)). A saga that `cyberia-content.config.js` names in `ignoreSagas`
+   stays in the checkout and exists for no import, workflow or publication.
+
    To build a world from the foundation alone, import only the foundation. Every foundation map
    arrives without entities, and every item without render. In the Studio, paint the items and
    place the entities.
@@ -257,28 +263,35 @@ from either source channel. A local id such as `local-1` never collides with it.
 
 ## Reset
 
-Each reset needs `--confirm dd-cyberia` and is never part of startup or of a deploy. `--dry-run`
-on `content workspace drop` and `reset` counts what they remove.
+Each reset needs `--confirm dd-cyberia` and is never part of startup or of a deploy. Inspect first:
+it reports each Cyberia collection by cleanup scope, the workflows of each moderator, and what every
+cleanup keeps. `--dry-run` on `content workspace drop` and `reset` reports what each database loses.
 
 ```bash
+node bin/cyberia content workspace inspect --dev
 node bin/cyberia content workspace reset --confirm dd-cyberia --dry-run --dev
 node bin/cyberia content workspace reset --confirm dd-cyberia --dev
 ```
 
-`content workspace reset` drops the content collections and every Object Layer definition, then
-imports the release content of the artifact. The commands below remove one part each.
+`content workspace reset` empties the content collections, purges the Object Layer definitions, then
+imports the release content of the artifact: it rebuilds the workspace, it does not leave it empty.
+`drop` only empties. The commands below remove one part each.
 
-| Command                                                                     | Removes                                                                                           |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `node bin/cyberia instance snapshot test --drop --confirm dd-cyberia --dev` | Every workspace document of that instance                                                         |
-| `node bin/cyberia content workspace drop --confirm dd-cyberia --dev`        | Every content collection of the workspace and the files they reference                            |
-| `… workspace drop --include-runtime …`                                      | Also the player records: profiles, sessions, tickets, friendships, quest progress. Off by default |
-| `node bin/cyberia content object-layer --drop --confirm dd-cyberia --dev`   | Object Layer documents and their atlas assets                                                     |
-| `node bin/cyberia content release prune --keep 0 --dev`                     | Old release databases, except the protected ones                                                  |
+| Command                                                                     | Removes                                                                                |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `node bin/cyberia instance snapshot test --drop --confirm dd-cyberia --dev` | Every workspace document of that instance                                              |
+| `node bin/cyberia content workspace drop --confirm dd-cyberia --dev`        | Every content collection of the workspace and the Files only they referenced           |
+| `… workspace drop --include-runtime …`                                      | Also the player records: profiles, sessions, tickets, friendships, quest progress      |
+| `… workspace drop --include-saga-engine …`                                  | Also the Saga Engine workflows of every moderator. Development hosts only              |
+| `node bin/cyberia content object-layer --drop --confirm dd-cyberia --dev`   | Object Layer documents and their atlas assets; a definition ItemLedger registers stays |
+| `node bin/cyberia content release prune --keep 0 --dev`                     | Old release databases, except the protected ones                                       |
 
-Reimport after a partial reset with `content workspace import`. No reset removes the records of a
-content lifecycle. A canonical definition at the authority is
-never removed by a Cyberia reset: the next import finds it there and keeps its `olCid`.
+A clean slate for the Saga Engine is `drop --include-saga-engine`, then `content workspace import`
+and a new workflow for each saga you work on. Users and moderators, platform collections, lifecycle
+journals and registries stay through every reset. Reimport after a partial reset with
+`content workspace import`. A canonical definition at the authority is never removed by a Cyberia
+reset: the next import finds it there and keeps its `olCid`. An interrupted drop resumes when you
+run the same command again.
 
 ## Cache
 
@@ -295,14 +308,21 @@ with production values on a shared Valkey, and every host of the deploy has its 
 | Render, metadata, upscaled render, idle preview | For good, by render cid | Never: a cid names one content                  |
 | Render File bytes                               | For good, by File id    | Never: a File id names its bytes                |
 
-A write over the API invalidates its namespace at once. A CLI import writes MongoDB directly, so
-a value it changed stays in the cache until it expires, or until:
+A write over the API invalidates its namespace once it commits. A CLI import, a workspace drop and
+a saga publication write MongoDB directly, then invalidate the content namespaces of the host:
+instances, maps, client hints and Object Layer lists. Saga workflows are never cached. To see
+what Valkey holds, and to invalidate by hand:
 
-```
-node bin/cyberia cache clear --dev
+```bash
+node bin/cyberia cache status --dev
+node bin/cyberia cache clear --scope content --dev   # the content namespaces only
+node bin/cyberia cache clear --dev                   # every value of this host
 ```
 
-It removes every cached value of this host in this environment and touches no database. The
+A content clear gives each content namespace a new version and leaves the others. A host clear
+removes every cached value of this host in this environment. Neither touches a database. When
+Valkey does not answer, the command holds the invalidation back and says so: the engine serves the
+old values until their TTL ends. The
 Valkey server runs with `--maxmemory 256mb --maxmemory-policy allkeys-lru` (compose and the
 Kubernetes StatefulSet): every key is a cache entry or a TTL-bound guest identity. An evicted cache
 entry loads again; an evicted guest identity acts as an expired one
