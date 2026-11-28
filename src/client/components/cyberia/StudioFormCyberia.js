@@ -68,11 +68,6 @@ const STUDIO_FORM_STYLE = css`
     color: inherit;
     cursor: pointer;
   }
-  .studio-form button:disabled,
-  .studio-form-button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
   .studio-form-chip {
     display: inline-flex;
     align-items: center;

@@ -53,7 +53,21 @@ const draftOf = (baseRevision) => ({
   map: { code: 'glade', state: 'draft', draftRevision: 2 },
 });
 
-describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural Engine in a browser', () => {
+// moss-world as the world topology candidate of saga workflow wf-1 holds it: its maps, portals, layout and spawn.
+const topologyDraft = {
+  ...draftOf(4),
+  document: { ...draftOf(4).document, name: 'Moss World' },
+  conf: { aoiRadius: 12, economyCode: 'standard', entityDefaults: [] },
+  topologyRevision: 5,
+  maps: [
+    { code: 'camp', state: 'persisted', populationId: '', draftRevision: null },
+    { code: 'glade', state: 'draft', populationId: 'pop-1', draftRevision: 2 },
+  ],
+};
+delete topologyDraft.populationRevision;
+delete topologyDraft.map;
+
+describe.skipIf(!driver || !browserBinary)('Instance Studio in a draft context in a browser', () => {
   let browser, server, page, base, script, grid;
   let draftBase = 3;
   const errors = [];
@@ -63,6 +77,8 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
   const topologies = [];
   const connections = [];
   const pictures = [];
+  const sagaTopologies = [];
+  const sagaSaves = [];
 
   const shoot = async (name) => {
     if (!process.env.CYBERIA_UI_SCREENSHOTS) return;
@@ -83,7 +99,7 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
         });
       document.body.append(entry);
     });
-  const banner = () => page.locator('.instance-engine-population');
+  const banner = () => page.locator('.instance-engine-draft');
 
   beforeAll(async () => {
     const result = await build({
@@ -133,7 +149,7 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
       }
       if (path.includes('-preview')) {
         // A route of a moderator answers no bare image request: the session token goes in the header.
-        if (path.includes('/cyberia-procedural-population/')) {
+        if (path.includes('/cyberia-procedural-population/') || path.includes('/cyberia-saga-workflow/')) {
           pictures.push({ url: req.url, authorized: req.headers.authorization === 'Bearer studio-test' });
           if (!pictures.at(-1).authorized) {
             res.statusCode = 401;
@@ -150,6 +166,23 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
       let text = '';
       for await (const chunk of req) text += chunk;
       const body = JSON.parse(text || '{}');
+      const saga = '/cyberia-saga-workflow/wf-1/topology';
+      if (path.endsWith(`${saga}/portals`)) {
+        sagaTopologies.push(body);
+        return send({
+          maps: 2,
+          portalEntities: 2,
+          connections: 0,
+          unreachable: ['glade'],
+          unresolved: [],
+          invalid: [],
+          unconnected: [],
+        });
+      }
+      if (path.endsWith(`${saga}/instances/moss-world`)) {
+        if (req.method === 'PUT') sagaSaves.push(body);
+        return send(topologyDraft);
+      }
       const population = '/cyberia-procedural-population/pop-1';
       if (path.endsWith(population)) return send({ _id: 'pop-1', mapCode: 'glade', draft: { revision: 2 } });
       if (path.endsWith(`${population}/topology`)) {
@@ -290,7 +323,11 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
       ]),
     );
     await expect.poll(() => topologies.length).toBeGreaterThan(0);
-    expect(topologies.at(-1)).toEqual({ mapCodes: ['camp', 'glade'], portals: [] });
+    expect(topologies.at(-1)).toEqual({
+      mapCodes: ['camp', 'glade'],
+      portals: [],
+      playerSpawn: expect.objectContaining({ random: expect.any(Boolean) }),
+    });
     await shoot('instance-studio-population-stale.png');
 
     await page.getByRole('tab', { name: 'Maps', exact: true }).click();
@@ -326,6 +363,73 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio for the Procedural E
       'instance-engine-leave-confirm',
     ]);
     expect(await banner().isHidden()).toBe(true);
+    expect(canonical).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it('edits a world of the saga topology candidate: only its topology, saved to the candidate, then back to the topology review', async () => {
+    pictures.length = 0;
+    await page.goto(`${base}/?saga=wf-1&instanceCode=moss-world`);
+    await expect.poll(() => banner().innerText()).toContain('Saga topology review · Instance');
+    expect(await banner().innerText()).toContain('Saved to topology candidate · starts from revision 4');
+    expect(await banner().innerText()).toContain(
+      'The topology review edits the maps, portals, layout and spawn of this world',
+    );
+    expect(await page.locator('.instance-engine-crud [data-crud="save"]').innerText()).toContain(
+      'Save to topology candidate',
+    );
+    expect(
+      await page.locator('.instance-engine-identity').evaluateAll((nodes) => nodes.map((node) => node.inert)),
+    ).toEqual([true, true, true]);
+    expect(
+      await page.locator('.instance-engine-conf-fields').evaluateAll((nodes) => nodes.every((node) => node.inert)),
+    ).toBe(true);
+    expect(await page.locator('.instance-engine-topology-only').first().isVisible()).toBe(true);
+    await expect
+      .poll(() => pictures.map(({ url }) => url.replace(/^\/api\/v1/, '')))
+      .toEqual(
+        expect.arrayContaining([
+          '/cyberia-procedural-population/pop-1/map-preview?revision=2',
+          '/cyberia-saga-workflow/wf-1/topology/world-preview/moss-world?revision=5',
+        ]),
+      );
+    await expect.poll(() => sagaTopologies.length).toBeGreaterThan(0);
+    expect(sagaTopologies.at(-1)).toMatchObject({ mapCodes: ['camp', 'glade'], portals: [] });
+    await expect
+      .poll(() => page.locator('.instance-engine-topology').innerText())
+      .toContain('Maps a player cannot reach from the spawn: glade');
+
+    await page.getByRole('tab', { name: 'World', exact: true }).click();
+    await page.locator('.instance-engine-spawn-map-code').fill('camp');
+    await page.locator('.instance-engine-spawn-cell-x').fill('3');
+    await expect.poll(() => banner().innerText()).toContain('Unsaved changes');
+    await shoot('instance-studio-saga-topology.png');
+    await page.evaluate(() => {
+      window.opened = [];
+      const entry = Object.assign(document.createElement('button'), { className: 'main-btn-cyberia-saga-engine' });
+      entry.onclick = () =>
+        window.opened.push({
+          path: location.pathname,
+          query: Object.fromEntries(new URLSearchParams(location.search)),
+        });
+      document.body.append(entry);
+    });
+    await page.locator('.instance-engine-crud [data-crud="save"]').click();
+    await page.waitForFunction(() => window.opened.length === 1);
+    expect(sagaSaves).toEqual([
+      {
+        document: expect.objectContaining({
+          name: 'Moss World',
+          cyberiaMapCodes: ['camp', 'glade'],
+          playerSpawn: { sourceMapCode: 'camp', sourceCellX: 3, sourceCellY: 0, random: false },
+        }),
+        revision: 2,
+      },
+    ]);
+    expect(await page.evaluate(() => window.opened[0])).toEqual({
+      path: '/cyberia-saga-engine',
+      query: { workflow: 'wf-1', tab: 'topology-review' },
+    });
     expect(canonical).toEqual([]);
     expect(errors).toEqual([]);
   });

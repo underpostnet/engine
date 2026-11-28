@@ -25,14 +25,13 @@ import {
 import { Tabs } from '../core/Tabs.js';
 import { escapeHtml, htmls, s } from '../core/VanillaJs.js';
 import { CyberiaInstanceService } from '../../services/cyberia-instance/CyberiaInstanceService.js';
-import { CyberiaProceduralPopulationService as Population } from '../../services/cyberia-procedural-population/CyberiaProceduralPopulationService.js';
 import { CyberiaServerRegistryService } from '../../services/cyberia-server-registry/CyberiaServerRegistryService.js';
 import { CyberiaUniverseService } from '../../services/cyberia-universe/CyberiaUniverseService.js';
 import { GraphLayoutCyberia } from './GraphLayoutCyberia.js';
 import { InstanceEngineCyberia } from './InstanceEngineCyberia.js';
-import { ProceduralEngineCyberia } from './ProceduralEngineCyberia.js';
 import { CONTENT_CODE_PATTERN, resolveGraphLayout } from './SharedDefaultsCyberia.js';
 import { StudioCyberia } from './StudioCyberia.js';
+import { StudioDraftCyberia } from './StudioDraftCyberia.js';
 
 const EDITOR_ROUTE = 'cyberia-universe-engine';
 
@@ -91,6 +90,19 @@ const withRoute = (links, from, to, route) => {
 };
 
 class UniverseEngineCyberia {
+  /**
+   * Opens the editor on a universe, in a draft context when one is named.
+   * @param {{universeCode: string, instanceCode?: string, context?: {kind: 'population'|'saga', id: string}|null}} params
+   * @returns {boolean} Whether the host offers the editor.
+   */
+  static open({ universeCode, instanceCode = null, context = null }) {
+    return StudioCyberia.open(EDITOR_ROUTE, {
+      universeCode,
+      instanceCode,
+      ...(context ? StudioDraftCyberia.query(context.kind, context.id) : StudioDraftCyberia.PARAMS),
+    });
+  }
+
   static style = css`
     .universe-engine-stage {
       display: flex;
@@ -131,11 +143,6 @@ class UniverseEngineCyberia {
       background: transparent;
       color: inherit;
       cursor: pointer;
-    }
-    .universe-engine-side button:disabled,
-    .universe-engine-row button:disabled {
-      opacity: 0.4;
-      cursor: default;
     }
     .universe-engine-card {
       padding: 8px;
@@ -207,10 +214,10 @@ class UniverseEngineCyberia {
       refresh: 0,
       load: 0,
       runtime: 'loading',
-      // The Procedural Engine population the form edits a universe for: its id and revision, the universe and
-      // world the URL names, the universe as its working graph holds it, and each member as the graph holds
-      // it with its world picture.
-      population: null,
+      // The draft context the form edits a universe in (StudioDraftCyberia): its owner, id and revision, the
+      // universe and world the URL names, the universe as the draft holds it, and each member as the draft
+      // holds it with its world picture.
+      context: null,
     };
 
     const dirty = () => topologyKey(readForm()) !== state.saved;
@@ -236,8 +243,8 @@ class UniverseEngineCyberia {
       state.graph.update({
         nodes: instances.map(({ instanceCode, x, y }) => {
           const member = state.members.get(instanceCode);
-          const graphed = state.population?.members.get(instanceCode);
-          const picture = state.population?.pictures.get(instanceCode);
+          const graphed = state.context?.members.get(instanceCode);
+          const picture = state.context?.pictures.get(instanceCode);
           return {
             code: instanceCode,
             label: member?.name || instanceCode,
@@ -245,10 +252,10 @@ class UniverseEngineCyberia {
             note: [
               graphed?.state === 'missing'
                 ? 'Invalid reference'
-                : state.population && StudioCyberia.previewLabel(picture ?? null, graphed?.preview ?? 'persisted'),
-              ['draft', 'new'].includes(graphed?.state) && 'Saved to Procedural Draft',
-              state.population &&
-                !(state.population.view?.persistedMembers ?? []).includes(instanceCode) &&
+                : state.context && StudioCyberia.previewLabel(picture ?? null, graphed?.preview ?? 'persisted'),
+              ['draft', 'new'].includes(graphed?.state) && `Saved to ${state.context.holder}`,
+              state.context &&
+                !(state.context.view?.persistedMembers ?? []).includes(instanceCode) &&
                 'Pending association',
               member?.served === false && 'Not in the served content',
             ]
@@ -256,7 +263,7 @@ class UniverseEngineCyberia {
               .join(' · '),
             x,
             y,
-            image: state.population ? (picture?.url ?? '') : member?.previewUrl || '',
+            image: state.context ? (picture?.url ?? '') : member?.previewUrl || '',
             status: state.runtime === 'ready' ? (member?.status ?? '') : '',
             muted: member?.served === false,
           };
@@ -274,11 +281,12 @@ class UniverseEngineCyberia {
         '.universe-engine-dirty-slot',
         dirty()
           ? html`<div class="universe-engine-dirty" role="status">
-              Unsaved changes. ${state.population ? 'Save to Procedural Draft to keep them.' : 'Save to keep them.'}
+              Unsaved changes.
+              ${state.context ? `${StudioDraftCyberia.words(state.context, { noun: 'universe' }).save} to keep them.` : 'Save to keep them.'}
             </div>`
           : '',
       );
-      if (state.population) paintPopulation();
+      if (state.context) paintDraft();
       renderSide();
     };
 
@@ -403,9 +411,10 @@ class UniverseEngineCyberia {
           renderGraph();
         };
       s('.universe-engine-open-instance').onclick = () =>
-        state.population
-          ? InstanceEngineCyberia.open({ instanceCode: code, population: state.population.id })
-          : InstanceEngineCyberia.open({ instanceCode: code });
+        InstanceEngineCyberia.open({
+          instanceCode: code,
+          context: state.context && { kind: state.context.kind, id: state.context.id },
+        });
       if (s('.universe-engine-remove'))
         s('.universe-engine-remove').onclick = () => {
           state.draft.instances = state.draft.instances.filter(({ instanceCode }) => instanceCode !== code);
@@ -422,13 +431,13 @@ class UniverseEngineCyberia {
       const refresh = ++state.refresh;
       state.runtime = 'loading';
       renderGraph();
-      const { population } = state;
-      const viewed = population ? Boolean(population.view) : Boolean(state.id);
+      const { context } = state;
+      const viewed = context ? Boolean(context.view) : Boolean(state.id);
       const [viewResult, endpointsResult] = await Promise.allSettled([
-        population?.view
-          ? Population.getDocumentDraft({ id: population.id, kind: 'universes', code: population.view.code }).then(
-              (result) => ({ ...result, data: result.data?.view }),
-            )
+        context?.view
+          ? context
+              .read({ id: context.id, kind: 'universes', code: context.view.code })
+              .then((result) => ({ ...result, data: result.data?.view }))
           : state.id
             ? CyberiaUniverseService.view({ code: state.draft.code })
             : null,
@@ -507,7 +516,7 @@ class UniverseEngineCyberia {
 
     const save = async () => {
       const body = readForm();
-      if (state.population) return await saveToDraft(body);
+      if (state.context) return await saveToDraft(body);
       if (!CONTENT_CODE_PATTERN.test(body.code)) {
         NotificationManager.Push({
           html: 'The code takes letters, digits, dots, dashes and underscores.',
@@ -528,37 +537,35 @@ class UniverseEngineCyberia {
     };
 
     /**
-     * Reads each member of the form as the working graph of the population holds it, and its world picture
-     * at the revision of the population: the same picture the Instance Studio and the runtime context show.
+     * Reads each member of the form as its draft context holds it, and its world picture at the revision
+     * of the context: the same picture the Instance Studio shows.
      */
     const loadPictures = async () => {
-      const { population } = state;
-      if (!population) return;
+      const { context } = state;
+      if (!context) return;
       await Promise.all(
         state.draft.instances.map(async ({ instanceCode }) => {
-          if (!population.members.has(instanceCode)) {
-            const read = await Population.getDocumentDraft({
-              id: population.id,
-              kind: 'instances',
-              code: instanceCode,
-            }).catch((error) => ({ status: 'error', message: error.message }));
-            population.members.set(
+          if (!context.members.has(instanceCode)) {
+            const read = await context
+              .read({ id: context.id, kind: 'instances', code: instanceCode })
+              .catch((error) => ({ status: 'error', message: error.message }));
+            context.members.set(
               instanceCode,
               read.status === 'success' ? read.data : { instanceCode, state: read.code === 404 ? 'missing' : 'unread' },
             );
             if (read.status !== 'success' && read.code !== 404)
-              population.pictures.set(instanceCode, { state: 'failed', message: read.message });
+              context.pictures.set(instanceCode, { state: 'failed', message: read.message });
           }
-          if (population.members.get(instanceCode).state === 'missing' || population.pictures.has(instanceCode)) return;
-          const picture = await Population.worldPicture({
-            id: population.id,
+          if (context.members.get(instanceCode).state === 'missing' || context.pictures.has(instanceCode)) return;
+          const picture = await context.worldPicture({
+            id: context.id,
             code: instanceCode,
-            revision: population.revision,
+            revision: context.revision,
           });
-          if (state.population === population) population.pictures.set(instanceCode, picture);
+          if (state.context === context) context.pictures.set(instanceCode, picture);
         }),
       );
-      if (state.population === population) renderGraph();
+      if (state.context === context) renderGraph();
     };
 
     /** Adds a world to the draft on the first free cell; a save keeps it. */
@@ -582,19 +589,20 @@ class UniverseEngineCyberia {
       return join(code);
     };
 
-    /** Saves the form to the draft of the population, never to the stored universe, and goes back to it. */
+    /** Saves the form to its draft, never to the stored universe, and goes back to the owner of the draft. */
     const saveToDraft = async ({ code, ...document }) => {
       if (!CONTENT_CODE_PATTERN.test(code))
         return NotificationManager.Push({
           html: 'The code takes letters, digits, dots, dashes and underscores.',
           status: 'error',
         });
-      const { view } = state.population;
-      const result = await Population.saveDocumentDraft({
-        id: state.population.id,
+      const { context } = state;
+      const result = await context.save({
+        id: context.id,
         kind: 'universes',
         code,
-        body: { document, baseRevision: view ? view.revision : null, revision: view?.draftRevision ?? 0 },
+        view: context.view,
+        body: { document },
       });
       if (result.status !== 'success')
         return NotificationManager.Push({
@@ -602,40 +610,40 @@ class UniverseEngineCyberia {
           status: result.code === 409 ? 'warning' : 'error',
         });
       NotificationManager.Push({
-        html: `Saved ${escapeHtml(code)} to the Procedural Draft. The stored universe does not change.`,
+        html: `Saved ${escapeHtml(code)} to the ${escapeHtml(context.holder)}. The stored universe does not change.`,
         status: 'success',
       });
       state.saved = topologyKey(readForm());
-      returnToPopulation();
+      returnToDraft();
     };
 
-    // ?population=<id> opens the form for the Procedural Engine on the universe ?universeCode= as the
-    // working graph of the population holds it, else on a new universe, with the world ?instanceCode= among
-    // its members. A save writes the draft of the population and returns to it.
-    const enterPopulation = async (
-      { population: id, universeCode = '', instanceCode = '' },
-      { force = false } = {},
-    ) => {
-      const current = state.population;
+    // ?population=<id> or ?saga=<id> opens the form in a draft context (StudioDraftCyberia) on the universe
+    // ?universeCode= as the draft holds it, else on a new universe, with the world ?instanceCode= among its
+    // members. A save writes the draft and returns to its owner.
+    const enterDraft = async (queryParams, { force = false } = {}) => {
+      const draftContext = StudioDraftCyberia.fromQuery(queryParams);
+      const { universeCode = '', instanceCode = '' } = queryParams;
+      const current = state.context;
       if (
         !force &&
-        current?.id === id &&
+        current?.kind === draftContext.kind &&
+        current.id === draftContext.id &&
         current.universeCode === universeCode &&
         current.instanceCode === instanceCode
       )
         return;
       const request = ++state.load;
       const result = universeCode
-        ? await Population.getDocumentDraft({ id, kind: 'universes', code: universeCode })
+        ? await draftContext.read({ id: draftContext.id, kind: 'universes', code: universeCode })
         : null;
       if (!state.active || request !== state.load) return;
       if (result && result.status !== 'success')
         return NotificationManager.Push({ html: escapeHtml(result.message), status: 'error' });
       const view = result?.data ?? null;
-      const revision = view?.populationRevision ?? (await Population.get({ id })).data?.revision;
+      const revision = await draftContext.revision({ id: draftContext.id, view });
       if (!state.active || request !== state.load) return;
-      state.population = {
-        id,
+      state.context = {
+        ...draftContext,
         universeCode,
         instanceCode,
         view,
@@ -648,35 +656,35 @@ class UniverseEngineCyberia {
         await join(instanceCode);
       void loadPictures();
       state.crud?.refresh();
-      paintPopulation();
+      paintDraft();
     };
 
-    /** Back to the runtime context of the population. Unsaved changes go once the moderator confirms; the saved draft stays. */
-    const returnToPopulation = async () => {
+    /** Back to the owner of the draft. Unsaved changes go once the moderator confirms; the saved draft stays. */
+    const returnToDraft = async () => {
+      const { context } = state;
       if (dirty()) {
         const answer = await Modal.RenderConfirm({
           id: 'universe-engine-leave-confirm',
           html: async () =>
             html`<div class="in section-mp">
-              Leave without saving? Your unsaved changes go. What the Procedural Draft holds stays.
+              ${escapeHtml(StudioDraftCyberia.words(context, { noun: 'universe' }).leave)}
             </div>`,
           confirmLabel: 'Leave without saving',
           danger: true,
         });
         if (answer.status !== 'confirm') return;
       }
-      const { id } = state.population;
-      state.population = null;
+      state.context = null;
       state.crud?.refresh();
-      paintPopulation();
-      setQueryParams({ population: null, universeCode: null, instanceCode: null }, { replace: true });
-      ProceduralEngineCyberia.open({ populationId: id, step: 'context' });
+      paintDraft();
+      setQueryParams({ ...StudioDraftCyberia.PARAMS, universeCode: null, instanceCode: null }, { replace: true });
+      context.back({ id: context.id });
     };
 
     /** Moves the saved draft onto the revision the stored universe is at now; a field both changed asks first. */
-    const rebasePopulation = async () => {
-      const { id, universeCode, instanceCode, view } = state.population;
-      const rebase = (body) => Population.rebaseDocumentDraft({ id, kind: 'universes', code: view.code, body });
+    const rebaseDraft = async () => {
+      const { context } = state;
+      const rebase = (body) => context.rebase({ id: context.id, kind: 'universes', code: context.view.code, body });
       let result = await rebase({});
       if (result.code === 409) {
         const answer = await Modal.RenderConfirm({
@@ -689,36 +697,44 @@ class UniverseEngineCyberia {
       }
       if (result.status !== 'success')
         return NotificationManager.Push({ html: escapeHtml(result.message), status: 'error' });
-      await enterPopulation({ population: id, universeCode, instanceCode }, { force: true });
+      await enterDraft(getQueryParams(), { force: true });
     };
 
-    const paintPopulation = () => {
-      const view = state.population?.view;
+    const paintDraft = () => {
+      const { context } = state;
+      const view = context?.view;
+      const words = context && StudioDraftCyberia.words(context, { noun: 'universe' });
       const stale = view?.state === 'draft' && view.revision !== view.baseRevision;
       const status = !view
         ? 'New universe · not saved'
-        : view.state === 'persisted'
-          ? `Persisted · revision ${view.revision}`
-          : view.state === 'new'
-            ? 'Saved to Procedural Draft · new universe'
-            : stale
-              ? `Saved to Procedural Draft · the stored universe moved to revision ${view.revision}`
-              : `Saved to Procedural Draft · starts from revision ${view.baseRevision}`;
+        : view.locked
+          ? `Read only · ${view.locked}`
+          : view.state === 'persisted'
+            ? `Persisted · revision ${view.revision}`
+            : view.state === 'new'
+              ? `${words.saved} · new universe`
+              : stale
+                ? `${words.saved} · the stored universe moved to revision ${view.revision}`
+                : `${words.saved} · starts from revision ${view.baseRevision}`;
       StudioCyberia.paintContext(
-        s('.universe-engine-population'),
-        state.population && {
-          label: 'Procedural Engine · Universe',
+        s('.universe-engine-draft'),
+        context && {
+          label: words.label,
           state: {
             text: dirty() ? `${status} · Unsaved changes` : status,
-            tone: stale || dirty() ? 'warn' : view && view.state !== 'persisted' ? 'good' : undefined,
+            tone: view?.locked || stale || dirty() ? 'warn' : view && view.state !== 'persisted' ? 'good' : undefined,
           },
-          note: `${state.population.instanceCode ? `World ${state.population.instanceCode} is among its members. ` : ''}Save to Procedural Draft keeps the change in the population and returns to it; the stored universe changes when the population publishes.`,
-          actions: stale
-            ? [{ label: `Rebase on revision ${view.revision}`, icon: 'fa-solid fa-code-merge', run: rebasePopulation }]
-            : [],
-          back: returnToPopulation,
+          note: `${context.instanceCode ? `World ${context.instanceCode} is among its members. ` : ''}${words.note}`,
+          actions:
+            stale && context.rebase
+              ? [{ label: `Rebase on revision ${view.revision}`, icon: 'fa-solid fa-code-merge', run: rebaseDraft }]
+              : [],
+          back: returnToDraft,
         },
       );
+      // A context that edits the topology alone keeps the name and the description as they are.
+      const locked = Boolean(context?.fields('universes'));
+      for (const id of [idName, idDescription]) if (s(`.${id}`)) s(`.${id}`).disabled = locked;
     };
 
     /** Places every member on the default cells: an explicit operation, saved only with Save. */
@@ -745,11 +761,11 @@ class UniverseEngineCyberia {
 
     const onQuery = async (queryParams) => {
       if (!s('.universe-engine-container') || !isCurrentRoute(EDITOR_ROUTE)) return;
-      if (queryParams.population) return await enterPopulation(queryParams);
-      if (state.population) {
-        state.population = null;
+      if (StudioDraftCyberia.fromQuery(queryParams)) return await enterDraft(queryParams);
+      if (state.context) {
+        state.context = null;
         state.crud?.refresh();
-        paintPopulation();
+        paintDraft();
       }
       if (queryParams.universeCode) await loadByCode(queryParams.universeCode);
     };
@@ -788,19 +804,23 @@ class UniverseEngineCyberia {
       });
       state.crud = EditorCrud.bind(s('.universe-engine-crud'), () => ({
         subject: 'universe',
-        id: state.id ?? state.population?.view?.code ?? null,
+        id: state.id ?? state.context?.view?.code ?? null,
         name: state.draft.code,
-        ...(!state.population && { new: () => load(null) }),
+        ...(!state.context && { new: () => load(null) }),
         reset: async () => {
-          if (state.population) return await enterPopulation(getQueryParams(), { force: true });
+          if (state.context) return await enterDraft(getQueryParams(), { force: true });
           const { status, data, message } = await CyberiaUniverseService.get({ id: state.draft.code });
           if (status === 'success' && data) await load(data);
           else NotificationManager.Push({ html: message, status: 'error' });
         },
-        ...(state.population && { labels: { save: 'Save to Procedural Draft', reset: 'Reset to saved draft' } }),
+        ...(state.context && {
+          labels: (({ save: saveLabel, reset }) => ({ save: saveLabel, reset }))(
+            StudioDraftCyberia.words(state.context, { noun: 'universe' }),
+          ),
+        }),
         ...(canMutate && { save }),
         ...(canMutate &&
-          !state.population && {
+          !state.context && {
             delete: async () => {
               const result = await EditorCrud.remove(CyberiaUniverseService, {
                 id: state.id,
@@ -824,7 +844,7 @@ class UniverseEngineCyberia {
       s('.universe-engine-refresh').onclick = refreshRuntime;
       await ListPager.load(libraryId);
       const query = getQueryParams();
-      if (query.population) await enterPopulation(query);
+      if (StudioDraftCyberia.fromQuery(query)) await enterDraft(query);
       else if (query.universeCode) await loadByCode(query.universeCode);
       else await load(null);
     });
@@ -862,7 +882,7 @@ class UniverseEngineCyberia {
         );
         for (const button of document.querySelectorAll('.universe-engine-library-open'))
           button.onclick = async () => {
-            if (state.population)
+            if (state.context)
               setQueryParams({ universeCode: button.dataset.code, instanceCode: null }, { replace: true });
             else await loadByCode(button.dataset.code);
             Tabs.select(s('.universe-engine-tabs'), 'graph');
@@ -875,7 +895,7 @@ class UniverseEngineCyberia {
         ${UniverseEngineCyberia.style}
       </style>
       <div class="in section-mp studio-editor universe-engine-container">
-        <div class="in studio-context universe-engine-population" role="status" aria-live="polite" hidden></div>
+        <div class="in studio-context universe-engine-draft" role="status" aria-live="polite" hidden></div>
         ${EditorCrud.render({ id: 'universe-engine-crud', label: 'Universe' })}
         ${Tabs.render({
           id: 'universe-engine-tabs',

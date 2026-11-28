@@ -32,10 +32,10 @@ import { EditorDraftStore } from '../core/EditorDraftStore.js';
 import { EditorLayout } from '../core/EditorLayout.js';
 import { Tabs } from '../core/Tabs.js';
 import { MapStudioCyberia } from './MapStudioCyberia.js';
-import { ProceduralEngineCyberia } from './ProceduralEngineCyberia.js';
-import { CyberiaProceduralPopulationService } from '../../services/cyberia-procedural-population/CyberiaProceduralPopulationService.js';
+import { StudioCyberia } from './StudioCyberia.js';
+import { StudioDraftCyberia } from './StudioDraftCyberia.js';
 import { MapAudioCyberia } from './MapAudioCyberia.js';
-import { animationPace, drawEntities, mapMediaDrawing, mapMediaLabel } from './MapPlacementCyberia.js';
+import { animationPace, drawEntities, fillTiles, mapMediaDrawing, mapMediaLabel } from './MapPlacementCyberia.js';
 import '../core/ColorPaletteElement.js';
 
 const DEFAULT_ENTITY_TYPE = ENTITY_TYPES.floor;
@@ -91,8 +91,11 @@ class MapEngineCyberia {
   static history = new CommandHistory({ limit: 200 });
   // The revision of the stored map the editor loaded; a save names it.
   static currentRevision = null;
-  /** The map population whose draft the editor composes: `{ id, mapCode, revision, baseRevision, previewKeys, missing, items }`; null on the live map. */
-  static population = null;
+  /**
+   * The map draft the editor composes in a draft context (StudioDraftCyberia): `{ context, mapCode, name,
+   * revision, baseRevision, previewKeys, missing, items }`; null on the live map.
+   */
+  static draftMap = null;
   /** The binding each item id of the live map runs, `{ cid, hasRender }`, or null for an unbound one. */
   static bindings = new Map();
   /** The next frame of an animated canvas. */
@@ -215,7 +218,7 @@ class MapEngineCyberia {
       containerClass: 'inl',
       excludeSelected: true,
       serviceProvider: async (q) => {
-        const drafted = (MapEngineCyberia.population?.items ?? [])
+        const drafted = (MapEngineCyberia.draftMap?.items ?? [])
           .filter(({ itemId }) => itemId.includes(q))
           .map(({ itemId }) => createDropdownOption(itemId));
         const result = await ObjectLayerService.searchItemIds({ q });
@@ -371,19 +374,19 @@ class MapEngineCyberia {
   }
 
   /**
-   * The CID that draws an item: the one a population draft would publish it with, else its binding
+   * The CID that draws an item: the one a map draft would publish it with, else its binding
    * when it has a render; null when nothing draws it, undefined while the binding loads.
    */
   static cidOf = (itemId) => {
-    if (MapEngineCyberia.population) return MapEngineCyberia.population.previewKeys[itemId] ?? null;
+    if (MapEngineCyberia.draftMap) return MapEngineCyberia.draftMap.previewKeys[itemId] ?? null;
     const binding = MapEngineCyberia.bindings.get(itemId);
     return binding === undefined ? undefined : binding?.hasRender ? binding.cid : null;
   };
 
-  /** Why nothing draws an item: the reason of the population draft, else its binding. */
+  /** Why nothing draws an item: the reason of the map draft, else its binding. */
   static missingOf = (itemId) => {
-    if (MapEngineCyberia.population)
-      return MapEngineCyberia.population.missing.find((entry) => entry.itemId === itemId)?.reason ?? 'No artwork';
+    if (MapEngineCyberia.draftMap)
+      return MapEngineCyberia.draftMap.missing.find((entry) => entry.itemId === itemId)?.reason ?? 'No artwork';
     return MapEngineCyberia.bindings.get(itemId)
       ? `${itemId} runs a definition with no render`
       : `No definition is bound to ${itemId}`;
@@ -400,9 +403,7 @@ class MapEngineCyberia {
   /** Reads the binding of each item of the live map it does not know, then the sprite of each item. */
   static async preloadEntityObjectLayers(onLoad = null) {
     const itemIds = [...new Set(MapEngineCyberia.entities.flatMap((entity) => entity.objectLayerItemIds || []))];
-    const unknown = MapEngineCyberia.population
-      ? []
-      : itemIds.filter((itemId) => !MapEngineCyberia.bindings.has(itemId));
+    const unknown = MapEngineCyberia.draftMap ? [] : itemIds.filter((itemId) => !MapEngineCyberia.bindings.has(itemId));
     if (unknown.length > 0) {
       const response = await CyberiaItemCatalogService.resolve({ itemIds: unknown });
       for (const itemId of unknown)
@@ -797,14 +798,14 @@ class MapEngineCyberia {
         ${currentMapId ? media.text : 'Not saved: the preview shows the draft. A save stores the map and draws it.'}
       </div>`;
     const retry = s('.btn-map-engine-media-retry');
-    if (retry) retry.hidden = !(currentMapId && media.retry && !MapEngineCyberia.population);
+    if (retry) retry.hidden = !(currentMapId && media.retry && !MapEngineCyberia.draftMap);
   }
 
   /** Draws the map the editor holds again, a moment after its last change, while the media panel shows and no stored preview shows its revision. */
   static scheduleDraftPreview() {
     clearTimeout(MapEngineCyberia.draftTimer);
     const panel = s('.map-engine-media');
-    if (!panel?.offsetParent || MapEngineCyberia.population || MapEngineCyberia.storedPreviewReady()) return;
+    if (!panel?.offsetParent || MapEngineCyberia.draftMap || MapEngineCyberia.storedPreviewReady()) return;
     MapEngineCyberia.draftTimer = setTimeout(() => MapEngineCyberia.drawDraftPreview(), 400);
   }
 
@@ -1011,20 +1012,18 @@ class MapEngineCyberia {
         ? [...DropDown.Tokens[idObjLayerDropdown].value]
         : [];
       const { cols, rows } = getCanvasParams();
-      const dimX = ep.dimX || 1;
-      const dimY = ep.dimY || 1;
+      let tiles;
+      try {
+        tiles = fillTiles({ gridX: cols, gridY: rows }, ep);
+      } catch (error) {
+        NotificationManager.Push({ html: error.message, status: 'error' });
+        return;
+      }
       MapEngineCyberia.commitEntityMutation('BatchPlace', () => {
-        for (let r = 0; r < rows; r += dimY) {
-          for (let c = 0; c < cols; c += dimX) {
-            const tile = {
-              ...ep,
-              initCellX: c,
-              initCellY: r,
-              objectLayerItemIds: [...ep.objectLayerItemIds],
-            };
-            applyRandomFactorsToDimensions(tile);
-            MapEngineCyberia.entities.push(tile);
-          }
+        for (const origin of tiles) {
+          const tile = { ...ep, ...origin, objectLayerItemIds: [...ep.objectLayerItemIds] };
+          applyRandomFactorsToDimensions(tile);
+          MapEngineCyberia.entities.push(tile);
         }
       });
     };
@@ -1166,11 +1165,13 @@ class MapEngineCyberia {
       return payload;
     };
 
-    // Unsaved work stays in this browser until a save, one draft per map code or population.
-    const draftKey = () =>
-      MapEngineCyberia.population
-        ? `cyberia-map-population:${MapEngineCyberia.population.id}`
+    // Unsaved work stays in this browser until a save, one draft per map code or draft context.
+    const draftKey = () => {
+      const { draftMap } = MapEngineCyberia;
+      return draftMap
+        ? `cyberia-map-${draftMap.context.kind}:${draftMap.context.id}:${draftMap.mapCode}`
         : `cyberia-map:${MapEngineCyberia.currentMapCode || 'new'}`;
+    };
     let draft = EditorDraftStore.debounced(draftKey());
     const followDraft = () => {
       draft.cancel();
@@ -1191,32 +1192,33 @@ class MapEngineCyberia {
       MapEngineCyberia.scheduleDraftPreview();
     };
 
-    // A population draft saves its placements to the population; the live map does not change.
-    const savePopulationDraft = async () => {
-      const { population } = MapEngineCyberia;
+    // A map draft saves its grid and placements to its draft context; the live map does not change.
+    const saveDraftMap = async () => {
+      const { draftMap } = MapEngineCyberia;
+      const { context, mapCode } = draftMap;
       const { cols, rows, cellW, cellH } = getCanvasParams();
-      const result = await CyberiaProceduralPopulationService.saveDraft({
-        id: population.id,
+      const result = await context.map.save({
+        id: context.id,
+        code: mapCode,
         body: {
           grid: { gridX: cols, gridY: rows, cellWidth: cellW, cellHeight: cellH },
           entities: MapEngineCyberia.entities,
-          revision: population.revision,
-          baseRevision: population.baseRevision,
+          revision: draftMap.revision,
+          baseRevision: draftMap.baseRevision,
         },
       });
       if (result.status !== 'success') return NotificationManager.Push({ html: result.message, status: 'error' });
-      Object.assign(population, { revision: result.data.revision, baseRevision: result.data.baseRevision });
+      Object.assign(draftMap, { revision: result.data.revision, baseRevision: result.data.baseRevision });
       await dropDraft();
-      await readPopulationKeys();
-      paintPopulation();
+      await readDraftKeys();
       NotificationManager.Push({
-        html: `Draft revision ${result.data.revision} saved. The live map does not change until you publish.`,
+        html: `Draft revision ${result.data.revision} saved. ${context.map.saved}`,
         status: 'success',
       });
     };
 
     const saveMap = async () => {
-      if (MapEngineCyberia.population) return await savePopulationDraft();
+      if (MapEngineCyberia.draftMap) return await saveDraftMap();
       // A custom thumbnail uploads with the save; without one, the preview is the thumbnail.
       const thumbnailInput = s(`.${idThumbnail}`);
       const hasCustomThumbnail =
@@ -1257,12 +1259,12 @@ class MapEngineCyberia {
 
     const leaveDraftFirst = () =>
       NotificationManager.Push({
-        html: 'Leave the population draft first: it composes the grid and the placements only.',
+        html: 'Leave the draft first: it composes the grid and the placements only.',
         status: 'warning',
       });
 
     const cloneMap = async () => {
-      if (MapEngineCyberia.population) return leaveDraftFirst();
+      if (MapEngineCyberia.draftMap) return leaveDraftFirst();
       let cloneThumbnailId = null;
 
       // A custom thumbnail uploads as a file of its own: the clone never shares the File of the source.
@@ -1452,7 +1454,7 @@ class MapEngineCyberia {
     };
 
     const deleteMap = async () => {
-      if (MapEngineCyberia.population) return leaveDraftFirst();
+      if (MapEngineCyberia.draftMap) return leaveDraftFirst();
       const result = await EditorCrud.remove(CyberiaMapService, {
         id: MapEngineCyberia.currentMapId,
         subject: 'map',
@@ -1489,90 +1491,82 @@ class MapEngineCyberia {
       }
     };
 
-    // The banner of a population draft: which population, which draft revision, and the way back.
-    const paintPopulation = () => {
-      const banner = s('.map-engine-population');
-      if (!banner) return;
-      const { population } = MapEngineCyberia;
-      banner.hidden = !population;
-      if (!population) return;
-      banner.innerHTML = html`<span class="map-engine-population-title"
-          ><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Population draft of
-          ${population.mapCode}</span
-        >
-        <span>
-          ${population.revision ? `Draft revision ${population.revision}` : 'Not saved yet'} · from map revision
-          ${population.baseRevision}. Save stores the grid and the placements in the draft; the live map does not change
-          until you publish.
-        </span>
-        ${
-          population.missing.length > 0
-            ? html`<details class="map-engine-population-missing">
-                <summary>${population.missing.length} items have no artwork to draw</summary>
-                <ul>
-                  ${population.missing.map(({ reason }) => html`<li>${reason}</li>`).join('')}
-                </ul>
-              </details>`
-            : ''
-        }
-        <span class="map-engine-population-actions">
-          <button type="button" class="map-engine-population-back">
-            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to population
-          </button>
-          <button type="button" class="map-engine-population-leave">
-            <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Open the live map
-          </button>
-        </span>`;
-      banner.querySelector('.map-engine-population-back').onclick = () =>
-        ProceduralEngineCyberia.open({ populationId: population.id });
-      banner.querySelector('.map-engine-population-leave').onclick = () => setQueryParams({ population: null });
+    // The banner of a map draft: its context, its draft revision, the items nothing draws, and the way back.
+    const paintDraft = () => {
+      const { draftMap } = MapEngineCyberia;
+      const banner = s('.map-engine-draft');
+      if (!draftMap) return StudioCyberia.paintContext(banner, null);
+      const { context, mapCode, name, revision, baseRevision, missing, locked } = draftMap;
+      StudioCyberia.paintContext(banner, {
+        label: context.map.title({ name, mapCode }),
+        note: `${revision ? `Draft revision ${revision}` : 'Not saved yet'} · from map revision ${baseRevision ?? 'none'}. Save stores the grid and the placements in the draft. ${context.map.saved} The audio is not part of the draft.`,
+        state: locked
+          ? { text: `Read only · ${locked}`, tone: 'warn' }
+          : missing.length > 0
+            ? { text: `No artwork draws ${missing.map(({ itemId }) => itemId).join(', ')}`, tone: 'warn' }
+            : undefined,
+        back: () => context.map.back(context),
+      });
     };
 
-    // The CID that draws each item, the items nothing draws and the items of the population. A selection
-    // in the population changes them, so the Studio reads them again whenever it comes back to the draft.
-    const readPopulationKeys = async () => {
-      const { population } = MapEngineCyberia;
-      const read = await CyberiaProceduralPopulationService.getDraft({ id: population.id });
+    // The CID that draws each item, the items nothing draws and the items of the draft. A selection in
+    // the population changes them, so the Studio reads them again whenever it comes back to the draft.
+    const readDraftKeys = async () => {
+      const { draftMap } = MapEngineCyberia;
+      const read = await draftMap.context.map.read({ id: draftMap.context.id, code: draftMap.mapCode });
       if (read.status !== 'success') return NotificationManager.Push({ html: read.message, status: 'error' });
       const { previewKeys, missing, items } = read.data;
-      Object.assign(population, { previewKeys, missing, items });
+      Object.assign(draftMap, { previewKeys, missing, items });
       MapEngineCyberia.refreshEntityEditor();
-      paintPopulation();
+      paintDraft();
     };
 
-    // ?population=<id> composes the draft of that population over its map: its grid and placements,
-    // and each item drawn by the CID the population would publish.
+    // ?population=<id> or ?saga=<id>&mapCode=<code> composes the draft of that context over its map: its
+    // grid and placements, and each item drawn by the CID the draft would publish. A map the context
+    // drafts opens with no live map; a draft the context cannot read is an error, never the live map.
     let entering = null;
-    const enterPopulation = async (id) => {
-      if (entering === id) return;
-      entering = id;
+    const enterDraft = async (context, code) => {
+      const key = `${context.kind}:${context.id}:${code ?? ''}`;
+      if (entering === key) return;
+      entering = key;
       try {
-        const draft = await CyberiaProceduralPopulationService.getDraft({ id });
-        if (draft.status !== 'success') return NotificationManager.Push({ html: draft.message, status: 'error' });
-        const map = await CyberiaMapService.get({ id: draft.data.mapCode });
-        if (map.status !== 'success' || !map.data?._id)
-          return NotificationManager.Push({
-            html: `No map answers to the code "${draft.data.mapCode}"`,
-            status: 'error',
-          });
-        const { mapCode, revision, baseRevision, previewKeys, missing, items, grid, entities, savedAt } = draft.data;
-        MapEngineCyberia.population = { id, mapCode, revision, baseRevision, previewKeys, missing, items };
+        const read = await context.map.read({ id: context.id, code });
+        if (read.status !== 'success') return NotificationManager.Push({ html: read.message, status: 'error' });
+        const { mapId, mapCode, revision, baseRevision, previewKeys, missing, items, grid, entities, savedAt } =
+          read.data;
+        const live = mapId ? await CyberiaMapService.get({ id: mapCode }) : null;
+        const base = live?.status === 'success' && live.data?._id ? live.data : { code: mapCode, revision: null };
+        MapEngineCyberia.draftMap = {
+          context,
+          mapCode,
+          name: read.data.context?.name ?? '',
+          locked: read.data.locked ?? '',
+          revision,
+          baseRevision,
+          previewKeys,
+          missing,
+          items,
+        };
         MapEngineCyberia.showObjectLayers = true;
         for (const control of s('.map-engine-container').querySelectorAll('[data-map-toggle="showObjectLayers"]'))
           control.setAttribute('aria-pressed', 'true');
-        paintPopulation();
-        await loadMap({ ...map.data, ...grid, entities, updatedAt: savedAt ?? map.data.updatedAt });
+        paintDraft();
+        await loadMap({ ...base, ...grid, entities, updatedAt: savedAt ?? base.updatedAt });
+        MapAudioCyberia.lock('The audio is not part of the draft: edit it once the map is published.');
       } finally {
         entering = null;
       }
     };
 
-    const leavePopulation = async () => {
-      MapEngineCyberia.population = null;
-      paintPopulation();
+    const leaveDraft = async () => {
+      const { mapCode } = MapEngineCyberia.draftMap;
+      MapEngineCyberia.draftMap = null;
+      MapAudioCyberia.lock('');
+      paintDraft();
       followDraft();
-      const { status, data } = await CyberiaMapService.get({ id: MapEngineCyberia.currentMapCode });
-      if (status === 'success' && data) await loadMap(data);
+      const { status, data } = await CyberiaMapService.get({ id: mapCode });
+      if (status === 'success' && data?._id) await loadMap(data);
+      else newMap();
     };
 
     listenQueryParamsChange({
@@ -1580,10 +1574,15 @@ class MapEngineCyberia {
       event: async (queryParams) => {
         if (!s(`.${idCode}`)) return;
         const code = queryParams.mapCode || null;
-        const population = queryParams.population || null;
-        if (population && population !== MapEngineCyberia.population?.id) return await enterPopulation(population);
-        if (population) return await readPopulationKeys();
-        if (!population && MapEngineCyberia.population) return await leavePopulation();
+        const context = StudioDraftCyberia.fromQuery(queryParams);
+        const { draftMap } = MapEngineCyberia;
+        const moved =
+          context?.kind !== draftMap?.context.kind ||
+          context?.id !== draftMap?.context.id ||
+          (code && code !== draftMap?.mapCode);
+        if (context && moved) return await enterDraft(context, code);
+        if (context) return await readDraftKeys();
+        if (draftMap) return await leaveDraft();
         if (code) await loadMapByCode(code);
         else if (MapEngineCyberia.currentMapCode) newMap();
       },
@@ -1815,9 +1814,10 @@ class MapEngineCyberia {
         };
 
       // Loaded last: loadMap repaints the canvas through the history sync above.
-      const { population, mapCode } = getQueryParams();
-      if (population) enterPopulation(population);
-      else loadMapByCode(mapCode);
+      const query = getQueryParams();
+      const context = StudioDraftCyberia.fromQuery(query);
+      if (context) enterDraft(context, query.mapCode);
+      else loadMapByCode(query.mapCode);
     });
 
     const statusOptions = [
@@ -1896,42 +1896,6 @@ class MapEngineCyberia {
           font-size: 12px;
           text-align: center;
         }
-        .map-engine-population {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px 12px;
-          align-items: center;
-          padding: 8px 10px;
-          margin-bottom: 8px;
-          border: 1px solid var(--studio-accent, #5aa7ff);
-          border-left-width: 4px;
-          border-radius: 6px;
-          font-size: 13px;
-        }
-        .map-engine-population[hidden] {
-          display: none;
-        }
-        .map-engine-population-title {
-          font-weight: bold;
-        }
-        .map-engine-population-actions {
-          display: inline-flex;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin-left: auto;
-        }
-        .map-engine-population-actions > button {
-          padding: 3px 10px;
-          cursor: pointer;
-        }
-        .map-engine-population-missing {
-          flex-basis: 100%;
-          color: #ff8a9e;
-        }
-        .map-engine-population-missing ul {
-          margin: 4px 0 0;
-          padding-left: 18px;
-        }
         .map-engine-stage-controls {
           display: inline-flex;
           gap: 2px;
@@ -1953,16 +1917,9 @@ class MapEngineCyberia {
           font-size: 13px;
           cursor: pointer;
         }
-        .map-engine-stage-button:hover {
-          background: #8882;
-        }
         .map-engine-stage-button[aria-pressed='true'] {
           border-color: var(--studio-positive, #2196f3);
           background: #8882;
-        }
-        .map-engine-stage-button:focus-visible {
-          outline: 2px solid currentColor;
-          outline-offset: 2px;
         }
         .map-engine-entity-list .map-engine-entity-handle {
           display: inline-flex;
@@ -1978,13 +1935,9 @@ class MapEngineCyberia {
           color: inherit;
           font: 12px monospace;
           cursor: grab;
-        }
-        .map-engine-entity-list .map-engine-entity-handle:hover {
-          background: #8882;
-        }
-        .map-engine-entity-list .map-engine-entity-handle:focus-visible {
-          outline: 2px solid currentColor;
-          outline-offset: 2px;
+          /* A press on the handle starts a drag, not a text selection. */
+          -webkit-user-select: none;
+          user-select: none;
         }
         .map-engine-entity-list .sortable-ghost {
           opacity: 0.4;
@@ -2023,7 +1976,7 @@ class MapEngineCyberia {
           style="border: 1px solid #555;"
         ></canvas>`,
         tools: html`<div class="in map-engine-tools">
-          <div class="in map-engine-population" role="status" aria-live="polite" hidden></div>
+          <div class="in studio-context map-engine-draft" role="status" aria-live="polite" hidden></div>
           ${EditorCrud.render({ id: 'map-engine-crud', label: 'Map' })}
           ${Tabs.render({
             id: 'map-engine-tabs',

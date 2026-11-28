@@ -191,19 +191,6 @@ class ItemCatalogCyberia {
       font-size: 12px;
       cursor: pointer;
     }
-    .item-catalog .item-catalog-button:hover:not(:disabled) {
-      border-color: var(--studio-accent);
-      background: var(--studio-accent);
-      color: var(--studio-card);
-    }
-    .item-catalog .item-catalog-button:focus-visible {
-      outline: 2px solid var(--studio-accent);
-      outline-offset: 2px;
-    }
-    .item-catalog .item-catalog-button:disabled {
-      opacity: 0.4;
-      cursor: default;
-    }
     .item-catalog .item-catalog-cell-actions {
       display: flex;
       flex-wrap: wrap;

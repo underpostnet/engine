@@ -102,7 +102,7 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('the working graph i
   const routed = (route) => until(() => page.evaluate((route) => window.route === route && window.mounted, route));
   const node = (code) => page.locator(`.graph-layout-node[data-code="${code}"]`);
   const banner = (route) =>
-    page.locator(route === ROUTES.instance ? '.instance-engine-population' : '.universe-engine-population');
+    page.locator(route === ROUTES.instance ? '.instance-engine-draft' : '.universe-engine-draft');
   const context = async (check) => expect(await until(async () => check(await text('.procedural-context')))).toBe(true);
 
   beforeAll(async () => {

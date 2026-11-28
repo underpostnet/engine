@@ -10,6 +10,11 @@
 export const DEFAULT_INSTANCE_CODE = 'amethyst-strata-expansion';
 
 /**
+ * The status of a world players reach: the public website lists it, and its game servers take sessions.
+ */
+export const LISTED_STATUS = 'published';
+
+/**
  * The path of a world on its game client and server: the default world at the root, any other
  * under its code.
  * @param {string} code
@@ -120,8 +125,368 @@ export const ENTITY_TYPE_TO_ITEM_TYPES = Object.freeze({
   [ENTITY_TYPES.loot]: Object.freeze([ITEM_TYPES.consumable]),
 });
 
+/**
+ * The item types an entity wears: each one takes an equipment slot, so its items are activable. A
+ * manual skill runs only from an item an entity wears.
+ */
+export const WEARABLE_ITEM_TYPES = Object.freeze([ITEM_TYPES.skin, ITEM_TYPES.breastplate, ITEM_TYPES.weapon]);
+
+/**
+ * The wallet item: the one item of type coin, owned by the system and never by a saga. Its id is the
+ * wallet currency code. The off-chain balance is the wallet; the item only shows it.
+ */
+export const WALLET_ITEM_ID = 'coin';
+
+/**
+ * Why an item breaks the wallet identity, or '': `coin` is a coin, and no other item is one.
+ * @param {string} itemId
+ * @param {string} itemType
+ * @returns {string}
+ */
+export function walletIdentityProblem(itemId, itemType) {
+  if (!itemId || !itemType || (itemId === WALLET_ITEM_ID) === (itemType === ITEM_TYPES.coin)) return '';
+  return itemId === WALLET_ITEM_ID
+    ? `${WALLET_ITEM_ID} is the wallet coin: its type is ${ITEM_TYPES.coin}, not ${itemType}`
+    : `only the wallet item ${WALLET_ITEM_ID} is a ${ITEM_TYPES.coin}: give ${itemId} an ordinary type, such as ${ITEM_TYPES.resource}, and trade it as an item`;
+}
+
+/**
+ * The item types a player holds as a bag stack, so as a collect objective, a shop, recipe or market
+ * line. World content and a skill exist only as the entity a map or a skill places.
+ */
+export const CARRIED_ITEM_TYPES = Object.freeze([...WEARABLE_ITEM_TYPES, ITEM_TYPES.resource, ITEM_TYPES.consumable]);
+
+/**
+ * What a player holds: a bag stack or the wallet coin. A drop of the coin scatters a coin token, a
+ * reward of it credits the wallet and a price in it debits the wallet.
+ */
+export const HELD_ITEM_TYPES = Object.freeze([...CARRIED_ITEM_TYPES, ITEM_TYPES.coin]);
+
+/** Whether the items of a type are activable: `data.item.activable` of every item of the type. */
+export const isActivableItemType = (itemType) => WEARABLE_ITEM_TYPES.includes(itemType);
+
+/**
+ * The roles an item plays in the documents of a world, each with the item types it takes and how to
+ * repair a wrong one. `layer` takes the types of the entity type that shows it
+ * ({@link ENTITY_TYPE_TO_ITEM_TYPES}).
+ */
+export const ITEM_ROLES = Object.freeze({
+  layer: Object.freeze({ label: 'layer', remedy: 'Show an item of a type its entity type shows.' }),
+  drop: Object.freeze({
+    label: 'drop',
+    types: HELD_ITEM_TYPES,
+    remedy: 'Drop an item a player holds or the coin; define what a node yields as its own item.',
+  }),
+  inventory: Object.freeze({
+    label: 'carried item',
+    types: HELD_ITEM_TYPES,
+    remedy: 'Carry an item a player holds or the coin.',
+  }),
+  collect: Object.freeze({
+    label: 'collect objective',
+    types: CARRIED_ITEM_TYPES,
+    remedy: 'Collect an item stack, such as the yield or the drop of the world content.',
+  }),
+  reward: Object.freeze({
+    label: 'quest reward',
+    types: HELD_ITEM_TYPES,
+    remedy: 'Reward an item a player holds, or coins to the wallet.',
+  }),
+  trade: Object.freeze({
+    label: 'shop, recipe or market line',
+    types: CARRIED_ITEM_TYPES,
+    remedy: 'Trade an item stack; coins move as a price or a fee.',
+  }),
+  price: Object.freeze({
+    label: 'price',
+    types: HELD_ITEM_TYPES,
+    remedy: 'Price it in the coin, or in an item a player holds for a barter.',
+  }),
+  trigger: Object.freeze({
+    label: 'manual skill trigger',
+    types: WEARABLE_ITEM_TYPES,
+    remedy: 'Give the manual skill to a skin, a breastplate or a weapon.',
+  }),
+});
+
+/**
+ * Why an item of `itemType` cannot play `role`, or '' when it can. An unknown type answers ''. An item
+ * that breaks the wallet identity plays no role.
+ * @param {string} role - A key of {@link ITEM_ROLES}.
+ * @param {string} itemType
+ * @param {string} [entityType] - The entity type that shows a `layer`.
+ * @param {string} [itemId] - The item, checked against the wallet identity.
+ * @returns {string}
+ */
+export function itemRoleProblem(role, itemType, entityType = '', itemId = '') {
+  if (!itemType) return '';
+  const identity = walletIdentityProblem(itemId, itemType);
+  if (identity) return identity;
+  const types = role === 'layer' ? (ENTITY_TYPE_TO_ITEM_TYPES[entityType] ?? []) : ITEM_ROLES[role].types;
+  if (types.includes(itemType)) return '';
+  const actual = `${/^[aeiou]/.test(itemType) ? 'an' : 'a'} ${itemType}`;
+  return role === 'layer'
+    ? `${entityType} layers are ${types.join(', ')}, not ${actual}`
+    : `a ${ITEM_ROLES[role].label} is a ${types.join(', ')}, not ${actual}`;
+}
+
 /** Quest step objective types accepted by the quest-progress engine. */
 export const QUEST_STEPS_TYPES = Object.freeze(['collect', 'talk', 'kill']);
+
+/**
+ * The capabilities of a CyberiaAction, in the order a client lists them. An action has no type: each
+ * payload it fills is a capability. `quest-talk` has no payload: the quests bound to the action cell give it.
+ */
+export const ACTION_CAPABILITIES = Object.freeze([
+  Object.freeze({ id: 'shop', offered: (action) => (action.shopItems ?? []).length > 0 }),
+  Object.freeze({ id: 'craft', offered: (action) => (action.craftRecipes ?? []).length > 0 }),
+  Object.freeze({ id: 'storage', offered: (action) => (action.storageSlots ?? 0) > 0 }),
+  Object.freeze({ id: 'market', offered: (action) => Boolean(action.market?.marketCode) }),
+  Object.freeze({ id: 'buyback', offered: (action) => (action.buybackItems ?? []).length > 0 }),
+  Object.freeze({ id: 'burn', offered: (action) => (action.burnItems ?? []).length > 0 }),
+  Object.freeze({ id: 'talk', offered: (action) => Boolean(action.dialogCode) }),
+  Object.freeze({ id: 'quest-talk', offered: (action, quests) => quests > 0 }),
+]);
+
+/** The capability ids of an action, in {@link ACTION_CAPABILITIES} order. */
+export const ACTION_CAPABILITY_IDS = Object.freeze(ACTION_CAPABILITIES.map(({ id }) => id));
+
+/**
+ * The capabilities an action offers.
+ * @param {Object} action - A CyberiaAction.
+ * @param {number} [quests] - The quests bound to its cell.
+ * @returns {string[]}
+ */
+export const actionCapabilities = (action, quests = 0) =>
+  ACTION_CAPABILITIES.filter(({ offered }) => offered(action, quests)).map(({ id }) => id);
+
+/**
+ * The statuses of an automatic run of the Studio: `queued`, `planning`, then `running`. A moderator
+ * pauses a run; a step that needs a human holds it in `waiting_for_human`. A run ends
+ * `ready_for_review` with the outcome of its summary, `failed` or `cancelled`.
+ */
+export const AUTO_RUN_STATUS = Object.freeze([
+  'queued',
+  'planning',
+  'running',
+  'paused',
+  'waiting_for_human',
+  'ready_for_review',
+  'failed',
+  'cancelled',
+]);
+
+/** The statuses in which a run holds what it works on: no second run starts. */
+export const AUTO_RUN_HOLDS = Object.freeze(['queued', 'planning', 'running', 'paused', 'waiting_for_human']);
+
+/** The statuses the worker advances. */
+export const AUTO_RUN_ACTIVE = Object.freeze(['queued', 'planning', 'running']);
+
+/** The statuses of a step of an automatic run. */
+export const AUTO_RUN_STEP_STATUS = Object.freeze(['pending', 'running', 'done', 'blocked', 'skipped', 'failed']);
+
+/**
+ * The narrative options of a saga generation request, as cyberia-content names them, with their labels.
+ * Each AI request sets its own: a workflow never keeps them.
+ */
+export const SAGA_NARRATIVE_OPTIONS = Object.freeze({
+  loreSource: 'Lore source',
+  spaceContext: 'Space context',
+  tone: 'Narrative tone',
+  factionContext: 'Faction context',
+  characterContext: 'Character naming pools',
+  culturalExposure: 'Cultural exposure',
+});
+
+/**
+ * The AI operations a moderator asks of the newest saga revision, each with its words: each one ends as
+ * a proposal the moderator accepts or rejects.
+ */
+export const SAGA_OPERATIONS = Object.freeze({
+  repair: Object.freeze({
+    label: 'Repair',
+    running: 'Repairing',
+    proposal: 'Repair proposal',
+    accept: 'Accept Repair',
+  }),
+  addition: Object.freeze({
+    label: 'Add Content',
+    running: 'Adding content to',
+    proposal: 'Addition proposal',
+    accept: 'Accept Additions',
+  }),
+  rework: Object.freeze({
+    label: 'Rework',
+    running: 'Reworking',
+    proposal: 'Rework proposal',
+    accept: 'Accept Rework',
+  }),
+});
+
+/**
+ * How a repair ends against the findings it targets: all of them cleared, some, none because it
+ * changed nothing, or none although it changed paths. A finding Repair with AI does not take is not
+ * repairable in this stage, or needs a domain context this host does not hold.
+ */
+export const REPAIR_OUTCOMES = Object.freeze({
+  repaired: 'Repaired',
+  'partially-repaired': 'Partially repaired',
+  'no-op': 'Changed nothing',
+  'not-repairable-in-this-stage': 'Not repairable in this stage',
+  'needs-domain-context': 'Needs domain context',
+  failed: 'Failed',
+});
+
+/** The domain that owns the correction of a saga finding, as the metadata review names it. */
+export const FINDING_OWNERS = Object.freeze({
+  'saga-package': 'Saga package',
+  foundation: 'Foundation',
+  economy: 'Economy',
+  market: 'Market',
+  conf: 'World configuration',
+  'item-catalog': 'Item catalog',
+  procedural: 'Procedural Engine',
+  topology: 'World topology',
+  providers: 'Providers',
+  runtime: 'Game servers',
+});
+
+/** The label of an item that uses its primitive fallback: valid artwork, never authored work. */
+export const PRIMITIVE_FALLBACK_LABEL = 'Primitive fallback';
+
+/** The label of an item whose artwork mutates a live definition of its item type: valid artwork, never authored work. */
+export const REFERENCE_MUTATION_LABEL = 'Item-type reference mutation';
+
+/**
+ * The render strategy of an item an approved saga revision needs, in priority order: how the procedural
+ * run gets its render, and where the render it gets comes from. The last two draw a fallback render.
+ */
+export const RENDER_STRATEGIES = Object.freeze({
+  'existing-artwork': 'Existing artwork',
+  'genesis-template': 'Genesis Template',
+  'mutate-item-type-ref': REFERENCE_MUTATION_LABEL,
+  'primitive-fallback': PRIMITIVE_FALLBACK_LABEL,
+  invalid: 'Invalid identity',
+});
+
+/** The strategies of a fallback render, in priority order: they draw an item no generator draws. */
+export const FALLBACK_STRATEGIES = Object.freeze(['mutate-item-type-ref', 'primitive-fallback']);
+
+/**
+ * How a fallback render was drawn, in one line: the reference and the palette of a mutation, else
+ * the shape and the color of a primitive.
+ * @param {Object} fallback - The provenance of the fallback render.
+ * @returns {string}
+ */
+export const fallbackText = ({ strategy = 'primitive-fallback', reference, paletteId, factor, shape, color }) =>
+  strategy === 'mutate-item-type-ref'
+    ? `${REFERENCE_MUTATION_LABEL}: the frames of ${reference.itemId} in palette ${paletteId}, contour factor ${factor}`
+    : `${PRIMITIVE_FALLBACK_LABEL}: a ${shape} in ${color}`;
+
+/**
+ * The one state of a Final Review, each `[label, tone]`. An approval never shows with a blocker: a
+ * blocker after the approval makes it stale, and once the publication wrote, the publication shows
+ * what holds it.
+ */
+export const FINAL_REVIEW_STATES = Object.freeze({
+  blocked: Object.freeze(['Blocked', 'bad']),
+  ready: Object.freeze(['Ready for approval', 'pending']),
+  approved: Object.freeze(['Approved', 'good']),
+  applied: Object.freeze(['Approved · the publication applies it', 'good']),
+  stale: Object.freeze(['Stale', 'bad']),
+});
+
+/**
+ * The states of the database publication of a saga, each `[label, tone]`. It is apart from the
+ * runtime: a published saga stays published whatever its game servers do.
+ */
+export const SAGA_PUBLICATION_STATES = Object.freeze({
+  'not-started': Object.freeze(['Not published', 'muted']),
+  preparing: Object.freeze(['Preparing', 'pending']),
+  writing: Object.freeze(['Writing', 'pending']),
+  verifying: Object.freeze(['Verifying', 'pending']),
+  published: Object.freeze(['Published', 'good']),
+  failed: Object.freeze(['Failed', 'bad']),
+  recovering: Object.freeze(['Needs recovery', 'bad']),
+});
+
+/**
+ * Why a Saga Engine operation stopped, each `[label, tone, meaning]`. A refusal names the resource, the
+ * version it expected and the version it found. A retryable failure has no category: it tries again.
+ */
+export const SAGA_FAILURE_CATEGORIES = Object.freeze({
+  stale: Object.freeze([
+    'Stale',
+    'bad',
+    'A dependency of the workflow changed after it froze: reset the workflow to start again on the live state.',
+  ]),
+  draft: Object.freeze([
+    'Draft conflict',
+    'bad',
+    'An editor wrote over an older revision of the draft: read it again.',
+  ]),
+  precondition: Object.freeze([
+    'Recovery required',
+    'bad',
+    'A resource is not at the version the approved plan expects: the written operations stay, nothing writes over the change.',
+  ]),
+  decision: Object.freeze([
+    'Needs human decision',
+    'bad',
+    'No deterministic resolution exists: decide it in its editor, then resume.',
+  ]),
+  validation: Object.freeze([
+    'Validation failed',
+    'bad',
+    'The resource breaks its domain or runtime contract: fix it in its editor, then resume.',
+  ]),
+  discrepancy: Object.freeze([
+    'Check discrepancy',
+    'bad',
+    'The preflight passed this operation, and its domain refused it later: an earlier write of this publication or another writer changed what it reads. Repair it in its editor, then resume.',
+  ]),
+});
+
+/**
+ * The runtime states of a published saga against its game servers, each `[label, tone, meaning]`. A
+ * reload is optional: the next game server that boots loads the published world.
+ */
+export const SAGA_RUNTIME_STATES = Object.freeze({
+  'not-required': Object.freeze(['No reload needed', 'good', 'No game server loads a world this publication changed.']),
+  'not-requested': Object.freeze([
+    'Reload not requested',
+    'muted',
+    'A running game server still runs an older world version.',
+  ]),
+  'awaiting-boot': Object.freeze([
+    'Waiting for game server boot',
+    'muted',
+    'No game server runs the world: the next one that starts loads the published revision.',
+  ]),
+  'reload-requested': Object.freeze([
+    'Reload requested',
+    'pending',
+    'A game server has a reload request and has not confirmed it yet.',
+  ]),
+  reloaded: Object.freeze([
+    'Server running the published revision',
+    'good',
+    'Every serving game server reports the published world version.',
+  ]),
+  'reload-failed': Object.freeze(['Reload failed', 'bad', 'A game server reports that its reload failed.']),
+  stale: Object.freeze(['Stale', 'bad', 'Every game server of the world stopped reporting.']),
+});
+
+/** The usage of a definition of a saga package, as the deterministic cleanup classifies it. */
+export const CLEANUP_USAGES = Object.freeze({
+  used: 'Used in the saga',
+  referenced: 'Named by a definition, no gameplay path',
+  'externally-referenced': 'Referenced outside the package',
+  unused: 'Unused, safe to remove',
+  'redundant-identical': 'Identical duplicate',
+  'possible-duplicate': 'Possible duplicate',
+  'usage-unknown': 'Kept: external usage unknown',
+});
 
 /** The table column the sagas of a row show in, and the filter key a table sends for them. */
 export const SAGA_FILTER_KEY = 'sagaCode';
@@ -249,8 +614,11 @@ export const worldPlacementDefects = (maps) => {
 /** Prefix of an item's dialogue code: its flavor text, and an NPC's greeting when the item is its skin. */
 export const ITEM_DIALOGUE_PREFIX = 'default-';
 
+/** Prefix of the dialogue code of a quest talk: the only dialogue that advances a talk objective. */
+export const QUEST_TALK_DIALOGUE_PREFIX = 'quest-talk-';
+
 /** The dialogue code of the talk of a quest. */
-export const questTalkDialogueCode = (questCode) => `quest-talk-${questCode}`;
+export const questTalkDialogueCode = (questCode) => `${QUEST_TALK_DIALOGUE_PREFIX}${questCode}`;
 
 /** The moods a dialogue line may carry. */
 export const DIALOGUE_MOODS = Object.freeze(['neutral', 'happy', 'sad', 'angry']);
@@ -334,7 +702,8 @@ export const SKILL_LOGIC_IDS = Object.freeze([
   Object.freeze({
     id: 'doppelganger',
     name: 'Doppelganger',
-    description: 'Summons a passive clone that wanders nearby. Spawn chance scales with Intelligence.',
+    description:
+      'Summons a temporary combat clone that wears the skin and the weapon of its caster and fights its enemies. Spawn chance scales with Intelligence.',
     activation: SKILL_ACTIVATIONS.manual,
     targeting: SKILL_TARGETS.self,
     summons: null,
@@ -566,6 +935,14 @@ export const ENTITY_BEHAVIORS = Object.freeze([
     entityType: ENTITY_TYPES.coin,
     selectable: false,
   }),
+  Object.freeze({
+    id: 'clone',
+    label: 'Clone',
+    description:
+      'Runtime doppelganger — a temporary combat clone of its caster, assigned by the skill engine, not author-selectable.',
+    entityType: ENTITY_TYPES.bot,
+    selectable: false,
+  }),
 ]);
 
 /** Ordered list of canonical behavior id values. */
@@ -576,6 +953,15 @@ export const SELECTABLE_ENTITY_BEHAVIORS = Object.freeze(ENTITY_BEHAVIORS.filter
 
 /** True when an entity of `behavior` ignores combat damage, so no player can kill it. */
 export const isImmortalBehavior = (behavior) => ENTITY_BEHAVIORS.some((b) => b.id === behavior && b.immortal);
+
+/**
+ * True when an entity of `entityType` with `behavior` can die and so scatters its drops: a bot that is
+ * not immortal, a resource, a destructible obstacle (`SpawnDrops` of the server).
+ */
+export const scattersDrops = (entityType, behavior) =>
+  (entityType === ENTITY_TYPES.bot && !isImmortalBehavior(behavior)) ||
+  entityType === ENTITY_TYPES.resource ||
+  (entityType === ENTITY_TYPES.obstacle && behavior === 'destructible');
 
 /** True when `behavior` is a known canonical entity behavior. */
 export const isCanonicalEntityBehavior = (behavior) => ENTITY_BEHAVIOR_VALUES.includes(behavior);

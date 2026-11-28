@@ -9,21 +9,16 @@ import { findBinary } from '../../support/binary.js';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { mongodBinary } from '../../support/mongod.js';
 import { VIOLET_STRATA } from '../support/procedural-content.js';
-import {
-  MODERATOR,
-  definitionOf,
-  host,
-  publishItem,
-  startEngine,
-  stopEngine,
-} from '../support/procedural-engine.js';
+import { MODERATOR, definitionOf, host, publishItem, startEngine, stopEngine } from '../support/procedural-engine.js';
 import { sourceFromDirectionFrames, toWire } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { PROCEDURAL_APIS } from '../../../src/projects/cyberia/procedural/engine.js';
-import { stopProceduralWorkers } from '../../../src/projects/cyberia/procedural/jobs/worker.js';
+import { startProceduralWorker, stopProceduralWorkers } from '../../../src/projects/cyberia/procedural/jobs/worker.js';
 import { populationModels } from '../../../src/projects/cyberia/procedural/population/map-context.js';
 import {
   addTarget,
   createPopulation,
+  getDraft,
+  getPopulation,
   removeTarget,
   runsOf,
   saveDraft,
@@ -71,10 +66,22 @@ const WORLD = {
         { entity: 'character.violet-warden', count: 1 },
       ],
     },
+    'auto-hollow': {
+      biome: VIOLET_STRATA.id,
+      composition: [
+        { entity: 'floor.auto-moss', count: 1 },
+        { entity: 'character.violet-warden', count: 2 },
+        { entity: 'tree.auto-veinwood', count: 1 },
+        { entity: 'portal.auto-gate', count: 1 },
+      ],
+    },
   },
   entities: [
     { id: 'floor.violet-moss', entityType: 'floor', objectLayerItemIds: ['violet-moss'], itemType: 'floor' },
+    { id: 'floor.auto-moss', entityType: 'floor', objectLayerItemIds: ['auto-moss'], itemType: 'floor' },
     { id: 'character.violet-warden', entityType: 'bot', objectLayerItemIds: ['violet-skin'] },
+    { id: 'tree.auto-veinwood', entityType: 'static', objectLayerItemIds: ['auto-veinwood'], itemType: 'static' },
+    { id: 'portal.auto-gate', entityType: 'portal', objectLayerItemIds: ['auto-gate'], itemType: 'portal' },
   ],
 };
 
@@ -122,15 +129,19 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('Map Population in a
   beforeAll(async () => {
     await startEngine(WORLD);
     const { CyberiaMap } = all();
-    await CyberiaMap.create({
-      code: 'moss-hollow',
-      name: 'Moss Hollow',
-      gridX: 16,
-      gridY: 16,
-      cellWidth: 16,
-      cellHeight: 16,
-      entities: [],
-    });
+    await CyberiaMap.create(
+      ['moss-hollow', 'auto-hollow'].map((code) => ({
+        code,
+        name: code,
+        gridX: 16,
+        gridY: 16,
+        cellWidth: 16,
+        cellHeight: 16,
+        entities: [],
+      })),
+    );
+    await publishItem('auto-veinwood', { render: false, type: 'static' });
+    await publishItem('auto-gate', { type: 'portal' });
     await publishItem('violet-moss', {
       type: 'floor',
       renderSource: sourceFromDirectionFrames({
@@ -657,6 +668,156 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('Map Population in a
     }
   });
 
+  it('runs the map automatically: its controls, phases, fallback, draft and events, by keyboard and on a phone', async () => {
+    const auto = String(
+      (
+        await createPopulation({
+          models: all(),
+          request: { mapCode: 'auto-hollow', seed: { mode: 'fixed', value: 5 } },
+          actor: MODERATOR,
+        })
+      )._id,
+    );
+    startProceduralWorker(host);
+    await page.goto(`http://127.0.0.1:${server.address().port}/?workflow=map&population=${auto}`);
+    const toolbar = '.procedural-auto-run [role="toolbar"] button';
+    const status = () => text('.procedural-auto-run [role="status"]');
+    expect(await until(() => page.evaluate((selector) => Boolean(document.querySelector(selector)), toolbar))).toBe(
+      true,
+    );
+    const controls = () =>
+      page.evaluate(
+        (selector) => [...document.querySelectorAll(selector)].map((node) => [node.textContent.trim(), node.disabled]),
+        toolbar,
+      );
+    expect(await controls()).toEqual([
+      ['Auto-populate map', false],
+      ['Pause', true],
+      ['Resume', true],
+      ['Continue without this step', true],
+      ['Stop', true],
+    ]);
+    expect(await status()).toContain('Not started');
+    await press(toolbar, 'Auto-populate map');
+    expect(await until(async () => (await status()).includes('Needs human decision'), 120000)).toBe(true);
+    expect(await text('.procedural-auto-cards')).toContain('Needs human decision · Entity-type defaults');
+    expect(Object.fromEntries(await controls())).toMatchObject({
+      'Auto-populate map': true,
+      Resume: false,
+      Stop: false,
+    });
+    await shot('auto-run-waiting', '.procedural-auto-run');
+    await press(toolbar, 'Continue without this step');
+    expect(await until(async () => (await status()).includes('Blocked'), 120000)).toBe(true);
+    expect(await status()).not.toMatch(/^Ready/);
+    const phases = await page.evaluate(() =>
+      [...document.querySelectorAll('.procedural-auto-phase')].map((node) => [
+        node.querySelector('.procedural-auto-phase-name').textContent,
+        node.dataset.state,
+      ]),
+    );
+    expect(phases.map(([name]) => name)).toEqual([
+      'Analyzing map requirements',
+      'Resolving item artwork',
+      'Generating missing content',
+      'Preparing entity-type defaults',
+      'Reconciling existing placements',
+      'Filling the map floor',
+      'Placing required entities',
+      'Validating map composition',
+      'Auditing runtime readiness',
+      'Ready for human review',
+    ]);
+    expect(phases.every(([, state]) => state === 'done')).toBe(true);
+    const summary = await text('.procedural-auto-cards');
+    for (const level of [
+      'Artwork ready',
+      'Renderable',
+      'Placement valid',
+      'Composition complete',
+      'Runtime valid',
+      'Checks executed',
+      'Ready for review',
+      'Production approved',
+    ])
+      expect(summary).toContain(level);
+    expect(summary).toContain('Blocked · Runtime checks fail');
+    expect(summary).toContain('Not yet: runtime checks fail');
+    expect(summary).toContain('4 of 4 items ready · 1 fallback render');
+    expect(summary).toContain('2 portals, at least 2');
+    expect(summary).not.toMatch(/accept/i);
+    const timeline = await text('.procedural-auto-timeline');
+    expect(timeline).toContain('Primitive fallback');
+    expect(timeline).toContain('Portals: 2 on the map, at least 2');
+    expect(timeline).not.toContain('Needs human decision');
+    const history = await page.evaluate(() =>
+      [...document.querySelectorAll('.procedural-auto-log li strong')].map((node) => node.textContent),
+    );
+    expect(history[0]).toBe('Run ended');
+    expect(history.indexOf('Map Fill completed')).toBeGreaterThan(history.indexOf('Placement completed'));
+    expect(
+      await until(() =>
+        page.evaluate(() =>
+          /Map draft · revision \d+ · \d+ × \d+ · \d+ placements/.test(
+            document.querySelector('.procedural-auto-side').textContent,
+          ),
+        ),
+      ),
+    ).toBe(true);
+    expect(await text('.procedural-auto-side')).toMatch(/New: \d+/);
+    const { entities } = await getDraft(all(), auto);
+    const firstOther = entities.findIndex(({ entityType }) => entityType !== 'floor');
+    expect(firstOther).toBeGreaterThan(0);
+    expect(entities.slice(firstOther).every(({ entityType }) => entityType !== 'floor')).toBe(true);
+    expect(entities.filter(({ entityType }) => entityType === 'bot')).toHaveLength(2);
+    expect(entities.filter(({ entityType }) => entityType === 'portal')).toHaveLength(2);
+    expect((await all().CyberiaProceduralPopulation.findById(auto).lean()).publication).toBeNull();
+    await shot('auto-run-review', '.procedural-auto-run');
+    await openItem('auto-veinwood');
+    const { fallback } = (await getPopulation(all(), auto)).targets.find(({ itemId }) => itemId === 'auto-veinwood');
+    const editor = await text('.procedural-editor');
+    expect(editor).toContain('Ready · Primitive fallback');
+    expect(editor).toContain(
+      `Primitive fallback · ${fallback.shape[0].toUpperCase()}${fallback.shape.slice(1)} · ${fallback.color}`,
+    );
+    expect(editor).toContain(
+      'Generated automatically because no valid artwork or template was available. Can be refined in Object Layer Studio.',
+    );
+    expect(editor).not.toMatch(/accept|provisional/i);
+    await shot('auto-run-fallback', '.procedural-editor');
+    await press('.procedural-entry .procedural-action', 'Continue editing');
+    expect(await page.evaluate(() => window.studio)).toEqual({
+      cid: fallback.cid,
+      review: `population:${auto}:auto-veinwood`,
+    });
+    expect((await all().CyberiaProceduralPopulation.findById(auto).lean()).publication).toBeNull();
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.procedural-auto-phase summary')]
+        .find((node) => node.textContent.includes('Filling the map floor'))
+        .click(),
+    );
+    await page.focus('.procedural-auto-step [data-key="inspect:fill"]');
+    await page.keyboard.press('Enter');
+    expect(await until(async () => (await text('.procedural-stepper [aria-current="step"]')).includes('Map'))).toBe(
+      true,
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fits = await page.evaluate((selector) => {
+      const panel = document.querySelector('.procedural-auto-run');
+      return {
+        panel: panel.scrollWidth <= panel.clientWidth + 1,
+        page: document.documentElement.scrollWidth <= innerWidth,
+        controls: [...document.querySelectorAll(selector)].every(
+          (node) => node.getBoundingClientRect().right <= innerWidth,
+        ),
+      };
+    }, toolbar);
+    expect(fits).toEqual({ panel: true, page: true, controls: true });
+    await shot('auto-run-phone');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    expect(errors, errors.join(' | ')).toEqual([]);
+  }, 300000);
+
   it('keeps the actions of a long confirmation in view on a small screen', async () => {
     await page.setViewportSize({ width: 360, height: 560 });
     await visit('&step=items');
@@ -713,6 +874,29 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('Map Population in a
     await shot('population-confirm-small-screen');
     await page.locator('.btn-confirm-confirm-probe').click();
     expect(await page.evaluate(() => window.answer)).toEqual({ status: 'confirm' });
+    expect(errors, errors.join(' | ')).toEqual([]);
+  });
+
+  it('opens a live map to read from its code, with its revision and its stored picture, on a phone too', async () => {
+    const { revision } = await all().CyberiaMap.findOne({ code: 'moss-hollow' }, { revision: 1 }).lean();
+    for (const [name, width] of [
+      ['desktop', 1280],
+      ['phone', 390],
+    ]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`http://127.0.0.1:${server.address().port}/?workflow=map&mapCode=moss-hollow`);
+      expect(
+        await until(async () =>
+          (await text('.procedural-map-context')).includes(`moss-hollow · live map · revision ${revision}`),
+        ),
+      ).toBe(true);
+      const picture = page.locator('.procedural-map-context .procedural-figure');
+      expect(await picture.locator('img').getAttribute('alt')).toBe(`Live map moss-hollow, revision ${revision}`);
+      expect(await until(async () => (await picture.innerText()) !== 'Loading preview…')).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(new URL(page.url()).searchParams.get('population')).toBe(null);
+      await shot(`population-live-map-${name}`, '.procedural-map-context');
+    }
     expect(errors, errors.join(' | ')).toEqual([]);
   });
 });

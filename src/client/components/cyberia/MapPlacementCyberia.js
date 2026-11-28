@@ -1,6 +1,6 @@
 /**
  * What the engine and the map views share about placed entities: the composition tracker, how many
- * entities of a map answer to each composition entry, the drawing of entities on a canvas by the
+ * entities of a map answer to each composition entry, the tiles of a Map Fill, the drawing of entities on a canvas by the
  * atlas frames the game client draws, and the state of the preview a map revision draws.
  * No DOM lookup.
  *
@@ -28,6 +28,24 @@ export const mapMediaDrawing = (media, revision) => media?.revision === revision
 
 /** The identity of a map entity: its type and the items it holds, in order. */
 export const entityKey = ({ entityType, objectLayerItemIds = [] }) => `${entityType}|${objectLayerItemIds.join(',')}`;
+
+/**
+ * The origins of the tiles a Map Fill places: one each `dimX` columns and `dimY` rows from the top
+ * left, until the grid is covered. Each origin is inside the grid; the last column and row of tiles
+ * may reach past the edge.
+ * @param {{gridX:number,gridY:number}} grid - Cells across and down.
+ * @param {{dimX:number,dimY:number}} footprint - Cells of one tile.
+ * @returns {Array<{initCellX:number,initCellY:number}>} Row by row, left to right.
+ * @throws {RangeError} When a value is not a positive integer.
+ */
+export function fillTiles({ gridX, gridY }, { dimX, dimY }) {
+  for (const [name, value] of Object.entries({ gridX, gridY, dimX, dimY }))
+    if (!Number.isInteger(value) || value < 1) throw new RangeError(`${name} is a positive integer, not ${value}`);
+  const tiles = [];
+  for (let initCellY = 0; initCellY < gridY; initCellY += dimY)
+    for (let initCellX = 0; initCellX < gridX; initCellX += dimX) tiles.push({ initCellX, initCellY });
+  return tiles;
+}
 
 /**
  * Each composition entry with the number of map entities of its type and item ids.

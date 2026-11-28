@@ -1,5 +1,5 @@
 /**
- * The relationship graphs of the Saga Engine: the narrative graph and the content and world graph a
+ * The relationship graphs of the Saga Engine: the narrative, gameplay, and content and world graphs a
  * completeness report holds. The server derives every node and edge from validated content and
  * stored documents; this view lays them out in columns, shows the neighbours of the node a moderator
  * picks, and opens the editor of a node. A table of the same edges is the accessible alternative.
@@ -11,6 +11,7 @@ import { escapeHtml } from '../core/VanillaJs.js';
 /** The projections a report holds, in the order the view offers them. */
 const PROJECTIONS = Object.freeze([
   { id: 'narrative', label: 'Narrative', icon: 'fa-solid fa-scroll' },
+  { id: 'gameplay', label: 'Gameplay', icon: 'fa-solid fa-diagram-project' },
   { id: 'composition', label: 'Content and worlds', icon: 'fa-solid fa-map' },
 ]);
 
@@ -280,7 +281,7 @@ class SagaGraph {
    * @param {HTMLElement} root
    * @param {Object} params
    * @param {string} params.id - The view id; the projection, mode and zoom stay per id.
-   * @param {{narrative:{nodes:Object[],edges:Object[]}, composition:{nodes:Object[],edges:Object[]}}} params.graphs
+   * @param {{narrative:Object, gameplay:Object, composition:Object}} params.graphs - Each `{ nodes, edges }`.
    * @param {(link:Object)=>void} params.onLink - Opens the editor of a node.
    */
   static paint(root, { id, graphs, onLink }) {

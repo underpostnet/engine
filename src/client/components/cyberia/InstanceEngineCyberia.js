@@ -16,14 +16,13 @@ import { CyberiaInstanceConfService } from '../../services/cyberia-instance-conf
 import { CyberiaEntityTypeDefaultService } from '../../services/cyberia-entity-type-default/CyberiaEntityTypeDefaultService.js';
 import { CyberiaMapService } from '../../services/cyberia-map/CyberiaMapService.js';
 import { CyberiaEconomyService } from '../../services/cyberia-economy/CyberiaEconomyService.js';
-import { CyberiaProceduralPopulationService as Population } from '../../services/cyberia-procedural-population/CyberiaProceduralPopulationService.js';
 import { FileService } from '../../services/file/FileService.js';
 import { DefaultManagement } from '../../services/default/DefaultManagement.js';
 import { getApiBaseUrl } from '../../services/core/CoreService.js';
 import { getQueryParams, isCurrentRoute, listenQueryParamsChange, setQueryParams } from '../core/Router.js';
 import { GraphLayoutCyberia } from './GraphLayoutCyberia.js';
-import { ProceduralEngineCyberia } from './ProceduralEngineCyberia.js';
 import { StudioCyberia } from './StudioCyberia.js';
+import { StudioDraftCyberia } from './StudioDraftCyberia.js';
 import { resolveGraphLayout, worldPreviewPicture } from './SharedDefaultsCyberia.js';
 
 const ROUTE = 'cyberia-instance-engine';
@@ -44,37 +43,43 @@ class InstanceEngineCyberia {
   static mapCards = new Map();
   // The map codes whose card is being read.
   static cardLoads = new Set();
-  // The Procedural Engine population the form edits an instance for: its id, the instance and map the URL
-  // names, the draft of its map, the instance as its working graph holds it, and the form as it loaded.
-  static population = null;
-  // The population, instance and map the form opens or has open; a newer request wins.
-  static populationKey = null;
-  static populationLoad = 0;
-  // Repaints what follows the form: the Procedural Engine banner.
+  // The draft context the form edits an instance in (StudioDraftCyberia): its owner and id, the instance
+  // and map the URL names, what the owner drafts of its maps, the instance as the draft holds it, and the
+  // form as it loaded.
+  static draft = null;
+  // The context, instance and map the form opens or has open; a newer request wins.
+  static draftKey = null;
+  static draftLoad = 0;
+  // Repaints what follows the form: the banner of its draft context.
   static onFormChange = null;
+  // The player spawn the form holds: the portal check of a draft context walks from it.
+  static spawnOfForm = null;
 
   /**
-   * Opens the editor on an instance, in the context of a population when one is named.
-   * @param {{instanceCode: string, population?: string|null}} params
+   * Opens the editor on an instance, in a draft context when one is named.
+   * @param {{instanceCode: string, context?: {kind: 'population'|'saga', id: string}|null}} params
    * @returns {boolean} Whether the host offers the editor.
    */
-  static open({ instanceCode, population = null }) {
-    return StudioCyberia.open(ROUTE, { instanceCode, population });
+  static open({ instanceCode, context = null }) {
+    return StudioCyberia.open(ROUTE, {
+      instanceCode,
+      ...(context ? StudioDraftCyberia.query(context.kind, context.id) : StudioDraftCyberia.PARAMS),
+    });
   }
 
   /**
    * The world preview the engine draws from the saved maps, cells and portals: what the universe shows.
-   * Opened from the Procedural Engine, it is the world as the working graph of the population holds it.
+   * Opened in a draft context, it is the world as the draft holds it.
    */
   static renderWorldPreview() {
     const slot = s('.instance-engine-world-preview');
     if (!slot) return;
-    const { population } = InstanceEngineCyberia;
+    const { draft } = InstanceEngineCyberia;
     const code = InstanceEngineCyberia.currentInstanceCode;
-    const view = population?.view;
-    const key = population
+    const view = draft?.view;
+    const key = draft
       ? view
-        ? `${population.id}:${code}:${view.populationRevision}`
+        ? `${draft.kind}:${draft.id}:${code}:${draft.revision}`
         : ''
       : code
         ? `${code}:${InstanceEngineCyberia.currentRevision}`
@@ -96,14 +101,14 @@ class InstanceEngineCyberia {
     if (!key)
       return paint(
         '',
-        population
-          ? 'Save to Procedural Draft to draw its world preview.'
+        draft
+          ? StudioDraftCyberia.words(draft, { noun: 'instance' }).preview
           : 'Save the instance to draw its world preview.',
       );
-    if (!population)
+    if (!draft)
       return paint(`${getApiBaseUrl(worldPreviewPicture(code))}?revision=${InstanceEngineCyberia.currentRevision}`);
     paint('', StudioCyberia.previewLabel(null));
-    Population.worldPicture({ id: population.id, code, revision: view.populationRevision }).then((picture) => {
+    draft.worldPicture({ id: draft.id, code, revision: draft.revision }).then((picture) => {
       if (slot.dataset.key === key) paint(picture.url ?? '', StudioCyberia.previewLabel(picture, view.preview));
     });
   }
@@ -122,18 +127,18 @@ class InstanceEngineCyberia {
     for (const code of mapCodes) InstanceEngineCyberia.cardLoads.delete(code);
     if (result.status !== 'success') return;
     const stored = new Map(result.data.data.map((map) => [map.code, map]));
-    const { population } = InstanceEngineCyberia;
-    const drafted = population?.map;
+    const { draft } = InstanceEngineCyberia;
     for (const code of mapCodes) {
       const map = stored.get(code);
       const preview = map?.preview?._id ?? map?.preview;
       const empty = Boolean(map) && !preview && map.media?.status === 'ready';
       const media = { pending: 'Preview pending', failed: 'Preview unavailable' }[map?.media?.status];
       const name = map?.name || code;
-      if (drafted?.code === code && drafted.draftRevision) {
+      const drafted = draft?.mapPicture({ id: draft.id, head: draft.head, view: draft.view, code });
+      if (drafted) {
         InstanceEngineCyberia.mapCards.set(code, { name, note: StudioCyberia.previewLabel(null), previewUrl: '' });
-        Population.mapPicture({ id: population.id, revision: drafted.draftRevision }).then((picture) => {
-          if (InstanceEngineCyberia.population !== population) return;
+        drafted.then((picture) => {
+          if (InstanceEngineCyberia.draft !== draft) return;
           InstanceEngineCyberia.mapCards.set(code, {
             name,
             note: StudioCyberia.previewLabel(picture, 'draft'),
@@ -147,8 +152,7 @@ class InstanceEngineCyberia {
         name,
         note: !map
           ? 'Not stored here'
-          : (media ??
-            (empty ? 'Empty map' : population ? StudioCyberia.previewLabel({ state: 'ready' }, 'persisted') : '')),
+          : (media ?? (empty ? 'Empty map' : draft ? StudioCyberia.previewLabel({ state: 'ready' }, 'persisted') : '')),
         previewUrl: preview
           ? getApiBaseUrl({ id: preview, endpoint: 'file/blob' })
           : map && !empty
@@ -183,8 +187,8 @@ class InstanceEngineCyberia {
       else pair.back++;
       pairs.set(key, pair);
     }
-    const { population } = InstanceEngineCyberia;
-    const persisted = population && (population.view?.persistedMapCodes ?? []);
+    const { draft } = InstanceEngineCyberia;
+    const persisted = draft && (draft.view?.persistedMapCodes ?? []);
     const pending = (code) => (persisted && !persisted.includes(code) ? 'Pending association' : '');
     InstanceEngineCyberia.onFormChange?.();
     graph.update({
@@ -221,16 +225,20 @@ class InstanceEngineCyberia {
       const mapCodes = [...(DropDown.Tokens['instance-engine-map-codes-dropdown']?.value ?? [])];
       if (!panel) return;
       if (mapCodes.length === 0) return (panel.innerHTML = '');
-      const body = { mapCodes, portals: InstanceEngineCyberia.portals };
-      const { population } = InstanceEngineCyberia;
-      const result = population
-        ? await Population.topology({ id: population.id, body })
+      const body = {
+        mapCodes,
+        portals: InstanceEngineCyberia.portals,
+        playerSpawn: InstanceEngineCyberia.spawnOfForm?.(),
+      };
+      const { draft } = InstanceEngineCyberia;
+      const result = draft
+        ? await draft.topology({ id: draft.id, body })
         : await CyberiaInstanceService.getTopology({ body });
       if (result.status !== 'success') return (panel.textContent = result.message);
       const { maps, portalEntities, connections, unreachable, unresolved, invalid, unconnected } = result.data;
       const cell = ({ sourceMapCode, sourceCellX, sourceCellY }) => `${sourceMapCode} (${sourceCellX}, ${sourceCellY})`;
       const issues = [
-        [`Maps a player cannot reach from ${mapCodes[0]}`, unreachable],
+        ['Maps a player cannot reach from the spawn', unreachable],
         ['Portals with no portal entity at their source cell', unresolved.map(cell)],
         ['Portals to a map outside the instance', invalid.map((portal) => `${cell(portal)} → ${portal.targetMapCode}`)],
         [
@@ -377,7 +385,7 @@ class InstanceEngineCyberia {
     InstanceEngineCyberia.currentThumbnailId = null;
     InstanceEngineCyberia.thumbnailDirty = false;
     InstanceEngineCyberia.portals = [];
-    InstanceEngineCyberia.population = null;
+    InstanceEngineCyberia.draft = null;
 
     const getInstancePayload = () => {
       const tagsRaw = s(`.${idTags}`)?.value || '';
@@ -514,11 +522,12 @@ class InstanceEngineCyberia {
     };
 
     const saveInstance = async () => {
-      if (InstanceEngineCyberia.population) return await saveToDraft();
+      if (InstanceEngineCyberia.draft) return await saveToDraft();
       await persistInstance({ notify: true });
     };
+    InstanceEngineCyberia.spawnOfForm = () => getInstancePayload().playerSpawn;
 
-    /** The form as a draft of the population takes it: the instance fields and the conf fields it edits. */
+    /** The form as a draft takes it: the instance fields and the conf fields it edits. */
     const draftOfForm = () => {
       const { code, ...document } = getInstancePayload();
       const aoiRadius = parseFloat(s(`.${idAoiRadius}`)?.value ?? '');
@@ -533,22 +542,22 @@ class InstanceEngineCyberia {
     };
     const formKey = () => JSON.stringify(draftOfForm());
     const unsaved = () =>
-      Boolean(InstanceEngineCyberia.population) &&
-      (InstanceEngineCyberia.thumbnailDirty || InstanceEngineCyberia.population.loaded !== formKey());
+      Boolean(InstanceEngineCyberia.draft) &&
+      (InstanceEngineCyberia.thumbnailDirty || InstanceEngineCyberia.draft.loaded !== formKey());
 
-    /** Saves the form to the draft of the population, never to the stored instance, and goes back to it. */
+    /** Saves the form to its draft, never to the stored instance, and goes back to the owner of the draft. */
     const saveToDraft = async () => {
-      const { population } = InstanceEngineCyberia;
+      const { draft } = InstanceEngineCyberia;
       const failed = await uploadThumbnail(true);
       if (failed) return;
       const { code, document, conf } = draftOfForm();
       if (!code) return NotificationManager.Push({ html: 'Name the instance code first.', status: 'error' });
-      const { view } = population;
-      const result = await Population.saveDocumentDraft({
-        id: population.id,
+      const result = await draft.save({
+        id: draft.id,
         kind: 'instances',
         code,
-        body: { document, conf, baseRevision: view ? view.revision : null, revision: view?.draftRevision ?? 0 },
+        view: draft.view,
+        body: { document, conf },
       });
       if (result.status !== 'success')
         return NotificationManager.Push({
@@ -556,11 +565,11 @@ class InstanceEngineCyberia {
           status: result.code === 409 ? 'warning' : 'error',
         });
       NotificationManager.Push({
-        html: `Saved ${escapeHtml(code)} to the Procedural Draft. The stored instance does not change.`,
+        html: `Saved ${escapeHtml(code)} to the ${escapeHtml(draft.holder)}. The stored instance does not change.`,
         status: 'success',
       });
-      population.loaded = formKey();
-      returnToPopulation();
+      draft.loaded = formKey();
+      returnToDraft();
     };
 
     // The maps of the instance, as the map codes dropdown shows them.
@@ -804,28 +813,31 @@ class InstanceEngineCyberia {
       NotificationManager.Push({ html: `Instance "${data.name || data.code}" loaded`, status: 'success' });
     };
 
-    // ?population=<id> opens the form for the Procedural Engine on the instance ?instanceCode= as the working
-    // graph of the population holds it, else on a new instance, with the map ?mapCode= among its maps. A save
-    // writes the draft of the population and returns to it; the stored instance changes at the publication.
-    const enterPopulation = async ({ population: id, instanceCode = '', mapCode = '' }, { force = false } = {}) => {
-      const key = JSON.stringify([id, instanceCode, mapCode]);
-      if (!force && InstanceEngineCyberia.populationKey === key) return;
-      InstanceEngineCyberia.populationKey = key;
-      const request = ++InstanceEngineCyberia.populationLoad;
-      const [read, draft] = await Promise.all([
-        Population.get({ id }),
-        instanceCode ? Population.getDocumentDraft({ id, kind: 'instances', code: instanceCode }) : null,
+    // ?population=<id> or ?saga=<id> opens the form in a draft context (StudioDraftCyberia) on the instance
+    // ?instanceCode= as the draft holds it, else on a new instance, with the map ?mapCode= among its maps. A
+    // save writes the draft and returns to its owner; the stored instance changes at the publication.
+    const enterDraft = async (queryParams, { force = false } = {}) => {
+      const context = StudioDraftCyberia.fromQuery(queryParams);
+      const { instanceCode = '', mapCode = '' } = queryParams;
+      const key = JSON.stringify([context.kind, context.id, instanceCode, mapCode]);
+      if (!force && InstanceEngineCyberia.draftKey === key) return;
+      InstanceEngineCyberia.draftKey = key;
+      const request = ++InstanceEngineCyberia.draftLoad;
+      const [head, read] = await Promise.all([
+        context.head({ id: context.id }),
+        instanceCode ? context.read({ id: context.id, kind: 'instances', code: instanceCode }) : null,
       ]);
-      if (request !== InstanceEngineCyberia.populationLoad) return;
-      const failure = [read, draft].find((result) => result && result.status !== 'success');
+      if (request !== InstanceEngineCyberia.draftLoad) return;
+      const failure = [head, read].find((result) => result && result.status !== 'success');
       if (failure) return NotificationManager.Push({ html: escapeHtml(failure.message), status: 'error' });
-      const view = draft?.data ?? null;
-      InstanceEngineCyberia.population = {
-        id,
+      const view = read?.data ?? null;
+      InstanceEngineCyberia.draft = {
+        ...context,
         instanceCode,
         mapCode,
-        map: { code: read.data.mapCode, draftRevision: read.data.draft?.revision ?? null },
+        head: head.data,
         view,
+        revision: await context.revision({ id: context.id, view }),
         loaded: null,
       };
       InstanceEngineCyberia.mapCards = new Map();
@@ -837,42 +849,41 @@ class InstanceEngineCyberia {
         if (s(`.${idAoiRadius}`)) s(`.${idAoiRadius}`).value = view.conf.aoiRadius ?? '';
         await renderEconomyOptions(view.conf.economyCode ?? '');
       }
-      InstanceEngineCyberia.population.loaded = formKey();
+      InstanceEngineCyberia.draft.loaded = formKey();
       const mapCodes = DropDown.Tokens[idMapCodesDropdown]?.value ?? [];
       if (mapCode && !mapCodes.includes(mapCode)) setMapCodes([...mapCodes, mapCode]);
       InstanceEngineCyberia.loadCards(DropDown.Tokens[idMapCodesDropdown]?.value ?? []);
       InstanceEngineCyberia.crud?.refresh();
-      paintPopulation();
+      paintDraft();
     };
 
-    /** Back to the runtime context of the population. Unsaved changes go once the moderator confirms; the saved draft stays. */
-    const returnToPopulation = async (step = 'context') => {
-      const { population } = InstanceEngineCyberia;
+    /** Back to the owner of the draft. Unsaved changes go once the moderator confirms; the saved draft stays. */
+    const returnToDraft = async (step) => {
+      const { draft } = InstanceEngineCyberia;
       if (unsaved()) {
         const answer = await Modal.RenderConfirm({
           id: 'instance-engine-leave-confirm',
           html: async () =>
             html`<div class="in section-mp">
-              Leave without saving? Your unsaved changes go. What the Procedural Draft holds stays.
+              ${escapeHtml(StudioDraftCyberia.words(draft, { noun: 'instance' }).leave)}
             </div>`,
           confirmLabel: 'Leave without saving',
           danger: true,
         });
         if (answer.status !== 'confirm') return;
       }
-      InstanceEngineCyberia.population = null;
-      InstanceEngineCyberia.populationKey = null;
+      InstanceEngineCyberia.draft = null;
+      InstanceEngineCyberia.draftKey = null;
       InstanceEngineCyberia.crud?.refresh();
-      paintPopulation();
-      setQueryParams({ population: null, mapCode: null, instanceCode: null }, { replace: true });
-      ProceduralEngineCyberia.open({ populationId: population.id, step });
+      paintDraft();
+      setQueryParams({ ...StudioDraftCyberia.PARAMS, mapCode: null, instanceCode: null }, { replace: true });
+      draft.back({ id: draft.id, step });
     };
 
     /** Moves the saved draft onto the revision the stored instance is at now; a field both changed asks first. */
-    const rebasePopulation = async () => {
-      const { population } = InstanceEngineCyberia;
-      const rebase = (body) =>
-        Population.rebaseDocumentDraft({ id: population.id, kind: 'instances', code: population.view.code, body });
+    const rebaseDraft = async () => {
+      const { draft } = InstanceEngineCyberia;
+      const rebase = (body) => draft.rebase({ id: draft.id, kind: 'instances', code: draft.view.code, body });
       let result = await rebase({});
       if (result.code === 409) {
         const answer = await Modal.RenderConfirm({
@@ -885,56 +896,65 @@ class InstanceEngineCyberia {
       }
       if (result.status !== 'success')
         return NotificationManager.Push({ html: escapeHtml(result.message), status: 'error' });
-      await enterPopulation(
-        { population: population.id, instanceCode: population.instanceCode, mapCode: population.mapCode },
-        { force: true },
-      );
+      await enterDraft(getQueryParams(), { force: true });
     };
 
-    const paintPopulation = () => {
-      const { population } = InstanceEngineCyberia;
-      const view = population?.view;
+    const paintDraft = () => {
+      const { draft } = InstanceEngineCyberia;
+      const view = draft?.view;
+      const words = draft && StudioDraftCyberia.words(draft, { noun: 'instance', mapCode: draft.mapCode });
       const stale = view?.state === 'draft' && view.revision !== view.baseRevision;
       const state = !view
         ? 'New instance · not saved'
-        : view.state === 'persisted'
-          ? `Persisted · revision ${view.revision}`
-          : view.state === 'new'
-            ? 'Saved to Procedural Draft · new instance'
-            : stale
-              ? `Saved to Procedural Draft · the stored instance moved to revision ${view.revision}`
-              : `Saved to Procedural Draft · starts from revision ${view.baseRevision}`;
+        : view.locked
+          ? `Read only · ${view.locked}`
+          : view.state === 'persisted'
+            ? `Persisted · revision ${view.revision}`
+            : view.state === 'new'
+              ? `${words.saved} · new instance`
+              : stale
+                ? `${words.saved} · the stored instance moved to revision ${view.revision}`
+                : `${words.saved} · starts from revision ${view.baseRevision}`;
       StudioCyberia.paintContext(
-        s('.instance-engine-population'),
-        population && {
-          label: 'Procedural Engine · Instance',
+        s('.instance-engine-draft'),
+        draft && {
+          label: words.label,
           state: {
             text: unsaved() ? `${state} · Unsaved changes` : state,
-            tone: stale || unsaved() ? 'warn' : view && view.state !== 'persisted' ? 'good' : undefined,
+            tone: view?.locked || stale || unsaved() ? 'warn' : view && view.state !== 'persisted' ? 'good' : undefined,
           },
-          note: `${population.mapCode ? `Map ${population.mapCode} is among its maps. ` : ''}Save to Procedural Draft keeps the change in the population and returns to it; the stored instance changes when the population publishes.`,
-          actions: stale
-            ? [{ label: `Rebase on revision ${view.revision}`, icon: 'fa-solid fa-code-merge', run: rebasePopulation }]
-            : [],
-          back: () => returnToPopulation(),
+          note: words.note,
+          actions:
+            stale && draft.rebase
+              ? [{ label: `Rebase on revision ${view.revision}`, icon: 'fa-solid fa-code-merge', run: rebaseDraft }]
+              : [],
+          back: () => returnToDraft(),
         },
       );
+      // A context that edits the topology alone keeps the identity and the conf of the instance as they are.
+      const locked = Boolean(draft?.fields('instances'));
+      for (const section of document.querySelectorAll('.instance-engine-identity, .instance-engine-conf-fields')) {
+        section.inert = locked;
+        section.setAttribute('aria-disabled', String(locked));
+      }
+      for (const note of document.querySelectorAll('.instance-engine-topology-only')) note.hidden = !locked;
       for (const section of document.querySelectorAll('.instance-engine-runtime-standalone'))
-        section.hidden = Boolean(population);
-      if (s('.instance-engine-runtime-population')) s('.instance-engine-runtime-population').hidden = !population;
+        section.hidden = Boolean(draft);
+      if (s('.instance-engine-runtime-population'))
+        s('.instance-engine-runtime-population').hidden = draft?.kind !== 'population';
     };
     InstanceEngineCyberia.onFormChange = () =>
-      InstanceEngineCyberia.population && InstanceEngineCyberia.population.loaded !== null && paintPopulation();
+      InstanceEngineCyberia.draft && InstanceEngineCyberia.draft.loaded !== null && paintDraft();
 
     listenQueryParamsChange({
       id: 'cyberia-instance-engine-query-listener',
       event: async (queryParams) => {
         if (!s(`.${idCode}`) || !isCurrentRoute(ROUTE)) return;
-        if (queryParams.population) return await enterPopulation(queryParams);
-        if (InstanceEngineCyberia.population) {
-          InstanceEngineCyberia.population = null;
-          InstanceEngineCyberia.populationKey = null;
-          paintPopulation();
+        if (StudioDraftCyberia.fromQuery(queryParams)) return await enterDraft(queryParams);
+        if (InstanceEngineCyberia.draft) {
+          InstanceEngineCyberia.draft = null;
+          InstanceEngineCyberia.draftKey = null;
+          paintDraft();
         }
         const code = queryParams.instanceCode || null;
         if (code) await loadInstanceByCode(code);
@@ -963,25 +983,26 @@ class InstanceEngineCyberia {
       });
       InstanceEngineCyberia.crud = EditorCrud.bind(s('.instance-engine-crud'), () => ({
         subject: 'instance',
-        id: InstanceEngineCyberia.currentInstanceId ?? InstanceEngineCyberia.population?.view?.code ?? null,
+        id: InstanceEngineCyberia.currentInstanceId ?? InstanceEngineCyberia.draft?.view?.code ?? null,
         name: InstanceEngineCyberia.currentInstanceCode,
-        ...(!InstanceEngineCyberia.population && {
+        ...(!InstanceEngineCyberia.draft && {
           new: () => {
             newInstance();
             Tabs.select(s('.instance-engine-tabs'), 'instance');
           },
         }),
-        reset: () =>
-          InstanceEngineCyberia.population ? enterPopulation(getQueryParams(), { force: true }) : resetInstance(),
+        reset: () => (InstanceEngineCyberia.draft ? enterDraft(getQueryParams(), { force: true }) : resetInstance()),
         ...(canMutate && { save: saveInstance }),
-        ...(InstanceEngineCyberia.population && {
-          labels: { save: 'Save to Procedural Draft', reset: 'Reset to saved draft' },
+        ...(InstanceEngineCyberia.draft && {
+          labels: (({ save, reset }) => ({ save, reset }))(
+            StudioDraftCyberia.words(InstanceEngineCyberia.draft, { noun: 'instance' }),
+          ),
         }),
       }));
       const container = s('.instance-engine-container');
       for (const event of ['input', 'change'])
         container?.addEventListener(event, () => InstanceEngineCyberia.onFormChange?.());
-      if (getQueryParams().population) await enterPopulation(getQueryParams());
+      if (StudioDraftCyberia.fromQuery(getQueryParams())) await enterDraft(getQueryParams());
       else await loadInstanceByCode(getQueryParams().instanceCode);
       if (!InstanceEngineCyberia.currentInstanceCode) await renderEconomyOptions('');
       if (s('.btn-instance-engine-open-economy'))
@@ -1158,9 +1179,9 @@ class InstanceEngineCyberia {
         };
 
       if (s('.btn-instance-engine-population-defaults'))
-        s('.btn-instance-engine-population-defaults').onclick = () => returnToPopulation('defaults');
+        s('.btn-instance-engine-population-defaults').onclick = () => returnToDraft('defaults');
       if (s('.btn-instance-engine-population-publish'))
-        s('.btn-instance-engine-population-publish').onclick = () => returnToPopulation('publish');
+        s('.btn-instance-engine-population-publish').onclick = () => returnToDraft('publish');
 
       // Portal management
       if (s(`.btn-instance-engine-portal-connect`))
@@ -1168,8 +1189,8 @@ class InstanceEngineCyberia {
           const btn = s(`.btn-instance-engine-portal-connect`);
           if (btn) btn.disabled = true;
           try {
-            const { population } = InstanceEngineCyberia;
-            if (!population) {
+            const { draft } = InstanceEngineCyberia;
+            if (!draft) {
               const persistResult = await persistInstance({ notify: false });
               if (!persistResult || persistResult.status !== 'success' || !InstanceEngineCyberia.currentInstanceId) {
                 NotificationManager.Push({
@@ -1180,17 +1201,21 @@ class InstanceEngineCyberia {
                 return;
               }
             }
-            const result = population
-              ? await Population.portalConnect({
-                  id: population.id,
-                  body: { mapCodes: [...(DropDown.Tokens[idMapCodesDropdown]?.value ?? [])] },
+            const result = draft
+              ? await draft.connect({
+                  id: draft.id,
+                  body: {
+                    mapCodes: [...(DropDown.Tokens[idMapCodesDropdown]?.value ?? [])],
+                    portals: InstanceEngineCyberia.portals,
+                    playerSpawn: InstanceEngineCyberia.spawnOfForm?.(),
+                  },
                 })
               : await CyberiaInstanceService.portalConnect({ id: InstanceEngineCyberia.currentInstanceId });
             if (result.status === 'error') {
               NotificationManager.Push({ html: result.message, status: 'error' });
               return;
             }
-            const { portals: generated, topology, message } = result.data || {};
+            const { portals: generated, topology, message, unsatisfied = [] } = result.data || {};
             if (!generated || generated.length === 0) {
               NotificationManager.Push({
                 html: message || 'No portals could be generated.',
@@ -1198,8 +1223,7 @@ class InstanceEngineCyberia {
               });
               return;
             }
-            // Replace all portals with the centralized topology output
-            // (ring + random behavior for remaining unassigned portals)
+            // The answer is the whole portal list of the world: the form takes it.
             InstanceEngineCyberia.portals = generated.map((p) => ({
               sourceMapCode: p.sourceMapCode || '',
               sourceCellX: p.sourceCellX || 0,
@@ -1210,11 +1234,16 @@ class InstanceEngineCyberia {
               portalMode: p.portalMode || 'inter-portal',
             }));
             InstanceEngineCyberia.renderPortalList(portalListId);
+            const missed =
+              unsatisfied.length > 0
+                ? ` ${escapeHtml(unsatisfied.map(({ mapCode, reason }) => `${mapCode}: ${reason}`).join('; '))}.`
+                : '';
             NotificationManager.Push({
-              html: population
-                ? `${topology} — ${generated.length} portal(s) from the maps as the population drafts them. Save to Procedural Draft to keep them.`
-                : `${topology} — ${generated.length} portal(s) generated.`,
-              status: 'success',
+              html:
+                (draft
+                  ? `${topology} — ${generated.length} portal(s) from the maps as ${draft.drafter} drafts them. ${escapeHtml(StudioDraftCyberia.words(draft, { noun: 'instance' }).save)} to keep them.`
+                  : `${topology} — ${generated.length} portal(s) generated.`) + missed,
+              status: missed ? 'warning' : 'success',
             });
           } catch (e) {
             NotificationManager.Push({ html: e.message, status: 'error' });
@@ -1293,7 +1322,7 @@ class InstanceEngineCyberia {
     const dcSpawn = 'instance-engine-dc-spawn';
 
     return html`<div class="in section-mp studio-editor instance-engine-container">
-      <div class="in studio-context instance-engine-population" role="status" aria-live="polite" hidden></div>
+      <div class="in studio-context instance-engine-draft" role="status" aria-live="polite" hidden></div>
       ${EditorCrud.render({ id: 'instance-engine-crud', label: 'Instance' })}
       ${Tabs.render({
         id: 'instance-engine-tabs',
@@ -1304,8 +1333,12 @@ class InstanceEngineCyberia {
             label: 'Instance',
             icon: 'fa-solid fa-circle-info',
             content: html`
+              <div class="in instance-engine-topology-only studio-form-hint" hidden>
+                The topology review keeps the identity and the conf of this world as they are: edit them in the Instance
+                Studio after the publication.
+              </div>
               ${dynamicCol({ containerSelector: 'instance-engine-container', id: dcFields, type: 'search-inputs' })}
-              <div class="fl">
+              <div class="fl instance-engine-identity">
                 <div class="in fll ${dcFields}-col-a">
                   ${await Input.instance({
                     id: idCode,
@@ -1332,7 +1365,7 @@ class InstanceEngineCyberia {
                 </div>
               </div>
               ${dynamicCol({ containerSelector: 'instance-engine-container', id: dcMetaFields, type: 'search-inputs' })}
-              <div class="fl">
+              <div class="fl instance-engine-identity">
                 <div class="in fll ${dcMetaFields}-col-a">
                   ${await Input.instance({
                     id: idTags,
@@ -1359,7 +1392,7 @@ class InstanceEngineCyberia {
                   </div>
                 </div>
               </div>
-              <div class="in section-mp" style="margin-top: 5px;">
+              <div class="in section-mp instance-engine-identity" style="margin-top: 5px;">
                 <div class="in instance-engine-thumbnail-preview" style="margin-bottom: 5px;"></div>
                 ${await BtnIcon.instance({
                   class: 'wfa btn-instance-engine-toggle-thumbnail',
@@ -1626,7 +1659,10 @@ class InstanceEngineCyberia {
                     fixed cell)
                   </label>
                 </div>
-                <div class="in" style="margin-top:10px;">
+                <div class="in instance-engine-topology-only studio-form-hint" style="margin-top:10px;" hidden>
+                  The topology review keeps the AOI radius and the economy of this world as they are.
+                </div>
+                <div class="in instance-engine-conf-fields" style="margin-top:10px;">
                   ${await Input.instance({
                     id: idAoiRadius,
                     label: html`AOI Radius (cells)`,
@@ -1635,7 +1671,7 @@ class InstanceEngineCyberia {
                     min: 1,
                   })}
                 </div>
-                <div class="in" style="margin-top:10px;">
+                <div class="in instance-engine-conf-fields" style="margin-top:10px;">
                   <label class="in" style="font-size:13px;"
                     >Economy: the wallet, fees and item policies this world runs
                     <select class="wfa ${idEconomy}" ${canMutate ? '' : 'disabled'}></select>
