@@ -129,7 +129,7 @@ npm run dev
 | [`status`](CLI-HELP.md#underpost-status) | Reads the state of a repository; nothing changes. One query per call; the short status without one. |
 | [`cmt`](CLI-HELP.md#underpost-cmt) | Commits the staged changes with a Conventional Commit message: type(scope): description. |
 | [`merge-dependabot`](CLI-HELP.md#underpost-merge-dependabot) | Fetches origin and merges each origin/dependabot/* branch into the base branch, one at a time, and prints ok or failed for each. Local changes are stashed and come back, with the branch you were on; nothing is pushed. |
-| [`github`](CLI-HELP.md#underpost-github) | GitHub automation: workflows and repository metadata. |
+| [`github`](CLI-HELP.md#underpost-github) | GitHub automation: workflows, repository metadata and pull request checks. |
 | [`static`](CLI-HELP.md#underpost-static) | Manages static build of page, bundles, and documentation with comprehensive customization options. |
 | [`root`](CLI-HELP.md#underpost-root) | Displays the root path of the npm installation. |
 | [`ip`](CLI-HELP.md#underpost-ip) | Displays the current public machine IP addresses. |

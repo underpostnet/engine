@@ -71,8 +71,16 @@ import {
 } from '../client-builder/client-bundle.js';
 import { cronDeployIdResolve, loadCronDeployEnv } from '../server/ops/cron.js';
 import { deployEnvFactory, getNpmRootPath, writeEnv } from '../server/runtime/environment.js';
-import { discardChanges, pushRepository, syncRepository } from '../server/git/git.js';
-import { dispatchWorkflow } from '../server/github/github-client.js';
+import {
+  currentBranch,
+  discardChanges,
+  githubSlug,
+  pushRepository,
+  remoteUrl,
+  syncRepository,
+} from '../server/git/git.js';
+import { dispatchWorkflow, repositoryMetadata } from '../server/github/github-client.js';
+import { publishPullRequest, rootRepository } from '../server/github/development-lifecycle.js';
 import { changeMessage, changeSummaryFactory, serializeChangeSummary } from '../server/release/change-summary.js';
 import { actionInitLog, loggerFactory } from '../server/ops/logger.js';
 import { controlHostService, installHostTool, updateHostPackages } from '../server/ops/host-tooling.js';
@@ -105,6 +113,14 @@ import {
 const logger = loggerFactory(import.meta);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
+
+/** Scans the engine checkout with gitleaks and stops on a finding, before anything is published. */
+const assertNoSecretLeaks = () => {
+  shellExec(`npm run security:secrets`);
+  const reportPath = './gitleaks-report.json';
+  if (fs.existsSync(reportPath) && JSON.parse(fs.readFileSync(reportPath, 'utf8')).length > 0)
+    throw refusal('Secrets detected in gitleaks-report.json: nothing is published');
+};
 
 /** The namespace of a placed resource for a run: the application workloads unless it names another. */
 const namespaceOf = (options, resource = 'workloads') => Underpost.namespace.of(resource, { options });
@@ -246,6 +262,9 @@ const PLAYWRIGHT_TIMEOUT_MS = 10 * 60 * 1000;
  * @property {Object<string,string>} targetTrafficById - Internal instance id → explicitly pre-routed traffic colour.
  * @property {string} volumeType - hostPath volume type (`DirectoryOrCreate`, `FileOrCreate`, or `dev` for the latter).
  * @property {string} branch - The Git branch to use for operations (e.g., for template-deploy, ssh-deploy).
+ * @property {boolean} pr - For template-deploy: publish the development branch and its pull request instead of the default branch.
+ * @property {string} issue - For template-deploy --pr: the Issue the development records (`123`, `owner/repo#123` or its URL).
+ * @property {boolean} keepIssueOpen - For template-deploy --pr: the pull request references the Issue (`Refs`) instead of closing it.
  * @memberof UnderpostRun
  */
 const DEFAULT_OPTION = {
@@ -333,6 +352,9 @@ const DEFAULT_OPTION = {
   remove: false,
   test: false,
   branch: '',
+  pr: false,
+  issue: '',
+  keepIssueOpen: false,
   args: '',
   instanceOnly: false,
   gatewayBootstrapComplete: false,
@@ -822,26 +844,64 @@ class UnderpostRun {
     },
     /**
      * @method template-deploy
-     * @description Pushes `engine-private`, dispatches CI workflow to build `pwa-microservices-template`,
-     * and optionally triggers engine-<conf-id> CI with sync/init which in turn dispatches the CD workflow
-     * after the build chain completes (template → ghpkg → engine-<conf-id> → CD).
-     * @param {string} path - The deployment path identifier (e.g., 'sync-engine-core', 'init-engine-core', or empty for build-only).
+     * @description Two modes with separate responsibilities.
+     *
+     * Deploy mode publishes the default branch: it pushes `engine-private` to its private repository and
+     * the engine, then dispatches `npmpkg.ci.yml`, which builds `pwa-microservices-template` and then
+     * the engine-<conf-id> CIs; a `sync-`/`init-` path also dispatches the CD of that conf after its
+     * build (template → engine-<conf-id> CI → CD). It refuses any other branch.
+     *
+     * Pull request mode (`--pr --issue <n>`) publishes the checked out development branch and opens or
+     * updates its pull request ({@link publishPullRequest}). It pushes no default branch and no private
+     * configuration, and dispatches no workflow: the merge into the default branch starts the pipeline.
+     * @param {string} path - Deploy mode only: `sync-engine-<conf-id>`, `init-engine-<conf-id>`, or empty for build-only.
      * @param {UnderpostRunDefaultOptions} options - The default underpost runner options for customizing workflow
      * @memberof UnderpostRun
      */
     'template-deploy': async (path = '', options = DEFAULT_OPTION) => {
       const baseCommand = cli('underpost', { local: true });
       const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
-      if (packageJson.name !== 'underpost-engine') {
-        logger.error(`Invalid package name: expected 'underpost-engine', but found '${packageJson.name}'`);
-        return process.exit(1);
+      if (packageJson.name !== 'underpost-engine')
+        throw refusal(`Invalid package name: expected 'underpost-engine', but found '${packageJson.name}'`);
+
+      if (options.pr) {
+        if (path || options.build)
+          throw refusal(
+            '--pr publishes a development branch and its pull request: it takes no deploy path and no --build',
+          );
+        const result = await publishPullRequest({
+          path: '.',
+          issue: options.issue,
+          keepIssueOpen: options.keepIssueOpen === true,
+          force: options.force === true,
+          dryRun: options.dryRun === true,
+          preflight: assertNoSecretLeaks,
+        });
+        const pull = result.pullRequest;
+        console.log(`Branch        ${result.branch} → ${result.base}  ${result.branchUrl}  (${result.push})`);
+        console.log(
+          `Issue         ${result.issue.keyword} ${result.issue.reference}  ${result.issue.url}  (${result.link})`,
+        );
+        console.log(`Pull request  ${pull.action}${pull.number ? ` #${pull.number}  ${pull.url}` : `: ${pull.title}`}`);
+        if (result.project)
+          console.log(
+            `Project       ${result.project.owner}#${result.project.number}  ` +
+              `${result.project.tracked ? result.project.status || 'tracked' : result.project.tracked === false ? 'not tracked' : 'unreadable'}`,
+          );
+        if (result.dryRun) console.log('Dry run: nothing was linked, pushed or written.');
+        return result;
       }
-      shellExec(`npm run security:secrets`);
-      const reportPath = './gitleaks-report.json';
-      if (fs.existsSync(reportPath) && JSON.parse(fs.readFileSync(reportPath, 'utf8')).length > 0) {
-        logger.error('Secrets detected in gitleaks-report.json, aborting template-deploy');
-        return process.exit(1);
-      }
+      if (options.issue || options.keepIssueOpen) throw refusal('--issue and --keep-issue-open take --pr');
+
+      const repository = rootRepository('.');
+      const { defaultBranch } = await repositoryMetadata(repository);
+      const branch = currentBranch('.');
+      if (branch !== defaultBranch)
+        throw refusal(
+          `template-deploy publishes ${defaultBranch}, and ${branch || 'a detached HEAD'} is checked out: ` +
+            'publish a development branch with --pr --issue <number>',
+        );
+      assertNoSecretLeaks();
       Underpost.repo.fastForwardEnginePair();
       shellExec(`${baseCommand} run shared-dir`);
 
@@ -849,6 +909,14 @@ class UnderpostRun {
       // carried unchanged to pwa-microservices-template and every engine-* repo.
       const summary = changeSummaryFactory({ count: options.fromNCommit });
 
+      const privateRepository = githubSlug(remoteUrl('./engine-private'));
+      if (privateRepository) {
+        const { visibility } = await repositoryMetadata(privateRepository);
+        if (visibility !== 'private')
+          throw refusal(
+            `${privateRepository} is ${visibility}: private configuration is pushed to private repositories only`,
+          );
+      }
       // --force replaces a remote branch only while it holds what this checkout last fetched.
       pushRepository({ path: './engine-private', forceWithLease: options.force === true });
       shellCd('/home/dd/engine');
@@ -875,15 +943,13 @@ class UnderpostRun {
         shellExec(`${baseCommand} run push-bundle --deploy-id ${pushDeployId}`);
       }
 
-      // Dispatch npmpkg CI workflow — this builds pwa-microservices-template first.
-      // If deployConfId is set, npmpkg.ci.yml will dispatch the engine-<conf-id> CI
-      // with sync=true after template build completes. The engine CI then dispatches
-      // the CD workflow after the engine repo build finishes — ensuring correct sequence:
-      // npmpkg.ci → engine-<id>.ci → engine-<id>.cd
-      // No ref: the dispatch runs on the default branch of the repository, which a fork may name `main`.
+      // npmpkg.ci.yml builds pwa-microservices-template first, then dispatches every engine-* CI;
+      // the one deployConfId names runs with sync=true and dispatches its CD after its build.
+      // A direct push to the default branch starts no publication: this dispatch does.
       await dispatchWorkflow({
-        repository: `${process.env.GITHUB_USERNAME}/engine`,
+        repository,
         workflow: 'npmpkg.ci.yml',
+        ref: defaultBranch,
         inputs: {
           change_summary: summary.entries.length ? serializeChangeSummary(summary) : '',
           deploy_conf_id: deployConfId,
@@ -901,12 +967,7 @@ class UnderpostRun {
      */
     'template-deploy-local': async (path, options = DEFAULT_OPTION) => {
       const baseCommand = cli('underpost', { local: true });
-      shellExec(`npm run security:secrets`);
-      const reportPath = './gitleaks-report.json';
-      if (fs.existsSync(reportPath) && JSON.parse(fs.readFileSync(reportPath, 'utf8')).length > 0) {
-        logger.error('Secrets detected in gitleaks-report.json, aborting template-deploy');
-        return;
-      }
+      assertNoSecretLeaks();
       Underpost.repo.fastForwardEnginePair();
       shellExec(`${baseCommand} run shared-dir`);
 

@@ -32,7 +32,7 @@
 | [`status`](#underpost-status) | Reads the state of a repository; nothing changes. One query per call; the short status without one. |
 | [`cmt`](#underpost-cmt) | Commits the staged changes with a Conventional Commit message: type(scope): description. |
 | [`merge-dependabot`](#underpost-merge-dependabot) | Fetches origin and merges each origin/dependabot/* branch into the base branch, one at a time, and prints ok or failed for each. Local changes are stashed and come back, with the branch you were on; nothing is pushed. |
-| [`github`](#underpost-github) | GitHub automation: workflows and repository metadata. |
+| [`github`](#underpost-github) | GitHub automation: workflows, repository metadata and pull request checks. |
 | [`static`](#underpost-static) | Manages static build of page, bundles, and documentation with comprehensive customization options. |
 | [`root`](#underpost-root) | Displays the root path of the npm installation. |
 | [`ip`](#underpost-ip) | Displays the current public machine IP addresses. |
@@ -599,6 +599,7 @@ Commits the staged changes with a Conventional Commit message: type(scope): desc
 | `--empty` | Commits with nothing staged. |
 | `--amend` | Amends the last commit with the staged changes, keeping its message. |
 | `--copy` | Copies the message to the clipboard instead of committing. |
+| `--issue <reference>` | Adds the footer Refs: owner/repo#123 of the Issue the commit belongs to; 123 takes the GitHub origin. |
 | `--types` | Lists the commit types. |
 | `--undo [count]` | Undoes the last commits, 1 by default, keeping their changes staged; --copy copies the last message. |
 | `-h, --help` | display help for command |
@@ -628,7 +629,7 @@ Fetches origin and merges each origin/dependabot/* branch into the base branch, 
 
 ## underpost github
 
-GitHub automation: workflows and repository metadata.
+GitHub automation: workflows, repository metadata and pull request checks.
 
 **Usage:** `underpost github [options] [command]`
 
@@ -644,6 +645,7 @@ GitHub automation: workflows and repository metadata.
 | --- | --- |
 | `dispatch [options] <repository> <workflow>` | Dispatches a workflow_dispatch workflow and prints the run GitHub created. Accepted is not completed: follow the run. |
 | `repo [repository]` | Prints the metadata of a repository: default branch, visibility and the permissions of the credential. |
+| `pr-check [options]` | Checks a pull request against the development lifecycle: branch, title and Issue keyword. Exits 1 when one fails. |
 | `help [command]` | display help for command |
 
 ---
@@ -687,6 +689,23 @@ Prints the metadata of a repository: default branch, visibility and the permissi
 
 | Option | Description |
 | --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost github pr-check
+
+Checks a pull request against the development lifecycle: branch, title and Issue keyword. Exits 1 when one fails.
+
+**Usage:** `underpost github pr-check [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--branch <branch>` | The head branch: a type (feat, chg, fix, chore or exp), a slash and a lowercase kebab-case slug. |
+| `--title <title>` | The title: a Conventional Commit subject, type(scope): description. |
+| `--body <body>` | The body: it names the Issue with Closes owner/repo#123, or Refs for one step. (default: "") |
 | `-h, --help` | display help for command |
 
 ---
@@ -1865,6 +1884,9 @@ Runs specified scripts using various runners.
 | `--remove` | Remove/teardown resources |
 | `--test` | Enables test/generic-purpose mode for the runner (e.g. resolve no runtime repository of its own). |
 | `--branch <branch>` | Sets the branch for git operations (default: current branch). |
+| `--pr` | For template-deploy: publishes the checked out development branch and opens or updates its pull request into the default branch, and dispatches no workflow. Needs --issue; --force replaces a diverged branch with a lease. |
+| `--issue <reference>` | For template-deploy --pr: the open Issue the development records: 123, owner/repo#123 or its URL. |
+| `--keep-issue-open` | For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes). |
 | `-h, --help` | display help for command |
 
 ---
@@ -2175,6 +2197,7 @@ Release orchestrator for building new versions and deploying releases of the Und
 | `--changelog-min-version <version>` | For --changelog: the oldest release section (default: 2.97.1). |
 | `--change-summary` | Prints the change summary the CHANGE_SUMMARY environment variable carries (a dispatch input, or a commit message with its Change-Summary trailer), else the one of the latest commits. |
 | `--from-n-commit <n>` | For --change-summary: how many latest commits a new summary covers (default: 1). |
+| `--since <revision>` | For --change-summary: a new summary covers the commits after this revision, as a push names what it brought; a revision HEAD does not hold falls back to --from-n-commit. |
 | `--fallback <message>` | For --change-summary: the only entry of the summary when none is received and the latest commits hold none. |
 | `--format <format>` | For --change-summary: json (to forward), message (to commit: one line per entry, then the trailer) or markdown. (default: "json") |
 | `-h, --help` | display help for command |

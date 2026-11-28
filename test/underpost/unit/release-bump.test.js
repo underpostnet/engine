@@ -37,6 +37,17 @@ vi.mock('../../../src/server/git/git.js', async (importOriginal) => {
 const gitOperations = (operation) => gitState.calls.filter((call) => call.operation === operation);
 beforeEach(() => Object.assign(gitState, { calls: [], history: [], reachable: true }));
 
+// No dispatch reaches GitHub: each one is recorded.
+const dispatches = vi.hoisted(() => []);
+vi.mock('../../../src/server/github/github-client.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  dispatchWorkflow: vi.fn(async (params) => {
+    dispatches.push(params);
+    return { runId: null };
+  }),
+}));
+beforeEach(() => dispatches.splice(0));
+
 const DOC_ROOT = 'src/client/public';
 const VERSION_HEADER = /\*\*(?:Current )?[Vv]ersion:\*\* (\d+\.\d+\.\d+)/;
 
@@ -462,6 +473,14 @@ describe('release pipeline commands', () => {
         expect(gitOperations('push')).to.deep.equal([
           { operation: 'push', path: '.' },
           { operation: 'push', path: './engine-private' },
+        ]);
+        // A direct push to master publishes nothing: the release dispatches the pipeline with its summary.
+        expect(dispatches).to.deep.equal([
+          {
+            repository: 'fixture-org/engine',
+            workflow: 'npmpkg.ci.yml',
+            inputs: { change_summary: '{"schema":1,"source":{},"entries":[{"subject":"New release v:3.3.0"}]}' },
+          },
         ]);
       } finally {
         if (previous === undefined) delete process.env.GITHUB_USERNAME;

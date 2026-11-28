@@ -53,6 +53,7 @@ import {
   discardChanges,
   fetchRepository,
   gitOutput,
+  githubSlug,
   isReachable,
   mergeDependabot,
   pullRepository,
@@ -65,6 +66,7 @@ import {
   unpushedCommits,
 } from '../server/git/git.js';
 import { COMMIT_TYPES, commitMessageFactory } from '../server/release/commit-message.js';
+import { issueReference } from '../server/github/development-lifecycle.js';
 import underpostConfig from '../../underpost.config.js';
 import clusterConfig from '../../underpost.cluster.config.js';
 import { readClusterConf } from './namespace.js';
@@ -279,12 +281,13 @@ class UnderpostRepository {
 
     /**
      * `underpost cmt`: commits the staged changes with a Conventional Commit message. The index is
-     * never changed.
+     * never changed. `--issue` adds the `Refs:` footer of the Issue; a bare number takes the GitHub
+     * origin of the repository.
      * @param {string} [repoPath='.']
      * @param {string} [type='feat'] - A type of {@link COMMIT_TYPES}, or a custom one.
      * @param {string} [scope]
      * @param {string} [description] - The default description of a known type otherwise.
-     * @param {object} [options] - `empty`, `amend`, `copy`, `types`, `undo`.
+     * @param {object} [options] - `empty`, `amend`, `copy`, `issue`, `types`, `undo`.
      * @memberof UnderpostRepository
      */
     commit(repoPath = '.', type = 'feat', scope = '', description = '', options = {}) {
@@ -298,7 +301,10 @@ class UnderpostRepository {
         return undoCommits({ path: repoPath, count: options.undo === true ? 1 : options.undo });
       }
       if (options.amend) return commitChanges({ path: repoPath, amend: true, empty: options.empty === true });
-      const message = commitMessageFactory({ type, scope, description });
+      const issue = options.issue
+        ? issueReference(options.issue, { repository: githubSlug(remoteUrl(repoPath)) }).reference
+        : '';
+      const message = commitMessageFactory({ type, scope, description, issue });
       if (options.copy) return pbcopy(message);
       return commitChanges({ path: repoPath, message, empty: options.empty === true });
     },
