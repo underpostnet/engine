@@ -7,15 +7,16 @@
  * is still a candidate. A quest or an action that several sagas link has one provider: a saga that
  * links it to another skin or map conflicts, and a conflict refuses the synchronization.
  *
- * An action takes the default dialogue of its provider and the talk dialogue of each quest that
- * provider gives, when those dialogues are stored. A skill of a saga item is checked: its trigger and
+ * An action takes the default dialogue of its provider and the talk dialogue of each quest that has
+ * you talk to that provider, when those dialogues are stored. A skill of a saga item is checked: its trigger and
  * each summoned item need a runnable binding. Data that is not stored yet is omitted, never guessed.
  * Quests and actions name items by item id; a quest or an action that names an item that cannot run
  * (see `catalog-consistency.js`) stays where it is.
  *
  * All the fields one document takes are one write, guarded by the revision the plan read. An apply
  * names the revisions its moderator reviewed: a document or a map that changed since refuses the apply
- * with 409. A synchronization of an unchanged state writes nothing.
+ * with 409. A synchronization of an unchanged state writes nothing. A preview over a saga revision
+ * reads the maps as its populations draft them and the documents as its import writes them.
  *
  * Each link gets one outcome: `assigned` (set, or set on apply), `kept` (already set), `choose`
  * (several providers match), `conflict` (another saga links the document to another provider),
@@ -33,14 +34,24 @@ import {
   questTalkDialogueCode,
 } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { WORLD_ERRORS, bindingProblems } from '../catalog/catalog-consistency.js';
+import { withoutPlacement } from '../content/content-artifact.js';
 
 export const SYNC_OUTCOMES = Object.freeze(['assigned', 'kept', 'choose', 'conflict', 'failed', 'omitted']);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status, expected: true });
 const summonedOf = (skill) =>
   skill.skills.map(({ summonedEntityItemId }) => summonedEntityItemId).filter((id) => id && !id.startsWith('$'));
-const sameCell = (a, b) => a?.mapCode === b?.mapCode && a?.cellX === b?.cellX && a?.cellY === b?.cellY;
+/**
+ * Whether two provider cells are the same cell of the same map.
+ * @memberof CyberiaSagaSync
+ */
+export const sameCell = (a, b) => a?.mapCode === b?.mapCode && a?.cellX === b?.cellX && a?.cellY === b?.cellY;
 const cellText = ({ mapCode, cellX, cellY }) => `${mapCode} (${cellX}, ${cellY})`;
+/** Whether a step of a quest has you talk to an NPC of this skin. */
+const talksTo = (quest, skin) =>
+  (quest.steps ?? []).some(({ objectives = [] }) =>
+    objectives.some(({ type, itemId }) => type === 'talk' && itemId === skin),
+  );
 
 /**
  * The models a synchronization reads and writes.
@@ -127,28 +138,61 @@ function conflictsOf(link, others, mapCode) {
 }
 
 /**
+ * The state a preview reads: the stored maps with the entities each map population drafts over them,
+ * and the stored quests and actions with the compiled documents of the revision over them. A stored
+ * document keeps its provider cell, as the saga import keeps it.
+ */
+function workingState({ maps, quests, actions }, working) {
+  if (!working) return { maps, quests, actions };
+  const over = (stored, compiled) => {
+    const byCode = new Map(compiled.map((doc) => [doc.code, doc]));
+    const kept = new Set(stored.map(({ code }) => code));
+    return [
+      ...stored.map((doc) => (byCode.has(doc.code) ? { ...doc, ...withoutPlacement(byCode.get(doc.code)) } : doc)),
+      ...compiled.filter(({ code }) => !kept.has(code)),
+    ];
+  };
+  return {
+    maps: over(maps, working.maps),
+    quests: over(quests, working.quests),
+    actions: over(actions, working.actions),
+  };
+}
+
+/**
  * Plans the synchronization of a saga record: one outcome per link, and the writes an apply makes.
+ * With `working`, it previews what the publication of a saga revision would write, and writes nothing.
  * @param {Object} params
  * @param {Object<string,import('mongoose').Model>} params.models - {@link syncModels}.
  * @param {Object} params.saga - A saga record: `code`, `name`, `mapCodes`, `itemIds`, `questCodes`, `actionCodes`.
  * @param {Array<{kind:string,code:string,mapCode:string,cellX:number,cellY:number,mapRevision:number}>} [params.selections]
  *   The provider cells a moderator chose.
+ * @param {Object} [params.working] - The state the publication of a revision leaves: `maps`, the
+ *   entities each map population drafts (`{code, revision, entities}`); the compiled `quests`, `actions`
+ *   and `dialogues`; and the `items` it binds with a render.
  * @returns {Promise<{entries:Object[], writes:Object[], reviewed:Object<string,number>}>} `reviewed` holds the
  *   revision of each document and map the plan read, by `<kind>:<code>`.
  * @memberof CyberiaSagaSync
  */
-export async function planSync({ models, saga, selections = [] }) {
+export async function planSync({ models, saga, selections = [], working = null }) {
   const links = linksOf(saga);
   const skins = [...new Set(links.map(({ skin }) => skin))];
   const linkedMaps = [...new Set(links.map(({ mapCode }) => mapCode).filter(Boolean))];
   const codesOf = (kind) => links.filter((link) => link.kind === kind).map(({ code }) => code);
-  const [maps, quests, actions, skills, others] = await Promise.all([
-    models.CyberiaMap.find(
-      { $or: [{ code: { $in: linkedMaps } }, { 'entities.objectLayerItemIds': { $in: skins } }] },
-      { code: 1, revision: 1, 'entities.objectLayerItemIds': 1, 'entities.initCellX': 1, 'entities.initCellY': 1 },
-    ).lean(),
-    models.CyberiaQuest.find({ code: { $in: codesOf('quest') } }).lean(),
-    models.CyberiaAction.find({ code: { $in: codesOf('action') } }).lean(),
+  const [stored, skills, others] = await Promise.all([
+    Promise.all([
+      models.CyberiaMap.find(
+        {
+          $or: [
+            { code: { $in: [...linkedMaps, ...(working?.maps ?? []).map(({ code }) => code)] } },
+            { 'entities.objectLayerItemIds': { $in: skins } },
+          ],
+        },
+        { code: 1, revision: 1, 'entities.objectLayerItemIds': 1, 'entities.initCellX': 1, 'entities.initCellY': 1 },
+      ).lean(),
+      models.CyberiaQuest.find({ code: { $in: codesOf('quest') } }).lean(),
+      models.CyberiaAction.find({ code: { $in: codesOf('action') } }).lean(),
+    ]),
     models.CyberiaSkill.find({ triggerItemId: { $in: saga.itemIds ?? [] } }).lean(),
     models.CyberiaSaga.find(
       {
@@ -161,12 +205,20 @@ export async function planSync({ models, saga, selections = [] }) {
       { code: 1, questCodes: 1, actionCodes: 1 },
     ).lean(),
   ]);
+  const { maps, quests, actions } = workingState(
+    { maps: stored[0], quests: stored[1], actions: stored[2] },
+    working && {
+      maps: working.maps,
+      quests: working.quests.filter(({ code }) => codesOf('quest').includes(code)),
+      actions: working.actions.filter(({ code }) => codesOf('action').includes(code)),
+    },
+  );
   const documents = {
     quest: new Map(quests.map((doc) => [doc.code, doc])),
     action: new Map(actions.map((doc) => [doc.code, doc])),
   };
-  const dialogueCodes = new Set(
-    await models.CyberiaDialogue.distinct('code', {
+  const dialogueCodes = new Set([
+    ...(await models.CyberiaDialogue.distinct('code', {
       code: {
         $in: [
           ...links.filter(({ kind }) => kind === 'action').map(({ skin }) => `${ITEM_DIALOGUE_PREFIX}${skin}`),
@@ -177,8 +229,9 @@ export async function planSync({ models, saga, selections = [] }) {
           ]),
         ].filter(Boolean),
       },
-    }),
-  );
+    })),
+    ...(working?.dialogues ?? []),
+  ]);
   const sagaMaps = new Set(saga.mapCodes ?? []);
   const reviewed = Object.fromEntries([
     ...maps.map(({ code, revision = 1 }) => [`map:${code}`, revision]),
@@ -233,10 +286,11 @@ export async function planSync({ models, saga, selections = [] }) {
       ...skills.flatMap((skill) => [skill.triggerItemId, ...summonedOf(skill)]),
     ]),
   );
+  const bound = new Set(working?.items ?? []);
   /** The items of a list that cannot run, as `itemId (problem)`. */
   const blocked = (itemIds) =>
     itemIds
-      .filter((itemId) => WORLD_ERRORS.includes(problems.get(itemId)?.problem))
+      .filter((itemId) => !bound.has(itemId) && WORLD_ERRORS.includes(problems.get(itemId)?.problem))
       .map((itemId) => `${itemId} (${problems.get(itemId).problem})`);
 
   for (const entry of resolved) {
@@ -316,7 +370,7 @@ export async function planSync({ models, saga, selections = [] }) {
       role: `default dialogue of action ${action.code}`,
       assign: (set) => (set.dialogCode = `${ITEM_DIALOGUE_PREFIX}${skin}`),
     });
-    for (const quest of links.filter((link) => link.kind === 'quest' && link.skin === skin)) {
+    for (const quest of quests.filter((quest) => talksTo(quest, skin))) {
       const linked = questDialogueCodes.find((entry) => entry.questCode === quest.code);
       linkDialogue({
         dialogCode: linked?.dialogCode ?? questTalkDialogueCode(quest.code),

@@ -2,14 +2,18 @@
  * The import of a compiled saga into a workspace: its document families, its CyberiaSaga record and
  * the world it joins. The default world is the authoring world named after the saga; a named world
  * must exist unless the caller asks to create it. An import adds and links only: a stored record,
- * world setting, map list or conf reference stays, and a map another world owns stays there. The
- * saga record, the world, its conf and the map registry change in one transaction, so a rerun
- * completes what a failed run left.
+ * world setting, map list or conf reference stays, and a map another world owns stays there. The one
+ * setting it writes is the economy the shell names (`economyCode`): a reviewed world draft of the saga.
+ * The saga record, the world, its conf and the map registry change in one transaction, so a rerun
+ * completes what a failed run left. A caller that owns the topology of the world (`attachMaps: false`)
+ * gets the world and its conf, and lists no map in it.
  *
  * @module src/projects/cyberia/saga/saga-import.js
  * @namespace CyberiaSagaImport
  */
+import { createHash } from 'node:crypto';
 import {
+  contentPlanDigest,
   contentSummary,
   entityTypeDefaultKey,
   holdsContent,
@@ -29,17 +33,27 @@ const failure = (status, message) => Object.assign(new Error(message), { status,
  * @param {Object} params.models - `CyberiaSaga`, `CyberiaInstance`, `CyberiaInstanceConf`, `CyberiaEntityTypeDefault`.
  * @param {string} [params.instanceCode] - The world to join; the authoring world of the saga by default.
  * @param {boolean} [params.rebind=false] - Replace a saga record that differs.
+ * @param {boolean} [params.attachMaps=true] - List the saga maps no other world owns in the world.
  * @param {import('mongoose').ClientSession} [params.session]
  * @returns {Promise<Object>} `saga`, `targetInstance`, `instanceConf`, `maps` and `places`, as {@link importSaga} reports them.
  * @memberof CyberiaSagaImport
  */
-export async function planSagaImport({ saga: compiled, models, instanceCode = '', rebind = false, session = null }) {
+export async function planSagaImport({
+  saga: compiled,
+  models,
+  instanceCode = '',
+  rebind = false,
+  attachMaps = true,
+  session = null,
+}) {
   const { saga, instance: shell, families } = compiled;
   const code = instanceCode || shell.code;
   const read = (query) => query.session(session).lean();
   const record = await read(models.CyberiaSaga.findOne({ code: saga.code }));
   const instance = await read(models.CyberiaInstance.findOne({ code }, { conf: 1, cyberiaMapCodes: 1 }));
-  const conf = await read(models.CyberiaInstanceConf.findOne({ instanceCode: code }, { entityDefaults: 1 }));
+  const conf = await read(
+    models.CyberiaInstanceConf.findOne({ instanceCode: code }, { entityDefaults: 1, economyCode: 1 }),
+  );
   const others = await read(
     models.CyberiaInstance.find(
       { code: { $ne: code }, cyberiaMapCodes: { $in: shell.cyberiaMapCodes } },
@@ -55,7 +69,7 @@ export async function planSagaImport({ saga: compiled, models, instanceCode = ''
   const owners = new Map(others.flatMap((other) => other.cyberiaMapCodes.map((mapCode) => [mapCode, other.code])));
   const listed = new Set(instance?.cyberiaMapCodes ?? []);
   const maps = { attached: [], alreadyAttached: [], ownedElsewhere: [] };
-  for (const mapCode of shell.cyberiaMapCodes)
+  for (const mapCode of attachMaps ? shell.cyberiaMapCodes : [])
     if (listed.has(mapCode)) maps.alreadyAttached.push(mapCode);
     else if (owners.has(mapCode)) maps.ownedElsewhere.push({ mapCode, instanceCode: owners.get(mapCode) });
     else maps.attached.push(mapCode);
@@ -72,30 +86,66 @@ export async function planSagaImport({ saga: compiled, models, instanceCode = ''
       created: !instance,
       confLinked: Boolean(instance) && (!conf || String(instance.conf ?? '') !== String(conf._id)),
     },
-    instanceConf: { created: !conf, defaultsAdded: missing.length, defaultsPresent: defaults.length - missing.length },
+    instanceConf: {
+      created: !conf,
+      defaultsAdded: missing.length,
+      defaultsPresent: defaults.length - missing.length,
+      economyCode: { stored: conf?.economyCode ?? null, next: shell.economyCode ?? null },
+    },
     maps,
     places: saga.placeCodes ?? [],
   };
 }
 
-/** The fields a world created for this import starts with: the shell of the saga for its authoring world. */
-const worldFields = ({ code, name, description, tags, topologyMode, portals }, instanceCode) =>
-  instanceCode === code
-    ? { code, name, description, tags, topologyMode, portals }
-    : { code: instanceCode, name: instanceCode };
+/**
+ * The digest of what a publication of a compiled saga meets in the store: its content plan and the
+ * economy the conf of its world names now. A publication writes what its review saw only while the
+ * digest of that review holds.
+ * @param {Object} plan - The content plan of `planContent`.
+ * @param {string|null} economyCode - The economy the conf of the target world names now.
+ * @returns {string} `sha256:<hex>`
+ * @memberof CyberiaSagaImport
+ */
+export const reviewDigest = (plan, economyCode) =>
+  `sha256:${createHash('sha256')
+    .update(JSON.stringify([contentPlanDigest(plan), economyCode ?? null]))
+    .digest('hex')}`;
 
-/** Writes a {@link planSagaImport} result in the session: the saga record, the conf, then the world. */
-async function writeSagaImport({ saga: compiled, models, plan, defaultIds, session }) {
+/** The fields a world created for this import starts with: the shell of the saga for its authoring world. */
+const worldFields = ({ code, name, description, tags, topologyMode }, instanceCode) =>
+  instanceCode === code ? { code, name, description, tags, topologyMode } : { code: instanceCode, name: instanceCode };
+
+/**
+ * Writes a {@link planSagaImport} result in the session: the saga record, the conf, then the world. A
+ * `guard` makes the record write conditional on its filter and adds its writes, inserted or not.
+ */
+async function writeSagaImport({ saga: compiled, models, plan, defaultIds, session, guard }) {
   const { saga, instance: shell } = compiled;
   const { code } = plan.targetInstance;
+  const guarded = guard ? { $set: guard.set } : {};
   if (plan.saga.status === 'inserted')
-    await models.CyberiaSaga.updateOne({ code: saga.code }, { $setOnInsert: saga }, { upsert: true, session });
-  else if (plan.saga.status === 'rebound')
-    await models.CyberiaSaga.updateOne({ code: saga.code }, { $set: saga }, { session });
+    await models.CyberiaSaga.updateOne(
+      { code: saga.code },
+      { $setOnInsert: saga, ...guarded },
+      { upsert: true, session },
+    );
+  else if (plan.saga.status === 'rebound' || guard) {
+    const { matchedCount } = await models.CyberiaSaga.updateOne(
+      { code: saga.code, ...guard?.filter },
+      { $set: { ...(plan.saga.status === 'rebound' && saga), ...guard?.set } },
+      { session },
+    );
+    if (matchedCount === 0)
+      throw failure(409, `The saga record ${saga.code} changed meanwhile: another publication holds it`);
+  }
 
   const conf = await models.CyberiaInstanceConf.findOneAndUpdate(
     { instanceCode: code },
-    { $setOnInsert: { instanceCode: code }, $addToSet: { entityDefaults: { $each: defaultIds } } },
+    {
+      $setOnInsert: { instanceCode: code },
+      $addToSet: { entityDefaults: { $each: defaultIds } },
+      ...(shell.economyCode && { $set: { economyCode: shell.economyCode } }),
+    },
     { upsert: true, returnDocument: 'after', projection: { _id: 1 }, session },
   ).lean();
 
@@ -129,6 +179,8 @@ async function writeSagaImport({ saga: compiled, models, plan, defaultIds, sessi
  * @param {boolean} [params.rebind=false] - Move differing labels, documents and the saga record to the artifact.
  * @param {string} [params.instanceCode] - The world to join; the authoring world of the saga by default.
  * @param {boolean} [params.createInstance=false] - Create a named world that does not exist.
+ * @param {boolean} [params.attachMaps=true] - List the saga maps no other world owns in the world.
+ * @param {{filter:Object, set:Object}} [params.guard] - What the saga record must match, and what it takes besides.
  * @param {boolean} [params.dryRun=false]
  * @returns {Promise<{plan:Object, report:Object}>} The content plan, and the report: `saga`, `targetInstance`,
  *   `instanceConf`, `maps`, `places`, `families`, `conflicts`, and the `registry` changes and defects.
@@ -143,9 +195,11 @@ export async function importSaga({
   rebind = false,
   instanceCode = '',
   createInstance = false,
+  attachMaps = true,
+  guard = null,
   dryRun = false,
 }) {
-  const planned = await planSagaImport({ saga: compiled, models, instanceCode, rebind });
+  const planned = await planSagaImport({ saga: compiled, models, instanceCode, rebind, attachMaps });
   if (instanceCode && planned.targetInstance.created && !createInstance)
     throw failure(404, `World ${instanceCode} does not exist: name a stored world, or pass --create-instance`);
   if (dryRun) {
@@ -160,8 +214,8 @@ export async function importSaga({
     report: registry,
   } = await registryTransaction(models, async (session) => {
     const imported = await importContent({ families: { ...families, objectLayers: [] }, models, rebind, session });
-    const plan = await planSagaImport({ saga: compiled, models, instanceCode, rebind, session });
-    await writeSagaImport({ saga: compiled, models, plan, defaultIds: imported.entityTypeDefaultIds, session });
+    const plan = await planSagaImport({ saga: compiled, models, instanceCode, rebind, attachMaps, session });
+    await writeSagaImport({ saga: compiled, models, plan, defaultIds: imported.entityTypeDefaultIds, session, guard });
     return { content: imported, world: plan };
   }).catch((error) => {
     throw Object.assign(error, {

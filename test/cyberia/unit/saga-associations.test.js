@@ -35,6 +35,7 @@ const stored = vi.hoisted(() => ({
 }));
 vi.mock('../../../src/projects/cyberia/content/content-artifact.js', () => ({
   contentArtifact: () => ({ context: INDEX }),
+  ignoredSagas: () => new Set(),
 }));
 vi.mock('../../../src/db/database-provider.js', () => ({
   DataBaseProviderService: {

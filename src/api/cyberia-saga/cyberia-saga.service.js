@@ -22,7 +22,8 @@ class CyberiaSagaService {
     return await syncSaga({ options, code: req.params.code, apply: req.method === 'POST', selections, reviewed });
   };
   /** GET /catalog - a page of the sagas of this host, from each of their sources. Read-only. */
-  static catalog = async (req, res, options) => await sagaCatalog(options, req.query);
+  static catalog = async (req, res, options) =>
+    await sagaCatalog(options, req.query, { owner: String(req.auth.user._id) });
   /** GET /report/:code - the completeness report of a saga of the served content artifact. Read-only. */
   static report = async (req, res, options) =>
     await buildReport({ options, semantic: artifactSemantic(req.params.code) });

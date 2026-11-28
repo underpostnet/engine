@@ -68,7 +68,7 @@ const CONFIG_OWNERSHIP = Object.freeze([
   { match: /^(DB_|MARIADB_|VALKEY_|IPFS_)/, owner: 'app' },
   { match: /^(JWT_SECRET|ACCESS_EXPIRE_MINUTES|REFRESH_EXPIRE_MINUTES|PORT|DEPLOY_ID)$/, owner: 'app' },
   { match: /^(DEFAULT_ADMIN_|CLOUDINARY_|WP_)/, owner: 'app' },
-  { match: /^(GEMINI_API_KEY|NVIDIA_API_KEY)$/, owner: 'app' },
+  { match: /^(ANTHROPIC_API_KEY|NVIDIA_API_KEY)$/, owner: 'app' },
   { match: /^DOMAIN_API_SERVICE_KEY$/, owner: 'app' },
 ]);
 

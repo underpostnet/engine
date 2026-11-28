@@ -16,7 +16,7 @@ import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { DataQuery } from '../../../server/storage/data-query.js';
 import { SAGA_FILTER_KEY } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { collectInstanceItemIds } from '../../../api/cyberia-instance/cyberia-instance-items.js';
-import { contentArtifact } from '../content/content-artifact.js';
+import { contentArtifact, ignoredSagas } from '../content/content-artifact.js';
 
 /**
  * The saga codes of each item label, map code, quest code, action code and dialogue code, sorted.
@@ -102,7 +102,7 @@ export function sagaAssociations(
 }
 
 /**
- * {@link sagaAssociations} of what a host stores.
+ * {@link sagaAssociations} of what a host stores. A saga the content configuration ignores names nothing.
  * @param {import('../../../api/types.js').ApiRouterContext} options
  * @param {Object} [index] - Context index; the artifact's by default.
  * @returns {Promise<ReturnType<typeof sagaAssociations>>}
@@ -113,7 +113,10 @@ export async function loadSagaAssociations(options, index) {
   const [maps, sagas, skills, instances, confs, entityDefaults, quests, actions] = await Promise.all([
     model('CyberiaMap').find({}, { code: 1, 'entities.objectLayerItemIds': 1 }).lean(),
     model('CyberiaSaga')
-      .find({}, { code: 1, mapCodes: 1, placeCodes: 1, itemIds: 1, questCodes: 1, actionCodes: 1 })
+      .find(
+        { code: { $nin: [...ignoredSagas()] } },
+        { code: 1, mapCodes: 1, placeCodes: 1, itemIds: 1, questCodes: 1, actionCodes: 1 },
+      )
       .lean(),
     model('CyberiaSkill').find({}, { triggerItemId: 1, 'skills.summonedEntityItemId': 1 }).lean(),
     model('CyberiaInstance').find({}, { cyberiaMapCodes: 1, conf: 1 }).lean(),

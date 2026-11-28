@@ -5,6 +5,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Types } from 'mongoose';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { buildReport } from '../../../src/projects/cyberia/saga/saga-report.js';
+import { PROCEDURAL_APIS } from '../../../src/projects/cyberia/procedural/engine.js';
+import { PLANNER_VERSION } from '../../../src/projects/cyberia/procedural/population/placement-planner.js';
+import { POLICY_VERSION } from '../../../src/projects/cyberia/procedural/population/auto-run-planner.js';
 import { syncSaga } from '../../../src/projects/cyberia/saga/saga-sync.js';
 import { profileRef } from '../../../src/client/components/objectlayer-studio/ObjectLayerProtocol.js';
 import { CyberiaObjectLayerProfile } from '../../../src/client/components/cyberia/ObjectLayerProfileCyberia.js';
@@ -73,7 +76,6 @@ const FRONTIER = {
   code: 'frontier',
   name: 'Frontier',
   description: 'Raiders on the outpost.',
-  foundationVersion: '3.0.0',
   references: ['currency.coin'],
   definitions: [{ id: 'map.outpost' }, { id: 'quest.raider-toll' }, { id: 'quest.supply-run' }],
   mapCodes: ['outpost'],
@@ -99,7 +101,11 @@ const SEMANTIC = {
   code: 'frontier',
   source: { kind: 'candidate', revision: 3, digest: 'sha256:frontier' },
   findings: [],
-  compiled: { saga: FRONTIER, families: FAMILIES },
+  compiled: {
+    saga: FRONTIER,
+    instance: { code: 'frontier-world', name: 'Frontier', cyberiaMapCodes: ['outpost'], portals: [] },
+    families: FAMILIES,
+  },
   context: {
     definitions: {
       'map.outpost': {
@@ -187,10 +193,9 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
         'cyberia-economic-item-policy',
         'cyberia-item-catalog',
         'object-layer',
+        'object-layer-render-frames',
         'atlas-sprite-sheet',
-        'cyberia-procedural-job',
-        'cyberia-procedural-job-item',
-        'cyberia-procedural-population',
+        ...PROCEDURAL_APIS,
       ],
       ...options,
       db: { provider: 'mongoose', host: mongod.host, name: 'cyberia-saga-report' },
@@ -272,7 +277,8 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
     populationId = (
       await model('CyberiaProceduralPopulation').collection.insertOne({
         mapCode: 'outpost',
-        status: 'open',
+        cancelledAt: null,
+        publication: null,
         targets: [{ itemId: 'pistol' }],
         updatedAt: new Date(),
       })
@@ -288,7 +294,7 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
 
   it('passes the content rules and lists where each definition comes from', async () => {
     const result = await report();
-    expect(gate(result, 'semantic')).toBe('pass');
+    expect(gate(result, 'metadata')).toBe('pass');
     expect(rowOf(result, 'definition:currency.coin')).toMatchObject({ status: 'foundation', level: 'ok' });
     expect(rowOf(result, 'definition:quest.raider-toll')).toMatchObject({ status: 'defined' });
     const { narrative } = result.graphs;
@@ -375,7 +381,7 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
       level: 'error',
       conflicts: [{ saga: 'caravan', providerSkinItemId: 'bandit', mapCode: 'outpost' }],
     });
-    expect(gate(result, 'spatial')).toBe('blocked');
+    expect(gate(result, 'integration')).toBe('blocked');
     await expect(syncSaga({ options, code: 'frontier', apply: true })).rejects.toMatchObject({ status: 409 });
   });
 
@@ -385,31 +391,130 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
       status: 'missing-relationship',
       level: 'error',
     });
-    expect(rowOf(result, 'objective:supply-run:collect:scrap')).toMatchObject({ level: 'warning' });
-    expect(rowOf(result, 'objective:supply-run:talk:merchant')).toMatchObject({
+    expect(rowOf(result, 'objective:supply-run:collect:scrap')).toMatchObject({
+      status: 'missing-relationship',
+      level: 'error',
+      message: 'collect scrap: No drop, shop, recipe or quest reward gives the target',
+    });
+    expect(rowOf(result, 'objective:supply-run:talk:merchant')).toMatchObject({ status: 'ready', level: 'ok' });
+    expect(gate(result, 'integration')).toBe('blocked');
+  });
+
+  it('reads the talk mapping of the candidate, and a stored action that lacks it as pending publication', async () => {
+    const semantic = structuredClone(SEMANTIC);
+    semantic.compiled.families.actions = [{ ...STALL, questDialogueCodes: [] }];
+    const unmapped = await buildReport({ options, semantic });
+    expect(rowOf(unmapped, 'objective:supply-run:talk:merchant')).toMatchObject({
       status: 'missing-dialogue',
       level: 'error',
       remedy: 'sync',
-      message: expect.stringContaining('any finished dialogue with merchant completes it'),
+      message: 'talk merchant: The action of the target binds no quest talk to the quest: no dialogue completes it',
     });
-    expect(gate(result, 'narrative')).toBe('blocked');
+    expect(rowOf(await report(), 'action:drift-stall')).toMatchObject({ status: 'pending', level: 'pending' });
   });
 
   it('blocks the economy on a missing market profile and a buyback the item policy refuses', async () => {
     const result = await report();
-    expect(rowOf(result, 'market:drift-stall')).toMatchObject({ status: 'invalid-capability', level: 'error' });
-    expect(rowOf(result, 'economy:drift-stall:frontier-world:buyback:pistol')).toMatchObject({
+    expect(rowOf(result, 'market:drift-stall')).toMatchObject({
+      status: 'invalid-capability',
       level: 'error',
-      message: expect.stringContaining('the economy refuses buyback of this item'),
+      message: 'Market bazaar: no market profile has this code',
+    });
+    expect(rowOf(result, 'economy:drift-stall:buyback:pistol')).toMatchObject({
+      level: 'error',
+      message: 'World frontier-world (economy standard), buyback of pistol: the economy refuses buyback of this item',
     });
     expect(gate(result, 'economy')).toBe('blocked');
   });
 
-  it('is not release-ready while the candidate is a draft and the artifact lacks it', async () => {
-    const result = await report({ applied: null });
-    expect(rowOf(result, 'release:applied')).toMatchObject({ level: 'error', remedy: 'apply' });
-    expect(rowOf(result, 'release:built')).toMatchObject({ level: 'error' });
-    expect(gate(result, 'release')).toBe('blocked');
+  it('blocks a dialogue line whose mood the runtime has not, and reads a dialogue the saga compiles from the candidate', async () => {
+    const lines = (code, moods, from) =>
+      moods.map((mood, at) => ({ code, order: from + at, speaker: 'Merchant', text: `Line ${at}.`, mood }));
+    await model('CyberiaDialogue').create([
+      ...lines('default-merchant', ['furious', 'ecstatic', 'gloomy'], 1),
+      ...lines('quest-talk-supply-run', ['furious'], 0),
+    ]);
+    const result = await report();
+    expect(rowOf(result, 'dialogue:default-merchant')).toMatchObject({
+      gate: 'narrative',
+      status: 'invalid',
+      level: 'error',
+      definition: 'skin.merchant',
+      message: '4 lines: a mood is not one of neutral, happy, sad, angry',
+    });
+    expect(rowOf(result, 'dialogue:quest-talk-supply-run')).toMatchObject({
+      level: 'pending',
+      definition: 'quest.supply-run',
+      message: 'The database stores other lines: the publication moves them to this revision',
+    });
+    expect(gate(result, 'narrative')).toBe('blocked');
+  });
+
+  it('shows a document the database lacks or holds in another version as pending publication, never as an error', async () => {
+    await model('CyberiaQuest').deleteOne({ code: 'supply-run' });
+    const result = await report();
+    expect(rowOf(result, 'quest:supply-run')).toMatchObject({
+      status: 'pending',
+      level: 'pending',
+      remedy: 'publish',
+      message: 'The publication writes it',
+    });
+    expect(rowOf(result, 'action:drift-stall')).toMatchObject({
+      status: 'pending',
+      level: 'pending',
+      message: 'The database stores another version: the publication moves it to this revision',
+    });
+    expect(result.counts.pending).toBeGreaterThanOrEqual(2);
+    expect(result.gates.map(({ id }) => id)).not.toContain('release');
+    expect(result.rows.some(({ key }) => key.startsWith('release:'))).toBe(false);
+  });
+
+  it('measures the live map, and holds a gap pending while a current candidate draft fills it', async () => {
+    const run = {
+      id: 'run-1',
+      basis: { revision: 3 },
+      steps: [{ kind: 'visual', subject: 'outpost', output: { state: 'draft', populationId: String(populationId) } }],
+    };
+    const draft = (draftRevision) =>
+      model('CyberiaProceduralPopulation').collection.updateOne(
+        { _id: populationId },
+        {
+          $set: {
+            revision: 1,
+            draft: { revision: 1, entities: [bot(['raider'], 8, 8), bot(['raider'], 9, 9)] },
+            autoRun: {
+              status: 'ready_for_review',
+              plannerVersion: PLANNER_VERSION,
+              policyVersion: POLICY_VERSION,
+              basis: { populationRevision: 1, draftRevision },
+              summary: { outcome: 'ready' },
+            },
+          },
+        },
+      );
+    const live = await report({ run });
+    expect(rowOf(live, 'placement:outpost:character.raider')).toMatchObject({
+      status: 'missing-placement',
+      level: 'error',
+      message:
+        'Missing in the live map: character.raider stands 0 of 2 times, and no current candidate draft places it',
+    });
+    expect(rowOf(live, 'integrity:outpost:grid')).toMatchObject({ status: 'invalid', level: 'error' });
+
+    await draft(1);
+    const current = await report({ run });
+    expect(rowOf(current, 'placement:outpost:character.raider')).toMatchObject({
+      status: 'pending',
+      level: 'pending',
+      message: `Missing in the live map: character.raider stands 0 of 2 times. The candidate draft of map population ${populationId} places 2: the publication writes it`,
+    });
+    expect(rowOf(current, 'integrity:outpost:grid')).toMatchObject({ status: 'pending', level: 'pending' });
+    expect(rowOf(current, 'map:outpost').message).toContain(`candidate: draft of map population ${populationId}`);
+
+    await draft(0);
+    const outdated = await report({ run });
+    expect(rowOf(outdated, 'placement:outpost:character.raider')).toMatchObject({ level: 'error' });
+    expect(rowOf(outdated, 'map:outpost').message).toContain('candidate: none');
   });
 
   it('leaves out a row a moderator excludes, with the reason', async () => {

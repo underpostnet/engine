@@ -7,6 +7,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { contentArtifact, hasContentArtifact } from '../../../src/projects/cyberia/content/content-artifact.js';
 import { importSaga } from '../../../src/projects/cyberia/saga/saga-import.js';
+import {
+  commitStable,
+  recordPackage,
+  stablePackage,
+  stablePointer,
+  stableConflict,
+  stableGuard,
+} from '../../../src/projects/cyberia/saga/saga-stable.js';
+import { packageDigest } from '../../../src/projects/cyberia/saga/saga-workflow.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 
 // The import of a saga into a workspace on a real replica set: the saga record, the world it joins,
@@ -31,7 +40,6 @@ const compiledSaga = (code, mapCodes, { skins = [`${code}-keeper`], title = 'Err
     code,
     name: `Saga ${code}`,
     description: `The ${code} saga.`,
-    foundationVersion: '3.0.0',
     references: [],
     definitions: [{ id: `quest.${code}-errand`, name: title }],
     mapCodes,
@@ -232,7 +240,12 @@ describe.skipIf(!mongodBinary)('saga import into a workspace', () => {
     const saga = compiledSaga('frontier', ['outpost'], { skins: ['frontier-keeper', 'frontier-smith'] });
     await run(compiledSaga('frontier', ['outpost'], { skins: ['frontier-keeper'] }));
     const { report } = await run(saga);
-    expect(report.instanceConf).toEqual({ created: false, defaultsAdded: 1, defaultsPresent: 1 });
+    expect(report.instanceConf).toEqual({
+      created: false,
+      defaultsAdded: 1,
+      defaultsPresent: 1,
+      economyCode: { stored: expect.any(String), next: null },
+    });
     const conf = await confOf('frontier');
     expect(conf.entityDefaults).toHaveLength(3);
     expect(conf.entityDefaults.map(String)).toContain(String(other._id));
@@ -326,6 +339,66 @@ describe.skipIf(!mongodBinary)('saga import into a workspace', () => {
     expect(await model('CyberiaQuest').findOne({ code: 'frontier-errand' }).lean()).toMatchObject({
       title: 'Edited errand',
       revision: 2,
+    });
+  });
+
+  it('writes the record of a publication only over the stable definition its workflow writes over, and makes it stable once it completes', async () => {
+    const at = new Date('2026-11-20T12:00:00Z');
+    const digestOf = (saga) => packageDigest(recordPackage(saga.saga, 3));
+    const publication = (workflow, publicationId, saga) => ({
+      guard: stableGuard(workflow, { publicationId, revision: 3, digest: digestOf(saga), at }),
+    });
+    const record = () => model('CyberiaSaga').findOne({ code: 'frontier' }).lean();
+    const first = { _id: 'workflow-a', baseline: { kind: 'content', digest: 'sha256:source', stable: null } };
+    const rival = { _id: 'workflow-b', baseline: { kind: 'content', digest: 'sha256:source', stable: null } };
+    const edited = compiledSaga('frontier', ['outpost', 'ridge'], { title: 'Edited errand' });
+
+    await run(FRONTIER, publication(first, 'run-a', FRONTIER));
+    expect(await record()).toMatchObject({
+      stable: null,
+      pending: { workflowId: 'workflow-a', publicationId: 'run-a', revision: 3, digest: digestOf(FRONTIER) },
+    });
+    expect(stableConflict(await record(), rival)).toMatch(/^Publication run-a of revision 3 of another workflow/);
+    await expect(run(edited, { rebind: true, ...publication(rival, 'run-b', edited) })).rejects.toMatchObject({
+      status: 409,
+    });
+    const partial = await record();
+    expect(() => stablePointer(partial)).toThrow(/Publication run-a of saga frontier has not completed/);
+
+    const stable = {
+      publicationId: 'run-a',
+      revision: 3,
+      digest: digestOf(FRONTIER),
+      schemaVersion: 3,
+      by: 'moderator-1',
+      at,
+    };
+    const CyberiaSaga = model('CyberiaSaga');
+    expect(await commitStable({ CyberiaSaga, code: 'frontier', workflow: first, publication: stable })).toMatchObject({
+      status: 'stable',
+    });
+    expect(await commitStable({ CyberiaSaga, code: 'frontier', workflow: first, publication: stable })).toMatchObject({
+      status: 'kept',
+    });
+    expect(await record()).toMatchObject({
+      pending: null,
+      stable: { revision: 3, digest: digestOf(FRONTIER), publicationId: 'run-a', workflowId: 'workflow-a' },
+    });
+    const pointer = stablePointer(await record());
+    expect(pointer).toEqual({ digest: digestOf(FRONTIER), publicationId: 'run-a', revision: 3 });
+    expect(packageDigest(stablePackage(await record()))).toBe(digestOf(FRONTIER));
+
+    expect(stableConflict(await record(), rival)).toMatch(/^Saga frontier was published from another workflow/);
+    await expect(run(edited, { rebind: true, ...publication(rival, 'run-b', edited) })).rejects.toMatchObject({
+      status: 409,
+    });
+    const next = { _id: 'workflow-c', baseline: { kind: 'content', digest: 'sha256:seed', stable: pointer } };
+    expect(stableConflict(await record(), next)).toBe('');
+    await run(edited, { rebind: true, ...publication(next, 'run-c', edited) });
+    expect(await record()).toMatchObject({
+      definitions: edited.saga.definitions,
+      stable: { publicationId: 'run-a' },
+      pending: { workflowId: 'workflow-c', publicationId: 'run-c' },
     });
   });
 
@@ -491,6 +564,53 @@ describe.skipIf(!mongodBinary || !hasContentArtifact())('content import --saga t
       maps: { attached: [], alreadyAttached: cyberiaMapCodes },
     });
     expect(await worlds()).toEqual(after);
+  }, 300000);
+
+  it('ensures the Saga Engine workflow of a saga with or without the import, plans it, and keeps a newer revision', async () => {
+    const main = client.db('cyberia');
+    const { insertedId } = await main.collection('users').insertOne({ username: 'admin', role: 'admin' });
+    const workflows = main.collection('cyberiasagaworkflows');
+    expect((await run('content', 'import', '--saga', sagaCode, '--saga-engine', '--saga-engine-only')).status).toBe(1);
+    expect((await run('content', 'import', '--saga-engine-only')).status).toBe(1);
+
+    const planned = await run('content', 'import', '--saga', sagaCode, '--saga-engine-only', '--dry-run');
+    expect(planned.status, planned.output).toBe(0);
+    expect(json(planned)).toMatchObject({
+      dryRun: true,
+      documents: 'skipped',
+      database: 'cyberia-content',
+      sagaEngine: { status: 'planned', moderator: 'admin', database: 'cyberia', workflowId: null, revision: 1 },
+    });
+    expect(json(planned).sagaEngine.source.kind).toBe('content');
+    expect(await workflows.countDocuments()).toBe(0);
+
+    const before = await worlds();
+    const only = await run('content', 'import', '--saga', sagaCode, '--saga-engine-only');
+    expect(only.status, only.output).toBe(0);
+    const entry = json(only).sagaEngine;
+    expect(entry).toMatchObject({ status: 'created', revision: 1, context: 'h/', digest: entry.source.digest });
+    expect(await worlds()).toEqual(before);
+    const workflow = await workflows.findOne({ sagaCode });
+    expect(workflow).toMatchObject({ createdBy: String(insertedId), baseline: { kind: 'content' } });
+
+    const both = await run('content', 'import', '--saga', sagaCode, '--saga-engine');
+    expect(both.status, both.output).toBe(0);
+    expect(json(both)).toMatchObject({
+      saga: { code: sagaCode, status: 'in-sync' },
+      sagaEngine: { status: 'in-sync', workflowId: entry.workflowId },
+    });
+    expect(await workflows.countDocuments()).toBe(1);
+
+    const edited = { ...workflow.candidates[0], revision: 2, kind: 'edited', digest: 'sha256:edited' };
+    await workflows.updateOne({ _id: workflow._id }, { $push: { candidates: edited } });
+    const kept = await run('content', 'import', '--saga', sagaCode, '--saga-engine-only');
+    expect(kept.status, kept.output).toBe(0);
+    expect(json(kept).sagaEngine).toMatchObject({ status: 'differs', revision: 2, digest: 'sha256:edited' });
+    expect((await workflows.findOne({ _id: workflow._id })).candidates).toHaveLength(2);
+
+    const nobody = await run('content', 'import', '--saga', sagaCode, '--saga-engine-only', '--moderator', 'nobody');
+    expect(nobody.status).toBe(1);
+    expect(json(nobody).errors).toEqual([expect.objectContaining({ status: 404 })]);
   }, 300000);
 
   it('refuses a named world that does not exist with a 404 report and exit 1', async () => {

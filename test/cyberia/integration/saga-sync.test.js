@@ -42,7 +42,7 @@ const EXPECTED = {
   'action:hermit-hut': 'omitted',
   'dialogue:default-merchant': 'assigned',
   'dialogue:quest-talk-raider-toll': 'assigned',
-  'dialogue:quest-talk-lost-quest': 'omitted',
+  'dialogue:quest-talk-haunt': 'omitted',
   'dialogue:hermit-hello': 'failed',
   'skill:pistol': 'kept',
   'skill:wand': 'failed',
@@ -123,10 +123,11 @@ describe.skipIf(!mongodBinary)('saga synchronization on a real MongoDB', () => {
       { code: 'outpost', entities: [entity('merchant', 3, 4), entity('guard', 7, 2), entity('merchant', 9, 9)] },
       { code: 'ruins', entities: [entity('hermit', 1, 1)] },
     ]);
+    const talkTo = (itemId) => [{ id: 'talk', objectives: [{ type: 'talk', itemId }] }];
     await model('CyberiaQuest').create([
-      { code: 'raider-toll', title: 'Raider Toll' },
+      { code: 'raider-toll', title: 'Raider Toll', steps: talkTo('merchant') },
       { code: 'night-watch', title: 'Night Watch', sourceMapCode: 'outpost', sourceCellX: 7, sourceCellY: 2 },
-      { code: 'haunt', title: 'Haunt' },
+      { code: 'haunt', title: 'Haunt', steps: talkTo('merchant') },
     ]);
     await model('CyberiaAction').create([{ code: 'drift-stall' }, { code: 'hermit-hut', dialogCode: 'hermit-hello' }]);
     await model('CyberiaDialogue').create([

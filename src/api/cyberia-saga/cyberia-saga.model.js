@@ -12,9 +12,6 @@ const CyberiaSagaSchema = new Schema(
     // Optional description of the saga, its setting, or narrative theme.
     description: { type: String, default: '' },
 
-    // Content foundation version the saga was composed against.
-    foundationVersion: { type: String, default: '' },
-
     // Ids of the foundation and of other sagas that its definitions name.
     references: { type: [String], default: [] },
 
@@ -54,6 +51,40 @@ const CyberiaSagaSchema = new Schema(
         },
       ],
       default: [],
+    },
+
+    // The last complete publication of the definition fields above: what a new workflow starts from.
+    stable: {
+      type: new Schema(
+        {
+          revision: { type: Number, required: true },
+          digest: { type: String, required: true },
+          schemaVersion: { type: Number, required: true },
+          publicationId: { type: String, required: true },
+          workflowId: { type: String, required: true },
+          publishedBy: { type: String, default: '' },
+          publishedAt: { type: Date, required: true },
+          // The digest of the package the publishing workflow started from.
+          source: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+
+    // The publication of a workflow that wrote the definition fields and has not completed.
+    pending: {
+      type: new Schema(
+        {
+          workflowId: { type: String, required: true },
+          publicationId: { type: String, required: true },
+          revision: { type: Number, required: true },
+          digest: { type: String, required: true },
+          startedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
     },
 
     // Publication or visibility status.
