@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 // Named import: js-yaml's ESM build exports no default.
 import { load } from 'js-yaml';
 import { globSync } from 'node:fs';
-import { COMMIT_TYPES, commitMessageFactory } from '../../../src/server/release/commit-message.js';
+import { COMMIT_TYPES, commitMessageFactory, conventionalSubject } from '../../../src/server/release/commit-message.js';
 import {
   CHANGE_SUMMARY_TRAILER,
   changeMarkdown,
@@ -58,6 +58,40 @@ describe('commit messages', () => {
     );
   });
 
+  it('names the Issue in a Refs footer, after a blank line or inside the footer block that ends the message', () => {
+    expect(commitMessageFactory({ type: 'feat', scope: 'cyberia', description: 'add x', issue: 'o/r#12' })).to.equal(
+      'feat(cyberia): ✨ add x\n\nRefs: o/r#12',
+    );
+    expect(commitMessageFactory({ type: 'fix', description: 'first\n\nbody text', issue: 'o/r#3' })).to.equal(
+      'fix: 🐛 first\n\nbody text\n\nRefs: o/r#3',
+    );
+    const carried = commitMessageFactory({
+      type: 'ci',
+      scope: 's',
+      description: changeMessage(summary),
+      issue: 'o/r#4',
+    });
+    expect(carried.split('\n').slice(-2)).to.deep.equal([
+      `${CHANGE_SUMMARY_TRAILER}: ${serializeChangeSummary(summary)}`,
+      'Refs: o/r#4',
+    ]);
+    expect(resolveChangeSummary(carried)).to.deep.equal(summary);
+    // Refs never closes an Issue: no closing keyword reaches a commit.
+    expect(carried).to.not.match(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b:?\s+\S*#\d/i);
+  });
+
+  it('parses a Conventional Commit subject into its parts', () => {
+    expect(conventionalSubject('feat(cyberia)!: add spatial entity indexing')).to.deep.equal({
+      type: 'feat',
+      scope: 'cyberia',
+      breaking: true,
+      description: 'add spatial entity indexing',
+    });
+    expect(conventionalSubject('docs: document development lifecycle')).to.include({ type: 'docs', scope: '' });
+    for (const subject of ['Merge pull request #1 from o/feat/x', '[cli] Add x', 'feat:x', 'Feat: x', 'update'])
+      expect(conventionalSubject(subject), subject).to.equal(null);
+  });
+
   it('gives every known type an emoji and a description', () => {
     for (const [type, { emoji, description }] of Object.entries(COMMIT_TYPES)) {
       expect(emoji, type).to.not.equal('');
@@ -101,6 +135,17 @@ describe('change summary', () => {
       '[cli] Keep the scope of every entry',
       '',
       `${CHANGE_SUMMARY_TRAILER}: ${serializeChangeSummary(summary)}`,
+    ]);
+  });
+
+  it('takes a Conventional Commit subject as an entry: its scope, else its type, and its description without the emoji', () => {
+    expect(
+      resolveChangeSummary('feat(github): ✨ add pull request mode (#12)\nfix: 🐛 keep the lease\nci(engine): x')
+        .entries,
+    ).to.deep.equal([
+      { scope: 'github', subject: 'add pull request mode (#12)' },
+      { scope: 'fix', subject: 'keep the lease' },
+      { scope: 'engine', subject: 'x' },
     ]);
   });
 
