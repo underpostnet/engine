@@ -65,22 +65,23 @@ const recipientFactory = (subscriber = {}) => {
  * @constant NOTIFICATION_PROVIDER_TYPES
  * @description The transports a notification route can name.
  *
- * `describe` renders the route for `--list` and validates it; `deliver` sends
- * one rendered notification. A type is one entry here, so adding a transport
- * never means editing the dispatcher.
+ * A provider declares `{ type, payload }`; the type owns the shape of its
+ * `payload`. `describe` validates a payload and renders the route for `--list`;
+ * `deliver` sends one rendered notification. A type is one entry here, so
+ * adding a transport never means editing the dispatcher.
  * @memberof UnderpostEventNotification
  */
 const NOTIFICATION_PROVIDER_TYPES = {
   mailer: {
-    describe: (provider) => {
-      const transport = provider?.mailer?.transport || {};
+    describe: (payload) => {
+      const transport = payload?.transport || {};
       const host = `${transport.host || ''}`.replace(/^env:.*/, '(env)');
       if (!transport.host) throw new Error('mailer provider has no transport.host');
-      if (!provider?.mailer?.sender?.email) throw new Error('mailer provider has no sender.email');
+      if (!payload?.sender?.email) throw new Error('mailer provider has no sender.email');
       return `smtp ${host}`;
     },
-    deliver: async ({ providerId, provider, recipients, subject, text }) => {
-      const mailer = resolveConfSecrets(provider.mailer);
+    deliver: async ({ providerId, payload, recipients, subject, text }) => {
+      const mailer = resolveConfSecrets(payload);
       const port = Number(mailer.transport?.port) || 587;
       const id = `event-notification:${providerId}`;
 
@@ -151,7 +152,7 @@ const eventNotificationRoutes = (eventId, conf = readEventConf()) => {
     if (!type) return { ...route, error: `unsupported notification provider type '${route.type}'` };
     if (recipients.length === 0) return { ...route, error: `provider '${providerId}' has no subscriber with an email` };
     try {
-      return { ...route, target: type.describe(provider), provider };
+      return { ...route, target: type.describe(provider.payload), payload: provider.payload };
     } catch (error) {
       return { ...route, error: `provider '${providerId}': ${error.message}` };
     }
@@ -205,7 +206,7 @@ const deliverEventNotification = async ({ eventId, subject, text }) => {
     try {
       const ok = await NOTIFICATION_PROVIDER_TYPES[route.type].deliver({
         providerId: route.providerId,
-        provider: route.provider,
+        payload: route.payload,
         recipients: route.recipients,
         subject,
         text,
