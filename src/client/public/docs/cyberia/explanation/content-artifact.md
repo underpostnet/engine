@@ -242,10 +242,10 @@ release sagas and the release instances, each instance with the public path that
 ```json
 {
   "foundation": true,
-  "sagas": ["amethyst-strata-expansion"],
+  "sagas": ["amethyst-strata-expansion", "beneath-leviathan"],
   "instances": [
     { "path": "/", "instanceCode": "amethyst-strata-expansion" },
-    { "path": "/test", "instanceCode": "test" }
+    { "path": "/beneath-leviathan", "instanceCode": "beneath-leviathan" }
   ]
 }
 ```
