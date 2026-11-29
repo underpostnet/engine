@@ -6,6 +6,7 @@
  * unique indexes, duplicate-key errors, cursors, transactions — rather than a fake of it. Uses
  * the binary `UNDERPOST_MONGOD_BIN` names, or `mongod` on PATH; `mongodBinary` is `null` without
  * one, so a suite can `describe.skipIf(!mongodBinary)` and still run where no server can be started.
+ * A named binary that does not exist fails the import: CI names one, and its suites never skip.
  */
 
 import os from 'os';
@@ -16,6 +17,9 @@ import fs from 'fs-extra';
 import mongoose from 'mongoose';
 import { findBinary } from './binary.js';
 
+const named = process.env.UNDERPOST_MONGOD_BIN;
+if (named && !fs.existsSync(named))
+  throw new Error(`UNDERPOST_MONGOD_BIN names ${named}, which does not exist: the database suites cannot run`);
 const mongodBinary = findBinary('mongod', 'UNDERPOST_MONGOD_BIN');
 
 const freePort = () =>

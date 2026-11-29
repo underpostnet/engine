@@ -60,7 +60,7 @@ node bin new --deploy-id dd-my-new-service --cluster
 - Creates `./engine-private/conf/dd-my-new-service/` directory
 - Generates configuration files (client.js, server.js, ssr.js)
 - Creates Kubernetes-related files (CI/CD workflows)
-- Adds `dd-my-new-service` to `./engine-private/deploy/dd.router`
+- Adds `dd-my-new-service` to `./engine-private/deploy/dd.routes`
 - Runs synchronization to prepare cluster configurations
 
 ### Step 2: Build Kubernetes Manifests
@@ -589,7 +589,7 @@ node bin deploy dd-app development --info-router
 # Check production deployment status
 node bin run status dd-app --namespace default --kubeadm
 
-# Check development status (`dd` expands engine-private/deploy/dd.router)
+# Check development status (`dd` expands engine-private/deploy/dd.routes)
 node bin run status dd --dev --namespace default --kind
 
 # View all resources for deployment
