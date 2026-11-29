@@ -378,6 +378,10 @@ program
   .option('--empty', 'Commits with nothing staged.')
   .option('--amend', 'Amends the last commit with the staged changes, keeping its message.')
   .option('--copy', 'Copies the message to the clipboard instead of committing.')
+  .option(
+    '--issue <reference>',
+    'Adds the footer Refs: owner/repo#123 of the Issue the commit belongs to; 123 takes the GitHub origin.',
+  )
   .option('--types', 'Lists the commit types.')
   .option(
     '--undo [count]',
@@ -395,7 +399,9 @@ program
   )
   .action(Underpost.repo.mergeDependabot);
 
-const github = program.command('github').description('GitHub automation: workflows and repository metadata.');
+const github = program
+  .command('github')
+  .description('GitHub automation: workflows, repository metadata and pull request checks.');
 
 github
   .command('dispatch')
@@ -416,6 +422,19 @@ github
   )
   .description('Prints the metadata of a repository: default branch, visibility and the permissions of the credential.')
   .action(Underpost.github.repo);
+
+github
+  .command('pr-check')
+  .requiredOption(
+    '--branch <branch>',
+    'The head branch: a type (feat, chg, fix, chore or exp), a slash and a lowercase kebab-case slug.',
+  )
+  .requiredOption('--title <title>', 'The title: a Conventional Commit subject, type(scope): description.')
+  .option('--body <body>', 'The body: it names the Issue with Closes owner/repo#123, or Refs for one step.', '')
+  .description(
+    'Checks a pull request against the development lifecycle: branch, title and Issue keyword. Exits 1 when one fails.',
+  )
+  .action(Underpost.github.prCheck);
 
 program
   .command('static')
@@ -1633,6 +1652,19 @@ Underpost.namespace
   .option('--remove', 'Remove/teardown resources')
   .option('--test', 'Enables test/generic-purpose mode for the runner (e.g. resolve no runtime repository of its own).')
   .option('--branch <branch>', 'Sets the branch for git operations (default: current branch).')
+  .option(
+    '--pr',
+    'For template-deploy: publishes the checked out development branch and opens or updates its pull request into ' +
+      'the default branch, and dispatches no workflow. Needs --issue; --force replaces a diverged branch with a lease.',
+  )
+  .option(
+    '--issue <reference>',
+    'For template-deploy --pr: the open Issue the development records: 123, owner/repo#123 or its URL.',
+  )
+  .option(
+    '--keep-issue-open',
+    'For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes).',
+  )
   .description('Runs specified scripts using various runners.')
   .action(Underpost.run.callback);
 
@@ -2056,6 +2088,11 @@ program
     'Prints the change summary the CHANGE_SUMMARY environment variable carries (a dispatch input, or a commit message with its Change-Summary trailer), else the one of the latest commits.',
   )
   .option('--from-n-commit <n>', 'For --change-summary: how many latest commits a new summary covers (default: 1).')
+  .option(
+    '--since <revision>',
+    'For --change-summary: a new summary covers the commits after this revision, as a push names what it brought; ' +
+      'a revision HEAD does not hold falls back to --from-n-commit.',
+  )
   .option(
     '--fallback <message>',
     'For --change-summary: the only entry of the summary when none is received and the latest commits hold none.',

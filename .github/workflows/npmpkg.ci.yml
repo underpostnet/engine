@@ -1,8 +1,9 @@
 name: CI | Publish npm repository package
+# The publication pipeline: pwa-microservices-template first, then every engine-* CI. A push to master
+# publishes what a merged pull request brought; template-deploy and release --deploy dispatch it for
+# any other update. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
 on:
   push:
-    branches: ['master']
-  pull_request:
     branches: ['master']
   workflow_dispatch:
     inputs:
@@ -18,35 +19,80 @@ on:
         description: 'Deployment type for the engine conf CD (sync-and-deploy or init)'
         required: false
         default: ''
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+permissions: {}
 jobs:
-  pwa-microservices-template:
-    if: |
+  merged-pull-request:
+    if: >-
+      github.event_name == 'push' &&
       (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine')
-      && (
-        startsWith(github.event.head_commit.message, 'ci(package-pwa-microservices-template')
-        || github.event_name == 'workflow_dispatch'
-      )
+    name: Find the merged pull request of the push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merged: ${{ steps.pull.outputs.merged }}
+    steps:
+      - name: Ask GitHub which merged pull request introduced the pushed commit
+        id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == $ENV.DEFAULT_BRANCH)] | length')
+          if [ "$count" -gt 0 ]; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "[INFO] $SHA came from a merged pull request: publishing."
+          else
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "[INFO] $SHA came from no merged pull request: the dispatch of its sender publishes it."
+          fi
+
+  pwa-microservices-template:
+    needs: merged-pull-request
+    if: >-
+      !cancelled() &&
+      (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine') &&
+      (github.event_name == 'workflow_dispatch' || needs.merged-pull-request.outputs.merged == 'true')
     name: Update npm repo package Jobs
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
+    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
-      contents: write
-      packages: write
-      id-token: write
+      contents: read
     steps:
+      # Before any build: a dispatch input names one engine and one CD job, or none.
+      - name: Validate the dispatch inputs
+        env:
+          DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
+          DEPLOY_TYPE: ${{ github.event.inputs.deploy_type }}
+        run: |
+          if [ -n "$DEPLOY_CONF_ID" ] && ! [[ "$DEPLOY_CONF_ID" =~ ^engine-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::deploy_conf_id '$DEPLOY_CONF_ID' is not engine-<conf-id>."
+            exit 1
+          fi
+          case "$DEPLOY_TYPE" in
+            '' | sync-and-deploy | init) ;;
+            *) echo "::error::deploy_type '$DEPLOY_TYPE' is not sync-and-deploy or init."; exit 1 ;;
+          esac
+
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
           dnf install -y sudo tar gzip bzip2 git
           dnf install -y curl --allowerasing
 
+      # The whole history, without file contents: a push summary reads the commits after its `before`.
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git
@@ -61,20 +107,24 @@ jobs:
         run: npm install
 
       # Placed after the install because it resolves the summary through the CLI, which needs the
-      # dependencies. The dispatch input wins; a push carries the summary in its commit trailer.
+      # dependencies. The dispatch input wins; a push summarizes the commits after its `before`, so a
+      # squash, a merge commit and a rebase each give the entries of what they brought.
       - name: Resolve the change summary
         env:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
-          CHANGE_SUMMARY: ${{ github.event.inputs.change_summary || github.event.head_commit.message }}
+          CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          CHANGE_SUMMARY=$(node bin release --change-summary --fallback "Update repository")
+          CHANGE_SUMMARY=$(node bin release --change-summary --since "$PUSH_BEFORE" --fallback "Update repository")
           CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
+          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
+          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
           {
             echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<CHANGE_SUMMARY_EOF"
+            echo "CHANGE_MESSAGE<<$DELIMITER"
             echo "$CHANGE_MESSAGE"
-            echo "CHANGE_SUMMARY_EOF"
+            echo "$DELIMITER"
           } >> "$GITHUB_ENV"
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
 

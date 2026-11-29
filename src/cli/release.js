@@ -15,6 +15,8 @@ import dotenv from 'dotenv';
 import { pbcopy, shellArgumentFactory, shellCd, shellExec } from '../server/runtime/process.js';
 import { cloneRepository, commitChanges, discardChanges, pullRepository, pushRepository } from '../server/git/git.js';
 import { commitMessageFactory } from '../server/release/commit-message.js';
+import { dispatchWorkflow } from '../server/github/github-client.js';
+import { rootRepository } from '../server/github/development-lifecycle.js';
 import {
   changeMarkdown,
   changeMessage,
@@ -771,6 +773,7 @@ class UnderpostRelease {
      * 4. Stages all changes in both engine and engine-private repositories.
      * 5. Commits with a release message including the version tag.
      * 6. Pushes both repositories to their respective GitHub remotes.
+     * 7. Dispatches `npmpkg.ci.yml` with the release change summary: a direct push publishes nothing.
      *
      * @method deploy
      * @param {string} [version] - The version string for the release commit message (e.g., "3.1.4").
@@ -784,18 +787,20 @@ class UnderpostRelease {
       shellExec(`node bin/build dd --conf`);
       shellExec(`git add . && cd ./engine-private && git add .`);
       const scope = 'package-pwa-microservices-template';
-      // The release commit triggers the package workflow, which reads its change summary from the trailer.
+      // The release subject starts the section of the version in the changelog.
+      const summary = resolveChangeSummary(`New release v:${version}`);
       commitChanges({
         path: '.',
-        message: commitMessageFactory({
-          type: 'ci',
-          scope,
-          description: changeMessage(resolveChangeSummary(`New release v:${version}`)),
-        }),
+        message: commitMessageFactory({ type: 'ci', scope, description: changeMessage(summary) }),
       });
       commitChanges({ path: './engine-private', message: commitMessageFactory({ type: 'ci', scope }) });
       pushRepository({ path: '.' });
       pushRepository({ path: './engine-private' });
+      await dispatchWorkflow({
+        repository: rootRepository('.'),
+        workflow: 'npmpkg.ci.yml',
+        inputs: { change_summary: serializeChangeSummary(summary) },
+      });
     },
 
     /**
@@ -809,11 +814,12 @@ class UnderpostRelease {
     },
 
     /**
-     * Prints a change summary: the one `CHANGE_SUMMARY` carries, else the one of the latest commits of
-     * the working directory, else the `fallback` message as the only entry. Nothing else reaches stdout,
-     * so a workflow captures it whole; a summary without entries prints an empty line.
+     * Prints a change summary: the one `CHANGE_SUMMARY` carries, else the one of the commits after
+     * `since` or of the latest commits of the working directory, else the `fallback` message as the
+     * only entry. Nothing else reaches stdout, so a workflow captures it whole; a summary without
+     * entries prints an empty line.
      * @method changeSummary
-     * @param {object} [options] - `fromNCommit`, `fallback`, `format` (`json`, `message` or `markdown`).
+     * @param {object} [options] - `fromNCommit`, `since`, `fallback`, `format` (`json`, `message` or `markdown`).
      * @memberof UnderpostRelease
      */
     changeSummary(options = {}) {
@@ -822,7 +828,8 @@ class UnderpostRelease {
       ];
       if (!render) throw new Error(`Unknown change summary format '${options.format}': json, message or markdown`);
       let summary =
-        resolveChangeSummary(process.env.CHANGE_SUMMARY) ?? changeSummaryFactory({ count: options.fromNCommit });
+        resolveChangeSummary(process.env.CHANGE_SUMMARY) ??
+        changeSummaryFactory({ count: options.fromNCommit, since: options.since });
       if (!summary.entries.length && options.fallback) summary = resolveChangeSummary(options.fallback);
       console.log(summary.entries.length ? render(summary) : '');
     },

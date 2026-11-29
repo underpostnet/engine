@@ -1,0 +1,43 @@
+name: Experiment
+description: 'An exploratory or disposable prototype.'
+title: 'feat: '
+labels: ['type: experiment']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Title: a Conventional Commit subject, `feat(scope): description`. The pull request takes it.
+        Branch: `exp/<slug>`, a lowercase kebab-case slug.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: 'The question the prototype answers, and how to know it did.'
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: 'Why the work is needed, and what it depends on or blocks. Link the Issues of other repositories as owner/repo#123.'
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: 'The checks that close the Issue, one per line.'
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - P0 — now
+        - P1 — next
+        - P2 — planned
+        - P3 — someday
+      default: 2
+    validations:
+      required: true

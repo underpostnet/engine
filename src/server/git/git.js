@@ -770,6 +770,32 @@ const syncScript = ({ repository, path: dir, branch }) => {
 };
 
 /**
+ * The staged, unstaged and untracked changes of a work tree; ignored files only with `ignored`.
+ * @param {string} root - The repository root.
+ * @param {object} [options]
+ * @param {string} [options.scope='.'] - Only changes under this path of the root.
+ * @param {boolean} [options.ignored]
+ * @returns {Array<{status: string, path: string, from?: string}>} `from` is the source of a rename or a copy.
+ * @memberof Git
+ */
+const workingTreeChanges = (root, { scope = '.', ignored = false } = {}) => {
+  // Untrimmed: the first record may begin with the space of an unstaged status.
+  const fields = runGit(
+    ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...(ignored ? ['--ignored'] : []), '--', scope],
+    { cwd: root },
+  ).stdout.split('\0');
+  const entries = [];
+  // A rename or a copy is followed by the field of its source path.
+  for (let index = 0; index < fields.length; index++) {
+    if (!fields[index]) continue;
+    const entry = { status: fields[index].slice(0, 2), path: fields[index].slice(3) };
+    if (/[RC]/.test(entry.status)) entry.from = fields[++index];
+    entries.push(entry);
+  }
+  return entries;
+};
+
+/**
  * Discards the changes under a path of a work tree: staged and unstaged changes of tracked files,
  * and untracked files; ignored files only with `ignored`. Without `force` nothing changes and the
  * result is the plan. The repository root and the scope inside it are reported with every path.
@@ -792,22 +818,7 @@ const discardChanges = ({ path: target, force = false, ignored = false, root: at
       throw new GitError(`[git] discard refuses ${dir}: the repository root is ${root}`, {
         reason: 'not-a-repository',
       });
-    const status = () => {
-      // Untrimmed: the first record may begin with the space of an unstaged status.
-      const fields = runGit(
-        ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...(ignored ? ['--ignored'] : []), '--', scope],
-        { cwd: root },
-      ).stdout.split('\0');
-      const entries = [];
-      // A rename or a copy is followed by the field of its source path.
-      for (let index = 0; index < fields.length; index++) {
-        if (!fields[index]) continue;
-        const entry = { status: fields[index].slice(0, 2), path: fields[index].slice(3) };
-        if (/[RC]/.test(entry.status)) entry.from = fields[++index];
-        entries.push(entry);
-      }
-      return entries;
-    };
+    const status = () => workingTreeChanges(root, { scope, ignored });
     const entries = status();
     Object.assign(record, { root, scope, entries: entries.length, dryRun: !force });
     if (!force || entries.length === 0) return { root, scope, entries, discarded: false };
@@ -872,10 +883,11 @@ const undoCommits = ({ path: dir = '.', count = 1 }) =>
  * @param {string} [params.path='.']
  * @param {number} [params.count] - Every commit when not set.
  * @param {number} [params.skip]
+ * @param {string} [params.since] - Only the commits of HEAD this commit does not hold.
  * @returns {Array<{revision: string, shortRevision: string, subject: string, date: string}>}
  * @memberof Git
  */
-const commitHistory = ({ path: dir = '.', count = 0, skip = 0 } = {}) =>
+const commitHistory = ({ path: dir = '.', count = 0, skip = 0, since = '' } = {}) =>
   gitOutput(
     [
       'log',
@@ -883,6 +895,7 @@ const commitHistory = ({ path: dir = '.', count = 0, skip = 0 } = {}) =>
       '--format=%H%x1f%h%x1f%s%x1f%ci',
       ...(count ? ['-n', `${Number.parseInt(count, 10)}`] : []),
       ...(skip ? [`--skip=${Number.parseInt(skip, 10)}`] : []),
+      ...(since ? [`${refName(since, 'revision')}..HEAD`, '--'] : []),
     ],
     { cwd: dir, allowFailure: true },
   )
@@ -914,6 +927,52 @@ const unpushedCommits = ({ path: dir = '.', remote = 'origin' } = {}) => {
     gitOutput(['rev-list', '--count', 'HEAD', '--not', `--remotes=${remoteName(remote)}`], { cwd: dir }),
   );
   return { count, branch };
+};
+
+/**
+ * Whether a commit is an ancestor of another, or the same commit.
+ * @param {string} dir
+ * @param {string} ancestor
+ * @param {string} [descendant='HEAD']
+ * @returns {boolean} false too when either commit is unknown.
+ * @memberof Git
+ */
+const isAncestor = (dir, ancestor, descendant = 'HEAD') =>
+  runGit(['merge-base', '--is-ancestor', refName(ancestor, 'revision'), refName(descendant, 'revision')], {
+    cwd: dir,
+    allowFailure: true,
+  }).code === 0;
+
+/**
+ * The best common ancestor of two commits.
+ * @param {string} dir
+ * @param {string} first
+ * @param {string} second
+ * @returns {string} '' when they share no history.
+ * @memberof Git
+ */
+const mergeBase = (dir, first, second) =>
+  gitOutput(['merge-base', refName(first, 'revision'), refName(second, 'revision')], {
+    cwd: dir,
+    allowFailure: true,
+  });
+
+/**
+ * How HEAD stands against another ref, from the commits each holds that the other does not.
+ * @param {string} dir
+ * @param {string} ref - A remote-tracking ref, e.g. `refs/remotes/origin/feat/x`.
+ * @returns {{relation: 'missing'|'equal'|'ahead'|'behind'|'diverged', ahead: number, behind: number}}
+ * @memberof Git
+ */
+const branchRelation = (dir, ref) => {
+  const target = refName(ref, 'ref');
+  if (!gitOutput(['rev-parse', '--verify', '-q', `${target}^{commit}`], { cwd: dir, allowFailure: true }))
+    return { relation: 'missing', ahead: 0, behind: 0 };
+  const [ahead, behind] = gitOutput(['rev-list', '--left-right', '--count', `HEAD...${target}`], { cwd: dir })
+    .split(/\s+/)
+    .map(Number);
+  const relation = ahead && behind ? 'diverged' : ahead ? 'ahead' : behind ? 'behind' : 'equal';
+  return { relation, ahead, behind };
 };
 
 /**
@@ -963,6 +1022,7 @@ const setOrigin = ({ path: dir = '.', repository }) => {
 
 export {
   GitError,
+  branchRelation,
   cloneRepository,
   commitChanges,
   commitHistory,
@@ -975,7 +1035,9 @@ export {
   gitOutput,
   githubSlug,
   headRevision,
+  isAncestor,
   isReachable,
+  mergeBase,
   mergeDependabot,
   pullRepository,
   pushRepository,
@@ -990,4 +1052,5 @@ export {
   trackedFiles,
   undoCommits,
   unpushedCommits,
+  workingTreeChanges,
 };

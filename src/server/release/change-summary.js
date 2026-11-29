@@ -1,6 +1,7 @@
 /**
- * Change summaries and the changelog, both read from the tagged commits of a history: a commit whose
- * subject is `[scope] subject` is one entry; any other commit is none. A subject holding
+ * Change summaries and the changelog, both read from the subjects of a history: a tagged subject
+ * `[scope] subject` and a Conventional Commit subject `type(scope): description` are one entry each,
+ * scoped by the scope, else by the type; any other commit is none. A subject holding
  * `New release v:<version>` starts the section of that version in the changelog.
  *
  * A change summary is data, generated once and carried unchanged from repository to repository:
@@ -17,7 +18,8 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { commitHistory, githubSlug, headRevision, remoteUrl } from '../git/git.js';
+import { commitHistory, githubSlug, headRevision, isAncestor, remoteUrl } from '../git/git.js';
+import { COMMIT_TYPES, conventionalSubject } from './commit-message.js';
 
 /** @memberof ChangeSummary */
 const CHANGE_SUMMARY_SCHEMA = 1;
@@ -30,11 +32,17 @@ const TAGGED_SUBJECT = /^\[([^\]]+)\]\s*(.*)$/;
 const REVISION = /^[0-9a-f]{7,64}$/;
 const TRAILER = new RegExp(`^${CHANGE_SUMMARY_TRAILER}: (\\{.*\\})\\s*$`, 'gm');
 
-/** The entry of a tagged subject, or null. */
-const taggedEntry = (subject) => {
+/** The entry of a tagged or a Conventional Commit subject, or null. */
+const subjectEntry = (subject) => {
   const match = TAGGED_SUBJECT.exec(`${subject ?? ''}`.trim());
   const text = match?.[2].trim();
-  return text ? { scope: match[1].trim(), subject: text } : null;
+  if (text) return { scope: match[1].trim(), subject: text };
+  const commit = conventionalSubject(subject);
+  if (!commit) return null;
+  const emoji = COMMIT_TYPES[commit.type]?.emoji;
+  const description =
+    emoji && commit.description.startsWith(emoji) ? commit.description.slice(emoji.length).trim() : commit.description;
+  return description ? { scope: commit.scope || commit.type, subject: description } : null;
 };
 
 /**
@@ -71,21 +79,26 @@ const changeSummary = (value) => {
 };
 
 /**
- * The change summary of the latest commits of a checkout.
+ * The change summary of the latest commits of a checkout: the commits after `since` when HEAD holds
+ * it, as a push names what it brought, else the `count` latest commits.
  * @param {object} [params]
  * @param {string} [params.path='.']
  * @param {number} [params.count=1] - How many commits, from HEAD.
+ * @param {string} [params.since] - The revision before a push; a rewritten history falls back to `count`.
  * @returns {ReturnType<typeof changeSummary>}
  * @memberof ChangeSummary
  */
-const changeSummaryFactory = ({ path = '.', count = 1 } = {}) => {
+const changeSummaryFactory = ({ path = '.', count = 1, since = '' } = {}) => {
   const url = remoteUrl(path);
+  const after = REVISION.test(`${since ?? ''}`.trim()) && isAncestor(path, since.trim()) ? since.trim() : '';
   return changeSummary({
     schema: CHANGE_SUMMARY_SCHEMA,
     source: { repository: githubSlug(url), revision: headRevision(path) },
-    entries: commitHistory({ path, count: Math.max(1, Number.parseInt(count, 10) || 1) })
+    entries: commitHistory(
+      after ? { path, since: after } : { path, count: Math.max(1, Number.parseInt(count, 10) || 1) },
+    )
       .map(({ subject, revision }) => {
-        const entry = taggedEntry(subject);
+        const entry = subjectEntry(subject);
         return entry && { ...entry, revision };
       })
       .filter(Boolean),
@@ -113,7 +126,7 @@ const resolveChangeSummary = (raw) => {
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean)
-      .map((line) => taggedEntry(line) ?? { subject: line }),
+      .map((line) => subjectEntry(line) ?? { subject: line }),
   });
 };
 
@@ -186,7 +199,7 @@ const changelogFactory = ({ path = '.', minVersion = '2.97.1' } = {}) => {
   for (const commit of commitHistory({ path })) {
     const mark = commit.subject.indexOf(RELEASE_MARK);
     if (mark === -1) {
-      const entry = taggedEntry(commit.subject);
+      const entry = subjectEntry(commit.subject);
       if (entry) section.entries.push({ ...entry, revision: commit.revision, short: commit.shortRevision });
       continue;
     }

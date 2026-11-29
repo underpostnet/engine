@@ -1,10 +1,11 @@
 /**
- * The GitHub REST client: repository metadata, workflow dispatch and repository contents,
- * authenticated by {@link githubCredential} as a bearer header only. It runs Node `fetch`; no GitHub
- * CLI and no SDK.
+ * The GitHub client: repository metadata, workflow dispatch, repository contents, Issues, pull
+ * requests and the branches linked to an Issue, authenticated by {@link githubCredential} as a bearer
+ * header only. It runs Node `fetch` against the REST and GraphQL APIs; no GitHub CLI and no SDK.
  *
  * A failed request throws a {@link GithubError} whose `reason` tells an authorization problem from a
- * missing resource, a refused input and an unavailable service. Each operation logs one trace record.
+ * missing resource, a refused input and an unavailable service. Dispatches and downloads log one trace
+ * record each; the development lifecycle traces its pull request operation as one record.
  * @module src/server/github/github-client.js
  * @namespace GithubClient
  */
@@ -117,7 +118,7 @@ const trace = (operation, context, token, run) =>
  * @param {object} [options]
  * @param {string} [options.token]
  * @returns {Promise<{repository: string, defaultBranch: string, visibility: string, archived: boolean,
- *   permissions: object, url: string}>}
+ *   permissions: object, url: string, nodeId: string}>}
  * @memberof GithubClient
  */
 const repositoryMetadata = async (repository, { token } = {}) => {
@@ -130,7 +131,224 @@ const repositoryMetadata = async (repository, { token } = {}) => {
     archived: data.archived,
     permissions: data.permissions ?? {},
     url: data.html_url,
+    nodeId: data.node_id,
   };
+};
+
+/** The GraphQL error types that mean the credential may not read or write the resource. */
+const GRAPHQL_FORBIDDEN = new Set(['FORBIDDEN', 'INSUFFICIENT_SCOPES']);
+
+/**
+ * One GitHub GraphQL request. An answer that carries errors throws, partial data included.
+ * @param {string} query
+ * @param {object} [variables]
+ * @param {object} [options]
+ * @param {string} [options.token]
+ * @returns {Promise<object>} The `data` of the answer.
+ * @throws {GithubError} `forbidden`, `not-found` or `invalid` for an answer with errors.
+ * @memberof GithubClient
+ */
+const githubGraphql = async (query, variables = {}, { token } = {}) => {
+  const { data } = await githubRequest('POST', '/graphql', { token, body: { query, variables } });
+  const errors = data?.errors ?? [];
+  if (!errors.length) return data?.data ?? {};
+  const [{ type }] = errors;
+  throw new GithubError(`graphql: ${errors.map(({ message }) => message).join('; ')}`, {
+    reason: GRAPHQL_FORBIDDEN.has(type) ? 'forbidden' : type === 'NOT_FOUND' ? 'not-found' : 'invalid',
+  });
+};
+
+/**
+ * An Issue. A pull request shares the number space of Issues and is refused.
+ * @param {object} params
+ * @param {string} params.repository - `owner/repo` or a GitHub URL.
+ * @param {number} params.number
+ * @param {string} [params.token]
+ * @returns {Promise<{repository: string, number: number, title: string, state: string, url: string,
+ *   nodeId: string, labels: string[]}>}
+ * @throws {GithubError} `not-found` for no Issue, `invalid` for a pull request.
+ * @memberof GithubClient
+ */
+const issueMetadata = async ({ repository, number, token }) => {
+  const slug = githubRepository(repository);
+  const { data } = await githubRequest('GET', `/repos/${slug}/issues/${Number.parseInt(number, 10)}`, { token });
+  if (data.pull_request)
+    throw new GithubError(`${slug}#${data.number} is a pull request, not an Issue`, { reason: 'invalid' });
+  return {
+    repository: slug,
+    number: data.number,
+    title: data.title,
+    state: data.state,
+    url: data.html_url,
+    nodeId: data.node_id,
+    labels: (data.labels ?? []).map((label) => label.name ?? label),
+  };
+};
+
+/** A pull request of the REST API; `state` is `open`, `closed` or `merged`. */
+const pullRequestFactory = (data) => ({
+  number: data.number,
+  state: data.merged_at ? 'merged' : data.state,
+  title: data.title,
+  body: data.body ?? '',
+  url: data.html_url,
+  head: data.head?.ref,
+  base: data.base?.ref,
+  labels: (data.labels ?? []).map((label) => label.name ?? label),
+});
+
+/**
+ * The pull requests from a branch of a repository into a base branch, newest first, in any state.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {string} params.head - The branch, in the same repository.
+ * @param {string} params.base
+ * @param {string} [params.token]
+ * @returns {Promise<ReturnType<typeof pullRequestFactory>[]>}
+ * @memberof GithubClient
+ */
+const branchPullRequests = async ({ repository, head, base, token }) => {
+  const slug = githubRepository(repository);
+  const query = new URLSearchParams({ head: `${slug.split('/')[0]}:${head}`, base, state: 'all', per_page: '100' });
+  const { data } = await githubRequest('GET', `/repos/${slug}/pulls?${query}`, { token });
+  return data.map(pullRequestFactory);
+};
+
+/**
+ * Opens a pull request.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {string} params.head
+ * @param {string} params.base
+ * @param {string} params.title
+ * @param {string} params.body
+ * @param {string} [params.token]
+ * @returns {Promise<ReturnType<typeof pullRequestFactory>>}
+ * @memberof GithubClient
+ */
+const createPullRequest = async ({ repository, head, base, title, body, token }) => {
+  const slug = githubRepository(repository);
+  const { data } = await githubRequest('POST', `/repos/${slug}/pulls`, { token, body: { title, head, base, body } });
+  return pullRequestFactory(data);
+};
+
+/**
+ * Replaces the body of a pull request; its title and its state stay.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {number} params.number
+ * @param {string} params.body
+ * @param {string} [params.token]
+ * @returns {Promise<ReturnType<typeof pullRequestFactory>>}
+ * @memberof GithubClient
+ */
+const updatePullRequestBody = async ({ repository, number, body, token }) => {
+  const slug = githubRepository(repository);
+  const { data } = await githubRequest('PATCH', `/repos/${slug}/pulls/${number}`, { token, body: { body } });
+  return pullRequestFactory(data);
+};
+
+/**
+ * Adds labels to an Issue or a pull request, keeping the labels it has.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {number} params.number
+ * @param {string[]} params.labels
+ * @param {string} [params.token]
+ * @returns {Promise<string[]>} The labels it holds afterwards.
+ * @memberof GithubClient
+ */
+const addLabels = async ({ repository, number, labels, token }) => {
+  const slug = githubRepository(repository);
+  const { data } = await githubRequest('POST', `/repos/${slug}/issues/${number}/labels`, { token, body: { labels } });
+  return data.map((label) => label.name ?? label);
+};
+
+const repositoryVariables = (repository) => {
+  const [owner, name] = githubRepository(repository).split('/');
+  return { owner, name };
+};
+
+/**
+ * The branches linked to an Issue in its Development section.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {number} params.number
+ * @param {string} [params.token]
+ * @returns {Promise<Array<{name: string, repository: string}>>}
+ * @memberof GithubClient
+ */
+const issueLinkedBranches = async ({ repository, number, token }) => {
+  const data = await githubGraphql(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) { linkedBranches(first: 50) { nodes { ref { name repository { nameWithOwner } } } } }
+      }
+    }`,
+    { ...repositoryVariables(repository), number: Number.parseInt(number, 10) },
+    { token },
+  );
+  return (data.repository?.issue?.linkedBranches?.nodes ?? [])
+    .filter(({ ref }) => ref)
+    .map(({ ref }) => ({ name: ref.name, repository: ref.repository.nameWithOwner }));
+};
+
+/**
+ * Creates a branch on GitHub at a commit and links it to an Issue: the relation `gh issue develop` and
+ * the "Create a branch" action of an Issue make. GitHub links only a branch it creates this way.
+ * @param {object} params
+ * @param {string} params.issueId - The node id of the Issue.
+ * @param {string} params.repositoryId - The node id of the repository the branch is created in.
+ * @param {string} params.name - The branch name.
+ * @param {string} params.oid - The commit the branch starts at; the repository must hold it.
+ * @param {string} [params.token]
+ * @returns {Promise<string>} The name of the linked branch.
+ * @memberof GithubClient
+ */
+const createLinkedBranch = async ({ issueId, repositoryId, name, oid, token }) => {
+  const data = await githubGraphql(
+    `mutation($input: CreateLinkedBranchInput!) {
+      createLinkedBranch(input: $input) { linkedBranch { ref { name } } }
+    }`,
+    { input: { issueId, repositoryId, name, oid } },
+    { token },
+  );
+  return data.createLinkedBranch?.linkedBranch?.ref?.name ?? name;
+};
+
+/**
+ * The organization or user Projects an Issue is an item of, with the Status of each item. Reading
+ * a Project needs the `read:project` scope; a repository token reads none.
+ * @param {object} params
+ * @param {string} params.repository
+ * @param {number} params.number
+ * @param {string} [params.token]
+ * @returns {Promise<Array<{owner: string, number: number, title: string, status: string}>>}
+ * @memberof GithubClient
+ */
+const issueProjectItems = async ({ repository, number, token }) => {
+  const data = await githubGraphql(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          projectItems(first: 20) {
+            nodes {
+              project { number title owner { ... on Organization { login } ... on User { login } } }
+              status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+            }
+          }
+        }
+      }
+    }`,
+    { ...repositoryVariables(repository), number: Number.parseInt(number, 10) },
+    { token },
+  );
+  return (data.repository?.issue?.projectItems?.nodes ?? []).map(({ project, status }) => ({
+    owner: project.owner?.login ?? '',
+    number: project.number,
+    title: project.title,
+    status: status?.name ?? '',
+  }));
 };
 
 /**
@@ -216,4 +434,20 @@ const downloadDirectory = async ({ repository, directory, target, ref = '', over
   });
 };
 
-export { GithubError, dispatchWorkflow, downloadDirectory, githubRepository, githubRequest, repositoryMetadata };
+export {
+  GithubError,
+  addLabels,
+  branchPullRequests,
+  createLinkedBranch,
+  createPullRequest,
+  dispatchWorkflow,
+  downloadDirectory,
+  githubGraphql,
+  githubRepository,
+  githubRequest,
+  issueLinkedBranches,
+  issueMetadata,
+  issueProjectItems,
+  repositoryMetadata,
+  updatePullRequestBody,
+};

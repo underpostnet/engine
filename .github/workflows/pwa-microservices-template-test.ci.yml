@@ -2,6 +2,9 @@ name: CI | PWA Microservices | Unit & Infra Tests
 
 on: [push]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Template Test
@@ -17,7 +20,7 @@ jobs:
           dnf install -y curl --allowerasing
 
       - name: Clone repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The checkout belongs to another user than the container root. Git refuses it without this.
       - name: Trust the checkout in git

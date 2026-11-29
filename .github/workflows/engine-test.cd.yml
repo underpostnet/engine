@@ -10,10 +10,8 @@ on:
           - deploy
           - sync-and-deploy
           - init
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+# The jobs reach the host over SSH with their own secrets; the job token reads nothing.
+permissions: {}
 
 jobs:
   deploy:
@@ -22,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           # Remote host (secret)
           host: ${{ secrets.SSH_HOST }}
@@ -48,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           # Remote host (secret)
           host: ${{ secrets.SSH_HOST }}
@@ -74,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           # Remote host (secret)
           host: ${{ secrets.SSH_HOST }}
