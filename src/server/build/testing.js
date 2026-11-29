@@ -285,7 +285,8 @@ const TEST_PROJECTS = [
     description:
       'Cyberia content artifact consumption, instance data, releases, sprite atlases, map previews, Google sign-in, the graph ' +
       'layout contract, registry endpoints and universe topologies, the debug run, stats and shape generation. The suites that run a world need a built cyberia-content artifact ' +
-      '(CYBERIA_CONTENT_ROOT or ./cyberia-content) and skip without one.',
+      '(CYBERIA_CONTENT_ROOT or ./cyberia-content) and skip without one. The stat contract check needs the ' +
+      'cyberia-server, cyberia-client and cyberia-content checkouts and go and gofmt on PATH, and skips without them.',
   },
   {
     name: 'cryptokoyn:unit',

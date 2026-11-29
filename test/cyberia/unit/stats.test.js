@@ -27,6 +27,7 @@ import {
   hasCyberiaSiblings,
 } from '../../../src/projects/cyberia/stats/stat-contract-generator.js';
 import { registerStatCommands } from '../../../src/projects/cyberia/stats/stat-commands.js';
+import { findBinary } from '../../support/binary.js';
 
 const block = (value) => Object.fromEntries(STAT_TYPES.map((key) => [key, value]));
 const record = (stats) => ({
@@ -158,10 +159,8 @@ describe('Cyberia signed stat contract', () => {
     }
   });
 
-  // cyberia-server, cyberia-client and the cyberia-content sources are checkouts this repo does not
-  // contain (see .gitignore); a checkout that only has this repo's own tracked tree has nothing to
-  // check. A cold Go module cache compiles buf before the first check.
-  it.skipIf(!hasCyberiaSiblings())(
+  // Needs the sibling checkouts (see .gitignore) and Go on PATH. A cold Go module cache compiles buf first.
+  it.skipIf(!hasCyberiaSiblings() || !findBinary('go') || !findBinary('gofmt'))(
     'matches generated Go, C and content contracts',
     async () => {
       await generateStatContract({ check: true });
