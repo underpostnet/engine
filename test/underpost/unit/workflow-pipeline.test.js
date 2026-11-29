@@ -4,6 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import { load } from 'js-yaml';
 import { globSync } from 'node:fs';
+import { unslicedTree } from '../../support/tree.js';
 
 const workflows = globSync('.github/workflows/*.yml').map((file) => ({
   file,
@@ -12,6 +13,8 @@ const workflows = globSync('.github/workflows/*.yml').map((file) => ({
   document: load(fs.readFileSync(file, 'utf8')),
 }));
 const workflow = (name) => workflows.find((entry) => entry.name === name);
+// The engine CIs and CDs, and the pull request validation, ship only in the engine repository.
+const inEngine = it.skipIf(!unslicedTree);
 const triggers = ({ document }) => Object.keys(document.on ?? {});
 const jobsOf = ({ document }) => Object.entries(document.jobs ?? {});
 const stepIndex = (job, pattern) => job.steps.findIndex((step) => pattern.test(step.run ?? ''));
@@ -88,7 +91,7 @@ describe('the publication pipeline', () => {
             expect(delimiter, `${file}#${id}`).to.match(/^\$\w+$/);
   });
 
-  it('keeps every downstream engine CI and CD, and the release CD, on an explicit dispatch', () => {
+  inEngine('keeps every downstream engine CI and CD, and the release CD, on an explicit dispatch', () => {
     const downstream = workflows.filter(({ name }) =>
       /^(engine-[\w-]+\.c[id]|cyberia-[\w-]+\.cd|release\.cd)\.yml$/.test(name),
     );
@@ -115,7 +118,7 @@ describe('the publication pipeline', () => {
     }
   });
 
-  it('generates the engine-core and engine-lampp workflows from those of engine-test', () => {
+  inEngine('generates the engine-core and engine-lampp workflows from those of engine-test', () => {
     for (const id of ['core', 'lampp'])
       for (const kind of ['ci', 'cd'])
         expect(workflow(`engine-${id}.${kind}.yml`).source, `${id}.${kind}`).to.equal(
@@ -160,7 +163,7 @@ describe('workflow security', () => {
         for (const { run } of job.steps ?? []) if (run) expect(untrusted.test(run), `${file}#${id}`).to.equal(false);
   });
 
-  it('validates a pull request without publishing or deploying anything', () => {
+  inEngine('validates a pull request without publishing or deploying anything', () => {
     const validation = workflow('pull-request.ci.yml');
     expect(triggers(validation)).to.deep.equal(['pull_request']);
     expect(validation.document.permissions).to.deep.equal({});

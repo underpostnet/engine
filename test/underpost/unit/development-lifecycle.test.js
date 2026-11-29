@@ -16,8 +16,11 @@ import {
   replaceDevelopmentBlock,
 } from '../../../src/server/github/development-lifecycle.js';
 import { COMMIT_TYPES } from '../../../src/server/release/commit-message.js';
+import { unslicedTree } from '../../support/tree.js';
 
 const issue = { repository: 'underpostnet/engine', number: 12, reference: 'underpostnet/engine#12' };
+// The pull request template and the Issue Forms ship only in the engine repository, which takes the pull requests.
+const inEngine = it.skipIf(!unslicedTree);
 
 describe('development branches', () => {
   it('takes the five development types with a lowercase kebab-case slug', () => {
@@ -113,7 +116,7 @@ describe('pull requests', () => {
     expect(replaceDevelopmentBlock('No block here.', block)).to.equal(null);
   });
 
-  it('fills the managed block of the repository template, which carries every section of the protocol', () => {
+  inEngine('fills the managed block of the repository template, which carries every section of the protocol', () => {
     const template = fs.readFileSync(PULL_REQUEST_TEMPLATE, 'utf8');
     for (const section of [
       '## Summary',
@@ -148,7 +151,7 @@ describe('pull requests', () => {
   });
 });
 
-describe('the Issue Forms', () => {
+describe.skipIf(!unslicedTree)('the Issue Forms', () => {
   const forms = globSync('.github/ISSUE_TEMPLATE/*.yml')
     .filter((file) => !file.endsWith('config.yml'))
     .map((file) => ({ file, form: load(fs.readFileSync(file, 'utf8')) }));
