@@ -44,7 +44,8 @@ const { profileRef } = await import('../../../src/client/components/objectlayer-
 const { CyberiaObjectLayerProfile } =
   await import('../../../src/client/components/cyberia/ObjectLayerProfileCyberia.js');
 const { AtlasSpriteSheetStore } = await import('../../../src/api/atlas-sprite-sheet/atlas-sprite-sheet.store.js');
-const { selectReleaseContent } = await import('../../../src/projects/cyberia/content/release-content.js');
+const { RELEASE_CONTENT, selectReleaseContent } =
+  await import('../../../src/projects/cyberia/content/release-content.js');
 const { IpfsClient } = await import('../../../src/api/ipfs/ipfs.client.js');
 
 // ── In-memory collections ────────────────────────────────────────────────────────────────
@@ -949,7 +950,7 @@ describe('artifact import order', () => {
   it('imports the global content after the sagas and before the instances, whatever instances it selects', async () => {
     const { ran, run } = recorder();
     const manifest = {
-      sagas: ['amethyst-strata-expansion'],
+      sagas: RELEASE_CONTENT.sagas,
       instances: ['test'],
       global: [`bafkrei${'a'.repeat(52)}`],
       files: {},
@@ -961,16 +962,17 @@ describe('artifact import order', () => {
     });
     expect(ran).toEqual([
       'content import --release v1',
-      'content import --saga amethyst-strata-expansion --rebind --release v1',
+      ...RELEASE_CONTENT.sagas.map((saga) => `content import --saga ${saga} --rebind --release v1`),
       'content import --global --release v1',
       'instance snapshot test --import --release v1',
     ]);
   });
 
   it('runs the same import for the same artifact and content set, and leaves undeclared instances out', async () => {
+    const released = RELEASE_CONTENT.instances.map(({ instanceCode }) => instanceCode);
     const manifest = {
-      sagas: ['amethyst-strata-expansion'],
-      instances: ['amethyst-strata-expansion', 'fallback', 'test'],
+      sagas: RELEASE_CONTENT.sagas,
+      instances: [...released, 'fallback'],
       global: [],
       files: {},
     };
@@ -983,9 +985,8 @@ describe('artifact import order', () => {
     expect(await imported()).toEqual(first);
     expect(first).toEqual([
       'content import --release v1',
-      'content import --saga amethyst-strata-expansion --rebind --release v1',
-      'instance snapshot amethyst-strata-expansion --import --release v1',
-      'instance snapshot test --import --release v1',
+      ...RELEASE_CONTENT.sagas.map((saga) => `content import --saga ${saga} --rebind --release v1`),
+      ...released.map((code) => `instance snapshot ${code} --import --release v1`),
     ]);
   });
 

@@ -119,8 +119,8 @@ describe('the local stack', () => {
       expect.arrayContaining([
         'http://cyberia-client/',
         'http://cyberia-server/api/v1/health/ready',
-        'http://cyberia-client/test/',
-        'http://cyberia-server/test/api/v1/health/ready',
+        `http://cyberia-client${RELEASE_CONTENT.instances[1].path}/`,
+        `http://cyberia-server${RELEASE_CONTENT.instances[1].path}/api/v1/health/ready`,
       ]),
     );
   });

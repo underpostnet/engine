@@ -17,6 +17,9 @@ vi.mock('../../../src/projects/cyberia/runtime/game-origins.js', () => ({
 const { ssrData } = await import('../../../src/projects/cyberia/instance/public-worlds.js');
 const { refreshWorkspaceArtifact } = await import('../../../src/projects/cyberia/content/content-artifact.js');
 const { ssrFactory } = await import('../../../src/client-builder/ssr.js');
+const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
+
+const [, WORLD] = RELEASE_CONTENT.instances.map(({ instanceCode }) => instanceCode);
 
 const sha256 = (data) => `sha256:${crypto.createHash('sha256').update(data).digest('hex')}`;
 const roots = [];
@@ -76,7 +79,7 @@ const WORLDS = () => ({
     },
     files: { shot: { _id: 't1', mimetype: 'image/png', data: { $base64: thumbnail.toString('base64') } } },
   },
-  test: { record: { name: 'Hidden', description: 'Not public.', status: 'unlisted' } },
+  [WORLD]: { record: { name: 'Hidden', description: 'Not public.', status: 'unlisted' } },
 });
 
 /** The landing page the build renders from the artifact of the case. */
@@ -126,7 +129,7 @@ describe('public website build from a content artifact', () => {
 
   it('stops on an altered artifact', async () => {
     const { root } = writeArtifact(WORLDS());
-    fs.writeFileSync(path.join(root, 'dist', 'instances', 'test', 'cyberia-instance.json'), '{"status":"published"}');
+    fs.writeFileSync(path.join(root, 'dist', 'instances', WORLD, 'cyberia-instance.json'), '{"status":"published"}');
     await expect(build()).rejects.toThrow(/Content digest mismatch/);
   });
 
