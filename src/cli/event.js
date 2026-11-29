@@ -1786,7 +1786,7 @@ class UnderpostEvent {
         eventId,
         definition,
         options,
-        namespace: Underpost.namespace.of('workloads', { options }),
+        namespace: Underpost.namespace.of('observability', { options }),
         controlTarget: Underpost.event.controlTarget(),
       };
       const subjects = await scenario.subjects(context);

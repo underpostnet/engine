@@ -40,7 +40,7 @@ const config = {
     'notification-providers': {
       'default-cluster-mailer-provider': {
         type: 'mailer',
-        mailer: {
+        payload: {
           sender: { email: 'env:CLUSTER_MAILER_SENDER_EMAIL', name: 'env:CLUSTER_MAILER_SENDER_NAME:Underpost' },
           transport: {
             host: 'env:CLUSTER_MAILER_SMTP_HOST',

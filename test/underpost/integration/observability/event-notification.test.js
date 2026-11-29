@@ -18,7 +18,7 @@ const CONF = {
   'notification-providers': {
     'default-cluster-mailer-provider': {
       type: 'mailer',
-      mailer: {
+      payload: {
         sender: { email: 'env:CLUSTER_MAILER_ADMIN_SENDER_EMAIL', name: 'env:CLUSTER_MAILER_ADMIN_SENDER_NAME' },
         transport: {
           host: 'env:CLUSTER_MAILER_SMTP_HOST',
@@ -117,8 +117,8 @@ describe('event notification contract', () => {
   });
 
   it('reports a mailer provider without a transport host or a sender', () => {
-    const conf = (mailer) => ({
-      'notification-providers': { smtp: { type: 'mailer', mailer } },
+    const conf = (payload) => ({
+      'notification-providers': { smtp: { type: 'mailer', payload } },
       events: {
         'x-down': {
           notifications: [{ 'notification-provider-id': 'smtp', payload: { subscribers: [{ email: 'a@b.com' }] } }],
@@ -176,7 +176,7 @@ describe('event notification delivery', () => {
       'notification-providers': {
         ops: {
           type: 'mailer',
-          mailer: {
+          payload: {
             sender: { email: 'alerts@example.com' },
             transport: { host: 'smtp.example.com', port: '465', auth: { user: 'env:EVENT_TEST_SMTP_USER' } },
           },
