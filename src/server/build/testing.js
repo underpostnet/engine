@@ -445,9 +445,6 @@ const TEST_PROJECTS = [
       'src/projects/cyberia/procedural/spec.js',
       'src/projects/cyberia/runtime/runtime-indexes.js',
       'src/projects/cyberia/saga/*.js',
-      'test/support/mongod.js',
-      'test/support/player-sessions.js',
-      'test/support/valkey-memory.js',
     ],
     // Every content-release test does real database round trips: a release build copies ten collections.
     vitest: { hookTimeout: 60000, testTimeout: 30000 },
