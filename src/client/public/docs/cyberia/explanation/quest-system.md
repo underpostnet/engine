@@ -79,11 +79,11 @@ CyberiaQuestProgress {
 
 ## Objective Types
 
-| `type`    | `itemId` semantics                                             | Completion trigger                                                                                         |
-| --------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `collect` | ObjectLayer item ID that must appear in the player's inventory | Player inventory holds `>= quantity` of `itemId` (coins via the flat balance) — reconciled on every gain   |
-| `talk`    | Active **skin** item ID of the NPC to interact with            | Player completes a `dlg_complete` whose NPC active skin `=== itemId` and `dialogCode ∈ questDialogueCodes` |
-| `kill`    | Skin item ID of the target entity (e.g. `"scp-2040"`)          | Player kills an entity whose active skin matches `itemId`                                                  |
+| `type`    | `itemId` semantics                                             | Completion trigger                                                                                                                         |
+| --------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `collect` | ObjectLayer item ID that must appear in the player's inventory | Player inventory holds `>= quantity` of `itemId` (coins via the flat balance) — reconciled on every gain                                   |
+| `talk`    | Active **skin** item ID of the NPC to interact with            | Player completes a `dlg_complete` whose NPC active skin `=== itemId` and whose `dialogCode` is the quest talk an action binds to that skin |
+| `kill`    | Skin item ID of the target entity (e.g. `"scp-2040"`)          | Player kills an entity whose active skin matches `itemId`                                                                                  |
 
 ---
 
@@ -181,9 +181,11 @@ populated from two server sources — **no extra REST calls**:
 - `dlg_ack.quests[]` — live upserts as quests are granted or completed.
 
 The **Quest Journal** modal (`ui/quest_journal.c`) renders this store on the
-right side below the map info modal: a three-section tree (Active / Completed /
-Failed), each section independently collapsible via the shared `ui_toggle`
-component, each with its own 10-per-page pagination cursor. The interaction
+right side below the map info modal: a four-section tree (Active / Quests to
+Take / Completed / Failed), each section independently collapsible via the
+shared `ui_toggle` component, each with its own pagination cursor. Quests to
+Take lists each quest whose prerequisites the player completed, with where its
+provider offers it. The interaction
 bubble column on the left is collapsible by the same toggle pattern. Both panels
 default collapsed on screens narrower than 600 px. Collapse state is not
 persisted across sessions.

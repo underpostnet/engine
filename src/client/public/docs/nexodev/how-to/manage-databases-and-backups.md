@@ -297,16 +297,17 @@ underpost db dd-cyberia --import --dev --backup 20261111T010009Z-0a2e8d --hosts 
 
 ## Collection operations
 
-`underpost db collection` inspects, clones, moves and renames one application collection. The
+`underpost db collection` inspects, clones, moves, renames and empties one application collection. The
 argument names the collection, or the API whose model owns it (`user` or `users`). Each command prints
 its plan; only `--apply` writes. No output holds a credential.
 
-| Command                           | What it does                                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------- |
-| `inspect <collection>`            | Documents, indexes, File references, missing Files, relationships; reads only |
-| `clone <collection>`              | Copies the collection to a target and verifies it; the source stays unchanged |
-| `move <collection>`               | Clones and verifies; deletes the source only with `--confirm-source-delete`   |
-| `rename <collection> --to <name>` | Renames the collection inside its database; refuses a name that exists        |
+| Command                           | What it does                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `inspect <collection>`            | Documents, indexes, File references, missing Files, relationships; reads only  |
+| `clone <collection>`              | Copies the collection to a target and verifies it; the source stays unchanged  |
+| `move <collection>`               | Clones and verifies; deletes the source only with `--confirm-source-delete`    |
+| `rename <collection> --to <name>` | Renames the collection inside its database; refuses a name that exists         |
+| `empty <collection>`              | Deletes every document; keeps the collection and indexes; deletes orphan Files |
 
 ### Targets
 
@@ -315,7 +316,7 @@ member names resolve only inside the cluster. With `--dev` it reaches the MongoD
 sandbox through its forward.
 
 A target is a deployment, a host it declares, one path of that host and its database:
-`--deploy-id`, `--host`, `--path` and `--database` for `inspect` and `rename`; `--source-*` and
+`--deploy-id`, `--host`, `--path` and `--database` for `inspect`, `rename` and `empty`; `--source-*` and
 `--target-*` for `clone` and `move`. The target deployment is the source deployment unless
 `--target-deploy-id` names another. The command reads `conf.server.json` of the deployment with its
 secrets resolved, and refuses an undeclared host or path. When several paths of a host declare a
@@ -341,6 +342,12 @@ source when you can.
 
 `--disable-file-sync` copies no File. The command still reads each reference, and refuses the
 operation when the target lacks a referenced File.
+
+An `empty` records the File ids its documents reference in `underpost-data-operations` before it
+deletes a document. It then deletes each of those Files that no registered collection of any
+database of the host references: a File another document still names stays. An interrupted `empty`
+completes its File cleanup when the same command runs again. Product cleanups, such as
+`cyberia content workspace drop`, run the same operation over the collections they own.
 
 `underpost:unit` checks the registry against the schemas: each registered path is a File reference
 of its model, and each File reference of a model is registered.

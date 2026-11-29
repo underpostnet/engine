@@ -1,6 +1,7 @@
 /**
- * The source lock: the exact revision of every repository a deployment ships, and the identity of
- * the artifact a repository builds. The deployment repository holds it; no repository pins itself.
+ * The source lock: the exact revision of every repository a deployment ships, and the digest of the
+ * artifact a repository builds. A revision and a digest are the identity of a source; a version label
+ * is not. The deployment repository holds it; no repository pins itself.
  *
  * @module src/server/release/source-lock.js
  * @namespace SourceLock
@@ -12,11 +13,10 @@ import { assertSourceRevision } from './source-release.js';
 export const SOURCE_LOCK_FILE = 'underpost.lock.json';
 
 /** The version of the lock document. */
-export const SOURCE_LOCK_VERSION = 1;
+export const SOURCE_LOCK_VERSION = 2;
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const REPOSITORY_PATTERN = /^[^/\s]+\/[^/\s]+$/;
-const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -29,8 +29,8 @@ const assertKnownFields = (at, value, fields) => {
 /**
  * One locked source in canonical form.
  * @param {string} name - Repository name.
- * @param {Object} entry - `{repository, revision, artifact?: {version, digest}}`.
- * @returns {{repository:string, revision:string, artifact?:{version:string, digest:string}}}
+ * @param {Object} entry - `{repository, revision, artifact?: {digest}}`.
+ * @returns {{repository:string, revision:string, artifact?:{digest:string}}}
  * @throws {Error} Naming the source and its first invalid field.
  * @memberof SourceLock
  */
@@ -50,10 +50,9 @@ export function lockedSourceFactory(name, entry) {
   }
   if (artifact === undefined) return { repository, revision: exact };
   if (!isPlainObject(artifact)) throw new Error(`${at}: artifact is not an object`);
-  assertKnownFields(`${at} artifact`, artifact, ['version', 'digest']);
-  if (!VERSION_PATTERN.test(artifact.version ?? '')) throw new Error(`${at}: artifact version is not a version`);
+  assertKnownFields(`${at} artifact`, artifact, ['digest']);
   if (!DIGEST_PATTERN.test(artifact.digest ?? '')) throw new Error(`${at}: artifact digest is not a sha256 digest`);
-  return { repository, revision: exact, artifact: { version: artifact.version, digest: artifact.digest } };
+  return { repository, revision: exact, artifact: { digest: artifact.digest } };
 }
 
 /**
@@ -84,7 +83,7 @@ export function readSourceLock(document) {
  * The locked source of a repository name.
  * @param {Object} lock - {@link readSourceLock} output.
  * @param {string} name
- * @returns {{repository:string, revision:string, artifact?:{version:string, digest:string}}}
+ * @returns {{repository:string, revision:string, artifact?:{digest:string}}}
  * @throws {Error} When the lock pins no such source.
  * @memberof SourceLock
  */
@@ -97,7 +96,6 @@ export function lockedSource(lock, name) {
 const lockedFields = ({ repository, revision, artifact }) => ({
   repository,
   revision,
-  'artifact version': artifact?.version,
   'artifact digest': artifact?.digest,
 });
 

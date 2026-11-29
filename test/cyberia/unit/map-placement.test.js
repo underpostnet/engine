@@ -3,6 +3,7 @@ import {
   animationPace,
   drawEntities,
   entityKey,
+  fillTiles,
   mapMediaDrawing,
   trackComposition,
 } from '../../../src/client/components/cyberia/MapPlacementCyberia.js';
@@ -32,6 +33,30 @@ describe('the composition tracker', () => {
     entities.push(at(2, 2, 'bot', ['walker', 'gun']));
     expect(trackComposition(entries, entities)[1].placed).toBe(1);
     expect(entityKey(entities[0])).toBe('bot|walker,gun');
+  });
+});
+
+describe('the tiles of a Map Fill', () => {
+  it('places one origin each footprint, row by row, and covers the grid', () => {
+    expect(fillTiles({ gridX: 4, gridY: 4 }, { dimX: 2, dimY: 2 })).toEqual([
+      { initCellX: 0, initCellY: 0 },
+      { initCellX: 2, initCellY: 0 },
+      { initCellX: 0, initCellY: 2 },
+      { initCellX: 2, initCellY: 2 },
+    ]);
+  });
+
+  it('keeps each origin inside the grid; the last tiles reach past the edge', () => {
+    const tiles = fillTiles({ gridX: 5, gridY: 3 }, { dimX: 2, dimY: 2 });
+    expect(tiles).toHaveLength(6);
+    expect(tiles.every(({ initCellX, initCellY }) => initCellX < 5 && initCellY < 3)).toBe(true);
+    expect(tiles.at(-1)).toEqual({ initCellX: 4, initCellY: 2 });
+  });
+
+  it('refuses a footprint or grid that is not a positive integer', () => {
+    expect(() => fillTiles({ gridX: 4, gridY: 4 }, { dimX: 0, dimY: 1 })).toThrow(RangeError);
+    expect(() => fillTiles({ gridX: 4, gridY: 4 }, { dimX: -2, dimY: 1 })).toThrow('dimX is a positive integer');
+    expect(() => fillTiles({ gridX: 4.5, gridY: 4 }, { dimX: 1, dimY: 1 })).toThrow(RangeError);
   });
 });
 

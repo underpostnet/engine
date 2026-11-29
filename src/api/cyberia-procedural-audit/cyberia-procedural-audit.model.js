@@ -32,10 +32,52 @@ export const AUDIT_ACTIONS = Object.freeze([
   'target.reset',
   'target.draft_deleted',
   'target.entry_deleted',
+  'target.fallback_prepared',
+]);
+
+/**
+ * The events of an automatic map population run, in the order a run can record them.
+ * @constant {ReadonlyArray<string>}
+ * @memberof CyberiaProceduralAuditModel
+ */
+export const AUTO_RUN_EVENTS = Object.freeze([
+  'run.started',
+  'plan.completed',
+  'run.replanned',
+  'item.resolved',
+  'item.generation.started',
+  'item.generation.waiting',
+  'item.generation.completed',
+  'item.generation.failed',
+  'item.fallback.created',
+  'defaults.resolved',
+  'defaults.drafted',
+  'defaults.needs_attention',
+  'map.resized',
+  'placement.reconciled',
+  'map.fill.started',
+  'map.fill.completed',
+  'placement.started',
+  'placement.completed',
+  'placement.blocked',
+  'placement.shortfall',
+  'audit.completed',
+  'run.waiting_for_human',
+  'run.paused',
+  'run.resumed',
+  'run.stopped',
+  'run.failed',
+  'run.ready_for_review',
 ]);
 
 /** The actor of a transition no human made. */
 export const SYSTEM_ACTOR = 'system:procedural-worker';
+
+/** The actor of each operation an automatic map population run makes. */
+export const AUTO_RUN_ACTOR = 'system:map-auto-run';
+
+/** Whether an actor is the system, not a human. */
+export const isSystemActor = (actor) => String(actor).startsWith('system:');
 
 /**
  * @typedef {Object} CyberiaProceduralAudit
@@ -44,7 +86,10 @@ export const SYSTEM_ACTOR = 'system:procedural-worker';
  * @property {import('mongoose').Types.ObjectId|null} jobId - The job concerned; null for a population action
  * @property {import('mongoose').Types.ObjectId|null} jobItemId - The item concerned; null for a job action
  * @property {import('mongoose').Types.ObjectId|null} populationId - The map population of a `target.*` action
- * @property {string} itemId - The item id of a `target.*` action
+ * @property {string} itemId - The item id of a `target.*` action or of a run event
+ * @property {string} runId - The automatic run of a run event; empty for any other record
+ * @property {number|null} sequence - The order of a run event in its run
+ * @property {Object|null} detail - What a run event read and wrote: step, phase and references
  * @property {number|null} previousRevision
  * @property {number|null} newRevision
  * @property {string} previousCid
@@ -55,7 +100,7 @@ export const SYSTEM_ACTOR = 'system:procedural-worker';
  */
 const CyberiaProceduralAuditSchema = new Schema(
   {
-    action: { type: String, required: true, enum: AUDIT_ACTIONS, immutable: true },
+    action: { type: String, required: true, enum: [...AUDIT_ACTIONS, ...AUTO_RUN_EVENTS], immutable: true },
     actor: { type: String, required: true, trim: true, immutable: true },
     jobId: { type: Schema.Types.ObjectId, default: null, immutable: true },
     jobItemId: { type: Schema.Types.ObjectId, default: null, immutable: true },
@@ -66,6 +111,9 @@ const CyberiaProceduralAuditSchema = new Schema(
     previousCid: { type: String, default: '', immutable: true },
     newCid: { type: String, default: '', immutable: true },
     reason: { type: String, default: '', immutable: true },
+    runId: { type: String, default: '', immutable: true },
+    sequence: { type: Number, default: null, immutable: true },
+    detail: { type: Schema.Types.Mixed, default: null, immutable: true },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
 );
@@ -73,6 +121,7 @@ const CyberiaProceduralAuditSchema = new Schema(
 CyberiaProceduralAuditSchema.index({ jobId: 1, createdAt: 1 });
 CyberiaProceduralAuditSchema.index({ jobItemId: 1, createdAt: 1 });
 CyberiaProceduralAuditSchema.index({ populationId: 1, itemId: 1, createdAt: 1 });
+CyberiaProceduralAuditSchema.index({ populationId: 1, runId: 1, sequence: 1 });
 
 /**
  * Appends one record.
@@ -104,6 +153,9 @@ class CyberiaProceduralAuditDto {
       previousCid: 1,
       newCid: 1,
       reason: 1,
+      runId: 1,
+      sequence: 1,
+      detail: 1,
       createdAt: 1,
     }),
   };

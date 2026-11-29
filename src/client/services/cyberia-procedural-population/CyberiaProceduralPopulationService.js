@@ -1,5 +1,6 @@
 import { loggerFactory } from '../../components/core/Logger.js';
 import { getApiBaseUrl, headersFactory, payloadFactory, buildQueryUrl, readResponse } from '../core/CoreService.js';
+import { DraftPictures } from '../core/DraftPictures.js';
 const logger = loggerFactory(import.meta);
 logger.info('Load service');
 const endpoint = 'cyberia-procedural-population';
@@ -20,70 +21,12 @@ const send = (url, method, body) =>
 const at = (id, path) => getApiBaseUrl({ id: `${id}/${path}`, endpoint });
 const targetPath = (itemId) => `targets/${encodeURIComponent(itemId)}`;
 
-/* Draft pictures by `{population}/{path}@{revision}`, oldest first: object URLs, revoked when dropped. */
-const pictures = new Map();
-const pictureLoads = new Map();
-/* The newest revision asked for each picture: an older answer is dropped, never shown. */
-const newest = new Map();
-/* The most draft pictures a page keeps. */
-const MAX_PICTURES = 48;
-
-const revoke = (picture) => picture?.url && URL.revokeObjectURL(picture.url);
-
-/* Reads a draft picture with the session headers: a route of a moderator answers no bare image request. */
-const readPicture = async (url) => {
-  try {
-    const res = await fetch(url, { headers: headersFactory(), credentials: 'include' });
-    if (res.status === 204) return { state: 'empty' };
-    if (res.status === 409) return { state: 'stale' };
-    if (!res.ok) return { state: 'failed', message: (await readResponse(res)).message ?? `HTTP ${res.status}` };
-    return { state: 'ready', url: URL.createObjectURL(await res.blob()) };
-  } catch (error) {
-    return { state: 'failed', message: error.message };
-  }
-};
-
-/* One draft picture of a revision, shared by every view of the page; each newer revision drops the older. */
-const picture = ({ id, path, revision }) => {
-  const name = `${id}/${path}`;
-  const key = `${name}@${revision}`;
-  if (pictures.has(key)) {
-    const held = pictures.get(key);
-    pictures.delete(key);
-    pictures.set(key, held);
-    return Promise.resolve(held);
-  }
-  newest.set(name, Math.max(newest.get(name) ?? 0, revision));
-  if (!pictureLoads.has(key))
-    pictureLoads.set(
-      key,
-      readPicture(`${at(id, path)}?revision=${revision}`)
-        .then((read) => {
-          if (revision < newest.get(name)) {
-            revoke(read);
-            return { state: 'stale' };
-          }
-          for (const [other, held] of pictures)
-            if (other.startsWith(`${name}@`)) {
-              revoke(held);
-              pictures.delete(other);
-            }
-          if (read.state === 'ready' || read.state === 'empty') pictures.set(key, read);
-          while (pictures.size > MAX_PICTURES) {
-            const [oldest, held] = pictures.entries().next().value;
-            revoke(held);
-            pictures.delete(oldest);
-          }
-          return read;
-        })
-        .finally(() => pictureLoads.delete(key)),
-    );
-  return pictureLoads.get(key);
-};
+/* One draft picture of a population at a revision. */
+const picture = ({ id, path, revision }) => DraftPictures.read({ url: at(id, path), name: `${id}/${path}`, revision });
 
 /**
  * The map population API of the Procedural Engine: map contexts, populations, their items and
- * entries, the map draft, the entity-type defaults and the publication.
+ * entries, the map draft, the entity-type defaults, the automatic run and the publication.
  */
 class CyberiaProceduralPopulationService {
   /** A page of map summaries; `filterModel` and `sortModel` apply on the server. */
@@ -252,6 +195,27 @@ class CyberiaProceduralPopulationService {
 
   /** Cancels the publication before its commit. */
   static cancelPublication = (options = { id: '' }) => send(at(options.id, 'publication/cancel'), 'POST', {});
+
+  /** Starts the automatic run at the population `revision` read, or answers the run that holds the population. */
+  static startAutoRun = (options = { id: '', revision: 0 }) =>
+    send(at(options.id, 'auto-run'), 'POST', { revision: options.revision });
+
+  /** The automatic run of a population, or null when it never ran. */
+  static getAutoRun = (options = { id: '' }) => send(at(options.id, 'auto-run'), 'GET');
+
+  /** The events of the automatic run after `afterSequence`: a bounded page, with `more` when others wait. */
+  static getAutoRunEvents = (options = { id: '', afterSequence: 0 }) =>
+    send(`${at(options.id, 'auto-run/events')}?afterSequence=${Number(options.afterSequence) || 0}`, 'GET');
+
+  /** Asks the automatic run to pause after the operation that runs. */
+  static pauseAutoRun = (options = { id: '' }) => send(at(options.id, 'auto-run/pause'), 'POST', {});
+
+  /** Resumes the automatic run; `skip` continues without the step that waits for a human. */
+  static resumeAutoRun = (options = { id: '', skip: false }) =>
+    send(at(options.id, 'auto-run/resume'), 'POST', { skip: Boolean(options.skip) });
+
+  /** Asks the automatic run to stop after the operation that runs. */
+  static stopAutoRun = (options = { id: '' }) => send(at(options.id, 'auto-run/stop'), 'POST', {});
 
   static cancel = (options = { id: '' }) => send(at(options.id, 'cancel'), 'POST', {});
 

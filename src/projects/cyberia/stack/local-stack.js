@@ -132,8 +132,8 @@ const copyWorkingTree = (from, to) => {
 };
 
 /**
- * Stages the local sources of the engine image under `<context>/source`: the engine and deployment
- * working trees, and the content artifact once it opens intact.
+ * Stages the local sources of the engine image under `<context>/source`: the engine, deployment and
+ * content working trees, and the content artifact once it opens intact.
  * @param {object} params
  * @param {string} params.context - The build context.
  * @param {string} params.engineRoot
@@ -148,6 +148,7 @@ const stageLocalEngineSource = ({ context, engineRoot, deploymentRoot, contentRo
   fs.removeSync(source);
   copyWorkingTree(engineRoot, nodePath.join(source, 'engine'));
   copyWorkingTree(deploymentRoot, nodePath.join(source, 'cyberia-deployment'));
+  copyWorkingTree(contentRoot, nodePath.join(source, 'cyberia-content'));
   fs.copySync(nodePath.join(contentRoot, 'dist'), nodePath.join(source, 'cyberia-content', 'dist'));
   return source;
 };

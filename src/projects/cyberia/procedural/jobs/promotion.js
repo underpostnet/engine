@@ -12,7 +12,7 @@
  * @namespace CyberiaProceduralPromotion
  */
 import { runsAnother } from '../../../../api/cyberia-item-catalog/cyberia-item-catalog.model.js';
-import { bindItem } from '../../catalog/object-layer-catalog.js';
+import { bindItem, renderedCids } from '../../catalog/object-layer-catalog.js';
 import { ObjectLayerEngine } from '../../object-layer/object-layer.js';
 import { integrityError, recordAudit, requestError, syncJob } from '../engine.js';
 import { auditOf, conflict, findItem } from './review.js';
@@ -123,6 +123,43 @@ export async function promoteItem({ models, jobId, id, actor, options, now = new
   }
   await syncJob({ models, jobId, now });
   return done;
+}
+
+/**
+ * Binds an item to a draft revision no item generation holds, such as a primitive fallback: the
+ * revision publishes exactly as stored, then binds while the item still runs the definition read
+ * here. An item that runs it already, or runs a definition with a render, stays as it is.
+ * @param {Object} params
+ * @param {Object} params.models
+ * @param {string} params.itemId
+ * @param {string} params.revisionCid
+ * @param {string} params.actor
+ * @param {Object} params.options - The API context.
+ * @returns {Promise<boolean>} Whether it bound the item.
+ * @throws {Error} 409 when the revision is not stored or the item moved meanwhile.
+ * @memberof CyberiaProceduralPromotion
+ */
+export async function promoteDraft({ models, itemId, revisionCid, actor, options }) {
+  const runs = (await models.CyberiaItemCatalog.resolve([itemId])).get(itemId) ?? null;
+  if (runs === revisionCid || (runs && (await renderedCids(models, [runs])).has(runs))) return false;
+  const definition = await publishRevision({ models, revisionCid, options });
+  await bindItem({
+    models,
+    itemId,
+    objectLayerCid: definition.cid,
+    expectedCid: runs,
+    source: 'procedural',
+    by: actor,
+    options,
+  });
+  await recordAudit(models, {
+    action: runs ? 'item.promoted' : 'item.created',
+    actor,
+    itemId,
+    previousCid: runs ?? '',
+    newCid: definition.cid,
+  });
+  return true;
 }
 
 /**

@@ -514,9 +514,15 @@ const sha256 = (data) => `sha256:${createHash('sha256').update(data).digest('hex
  * @param {Array<{id:string,entityType:string,objectLayerItemIds:string[],itemType?:string}>} [world.entities] - Composed
  *   entities; one with an `itemType` is also the item its slug labels.
  * @param {Object[]} [world.baseline] - The entity-type defaults every world resolves against.
+ * @param {Object<string,Object[]>} [world.foundation] - Runtime documents of foundation families, such
+ *   as `markets` and `economies`; `objectLayers` joins the baseline items.
+ * @param {Object[]} [world.definitions] - Definitions the context index holds as the foundation defines them.
  * @returns {string} The content root.
  */
-export function writeProceduralArtifact(items = {}, { maps = {}, entities = [], baseline = [] } = {}) {
+export function writeProceduralArtifact(
+  items = {},
+  { maps = {}, entities = [], baseline = [], foundation = {}, definitions: foundationDefinitions = [] } = {},
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cyberia-procedural-content-'));
   const skins = Object.fromEntries(
     Object.entries(items).map(([itemId, item]) => [
@@ -541,11 +547,20 @@ export function writeProceduralArtifact(items = {}, { maps = {}, entities = [], 
         { id, name: id, description: '', role: '', ...(itemType && { objectLayer: { itemType } }) },
       ]),
     ),
+    ...Object.fromEntries(foundationDefinitions.map((definition) => [definition.id, definition])),
   };
   const slug = (id) => id.slice(id.indexOf('.') + 1);
   const files = {
-    ...Object.fromEntries(Object.values(CONTENT_FAMILIES).map((family) => [`foundation/${family}.json`, []])),
-    'foundation/object-layers.json': [BASELINE_SKIN, BASELINE_FLOOR, BASELINE_PORTAL, BASELINE_OBSTACLE],
+    ...Object.fromEntries(
+      Object.values(CONTENT_FAMILIES).map((family) => [`foundation/${family}.json`, foundation[family] ?? []]),
+    ),
+    'foundation/object-layers.json': [
+      BASELINE_SKIN,
+      BASELINE_FLOOR,
+      BASELINE_PORTAL,
+      BASELINE_OBSTACLE,
+      ...(foundation.objectLayers ?? []),
+    ],
     'foundation/baseline.json': baseline,
     'foundation/item-baseline.json': {
       skin: BASELINE_SKIN.itemId,
@@ -566,7 +581,7 @@ export function writeProceduralArtifact(items = {}, { maps = {}, entities = [], 
           id,
         ]),
       ),
-      sources: {},
+      sources: Object.fromEntries(foundationDefinitions.map(({ id }) => [id, 'foundation'])),
       entities: Object.fromEntries(
         entities.map(({ id, entityType, objectLayerItemIds }) => [id, { entityType, objectLayerItemIds }]),
       ),

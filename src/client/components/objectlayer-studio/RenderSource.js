@@ -200,3 +200,46 @@ export function fromWire(wire) {
 
 /** Whether two sources hold the same render. */
 export const sameSource = (left, right) => JSON.stringify(toWire(left)) === JSON.stringify(toWire(right));
+
+/**
+ * The least a render needs for the game client to draw it, for every item type: an idle frame that
+ * faces down and shows a pixel. A render with more directions or animation frames passes too.
+ * @constant {{version:number,idleCode:string}}
+ */
+export const MINIMUM_RENDER_CONTRACT = Object.freeze({ version: 1, idleCode: '08' });
+
+/**
+ * What stops a decoded source from drawing under {@link MINIMUM_RENDER_CONTRACT}: its format, size,
+ * palette, frame duration, frame structure and an idle frame with a visible pixel.
+ * @param {Object|null} source
+ * @returns {string[]} Empty when the render draws.
+ */
+export function minimumRenderProblems(source) {
+  if (!source) return ['it has no render'];
+  const { format, width, height, palette = [], frameDurationMs, frames = {} } = source;
+  const problems = [];
+  if (format !== RENDER_SOURCE_FORMAT) problems.push(`its format is ${format}, not ${RENDER_SOURCE_FORMAT}`);
+  if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0))
+    problems.push(`its canvas is ${width}×${height}, not a positive integer size`);
+  if (
+    palette.length === 0 ||
+    palette.length > RENDER_SOURCE_MAX_COLORS ||
+    !palette.every((hex) => HEX_PATTERN.test(hex))
+  )
+    problems.push(`its palette holds 1 to ${RENDER_SOURCE_MAX_COLORS} #rrggbbaa colors`);
+  if (!(Number.isFinite(frameDurationMs) && frameDurationMs > 0)) problems.push('its frame duration is not positive');
+  if (problems.length > 0) return problems;
+  for (const [keyframe, list] of Object.entries(frames))
+    list.forEach((pixels, index) => {
+      if (pixels.length !== width * height || pixels.some((color) => color >= palette.length))
+        problems.push(`frame ${index} of ${keyframe} is not ${width}×${height} palette indexes`);
+    });
+  const visible = palette.map((hex) => hexToRgba(hex)[3] > 0);
+  const idle = getKeyframeDirectionsByCode(MINIMUM_RENDER_CONTRACT.idleCode).flatMap(
+    (keyframe) => frames[keyframe] ?? [],
+  );
+  if (idle.length === 0) problems.push(`it has no idle frame facing down (${MINIMUM_RENDER_CONTRACT.idleCode})`);
+  else if (!idle.some((pixels) => pixels.some((color) => visible[color])))
+    problems.push(`its idle frames (${MINIMUM_RENDER_CONTRACT.idleCode}) show no pixel`);
+  return problems;
+}

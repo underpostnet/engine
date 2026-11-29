@@ -1177,13 +1177,13 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 
 | Command | Description |
 | --- | --- |
-| `collection` | Inspects, clones, moves and renames one application collection with the File documents it references. Each command prints its plan; --apply writes. Credentials never appear in the output. Outside a container the command reaches the MongoDB primary through a port-forward; with --dev, the MongoDB of the development sandbox. |
+| `collection` | Inspects, clones, moves, renames and empties one application collection with the File documents it references. Each command prints its plan; --apply writes. Credentials never appear in the output. Outside a container the command reaches the MongoDB primary through a port-forward; with --dev, the MongoDB of the development sandbox. |
 
 ---
 
 ## underpost db collection
 
-Inspects, clones, moves and renames one application collection with the File documents it references. Each command prints its plan; --apply writes. Credentials never appear in the output. Outside a container the command reaches the MongoDB primary through a port-forward; with --dev, the MongoDB of the development sandbox.
+Inspects, clones, moves, renames and empties one application collection with the File documents it references. Each command prints its plan; --apply writes. Credentials never appear in the output. Outside a container the command reaches the MongoDB primary through a port-forward; with --dev, the MongoDB of the development sandbox.
 
 **Usage:** `underpost db collection [options] [command]`
 
@@ -1201,6 +1201,7 @@ Inspects, clones, moves and renames one application collection with the File doc
 | `clone [options] <collection>` | Copies a collection to a target with its _id values, indexes and referenced File documents, then verifies the target. The source stays unchanged. An interrupted clone resumes when the same command runs again. |
 | `move [options] <collection>` | Moves a collection: clones and verifies it, then deletes the source only with --confirm-source-delete. |
 | `rename [options] <collection>` | Renames a collection inside its database. Documents, ids and indexes stay; an existing target name is refused. Update the model or its configuration to read the new name. |
+| `empty [options] <collection>` | Deletes every document of a collection and keeps the collection and its indexes, then deletes each File document they referenced that no registered collection references. An interrupted empty resumes when the same command runs again. |
 | `help [command]` | display help for command |
 
 ---

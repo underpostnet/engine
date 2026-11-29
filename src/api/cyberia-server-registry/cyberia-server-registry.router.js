@@ -5,18 +5,20 @@
  *
  * Endpoints:
  *   POST /api/v1/cyberia-server-registry
- *     body   { serverId, url, instanceCode, name, state, seq }
+ *     body   { serverId, url, instanceCode, name, state, seq, build, releaseId, worldVersion, reloaded }
  *     header X-Cyberia-Server-Api-Key: CYBERIA_SERVER_API_KEY
- *     -> 200 { reportSeconds, ttlSeconds, stale, server } | 400 bad report | 401 bad key | 503 no key
+ *     -> 200 { reportSeconds, ttlSeconds, stale, server, reload } | 400 bad report | 401 bad key | 503 no key
  *     A game server process reports itself at startup and every reportSeconds. The write upserts
- *     on serverId above the stored seq, so a report is also the registration.
+ *     on serverId above the stored seq, so a report is also the registration. `reload` is the
+ *     reload the engine asks of the process, { id, mode }, until a report names it in `reloaded`.
  *
  *   GET /api/v1/cyberia-server-registry
  *     -> 200 [{ instanceCode, url, name, status, ready, draining }]
  *     One logical endpoint per world and public URL; replicas of one deployment share it.
  *
  *   GET /api/v1/cyberia-server-registry/servers   (moderator)
- *     -> 200 [{ serverId, url, instanceCode, name, state, seq, startedAt, lastSeen }]
+ *     -> 200 [{ serverId, url, instanceCode, name, state, seq, build, releaseId, worldVersion, reload,
+ *               reloaded, startedAt, lastSeen }]
  *
  * Liveness is the `lastSeen` stamp plus a Mongo TTL index, not a connection.
  */

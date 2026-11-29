@@ -19,21 +19,19 @@ import { deployHostPortsFactory } from '../../../src/server/network/router.js';
 import { CYBERIA_SERVICES_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 
 const withInstances = (instances) => ({ ...RELEASE_CONTENT, instances });
+const WORLD = { path: '/beneath-leviathan', instanceCode: 'beneath-leviathan' };
 
 describe('release content', () => {
-  it('declares the foundation, the release sagas, and the default world at / and the test world at /test', () => {
+  it('declares the foundation, the release sagas, and the default world at / and beneath-leviathan at its path', () => {
     expect(RELEASE_CONTENT).toEqual({
       foundation: true,
-      sagas: ['amethyst-strata-expansion'],
-      instances: [
-        { path: '/', instanceCode: DEFAULT_INSTANCE_CODE },
-        { path: '/test', instanceCode: 'test' },
-      ],
+      sagas: ['amethyst-strata-expansion', 'beneath-leviathan'],
+      instances: [{ path: '/', instanceCode: DEFAULT_INSTANCE_CODE }, WORLD],
     });
     expect(Object.isFrozen(RELEASE_CONTENT.instances[0])).toBe(true);
     expect(validateReleaseContent()).toBe(RELEASE_CONTENT);
     expect(releaseInstanceCode('/')).toBe(DEFAULT_INSTANCE_CODE);
-    expect(releaseInstanceCode('/test')).toBe('test');
+    expect(releaseInstanceCode(WORLD.path)).toBe(WORLD.instanceCode);
     expect(() => releaseInstanceCode('/forest')).toThrow('No dd-cyberia release instance serves /forest');
   });
 
@@ -96,8 +94,9 @@ describe('release content', () => {
       { id: 'worker', host: 'worker.test' },
     ];
     const written = withReleaseVariants(conf, ['mmo-client', 'mmo-server']);
-    expect(written[0]).toEqual({ id: 'mmo-server', host: 'server.test', multiInstance: { variants: ['/', '/test'] } });
-    expect(written[1].multiInstance).toEqual({ variants: ['/', '/test'] });
+    const variants = ['/', WORLD.path];
+    expect(written[0]).toEqual({ id: 'mmo-server', host: 'server.test', multiInstance: { variants } });
+    expect(written[1].multiInstance).toEqual({ variants });
     expect(written[2]).toBe(conf[2]);
     expect(conf[0].multiInstance.variants).toEqual(['/', '/old']);
     expect(() => withReleaseVariants(conf, ['mmo-gateway'])).toThrow('declares no mmo-gateway');
@@ -106,8 +105,8 @@ describe('release content', () => {
 
 describe('release selection', () => {
   const manifest = {
-    sagas: ['amethyst-strata-expansion', 'another-saga'],
-    instances: ['amethyst-strata-expansion', 'fallback', 'test'],
+    sagas: ['amethyst-strata-expansion', 'another-saga', WORLD.instanceCode],
+    instances: ['amethyst-strata-expansion', 'fallback', WORLD.instanceCode],
     global: [`bafkrei${'a'.repeat(52)}`],
     files: {},
   };
@@ -123,23 +122,23 @@ describe('release selection', () => {
 
   it('imports the declared sagas and instances, and leaves every other one of the artifact out', () => {
     expect(selectReleaseContent({ artifact: artifactOf() })).toEqual({
-      sagas: ['amethyst-strata-expansion'],
-      instances: ['amethyst-strata-expansion', 'test'],
+      sagas: ['amethyst-strata-expansion', WORLD.instanceCode],
+      instances: ['amethyst-strata-expansion', WORLD.instanceCode],
       globalContent: manifest.global,
     });
   });
 
   it('takes the named instances instead of the release instances', () => {
-    expect(releaseInstanceCodes()).toEqual([DEFAULT_INSTANCE_CODE, 'test']);
+    expect(releaseInstanceCodes()).toEqual([DEFAULT_INSTANCE_CODE, WORLD.instanceCode]);
     expect(selectReleaseContent({ artifact: artifactOf(), instances: ['fallback'] }).instances).toEqual(['fallback']);
   });
 
   it('fails on a declared instance or saga the artifact lacks', () => {
     expect(() => selectReleaseContent({ artifact: artifactOf({ instances: [DEFAULT_INSTANCE_CODE] }) })).toThrow(
-      'The content artifact holds no instance test',
+      `The content artifact holds no instance ${WORLD.instanceCode}`,
     );
     expect(() => selectReleaseContent({ artifact: artifactOf({ sagas: [] }) })).toThrow(
-      'holds no saga amethyst-strata-expansion; it holds none',
+      `holds no saga amethyst-strata-expansion, ${WORLD.instanceCode}; it holds none`,
     );
   });
 
@@ -151,12 +150,14 @@ describe('release selection', () => {
 
   it('refuses release instances that bind one item to different definitions; a world outside the release never counts', () => {
     const shared = { 'amethyst-strata-expansion': { hatchet: 'cid-a', coin: 'cid-c' }, fallback: { hatchet: 'cid-x' } };
-    expect(
-      selectReleaseContent({ artifact: artifactOf({}, { ...shared, test: { hatchet: 'cid-a' } }) }).instances,
-    ).toEqual(['amethyst-strata-expansion', 'test']);
-    expect(() => selectReleaseContent({ artifact: artifactOf({}, { ...shared, test: { hatchet: 'cid-b' } }) })).toThrow(
+    const world = (cid) => artifactOf({}, { ...shared, [WORLD.instanceCode]: { hatchet: cid } });
+    expect(selectReleaseContent({ artifact: world('cid-a') }).instances).toEqual([
+      'amethyst-strata-expansion',
+      WORLD.instanceCode,
+    ]);
+    expect(() => selectReleaseContent({ artifact: world('cid-b') })).toThrow(
       'bind one item to different definitions; export each of them again from one workspace:\n' +
-        'hatchet: amethyst-strata-expansion cid-a, test cid-b',
+        `hatchet: amethyst-strata-expansion cid-a, ${WORLD.instanceCode} cid-b`,
     );
   });
 });
@@ -189,11 +190,11 @@ describe('world bindings', () => {
 describe('instance env', () => {
   it('derives the server and client keys from the world the path serves', () => {
     expect(
-      buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-server', path: '/test' }, env: { PORT: '4001' } }),
-    ).toEqual({ PORT: '4001', INSTANCE_CODE: 'test', CYBERIA_BASE_PATH: '/test' });
-    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-client', path: '/test' } })).toEqual({
-      CYBERIA_INSTANCE_CODE: 'test',
-      CYBERIA_BASE_PATH: '/test',
+      buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-server', path: WORLD.path }, env: { PORT: '4001' } }),
+    ).toEqual({ PORT: '4001', INSTANCE_CODE: WORLD.instanceCode, CYBERIA_BASE_PATH: WORLD.path });
+    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-client', path: WORLD.path } })).toEqual({
+      CYBERIA_INSTANCE_CODE: WORLD.instanceCode,
+      CYBERIA_BASE_PATH: WORLD.path,
     });
   });
 
@@ -243,9 +244,9 @@ describe('instance env', () => {
         CYBERIA_CORS_ALLOWED_ORIGINS: `https://${CYBERIA_SERVICES_HOST},https://client.cyberiaonline.com`,
         CYBERIA_PUBLIC_URL: 'https://server.cyberiaonline.com',
       });
-      expect(build('cyberia-server', 'production', '/test')).toMatchObject({
-        INSTANCE_CODE: 'test',
-        CYBERIA_PUBLIC_URL: 'https://server.cyberiaonline.com/test',
+      expect(build('cyberia-server', 'production', WORLD.path)).toMatchObject({
+        INSTANCE_CODE: WORLD.instanceCode,
+        CYBERIA_PUBLIC_URL: `https://server.cyberiaonline.com${WORLD.path}`,
       });
     },
   );

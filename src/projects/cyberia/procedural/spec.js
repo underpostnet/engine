@@ -362,15 +362,17 @@ export function templateFor(source, profile, origin, templateId = '') {
  * resolved; the sources read; a palette chosen for each candidate; all held in full.
  * @param {Object} models
  * @param {Object} request - See {@link checkRequest}.
+ * @param {Object<string,{cid:string,data:Object}>} [drafts] - The draft definitions of items the catalog
+ *   does not bind yet, by item id: an update starts from them.
  * @returns {Promise<{spec:Object,profile:Object,generator:Object}>}
  * @throws {Error} 400 on anything the engine cannot run; 404 for an item that does not exist.
  * @memberof CyberiaProceduralSpec
  */
-export async function resolveSpec(models, request) {
+export async function resolveSpec(models, request, drafts = {}) {
   const input = checkRequest(request);
   try {
     const update = input.mode === 'update-existing';
-    const sources = update ? await Promise.all(input.itemIds.map((id) => loadItemSource(models, id))) : [];
+    const sources = update ? await Promise.all(input.itemIds.map((id) => loadItemSource(models, id, drafts))) : [];
     const itemType = update ? sources[0].data.item.type : input.itemType;
     const mixed = sources.find(({ data }) => data.item.type !== itemType);
     if (mixed) throw new RangeError(`An update runs on one item type: ${mixed.data.item.id} is not ${itemType}`);
@@ -454,6 +456,7 @@ export async function resolveSpec(models, request) {
           artDirection: source.artDirection,
           origin: originOfId.get(source.data.item.id),
           templateId: templateOf.get(source.data.item.id).id,
+          ...(source.draft && { draft: source.data }),
         })),
         candidates,
         output: update

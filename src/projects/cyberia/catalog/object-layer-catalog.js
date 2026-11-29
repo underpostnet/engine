@@ -11,7 +11,9 @@
  */
 import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { profileRef } from '../../../client/components/objectlayer-studio/ObjectLayerProtocol.js';
+import { minimumRenderProblems } from '../../../client/components/objectlayer-studio/RenderSource.js';
 import { CyberiaObjectLayerProfile } from '../../../client/components/cyberia/ObjectLayerProfileCyberia.js';
+import { walletIdentityProblem } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import {
   cacheCanonical,
   isObjectLayerAuthority,
@@ -74,6 +76,66 @@ export const renderedCids = async ({ ObjectLayerRenderFrames }, cids) => {
   if (unique.length === 0) return new Set();
   return new Set(await ObjectLayerRenderFrames.distinct('objectLayerCid', { objectLayerCid: { $in: unique } }));
 };
+
+/**
+ * Why a revision cannot serve as a render, by its state in the content store. A procedural record can
+ * name a revision the store no longer holds: a cleanup of the content store keeps the procedural records.
+ * @constant {Readonly<{missing:string, unrendered:string}>}
+ * @memberof CyberiaObjectLayerCatalog
+ */
+export const REVISION_GAPS = Object.freeze({
+  missing: 'the content store holds no definition for it',
+  unrendered: 'the content store holds its definition without render frames',
+});
+
+/**
+ * The state of each revision in the content store: `stored` with its render frames, else a key of
+ * {@link REVISION_GAPS}. The one check that a render candidate is usable.
+ * @param {{ObjectLayer:Object,ObjectLayerRenderFrames:Object}} models
+ * @param {string[]} cids
+ * @returns {Promise<Map<string,'stored'|'missing'|'unrendered'>>}
+ * @memberof CyberiaObjectLayerCatalog
+ */
+export async function revisionStates(models, cids) {
+  const unique = [...new Set(cids.filter(Boolean))];
+  if (unique.length === 0) return new Map();
+  const [held, rendered] = await Promise.all([
+    models.ObjectLayer.distinct('cid', { cid: { $in: unique } }),
+    renderedCids(models, unique),
+  ]);
+  const stored = new Set(held);
+  return new Map(
+    unique.map((cid) => [cid, !stored.has(cid) ? 'missing' : rendered.has(cid) ? 'stored' : 'unrendered']),
+  );
+}
+
+/**
+ * What stops a stored revision from drawing as an item: it is stored, hashes to its cid, keeps the
+ * item id, holds stats inside the stat contract, names the render its atlas resolves, stores its render
+ * frames, and its frames meet the minimum render contract ({@link minimumRenderProblems}).
+ * @param {{ObjectLayer:Object,ObjectLayerRenderFrames:Object}} models
+ * @param {{cid:string,itemId:string}} revision
+ * @returns {Promise<{problems:string[],definition:Object|null,source:Object|null}>} The decoded render
+ *   source, for the checks of a template or an item type.
+ * @memberof CyberiaObjectLayerCatalog
+ */
+export async function storedRenderProblems({ ObjectLayer, ObjectLayerRenderFrames }, { cid, itemId }) {
+  const definition = await ObjectLayer.findByCid(cid).lean();
+  if (!definition) return { problems: ['the definition is not stored'], definition: null, source: null };
+  const problems = [];
+  if (objectLayerIdentity(definition).cid !== cid) problems.push('its content does not hash to its cid');
+  if (definition.data.item.id !== itemId) problems.push(`its item id is ${definition.data.item.id}, not ${itemId}`);
+  try {
+    CyberiaObjectLayerProfile.validateStats(definition.data.stats);
+  } catch (error) {
+    problems.push(error.message);
+  }
+  if (!definition.data.render?.cid) problems.push('it names no render');
+  const frames = await ObjectLayerRenderFrames.findOne({ objectLayerCid: cid }).lean();
+  if (!frames) return { problems: [...problems, 'its render frames are not stored'], definition, source: null };
+  const source = ObjectLayerRenderFrames.sourceOf(frames);
+  return { problems: [...problems, ...minimumRenderProblems(source)], definition, source };
+}
 
 /**
  * Whether the deployment context serves the Cyberia item catalog. A host without it names
@@ -310,18 +372,20 @@ const invalid = (message) => Object.assign(new Error(message), { status: 400 });
  * Makes sure a definition can run: stored here and published, or held by the Object Layer
  * authority, in which case a consumer keeps a copy to serve. A release import binds its drafts:
  * the release validates only once its publication stage made each one canonical.
+ * @returns {Promise<string>} The item type of the definition.
  * @throws {Error} 400 for a draft, an archived or an unknown definition.
  */
 async function assertRunnable({ ObjectLayer }, cid, options) {
-  const stored = await ObjectLayer.findOne({ cid }, { origin: 1, archivedAt: 1 }).lean();
+  const stored = await ObjectLayer.findOne({ cid }, { origin: 1, archivedAt: 1, 'data.item.type': 1 }).lean();
   if (stored?.origin === 'draft' && options?.publication !== 'deferred')
     throw invalid(`Object Layer ${cid} is a draft; publish it first`);
   if (stored?.archivedAt) throw invalid(`Object Layer ${cid} is archived`);
-  if (stored) return;
+  if (stored) return stored.data?.item?.type ?? '';
   const definition = isObjectLayerAuthority(options) ? null : await resolveObjectLayer(cid, options);
   if (!definition) throw invalid(`No Object Layer definition with cid ${cid}`);
   if (definition.archivedAt) throw invalid(`Object Layer ${cid} is archived at the authority`);
   await cacheCanonical({ ObjectLayer, cid, definition, options });
+  return definition.data?.item?.type ?? '';
 }
 
 /**
@@ -339,7 +403,8 @@ async function assertRunnable({ ObjectLayer }, cid, options) {
  * @param {import('mongoose').ClientSession} [params.session] - The transaction the binding joins.
  * @param {Object} [params.options] - The API context of this host.
  * @returns {Promise<Object>} The catalog entry.
- * @throws {Error} 400 when the definition cannot run; 409 when the item runs another definition.
+ * @throws {Error} 400 when the definition cannot run or breaks the wallet identity; 409 when the item runs
+ *   another definition.
  * @memberof CyberiaObjectLayerCatalog
  */
 export async function bindItem({
@@ -354,7 +419,8 @@ export async function bindItem({
   options,
 }) {
   if (!itemId) throw invalid('An item id is required');
-  await assertRunnable(models, objectLayerCid, options);
+  const identity = walletIdentityProblem(itemId, await assertRunnable(models, objectLayerCid, options));
+  if (identity) throw invalid(`Object Layer ${objectLayerCid} cannot bind ${itemId}: ${identity}`);
   const entry = await models.CyberiaItemCatalog.bind(itemId, objectLayerCid, {
     expectedCid,
     source,
@@ -561,21 +627,25 @@ export async function reconcileItemCatalog(models, options) {
 
 /**
  * Binds every label that has exactly one published definition and no binding yet. A draft is
- * never bound. A label with several definitions and no binding needs an explicit choice.
+ * never bound. A label with several definitions and no binding needs an explicit choice. A
+ * definition that breaks the wallet identity is never bound.
  * @param {CatalogModels} models
- * @returns {Promise<{bound:number,ambiguous:Array<{itemId:string,cids:string[]}>}>}
+ * @returns {Promise<{bound:number,ambiguous:Array<{itemId:string,cids:string[]}>,
+ *   refused:Array<{itemId:string,cids:string[],reason:string}>}>}
  * @memberof CyberiaObjectLayerCatalog
  */
 export async function seedItemCatalog({ ObjectLayer, CyberiaItemCatalog }) {
-  const result = { bound: 0, ambiguous: [] };
+  const result = { bound: 0, ambiguous: [], refused: [] };
   const bound = new Set(await CyberiaItemCatalog.distinct('itemId'));
   const groups = await ObjectLayer.aggregate([
     { $match: PUBLISHED },
-    { $group: { _id: '$data.item.id', cids: { $push: '$cid' } } },
+    { $group: { _id: '$data.item.id', cids: { $push: '$cid' }, types: { $addToSet: '$data.item.type' } } },
   ]);
-  for (const { _id: itemId, cids } of groups) {
+  for (const { _id: itemId, cids, types } of groups) {
     if (!itemId || bound.has(itemId)) continue;
-    if (cids.length === 1) {
+    const reason = types.map((type) => walletIdentityProblem(itemId, type)).find(Boolean);
+    if (reason) result.refused.push({ itemId, cids, reason });
+    else if (cids.length === 1) {
       await CyberiaItemCatalog.bind(itemId, cids[0], { expectedCid: null, source: 'seed' });
       result.bound++;
     } else result.ambiguous.push({ itemId, cids });

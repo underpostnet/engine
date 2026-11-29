@@ -20,12 +20,15 @@ vi.mock('../../../src/projects/cyberia/content/content-artifact.js', async (impo
   },
 }));
 
-const { LISTED_STATUS, PUBLIC_SITE_CLIENT, artifactProvenance, listedWorlds, ssrData, worldThumbnail } =
+const { PUBLIC_SITE_CLIENT, artifactProvenance, listedWorlds, ssrData, worldThumbnail } =
   await import('../../../src/projects/cyberia/instance/public-worlds.js');
+const { LISTED_STATUS } = await import('../../../src/client/components/cyberia/SharedDefaultsCyberia.js');
 const { ssrFactory } = await import('../../../src/client-builder/ssr.js');
+const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 
 const services = 'https://services.fixture.test';
-const RELEASED = [DEFAULT_INSTANCE_CODE, 'test'];
+const RELEASED = RELEASE_CONTENT.instances.map(({ instanceCode }) => instanceCode);
+const [, WORLD] = RELEASED;
 
 let THUMBNAIL;
 beforeAll(async () => {
@@ -61,12 +64,12 @@ const writeLock = (digest) =>
   fs.writeFileSync(
     path.join(process.env.CYBERIA_DEPLOYMENT_ROOT, 'underpost.lock.json'),
     JSON.stringify({
-      lockVersion: 1,
+      lockVersion: 2,
       sources: {
         'cyberia-content': {
           repository: MANIFEST.repository,
           revision: MANIFEST.sourceRevision,
-          artifact: { version: MANIFEST.contentVersion, digest },
+          artifact: { digest },
         },
       },
     }),
@@ -175,7 +178,7 @@ describe('public website data', () => {
       instanceDir: (code) => path.join(root, code),
     };
     writeWorld(DEFAULT_INSTANCE_CODE, { name: 'Default', status: 'unlisted' });
-    await expect(build()).rejects.toThrow(/lacks the released world test/);
+    await expect(build()).rejects.toThrow(`lacks the released world ${WORLD}`);
   });
 
   it('lists the published worlds with their thumbnail images, each written once', async () => {
@@ -184,7 +187,7 @@ describe('public website data', () => {
       { name: 'Violet', description: 'A world.', status: LISTED_STATUS, thumbnail: 't1' },
       { shot: imageFile('t1') },
     );
-    writeWorld('test', { name: 'test', status: 'unlisted', thumbnail: 't9' });
+    writeWorld(WORLD, { name: WORLD, status: 'unlisted', thumbnail: 't9' });
     const { data, files } = await build();
     expect(data.worlds.map((world) => world.code)).toEqual([DEFAULT_INSTANCE_CODE]);
     expect(Object.keys(files)).toEqual(data.worlds[0].thumbnail.srcset.map(({ file }) => file));

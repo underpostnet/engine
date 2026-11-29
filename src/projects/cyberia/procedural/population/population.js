@@ -31,6 +31,7 @@ import {
   CyberiaProceduralPopulationDto,
   POPULATION_VERSION,
 } from '../../../../api/cyberia-procedural-population/cyberia-procedural-population.model.js';
+import { isSystemActor } from '../../../../api/cyberia-procedural-audit/cyberia-procedural-audit.model.js';
 import { runsAnother } from '../../../../api/cyberia-item-catalog/cyberia-item-catalog.model.js';
 import { ENTITY_TYPE_TO_ITEM_TYPES } from '../../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { renderedCids } from '../../catalog/object-layer-catalog.js';
@@ -102,6 +103,32 @@ export function checkPopulationRequest(request) {
 }
 
 /**
+ * Why an asset cannot replace the definition its item runs, or ''. The asset replaces the definition
+ * its item read (`previousCid`). An item a saga drafts runs no definition until the saga publication
+ * stores its draft; `drafted` takes that draft as stored.
+ * @param {{itemId:string, previousCid:string}} asset
+ * @param {string} bound - The cid the catalog binds the item to, '' for none.
+ * @param {string} draft - The cid of the draft of the saga for the item, '' for none.
+ * @param {boolean} drafted
+ * @returns {string}
+ * @memberof CyberiaPopulation
+ */
+export function bindingProblem({ itemId, previousCid }, bound, draft, drafted) {
+  if ((bound || (drafted ? draft : '')) === previousCid) return '';
+  return !bound && draft && draft === previousCid
+    ? `${itemId} runs no definition yet: the saga publication stores its draft ${previousCid} first`
+    : runsAnother(itemId, bound, previousCid);
+}
+
+/**
+ * Whether a run of a target creates its item: a new item id built from a Genesis Template.
+ * @param {{resolution:string,cid:string|null}} target
+ * @returns {boolean}
+ * @memberof CyberiaPopulation
+ */
+export const createsItem = ({ resolution, cid }) => resolution === 'template' && !cid;
+
+/**
  * The job request of one run of a target: an update of its item from its render or its template, or
  * a new item with its id from its template when it has no artwork, in its palette and variation,
  * under the seed of the run.
@@ -119,7 +146,7 @@ export function targetRequest(target, { rootSeed, fingerprint }, run) {
     ...(variation !== null && { variation: { level: variation } }),
   };
   const choice = { ...(palette.paletteId && { paletteId: palette.paletteId }), slots: palette.slots ?? {} };
-  if (resolution === 'template' && !target.cid)
+  if (createsItem(target))
     return {
       mode: 'create-new',
       ...common,
@@ -238,6 +265,19 @@ export const keeps = (observed, binding) =>
   Boolean(binding) && binding.cid === observed.cid && binding.revision === observed.bindingRevision;
 
 /**
+ * Who chose the resolution a write gives a target: the moderator who writes it. The system keeps the
+ * choice of a resolution it does not change, and a resolution it changes is a recommendation.
+ * @param {string} actor
+ * @param {{resolution:string,chosen:{by:string,at:Date}|null}|null} target - The target before the write.
+ * @param {string} resolution - The resolution after the write.
+ * @param {Date} [now]
+ * @returns {{by:string,at:Date}|null}
+ * @memberof CyberiaPopulation
+ */
+export const choiceAfter = (actor, target, resolution, now = new Date()) =>
+  !isSystemActor(actor) ? { by: actor, at: now } : resolution === target?.resolution ? (target.chosen ?? null) : null;
+
+/**
  * The state of an item: `kept` while its binding is the one observed, else `conflict`; `authored`
  * for a definition authored by hand, `author` until a moderator authors one; else from its
  * entries: `published`, `selected`, `generating`, `choose` while an entry waits for a choice,
@@ -303,13 +343,14 @@ export const targetsOf = async (models, population) =>
 
 /**
  * The artwork an item shows, from its working state: a kept item shows its binding; an authored
- * item its authored definition; else its selected or published entry, its newest stored entry,
- * else the binding it runs now. `unrendered` when that binding has no render, `missing` when there is none.
+ * item its authored definition, `fallback` when it is its fallback render; else its selected or
+ * published entry, its newest stored entry, else the binding it runs now. `unrendered` when that
+ * binding has no render, `missing` when there is none.
  * @param {Object} target
  * @param {Object[]} entries - Its entries, newest first.
  * @param {Object|null} selected - Its selected or published entry.
  * @param {{cid:string,hasRender:boolean}|undefined} binding - Its binding now.
- * @returns {{cid:string,source:'kept'|'authored'|'selected'|'published'|'draft'|'bound'|'unrendered'|'missing'}}
+ * @returns {{cid:string,source:'kept'|'authored'|'fallback'|'selected'|'published'|'draft'|'bound'|'unrendered'|'missing'}}
  * @memberof CyberiaPopulation
  */
 export function artworkOf(target, entries, selected, binding) {
@@ -317,7 +358,7 @@ export function artworkOf(target, entries, selected, binding) {
   if (target.resolution === 'keep') return bound ?? { cid: '', source: 'missing' };
   if (target.resolution === 'author')
     return target.definitionCid
-      ? { cid: target.definitionCid, source: 'authored' }
+      ? { cid: target.definitionCid, source: target.definitionCid === target.fallback?.cid ? 'fallback' : 'authored' }
       : (bound ?? { cid: '', source: 'missing' });
   if (selected) return { cid: selected.cid, source: selected.state };
   const draft = entries.find(({ state, cid }) => cid && (state === 'ready' || state === 'editing'));
@@ -364,16 +405,30 @@ function stateOf(population, entries, bindings) {
       ready: active.filter(({ state }) => READY_STATES.includes(state)).length,
     };
   });
-  const { publication } = population;
-  const status = population.cancelledAt
+  return { targets, groups, status: populationStatus(population) };
+}
+
+/**
+ * The status of a population: `cancelled`, `published`, `publishing` while a publication runs, else `open`.
+ * @param {{cancelledAt:Date|null, publication:Object|null}} population
+ * @returns {string} One of `POPULATION_STATUS`.
+ * @memberof CyberiaPopulation
+ */
+export const populationStatus = ({ cancelledAt, publication }) =>
+  cancelledAt
     ? 'cancelled'
     : publication?.commit
       ? 'published'
       : publication && !CLOSED_BEFORE_COMMIT.includes(publication.status)
         ? 'publishing'
         : 'open';
-  return { targets, groups, status };
-}
+
+/**
+ * The filter of a population that is open or publishing: neither cancelled nor published.
+ * @constant {Object}
+ * @memberof CyberiaPopulation
+ */
+export const UNFINISHED = Object.freeze({ cancelledAt: null, 'publication.commit': null });
 
 /** The state of the items step: what the moderator still decides on them. */
 function itemsStep(active) {
@@ -447,6 +502,19 @@ function publishStep(publication) {
 }
 
 /**
+ * What a client shows of an automatic run: its state, plan, waiting step and summary, and whether a
+ * pause or a stop waits for the worker. The lease stays on the server.
+ * @param {Object|null} run - The `autoRun` of a population.
+ * @returns {Object|null}
+ * @memberof CyberiaPopulation
+ */
+export function autoRunView(run) {
+  if (!run) return null;
+  const { lease, request, ...view } = run;
+  return { ...view, requested: request?.action ?? '' };
+}
+
+/**
  * What a client shows of a population: its map context, each target with its configuration, state,
  * selected and newest entry and impact, each item group, its draft summary, its entity-default
  * changes, its publication, and the state of each step derived from all of it. The draft entities
@@ -457,7 +525,7 @@ function publishStep(publication) {
  * @memberof CyberiaPopulation
  */
 export async function populationView(models, population) {
-  const { draft, ...fields } = population;
+  const { draft, autoRun, ...fields } = population;
   const state = stateOf(population, ...(await workingState(models, [population])));
   const [usage, map, defaults, support, context] = await Promise.all([
     targetUsage(
@@ -465,7 +533,7 @@ export async function populationView(models, population) {
       state.targets.map(({ itemId }) => itemId),
       { mapCode: population.mapCode, biomeId: population.context.biome?.id ?? null },
     ),
-    liveMap(models, population.mapCode),
+    liveMap(models, population.mapCode, population),
     workspaceOf(models, population, state.targets),
     itemSupport(models),
     contextStep(models, population),
@@ -474,6 +542,7 @@ export async function populationView(models, population) {
   return {
     ...fields,
     ...state,
+    autoRun: autoRunView(autoRun ?? null),
     targets: state.targets.map((target) => {
       const own = support[target.stage][target.itemType];
       return {
@@ -668,13 +737,15 @@ export const getPopulation = async (models, id) => await populationView(models, 
  * @param {Object} params.models - {@link populationModels}.
  * @param {Object} params.request - {@link checkPopulationRequest}.
  * @param {string} params.actor - User id of the moderator.
+ * @param {Object|null} [params.content] - The content index of a saga revision that defines the map:
+ *   the population freezes the composition it reads there.
  * @returns {Promise<Object>} {@link populationView}.
  * @throws {Error} 400 for an invalid request; 404 for an unknown map; 409 when the host serves no content.
  * @memberof CyberiaPopulation
  */
-export async function createPopulation({ models, request, actor }) {
+export async function createPopulation({ models, request, actor, content = null, drafts = null }) {
   const input = checkPopulationRequest(request);
-  const { targets, ...context } = await resolveMapContext(models, input.mapCode);
+  const { targets, ...context } = await resolveMapContext(models, input.mapCode, content, drafts);
   const blocker = context.findings.find(({ level, itemId }) => level === 'blocker' && !itemId);
   if (blocker) throw requestError(blocker.message, 409);
   const fingerprint = sha256({
@@ -801,20 +872,27 @@ export async function addTarget({ models, id, body, actor }) {
   }
   const {
     targets: [resolved],
-  } = await resolveTargets(models, [
-    {
-      itemId,
-      stage: stage ?? existing?.stage,
-      itemType: itemType ?? existing?.itemType,
-      entityTypes: new Set(),
-      sources: new Set([...(existing?.sources ?? []), 'manual']),
-      foundation: existing?.foundation,
-      placements: existing?.placements,
-      definitionCid: cid ?? existing?.definitionCid ?? '',
-    },
-  ]);
+  } = await resolveTargets(
+    models,
+    [
+      {
+        itemId,
+        stage: stage ?? existing?.stage,
+        itemType: itemType ?? existing?.itemType,
+        entityTypes: new Set(),
+        sources: new Set([...(existing?.sources ?? []), 'manual']),
+        foundation: existing?.foundation,
+        placements: existing?.placements,
+        definitionCid: cid ?? existing?.definitionCid ?? '',
+      },
+    ],
+    population.context.drafts,
+  );
   if (!existing) {
-    await writeTargets(models, population, [...population.targets, resolved]);
+    await writeTargets(models, population, [
+      ...population.targets,
+      { ...resolved, chosen: cid ? choiceAfter(actor, null, 'author') : null },
+    ]);
     return await getPopulation(models, id);
   }
   await withdrawSelection(models, population, existing, { to: 'author', actor });
@@ -824,6 +902,7 @@ export async function addTarget({ models, id, body, actor }) {
     definitionCid: resolved.definitionCid,
     resolution: 'author',
     observed: null,
+    chosen: choiceAfter(actor, existing, 'author'),
   };
   await writeTargets(models, population, replaced(population, at, target));
   return await getPopulation(models, id);
@@ -935,7 +1014,10 @@ export async function updateTarget({ models, id, itemId, body, actor }) {
   }
   if (body.resolution !== undefined) {
     checkResolution(itemId, current, own, body.resolution);
-    next = await resolvedTarget(models, population, next, body.resolution, actor);
+    next = {
+      ...(await resolvedTarget(models, population, next, body.resolution, actor)),
+      chosen: choiceAfter(actor, target, body.resolution),
+    };
   }
   await writeTargets(models, population, replaced(population, at, next));
   return await getPopulation(models, id);
@@ -1132,14 +1214,17 @@ export async function populationImpact(models, id) {
 }
 
 /**
- * The live map of a population: its document id, revision, grid, placements, media and preview.
+ * The live map of a population: its document id, revision, grid, placements, media and preview. The
+ * draft map of a saga the database does not store yet starts empty, at the revision its publication
+ * stores it with.
  * @param {Object} models
  * @param {string} code
+ * @param {Object|null} [population] - The population whose context may hold the draft map.
  * @returns {Promise<Object>}
  * @throws {Error} 404 for an unknown map.
  * @memberof CyberiaPopulation
  */
-export async function liveMap({ CyberiaMap }, code) {
+export async function liveMap({ CyberiaMap }, code, population = null) {
   const map = await CyberiaMap.findOne(
     { code },
     {
@@ -1155,6 +1240,8 @@ export async function liveMap({ CyberiaMap }, code) {
       thumbnail: 1,
     },
   ).lean();
+  const draft = !map && population?.context.map.draft ? population.context.map : null;
+  if (draft) return { code, revision: draft.revision, ...draft.grid, entities: [] };
   if (!map) throw requestError(`Map ${code} not found`, 404);
   return map;
 }
@@ -1249,7 +1336,10 @@ async function draftIssues(models, population, targets, entities) {
  */
 export async function getDraft(models, id) {
   const population = await findPopulation(models, id);
-  const [map, targets] = await Promise.all([liveMap(models, population.mapCode), targetsOf(models, population)]);
+  const [map, targets] = await Promise.all([
+    liveMap(models, population.mapCode, population),
+    targetsOf(models, population),
+  ]);
   const entities = population.draft?.entities ?? placementsOf(map.entities);
   const items = targets.map(({ itemId, itemType, state }) => ({ itemId, itemType, state }));
   const itemIds = [
@@ -1259,7 +1349,7 @@ export async function getDraft(models, id) {
     ]),
   ];
   return {
-    mapId: String(map._id),
+    mapId: map._id ? String(map._id) : null,
     mapCode: map.code,
     mapRevision: map.revision,
     media: map.media ?? null,
@@ -1302,7 +1392,7 @@ export async function saveDraft({ models, id, body, actor }) {
   only(body, ['grid', 'entities', 'revision', 'baseRevision'], 'A draft');
   if (!Array.isArray(body.entities)) throw requestError('A draft holds entities');
   const grid = checkGrid(body.grid);
-  const map = await liveMap(models, population.mapCode);
+  const map = await liveMap(models, population.mapCode, population);
   const { draft } = population;
   if ((draft?.revision ?? 0) !== body.revision)
     throw requestError(`The draft is at revision ${draft?.revision ?? 0}, not ${body.revision}: reload it`, 409);
@@ -1362,6 +1452,76 @@ export async function discardDraft(models, id) {
 }
 
 /**
+ * Moves the draft base of an open population across the revision a saga import made of its map. An
+ * import writes the name, the description and the tags of a map, never its grid or placements, so
+ * the draft keeps every placement and its revision. A map at any other revision keeps the draft where
+ * it is: its publication refuses it, and a moderator rebases it ({@link rebaseDraft}).
+ * @param {Object} params
+ * @param {Object} params.models
+ * @param {string} params.id
+ * @param {{code:string, from:number, to:number}} params.move - The map, and the revisions the import moved it from and to.
+ * @returns {Promise<boolean>} Whether the draft moved.
+ * @memberof CyberiaPopulation
+ */
+export async function followImportedMap({ models, id, move }) {
+  const map = await models.CyberiaMap.findOne({ code: move.code }, { revision: 1 }).lean();
+  if ((map?.revision ?? 1) !== move.to) return false;
+  const { modifiedCount } = await models.CyberiaProceduralPopulation.updateOne(
+    { _id: id, mapCode: move.code, ...UNFINISHED, 'draft.baseRevision': move.from },
+    { $set: { 'draft.baseRevision': move.to } },
+  );
+  return modifiedCount > 0;
+}
+
+/**
+ * Moves the kept bindings of an open population across the bindings a saga import made: a target that
+ * keeps the definition an import moved its item from keeps the definition the import moved it to, at the
+ * binding revision the catalog holds now. A target whose item runs any other definition keeps its
+ * conflict: its publication refuses it, and a moderator decides it ({@link updateTarget}).
+ * @param {Object} params
+ * @param {Object} params.models
+ * @param {string} params.id
+ * @param {Array<{itemId:string, from:string, to:string}>} params.moves - Each item, and the definitions
+ *   the import moved its binding from and to.
+ * @returns {Promise<Array<{itemId:string, from:string, to:string}>>} The kept bindings that moved.
+ * @memberof CyberiaPopulation
+ */
+export async function followImportedBindings({ models, id, moves }) {
+  const population = await models.CyberiaProceduralPopulation.findOne(
+    { _id: id, ...UNFINISHED },
+    { targets: 1 },
+  ).lean();
+  const moveOf = (itemId) => moves.find((move) => move.itemId === itemId);
+  const kept = (population?.targets ?? []).filter(
+    ({ itemId, resolution, observed }) => resolution === 'keep' && observed?.cid === moveOf(itemId)?.from,
+  );
+  if (kept.length === 0) return [];
+  const bindings = await models.CyberiaItemCatalog.bindingsOf(kept.map(({ itemId }) => itemId));
+  const landed = kept.filter(({ itemId }) => bindings.get(itemId)?.cid === moveOf(itemId).to);
+  const rendered = await renderedCids(
+    models,
+    landed.map(({ itemId }) => moveOf(itemId).to),
+  );
+  const followed = [];
+  for (const { itemId } of landed) {
+    const move = moveOf(itemId);
+    const { modifiedCount } = await models.CyberiaProceduralPopulation.updateOne(
+      { _id: id, ...UNFINISHED },
+      {
+        $set: {
+          'targets.$[kept].cid': move.to,
+          'targets.$[kept].hasRender': rendered.has(move.to),
+          'targets.$[kept].observed': observedOf(bindings.get(itemId)),
+        },
+      },
+      { arrayFilters: [{ 'kept.itemId': itemId, 'kept.resolution': 'keep', 'kept.observed.cid': move.from }] },
+    );
+    if (modifiedCount > 0) followed.push(move);
+  }
+  return followed;
+}
+
+/**
  * Moves the draft onto the revision the map is at now, when the moderator decides it: the draft keeps
  * its grid and placements, and the publication replaces those of that revision. It names the map
  * revision the moderator reviewed, so a later change of the map asks again.
@@ -1381,7 +1541,7 @@ export async function rebaseDraft({ models, id, body, actor }) {
   if (!draft) throw requestError('There is no draft to rebase', 409);
   if (draft.revision !== body.revision)
     throw requestError(`The draft is at revision ${draft.revision}, not ${body.revision}: reload it`, 409);
-  const map = await liveMap(models, population.mapCode);
+  const map = await liveMap(models, population.mapCode, population);
   if (map.revision !== body.mapRevision)
     throw requestError(`Map ${map.code} is at revision ${map.revision}, not ${body.mapRevision}: review it again`, 409);
   const saved = await models.CyberiaProceduralPopulation.updateOne(

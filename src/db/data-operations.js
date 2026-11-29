@@ -12,7 +12,7 @@
 import { MongoCollectionOperations } from './mongo/mongo-collection-operations.js';
 
 /**
- * @typedef {'inspect'|'clone'|'move'|'rename'} CollectionOperation
+ * @typedef {'inspect'|'clone'|'move'|'rename'|'empty'} CollectionOperation
  * @memberof DataOperations
  */
 
@@ -38,6 +38,7 @@ import { MongoCollectionOperations } from './mongo/mongo-collection-operations.j
  * @property {(params: Object) => Promise<Object>} cloneCollection
  * @property {(params: Object) => Promise<Object>} moveCollection
  * @property {(params: Object) => Promise<Object>} renameCollection
+ * @property {(params: Object) => Promise<Object>} emptyCollection
  * @memberof DataOperations
  */
 

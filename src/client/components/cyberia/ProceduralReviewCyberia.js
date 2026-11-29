@@ -78,6 +78,17 @@ export const element = (tag, className = '', text) => {
   if (text !== undefined) node.textContent = text;
   return node;
 };
+/** A state as text in a badge: `[label, tone]`, where the tone is `good`, `live`, `bad`, `pending`, `draft` or `muted`. */
+export const badge = ([label, tone]) => element('span', `procedural-state procedural-state-${tone}`, label);
+/** A button with an icon and a label; `primary` marks the main action of its group. */
+export const button = (icon, label, onclick, { primary = false, title = '' } = {}) => {
+  const control = element('button', `procedural-action${primary ? ' procedural-action-primary' : ''}`, ` ${label}`);
+  control.type = 'button';
+  control.prepend(element('i', icon));
+  control.title = title || label;
+  control.onclick = onclick;
+  return control;
+};
 export const shortCid = (cid) => (cid ? `${cid.slice(0, 9)}…${cid.slice(-5)}` : '—');
 export const stamp = (date) => (date ? new Date(date).toLocaleString() : '—');
 
@@ -285,10 +296,7 @@ export function candidateColumns({ jobOf, act, actions = (item) => ACTIONS[item.
     column('status', 'State', {
       ...text,
       minWidth: 140,
-      cellRenderer: ({ data }) => {
-        const [label, tone] = candidateState(data);
-        return element('span', `procedural-state procedural-state-${tone}`, label);
-      },
+      cellRenderer: ({ data }) => badge(candidateState(data)),
     }),
     { headerName: 'Starts from', minWidth: 170, valueGetter: ({ data }) => originOf(jobOf(data), data) },
     column('sourceCid', 'Current CID', { ...text, minWidth: 140, valueFormatter: ({ value: cid }) => shortCid(cid) }),

@@ -1,6 +1,13 @@
 import { Auth } from '../../components/core/Auth.js';
 import { loggerFactory } from '../../components/core/Logger.js';
-import { getApiBaseUrl, headersFactory, payloadFactory, buildQueryUrl, readResponse } from '../core/CoreService.js';
+import {
+  getApiBaseUrl,
+  headersFactory,
+  payloadFactory,
+  buildQueryUrl,
+  readResponse,
+  sharedRead,
+} from '../core/CoreService.js';
 const logger = loggerFactory(import.meta);
 logger.info('Load service');
 const endpoint = 'cyberia-saga';
@@ -44,25 +51,27 @@ class CyberiaSagaService {
     const url = new URL(getApiBaseUrl({ id: 'catalog', endpoint }));
     for (const [key, value] of Object.entries(query))
       if (value !== '' && value != null) url.searchParams.set(key, value);
-    return fetch(url.toString(), { method: 'GET', headers: headersFactory(), credentials: 'include' })
-      .then(readResponse)
-      .catch((error) => {
-        logger.error(error);
-        throw error;
-      });
+    return sharedRead(url.toString(), () =>
+      fetch(url.toString(), { method: 'GET', headers: headersFactory(), credentials: 'include' })
+        .then(readResponse)
+        .catch((error) => {
+          logger.error(error);
+          throw error;
+        }),
+    );
   };
   /** The completeness report of a saga of the served content artifact. */
-  static report = ({ code }) =>
-    fetch(getApiBaseUrl({ id: `report/${encodeURIComponent(code)}`, endpoint }), {
-      method: 'GET',
-      headers: headersFactory(),
-      credentials: 'include',
-    })
-      .then(readResponse)
-      .catch((error) => {
-        logger.error(error);
-        throw error;
-      });
+  static report = ({ code }) => {
+    const url = getApiBaseUrl({ id: `report/${encodeURIComponent(code)}`, endpoint });
+    return sharedRead(url, () =>
+      fetch(url, { method: 'GET', headers: headersFactory(), credentials: 'include' })
+        .then(readResponse)
+        .catch((error) => {
+          logger.error(error);
+          throw error;
+        }),
+    );
+  };
   static post = (options = { id: '', body: {} }) =>
     new Promise((resolve, reject) =>
       fetch(getApiBaseUrl({ id: options.id, endpoint }), {

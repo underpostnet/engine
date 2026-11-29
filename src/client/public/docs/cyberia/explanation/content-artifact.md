@@ -111,12 +111,14 @@ engine reads it the same way.
 
 A source checkout takes writes: `cyberia instance snapshot --export` writes into its instance sources by
 default, and `cyberia stat-contract` writes its runtime contract. A packed artifact has no sources,
-so nothing writes into it.
+so nothing writes into it. An engine image holds the artifact, the sources and their runtime
+dependencies of the locked revision without git history: the Saga Engine runs the content CLI there,
+and nothing commits a write, so an export names its own directory.
 
 ## Verification
 
 `cyberia release lock` pins the content in `underpost.lock.json` of the deployment checkout: the
-repository, the source revision, and the version and digest of the artifact. Nothing else writes
+repository, the source revision and the digest of the artifact: its identity. Nothing else writes
 it, so a deploy consumes the lock as it is. The lock names no source channel: a deploy fetches the
 pinned revision from the channel it runs on, and the image build from the public repository. The
 image build checks out that revision, packs it, and runs `cyberia release verify` before anything
@@ -240,10 +242,10 @@ release sagas and the release instances, each instance with the public path that
 ```json
 {
   "foundation": true,
-  "sagas": ["amethyst-strata-expansion"],
+  "sagas": ["amethyst-strata-expansion", "beneath-leviathan"],
   "instances": [
     { "path": "/", "instanceCode": "amethyst-strata-expansion" },
-    { "path": "/test", "instanceCode": "test" }
+    { "path": "/beneath-leviathan", "instanceCode": "beneath-leviathan" }
   ]
 }
 ```

@@ -458,7 +458,7 @@ describe.skipIf(!mongodBinary)('the working graph of a map population', () => {
     });
     await all().CyberiaInstanceConf.updateOne({ instanceCode: 'far-world' }, { $set: { entityDefaults: [] } });
     expect((await problemsOf(id)).errors).toEqual([
-      `Entity-type default ${shared._id} loses its last instance reference and would run in every world: drop the variant that replaces it`,
+      `Entity-type default ${shared._id} (bot · guard-skin): the draft of instance home drops its last instance reference, so every world would run it. Keep the reference in the Instance Studio, or choose in the defaults workspace that every world runs it`,
     ]);
     await all().CyberiaInstanceConf.updateOne(
       { instanceCode: 'far-world' },
@@ -639,5 +639,87 @@ describe.skipIf(!mongodBinary)('the working graph of a map population', () => {
     });
     expect(await instanceOf('other')).toMatchObject({ revision: 5, description: '' });
     expect(await rejection(draftInstance(id, 'other', { description: 'again' }))).toMatchObject({ status: 409 });
+  });
+
+  it('merges a conf-only draft over what another writer saved, names a conf field both changed, and writes no instance field', async () => {
+    const economies = DataBaseProviderService.getModel('CyberiaEconomy', host);
+    await economies.create([
+      { code: 'frontier', name: 'Frontier' },
+      { code: 'coastal', name: 'Coastal' },
+    ]);
+    const third = await createPopulation({
+      models: all(),
+      request: { mapCode: 'dune', seed: { mode: 'fixed', value: 3 } },
+      actor: MODERATOR,
+    });
+    const id = third._id;
+    await authorTarget({
+      models: all(),
+      id,
+      itemId: 'moss',
+      body: { data: definitionOf('moss', 'floor'), objectLayerRenderFramesData: toWire(tile) },
+      actor: MODERATOR,
+      options: host,
+    });
+    const wolf = await all().CyberiaEntityTypeDefault.findOne({ liveItemIds: 'wolf-skin' }).lean();
+    const saveConf = async (conf) => {
+      const view = instanceDraftView(await graphOf(id), 'far-world');
+      return await saveInstanceDraft({
+        models: all(),
+        id,
+        code: 'far-world',
+        body: { document: view.document, conf, baseRevision: view.revision, revision: view.draftRevision ?? 0 },
+        actor: MODERATOR,
+        options: host,
+      });
+    };
+    await saveConf({ entityDefaults: [String(shared._id), String(wolf._id)], economyCode: 'frontier' });
+
+    const crow = await all().CyberiaEntityTypeDefault.create({ entityType: 'bot', liveItemIds: ['crow-skin'] });
+    await all().CyberiaInstanceConf.updateOne(
+      { instanceCode: 'far-world' },
+      { $push: { entityDefaults: crow._id }, $set: { economyCode: 'coastal' } },
+    );
+    const { revision: before } = await instanceOf('far-world');
+    await all().CyberiaInstance.updateOne(
+      { code: 'far-world' },
+      { $set: { description: 'saved elsewhere', conf: (await confOf('far-world'))._id, revision: before + 1 } },
+    );
+    expect(instanceDraftView(await graphOf(id), 'far-world')).toMatchObject({
+      document: { description: 'saved elsewhere' },
+      conf: { entityDefaults: [String(shared._id), String(wolf._id), String(crow._id)], economyCode: 'frontier' },
+    });
+    expect((await problemsOf(id)).errors).toEqual([
+      expect.stringMatching(
+        /^Instance far-world: the draft sets economyCode to frontier, and the stored conf moved it from .+ to coastal after the draft: rebase the draft in the Instance Studio$/,
+      ),
+    ]);
+    expect(await rejection(saveConf({}))).toMatchObject({ status: 409 });
+    await saveConf({ economyCode: 'frontier' });
+    expect((await problemsOf(id)).errors).toEqual([]);
+
+    const { revision } = await all().CyberiaProceduralPopulation.findById(id, { revision: 1 }).lean();
+    await requestPublication({ models: all(), id, actor: MODERATOR, revision });
+    let status = '';
+    for (let step = 0; step < 6 && status !== 'completed'; step++) {
+      const claimed = await claimPublication({ models: all(), holder: 'worker-c' });
+      if (!claimed) break;
+      await advancePublication({
+        models: all(),
+        population: claimed,
+        holder: 'worker-c',
+        options: host,
+        refresh: refreshPublication,
+      });
+      status = (await getPopulation(all(), id)).publication.status;
+    }
+    expect(status, JSON.stringify((await getPopulation(all(), id)).publication.error)).toBe('completed');
+    expect(await instanceOf('far-world')).toMatchObject({ revision: before + 1, description: 'saved elsewhere' });
+    const farConf = await confOf('far-world');
+    expect(farConf.economyCode).toBe('frontier');
+    expect(farConf.entityDefaults.map(String)).toEqual([String(shared._id), String(wolf._id), String(crow._id)]);
+    expect((await getPopulation(all(), id)).publication.commit.instances).toEqual([
+      { code: 'far-world', from: before + 1, to: before + 1 },
+    ]);
   });
 });

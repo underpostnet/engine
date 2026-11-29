@@ -1,18 +1,34 @@
 import fs from 'fs-extra';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { DEFAULT_AUDIO_BANK } from '../../../api/cyberia-server-defaults/cyberia-server-defaults.js';
 import { CyberiaAudioService } from '../../../api/cyberia-audio/cyberia-audio.service.js';
 import { CyberiaMapAudioConfService } from '../../../api/cyberia-map-audio-conf/cyberia-map-audio-conf.service.js';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
+import { checkoutRoot } from '../content/content-artifact.js';
 
-// The renderer lives in cyberia-audio, a sibling repository this one does not contain (see
-// .gitignore, alongside cyberia-server and cyberia-client). Named once so the runtime and the
-// suites that need real bytes ask the same question of the same path.
-const AUDIO_RENDERER_URL = new URL('../../../../cyberia-audio/src/dispatcher.js', import.meta.url);
+/** The cyberia-audio checkout: `CYBERIA_AUDIO_ROOT`, or the one nested in the engine. */
+const audioRoot = () => checkoutRoot('CYBERIA_AUDIO_ROOT', 'cyberia-audio');
 
-/** Whether the cyberia-audio renderer is present beside this repository. */
-const hasAudioRenderer = () => fs.existsSync(AUDIO_RENDERER_URL);
+/** The renderer of the cyberia-audio checkout. */
+const audioRendererPath = () => path.join(audioRoot(), 'src', 'dispatcher.js');
+
+/** Whether the cyberia-audio renderer is present. */
+const hasAudioRenderer = () => fs.existsSync(audioRendererPath());
+
+/** The recorded audio bank of the cyberia-audio checkout: `<code>.wav` and `<code>.json` pairs. */
+const audioRecordsPath = () => path.join(audioRoot(), 'records');
+
+/**
+ * The codes the recorded audio bank holds, of the codes given: each one with its WAV and its manifest.
+ *
+ * @param {string[]} codes - Audio codes.
+ * @returns {string[]}
+ */
+const recordedAudioCodes = (codes) =>
+  codes.filter((code) =>
+    ['wav', 'json'].every((extension) => fs.existsSync(path.join(audioRecordsPath(), `${code}.${extension}`))),
+  );
 
 /**
  * Loads the cyberia-audio dispatcher, or says plainly what is missing.
@@ -25,11 +41,11 @@ const hasAudioRenderer = () => fs.existsSync(AUDIO_RENDERER_URL);
 async function loadAudioRenderer() {
   if (!hasAudioRenderer()) {
     throw new Error(
-      `cyberia-audio renderer not found at ${fileURLToPath(AUDIO_RENDERER_URL)}. It is a sibling ` +
+      `cyberia-audio renderer not found at ${audioRendererPath()}. It is a sibling ` +
         'repository, not part of engine — clone it beside this one to record the audio bank.',
     );
   }
-  return await import(AUDIO_RENDERER_URL.href);
+  return await import(pathToFileURL(audioRendererPath()).href);
 }
 
 /**
@@ -76,4 +92,11 @@ async function seedInstanceAudio({ instanceCode, recordsPath }, options) {
   return { assets, maps };
 }
 
-export { hasAudioRenderer, loadAudioRenderer, recordAudioBank, seedInstanceAudio };
+export {
+  audioRecordsPath,
+  hasAudioRenderer,
+  loadAudioRenderer,
+  recordAudioBank,
+  recordedAudioCodes,
+  seedInstanceAudio,
+};

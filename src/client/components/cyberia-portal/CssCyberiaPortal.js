@@ -30,6 +30,8 @@ const CssCommonCyberia = async () => {
         --cy-font-retro-title: 'retro-font-title';
         --cy-font-retro-sensitive: 'retro-font-sensitive';
         --cy-font-retro-cta: 'retro-font-cta';
+        --studio-hover: #8882;
+        --studio-pressed: #8884;
       }
 
       .search-result-item {
@@ -172,6 +174,51 @@ const CssCommonCyberia = async () => {
       .studio-editor i,
       .studio-editor .ag-root-wrapper {
         font-size-adjust: none;
+      }
+      /* Studio buttons: one interaction model in every editor. Their text selects and copies like page text. */
+      .studio-editor button,
+      .studio-form-button {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      @media (hover: hover) {
+        .studio-editor button:not(:disabled):hover,
+        .studio-form-button:not(:disabled):hover {
+          border-color: var(--studio-accent);
+          background-color: var(--studio-hover);
+        }
+      }
+      .studio-editor button:not(:disabled):active,
+      .studio-form-button:not(:disabled):active {
+        background-color: var(--studio-pressed);
+      }
+      .studio-editor button:focus-visible,
+      .studio-form-button:focus-visible {
+        outline: 2px solid var(--studio-accent);
+        outline-offset: 2px;
+      }
+      .studio-editor button:disabled,
+      .studio-form-button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .studio-editor button[aria-busy='true'],
+      .studio-form-button[aria-busy='true'] {
+        cursor: progress;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .studio-editor button,
+        .studio-form-button {
+          transition:
+            background-color 0.12s ease,
+            border-color 0.12s ease;
+        }
+      }
+      @media (forced-colors: active) {
+        .studio-editor button:not(:disabled):hover,
+        .studio-form-button:not(:disabled):hover {
+          outline: 1px solid Highlight;
+        }
       }
       .saga-badge {
         display: inline-block;

@@ -16,6 +16,11 @@
  * provider misses is kept in the process and applied once the provider answers again; until then
  * reads of that namespace go to the loader.
  *
+ * Consistency: a read never meets a value written before an invalidation the provider applied. An
+ * invalidation held back in a process that ends, or held back while another process still reads from
+ * the provider, leaves the old values readable until their TTL ends: a policy TTL bounds every staleness.
+ * Data that must never be stale is not cached.
+ *
  * @module src/server/storage/cache.js
  * @namespace CacheService
  */
@@ -216,18 +221,128 @@ class CacheService {
    */
   static async clear(options) {
     const { instance, prefix } = CacheService.namespace(options, '');
-    const pattern = `${prefix.replace(/:$/, '')}:*`;
-    const client = ValkeyAPI.client(instance);
-    let cursor = '0';
     let removed = 0;
-    do {
-      const [next, keys] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 500);
-      cursor = next;
-      if (keys.length > 0) removed += await client.del(...keys);
-    } while (cursor !== '0');
+    await scanKeys(instance, `${prefix.replace(/:$/, '')}:*`, async (keys) => {
+      removed += await ValkeyAPI.client(instance).del(...keys);
+    });
     return removed;
   }
+
+  /**
+   * The labels of the namespaces whose invalidation this process holds back until the provider answers
+   * again. A process that ends first loses them: their old values stay until their TTL ends.
+   * @returns {string[]}
+   */
+  static pending() {
+    return [...missed.values()].map(({ label }) => label).sort();
+  }
+
+  /**
+   * What the provider holds for a deployment context in this environment, without reading a value:
+   * each namespace with a version, the keys of that version, and the content data the keys belong to.
+   * @param {{host?:string,path?:string}} options - The API context.
+   * @returns {Promise<{connected:boolean, prefix:string, keys:number,
+   *   namespaces:Array<{resource:string, label:string, version:string, keys:number, data:string[]}>}>}
+   *   `keys` counts every key of the context, versions and old versions included.
+   */
+  static async inspect(options) {
+    const { instance, prefix } = CacheService.namespace(options, '');
+    const base = prefix.replace(/:$/, '');
+    if (!ValkeyAPI.isConnected(instance)) return { connected: false, prefix: base, keys: 0, namespaces: [] };
+    let total = 0;
+    const resources = [];
+    await scanKeys(instance, `${base}:*`, async (keys) => {
+      total += keys.length;
+      for (const key of keys) {
+        const resource = key.slice(base.length + 1, -':version'.length);
+        if (key.endsWith(':version') && !resource.includes(':')) resources.push(resource);
+      }
+    });
+    const namespaces = [];
+    for (const resource of resources.sort()) {
+      const namespace = CacheService.namespace(options, resource);
+      const version = String(await ValkeyAPI.get(instance, versionKeyOf(namespace)));
+      const head = `${namespace.prefix}:v${version}:`;
+      const data = new Set();
+      let count = 0;
+      await scanKeys(instance, `${head}*`, async (keys) => {
+        count += keys.length;
+        for (const key of keys) data.add(key.slice(head.length).split('.')[0]);
+      });
+      namespaces.push({ resource, label: namespace.label, version, keys: count, data: [...data].sort() });
+    }
+    return { connected: true, prefix: base, keys: total, namespaces };
+  }
+
+  /**
+   * The cache measurements of a Prometheus text exposition, by namespace: reads by outcome, provider
+   * errors, invalidations applied and held back, the hit ratio of the reads the provider answered, and
+   * the mean time of a load and of a write. The labels are namespaces only: never a key or a user.
+   * @param {string} text - What the metrics endpoint of a process answers.
+   * @returns {Array<{namespace:string, hit:number, miss:number, bypass:number, error:number,
+   *   invalidate:number, deferred:number, hitRatio:number|null, loadSeconds:number|null,
+   *   writeSeconds:number|null}>}
+   */
+  static measurements(text) {
+    const byNamespace = new Map();
+    const entry = (namespace) => {
+      if (!byNamespace.has(namespace))
+        byNamespace.set(namespace, {
+          namespace,
+          hit: 0,
+          miss: 0,
+          bypass: 0,
+          error: 0,
+          invalidate: 0,
+          deferred: 0,
+          load: { sum: 0, count: 0 },
+          write: { sum: 0, count: 0 },
+        });
+      return byNamespace.get(namespace);
+    };
+    for (const line of text.split('\n')) {
+      const match = /^(underpost_cache_\w+)\{([^}]*)\} (\S+)$/.exec(line.trim());
+      if (!match) continue;
+      const [, name, labels, raw] = match;
+      const { namespace, result } = labelsOf(labels);
+      const value = Number(raw);
+      if (!namespace || !Number.isFinite(value)) continue;
+      const row = entry(namespace);
+      if (name === 'underpost_cache_operations_total' && result in row) row[result] += value;
+      for (const [metric, field] of [
+        ['underpost_cache_load_seconds', 'load'],
+        ['underpost_cache_write_seconds', 'write'],
+      ]) {
+        if (name === `${metric}_sum`) row[field].sum += value;
+        if (name === `${metric}_count`) row[field].count += value;
+      }
+    }
+    const mean = ({ sum, count }) => (count > 0 ? sum / count : null);
+    return [...byNamespace.values()]
+      .map(({ load, write, ...row }) => ({
+        ...row,
+        hitRatio: row.hit + row.miss > 0 ? row.hit / (row.hit + row.miss) : null,
+        loadSeconds: mean(load),
+        writeSeconds: mean(write),
+      }))
+      .sort((a, b) => a.namespace.localeCompare(b.namespace));
+  }
 }
+
+/** Runs `each` on every batch of keys of a pattern; the scan reads key names only. */
+const scanKeys = async (instance, pattern, each) => {
+  const client = ValkeyAPI.client(instance);
+  let cursor = '0';
+  do {
+    const [next, keys] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 500);
+    cursor = next;
+    if (keys.length > 0) await each(keys);
+  } while (cursor !== '0');
+};
+
+/** The labels of a Prometheus text exposition line: `{name="value",…}`. */
+const labelsOf = (text) =>
+  Object.fromEntries([...text.matchAll(/(\w+)="((?:[^"\\]|\\.)*)"/g)].map(([, name, value]) => [name, value]));
 
 /** Gives each namespace whose invalidation the provider missed a fresh version, once its provider answers. */
 const applyMissed = async () => {

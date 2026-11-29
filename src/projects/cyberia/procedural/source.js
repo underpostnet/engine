@@ -45,17 +45,40 @@ export async function loadSource({ ObjectLayer, ObjectLayerRenderFrames }, cid) 
 }
 
 /**
- * The definition an existing item runs on.
+ * The source of a spec entry: the draft definition the entry holds, else the stored definition of
+ * its cid ({@link loadSource}).
  * @param {Object} models
- * @param {string} itemId
- * @returns {Promise<{cid:string,data:Object,renderSource:Object|null,artDirection:Object|null}>} The source and the art direction of the item.
- * @throws {Error} 404 when the item is not bound to a definition.
+ * @param {{cid:string,draft?:{item:Object,stats:Object}}} entry - A source of a spec.
+ * @returns {Promise<{cid:string,data:{item:Object,stats:Object},renderSource:Object|null}>}
+ * @throws {Error} 404 when the entry holds no draft and no stored definition has its cid.
  * @memberof CyberiaProceduralSource
  */
-export async function loadItemSource(models, itemId) {
+export const specSource = async (models, entry) =>
+  entry.draft ? { cid: entry.cid, data: entry.draft, renderSource: null } : await loadSource(models, entry.cid);
+
+/**
+ * The definition an existing item runs on, or the draft definition a caller holds for an item the
+ * catalog does not bind yet: a saga item before its publication, which `draft` marks.
+ * @param {Object} models
+ * @param {string} itemId
+ * @param {Object<string,{cid:string,data:Object}>} [drafts] - Draft definitions by item id.
+ * @returns {Promise<{cid:string,data:Object,renderSource:Object|null,artDirection:Object|null,draft:boolean}>} The source and the art direction of the item.
+ * @throws {Error} 404 when the item is not bound to a definition and has no draft.
+ * @memberof CyberiaProceduralSource
+ */
+export async function loadItemSource(models, itemId, drafts = {}) {
   const cid = await findBoundCid(models, itemId);
+  const draft = cid ? null : drafts[itemId];
+  if (draft)
+    return {
+      cid: draft.cid,
+      data: { item: draft.data.item, stats: draft.data.stats },
+      renderSource: null,
+      artDirection: artDirectionOf(itemId),
+      draft: true,
+    };
   if (!cid) throw requestError(`Item ${itemId} is not a Cyberia item here`, 404);
-  return { ...(await loadSource(models, cid)), artDirection: artDirectionOf(itemId) };
+  return { ...(await loadSource(models, cid)), artDirection: artDirectionOf(itemId), draft: false };
 }
 
 /**
@@ -146,6 +169,39 @@ export function itemBaseline(itemType) {
   const item = byItemId.get(labels[itemType]);
   if (!item) throw new RangeError(`The content names no baseline ${itemType} item`);
   return { itemId: item.itemId, activable: item.payload.data.item.activable, stats: { ...item.payload.data.stats } };
+}
+
+/**
+ * The semantics of an item: the item and the stats of the definition it runs, else of the draft
+ * definition a caller holds for it, else of its content definition, else of the content baseline of
+ * its type with an empty description. Each source counts only when it is of the same item type.
+ * @param {Object} models
+ * @param {string} itemId
+ * @param {string} itemType
+ * @param {Object<string,{cid:string,data:Object}>} [drafts] - Draft definitions by item id: a saga item before its publication.
+ * @returns {Promise<{data:{item:Object,stats:Object},origin:'binding'|'draft'|'content'|'baseline'}|null>} Null
+ *   when no source defines the item.
+ * @memberof CyberiaProceduralSource
+ */
+export async function itemSemantics(models, itemId, itemType, drafts = {}) {
+  const own = (data) =>
+    data?.item?.type === itemType && { item: { ...data.item, id: itemId }, stats: { ...data.stats } };
+  const cid = await findBoundCid(models, itemId);
+  const bound = cid && own((await loadSource(models, cid)).data);
+  if (bound) return { data: bound, origin: 'binding' };
+  const draft = !cid && own(drafts[itemId]?.data);
+  if (draft) return { data: draft, origin: 'draft' };
+  let artifact = null;
+  try {
+    artifact = contentArtifact();
+  } catch {
+    return null;
+  }
+  const content = own(artifact.byItemId.get(itemId)?.payload.data);
+  if (content) return { data: content, origin: 'content' };
+  if (!artifact.itemBaseline[itemType]) return null;
+  const { data } = baselineSource(itemType, itemBaseline(itemType));
+  return { data: { ...data, item: { ...data.item, id: itemId } }, origin: 'baseline' };
 }
 
 /**

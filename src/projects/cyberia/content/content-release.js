@@ -343,12 +343,18 @@ export async function validateContentRelease(models, { options, resolveCanonical
   const instances = await models.CyberiaInstance.find({}, { code: 1, conf: 1, cyberiaMapCodes: 1 }).lean();
   instancesCheck.count = instances.length;
   const maps = await models.CyberiaMap.find({}, { code: 1, worldX: 1, worldY: 1, gridX: 1, gridY: 1 }).lean();
-  const confIds = new Set(
-    (await models.CyberiaInstanceConf.find({}, { _id: 1 }).lean()).map((conf) => String(conf._id)),
+  // One conf per world: the conf a world links is the conf keyed by its code.
+  const confWorlds = new Map(
+    (await models.CyberiaInstanceConf.find({}, { _id: 1, instanceCode: 1 }).lean()).map((conf) => [
+      String(conf._id),
+      conf.instanceCode,
+    ]),
   );
   for (const instance of instances) {
-    if (!instance.conf || !confIds.has(String(instance.conf)))
-      fail(instancesCheck, `instance ${instance.code}: conf missing`);
+    const owner = instance.conf ? confWorlds.get(String(instance.conf)) : undefined;
+    if (owner === undefined) fail(instancesCheck, `instance ${instance.code}: conf missing`);
+    else if (owner !== instance.code)
+      fail(instancesCheck, `instance ${instance.code}: its conf ${instance.conf} is the conf of world ${owner}`);
   }
   // Map ownership and world placement: the defects the map registry of the release would refuse.
   for (const defect of registryDefects(maps, instances)) fail(instancesCheck, defect);

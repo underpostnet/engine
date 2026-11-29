@@ -481,6 +481,77 @@ describe.skipIf(!mongodBinary)('collection operations', () => {
     });
   });
 
+  describe('empty', () => {
+    it('plans with no write, then deletes the documents, keeps the collection and its indexes, and deletes the Files only it referenced', async () => {
+      const source = await endpoint('source');
+      const { plan, result } = await Mongo.emptyCollection({ source, layout: await layout() });
+      expect(result).toBeNull();
+      expect(plan).toMatchObject({
+        operation: 'empty',
+        database: 'source',
+        collection: 'users',
+        exists: true,
+        documents: 4,
+        fileReferences: { paths: ['profileImageId'], distinct: 3 },
+        resumes: null,
+        conflicts: [],
+      });
+      expect(await db('source').collection('users').countDocuments()).toBe(4);
+
+      const emptied = await Mongo.emptyCollection({ source, layout: await layout(), apply: true });
+      expect(emptied.result).toMatchObject({ status: 'completed', documents: 4, files: 2, kept: 1 });
+      expect(await db('source').collection('users').countDocuments()).toBe(0);
+      expect((await db('source').collection('users').indexes()).map(({ name }) => name).sort()).toEqual([
+        '_id_',
+        'email_1',
+        'username_1',
+      ]);
+      const left = (
+        await db('source')
+          .collection('files')
+          .find({}, { projection: { _id: 1 } })
+          .toArray()
+      ).map(({ _id }) => String(_id));
+      expect(left.sort()).toEqual([files.shared, files.logo, files.unused].map(String).sort());
+      expect(await db('source').collection(OPERATIONS_COLLECTION).findOne({ operation: 'empty' })).toMatchObject({
+        status: 'completed',
+        stage: 'completed',
+      });
+      expect((await Mongo.emptyCollection({ source, layout: await layout(), apply: true })).result).toMatchObject({
+        status: 'completed',
+        documents: 0,
+        files: 0,
+      });
+    });
+
+    it('completes the File cleanup of an interrupted empty from the File ids its record holds', async () => {
+      const source = await endpoint('source');
+      const files$ = db('source').collection('files');
+      const { deleteMany } = mongoose.mongo.Collection.prototype;
+      // The connection drops at the File cleanup, after the documents are gone.
+      const spy = vi.spyOn(mongoose.mongo.Collection.prototype, 'deleteMany').mockImplementation(function (...args) {
+        if (this.collectionName === 'files') return Promise.reject(new Error('connection lost'));
+        return deleteMany.apply(this, args);
+      });
+      try {
+        await expect(Mongo.emptyCollection({ source, layout: await layout(), apply: true })).rejects.toThrow(
+          'connection lost',
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await db('source').collection('users').countDocuments()).toBe(0);
+      expect(await files$.countDocuments()).toBe(5);
+      const record = await db('source').collection(OPERATIONS_COLLECTION).findOne({ operation: 'empty' });
+      expect(record).toMatchObject({ status: 'failed', stage: 'clean-files' });
+
+      const { plan, result } = await Mongo.emptyCollection({ source, layout: await layout(), apply: true });
+      expect(plan).toMatchObject({ documents: 0, resumes: record._id, fileReferences: { distinct: 3 } });
+      expect(result).toMatchObject({ operationId: record._id, documents: 0, files: 2, kept: 1 });
+      expect(await files$.countDocuments()).toBe(3);
+    });
+  });
+
   describe('a backup as the source', () => {
     let storeDir;
     const env = {};

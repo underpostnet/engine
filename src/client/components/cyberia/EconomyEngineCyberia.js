@@ -3,8 +3,8 @@
  * item in a profile.
  *
  * A profile holds the wallet currency, the coin rules, the operation fees and the item defaults; an
- * item row overrides the defaults for one item. A save names the revision it read, so a newer save
- * is never overwritten. The worlds that name a profile and the wallet of each of their universes are
+ * item row overrides the defaults for one item. A profile save and a row write name the revision of
+ * the profile they read, so a newer write is never overwritten. The worlds that name a profile and the wallet of each of their universes are
  * read-only here: the server refuses a wallet change that would split a shared wallet.
  *
  * @module src/client/components/cyberia/EconomyEngineCyberia.js
@@ -420,7 +420,12 @@ class EconomyEngineCyberia {
 
     const saveRow = async () => {
       const result = await CyberiaEconomicItemPolicyService.post({
-        body: { economyCode: state.draft.code, itemId: state.row.itemId, ...rowFields(state.row) },
+        body: {
+          economyCode: state.draft.code,
+          itemId: state.row.itemId,
+          revision: state.revision,
+          ...rowFields(state.row),
+        },
       });
       EditorCrud.notify(result, 'success-update-item');
       if (result.status !== 'success') return;
@@ -433,6 +438,7 @@ class EconomyEngineCyberia {
         id: state.row._id,
         subject: 'item row',
         name: state.row.itemId,
+        body: { revision: state.revision },
       });
       if (result?.status !== 'success') return;
       state.row = null;

@@ -25,6 +25,7 @@ import { drainQueue } from '../../../src/projects/cyberia/procedural/jobs/worker
 import { resolveTemplate } from '../../../src/projects/cyberia/procedural/templates.js';
 import { paletteRoles } from '../../../src/projects/cyberia/procedural/palettes/resolver.js';
 import { CyberiaObjectLayerProfile } from '../../../src/client/components/cyberia/ObjectLayerProfileCyberia.js';
+import { isActivableItemType } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import {
   framesByDirection,
   sourceFromDirectionFrames,
@@ -161,41 +162,54 @@ const statsOf = (type) => {
 
 /** The data of a Cyberia item definition. */
 export const definitionOf = (id, type = 'skin') => ({
-  item: { id, type, description: `the ${id}`, activable: true },
+  item: { id, type, description: `the ${id}`, activable: isActivableItemType(type) },
   stats: statsOf(type),
 });
 
 /**
- * Publishes an existing Cyberia item and binds its label to it.
+ * Stores a Cyberia item definition, bound to nothing: a render candidate no catalog runs yet.
  * @param {string} itemId
  * @param {Object} [params]
  * @param {boolean} [params.render] - Whether it has a render: the source skin of the humanoid template.
  * @param {string} [params.type] - Its item type.
  * @param {Object} [params.renderSource] - The render it has, over the source skin.
- * @returns {Promise<string>} The cid it runs.
+ * @param {{host:string,path:string}} [params.context] - The host it stores on: the harness host by default.
+ * @returns {Promise<string>} Its cid.
  */
-export async function publishItem(itemId, { render = true, type = 'skin', renderSource } = {}) {
+export async function storeItem(itemId, { render = true, type = 'skin', renderSource, context = host } = {}) {
   const definition = await (render || renderSource
     ? ObjectLayerEngine.persistObjectLayerDocuments({
-        models: catalogModels(host),
+        models: catalogModels(context),
         objectLayerRenderFramesData: renderSource ?? skinSource(resolveTemplate(SKIN_TEMPLATE)).renderSource,
         objectLayerData: { data: definitionOf(itemId, type) },
-        persistOptions: { options: host },
+        persistOptions: { options: context },
       })
     : publishItemDefinition({
-        models: catalogModels(host),
+        models: catalogModels(context),
         payload: { data: definitionOf(itemId, type) },
-        options: host,
+        options: context,
       }));
+  return definition.cid;
+}
+
+/**
+ * Publishes an existing Cyberia item and binds its label to it ({@link storeItem}).
+ * @param {string} itemId
+ * @param {Object} [params] - {@link storeItem}.
+ * @returns {Promise<string>} The cid it runs.
+ */
+export async function publishItem(itemId, params = {}) {
+  const context = params.context ?? host;
+  const cid = await storeItem(itemId, params);
   await bindItem({
-    models: catalogModels(host),
+    models: catalogModels(context),
     itemId,
-    objectLayerCid: definition.cid,
+    objectLayerCid: cid,
     expectedCid: null,
     source: 'content',
-    options: host,
+    options: context,
   });
-  return definition.cid;
+  return cid;
 }
 
 /**

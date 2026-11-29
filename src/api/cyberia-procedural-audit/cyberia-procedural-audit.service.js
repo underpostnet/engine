@@ -10,11 +10,11 @@ import { DataQuery } from '../../server/storage/data-query.js';
 import { CyberiaProceduralAuditDto } from './cyberia-procedural-audit.model.js';
 
 /** The query parameters that filter a list by one field. */
-const FILTERS = ['jobId', 'jobItemId', 'populationId', 'itemId', 'action'];
+const FILTERS = ['jobId', 'jobItemId', 'populationId', 'itemId', 'action', 'runId'];
 
 class CyberiaProceduralAuditService {
   /**
-   * GET `/` (paginated; `?jobId=`, `?jobItemId=`, `?populationId=`, `?itemId=`, `?action=` filter).
+   * GET `/` (paginated; `?jobId=`, `?jobItemId=`, `?populationId=`, `?itemId=`, `?action=`, `?runId=` filter).
    * @param {Object} req - Express request.
    * @param {Object} res - Express response.
    * @param {import('../types.js').ApiRouterContext} options - The API context.

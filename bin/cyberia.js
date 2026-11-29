@@ -29,12 +29,11 @@ import { CyberiaAudioService } from '../src/api/cyberia-audio/cyberia-audio.serv
 import { CyberiaEntityTypeDefaultService } from '../src/api/cyberia-entity-type-default/cyberia-entity-type-default.service.js';
 import { CyberiaInstanceConfService } from '../src/api/cyberia-instance-conf/cyberia-instance-conf.service.js';
 import {
-  collectEconomyItemIds,
   collectInstanceItemIds,
   collectSummonedItemIds,
   selectInstanceSkills,
 } from '../src/api/cyberia-instance/cyberia-instance-items.js';
-import { recordAudioBank, seedInstanceAudio } from '../src/projects/cyberia/instance/seed-audio.js';
+import { audioRecordsPath, recordAudioBank, seedInstanceAudio } from '../src/projects/cyberia/instance/seed-audio.js';
 import { refreshMapPreviews } from '../src/projects/cyberia/instance/map-preview-generator.js';
 import { refreshWorldPreviews } from '../src/projects/cyberia/instance/world-preview.js';
 import {
@@ -77,7 +76,11 @@ import { objectLayerTokenId, ownershipRecord } from '../src/api/item-ledger/item
 import { sha256HexFromCid } from '../src/api/object-layer/object-layer.identity.js';
 import { ItemLedgerIndexer } from '../src/api/item-ledger/item-ledger.indexer.js';
 import { CyberiaObjectLayerProfile } from '../src/client/components/cyberia/ObjectLayerProfileCyberia.js';
-import { fetchInstanceObjectLayerItemIds, getInstanceModels } from '../src/projects/cyberia/instance-data.js';
+import {
+  fetchInstanceObjectLayerItemIds,
+  getInstanceModels,
+  loadWorld,
+} from '../src/projects/cyberia/instance-data.js';
 import {
   activeEconomy,
   confEconomyCode,
@@ -119,11 +122,11 @@ import {
   fileBackup,
   fileFromBackup,
   restoreObjectLayerBackup,
+  snapshotItemProblems,
 } from '../src/projects/cyberia/instance/instance-backup.js';
 import { getKeyframeDirectionsByCode } from '../src/client/components/objectlayer-studio/ObjectLayerProtocol.js';
 import { DEFAULT_ATLAS_UPSCALE_FACTOR } from '../src/api/atlas-sprite-sheet/atlas-sprite-sheet.generator.js';
 import { AtlasSpriteSheetStore } from '../src/api/atlas-sprite-sheet/atlas-sprite-sheet.store.js';
-import { fileRefFields } from '../src/api/file/file.ref.js';
 import {
   CONTENT_PARTITION,
   activateContentRelease,
@@ -196,6 +199,12 @@ import {
   isObjectLayerAuthority,
 } from '../src/api/object-layer/object-layer.publication.js';
 import { purgeObjectLayers } from '../src/api/object-layer/object-layer.purge.js';
+import { dataOperationsProvider } from '../src/db/data-operations.js';
+import {
+  cleanWorkspace,
+  inspectWorkspace,
+  workspaceScopes,
+} from '../src/projects/cyberia/content/content-workspace.js';
 import * as cyberiaStudio from '../src/projects/cyberia/object-layer.extension.js';
 import { consumedApisOf, ownsApi } from '../src/server/domain/consumed-api.js';
 import {
@@ -222,6 +231,7 @@ import Underpost from '../src/index.js';
 import { MONGODB_STATEFULSET_NAME, MongooseDB } from '../src/db/mongo/mongoose-db.js';
 import cyberiaCatalog from '../src/projects/cyberia/catalog-cyberia.js';
 import {
+  assertSagaOperable,
   auditContent,
   contentArtifact,
   contentLockEntry,
@@ -235,6 +245,7 @@ import {
   entityTypeDefaultKey,
   exportSourceDir,
   GLOBAL_CONTENT_DIR,
+  hasContentCheckout,
   hasContentSources,
   importContent,
   instanceSourceDir,
@@ -300,9 +311,12 @@ import {
 } from '../src/cli/wireguard.js';
 import { NODE_CAPABILITIES, roleHasCapability } from '../src/server/network/node-capability.js';
 import { CATALOG_FILTERS, sagaCatalog } from '../src/projects/cyberia/saga/saga-catalog.js';
+import { consolidateWorkflows, ensureWorkflow } from '../src/projects/cyberia/saga/saga-workflow-lifecycle.js';
+import { workflowModels } from '../src/projects/cyberia/saga/saga-workflow.js';
 import { artifactSemantic, buildReport } from '../src/projects/cyberia/saga/saga-report.js';
 import { syncSaga } from '../src/projects/cyberia/saga/saga-sync.js';
-import { instanceCache } from '../src/api/cyberia-instance/cyberia-instance.service.js';
+import { contentCacheNamespaces, invalidateContentCache } from '../src/projects/cyberia/content/content-cache.js';
+import { dataKeyOf, servedSignature } from '../src/db/served-databases.js';
 import {
   exportGlobalContent,
   reconcileGlobalContent,
@@ -310,7 +324,11 @@ import {
   restoreGlobalContent,
 } from '../src/projects/cyberia/content/global-content-source.js';
 
-import { ITEM_TYPES as itemTypes } from '../src/client/components/cyberia/SharedDefaultsCyberia.js';
+import {
+  ITEM_TYPES as itemTypes,
+  walletIdentityProblem,
+} from '../src/client/components/cyberia/SharedDefaultsCyberia.js';
+import { commonModeratorGuard } from '../src/client/components/core/CommonJs.js';
 import { balanceStats, resolveStatBounds, statPolicyActive } from '../src/projects/cyberia/stats/stat-balance.js';
 import { loadDeployCatalog } from '../src/server/build/catalog.js';
 import {
@@ -564,7 +582,7 @@ async function recordLedgerBinding({ db, deployment, binding, envPath, mongoHost
  * @param {boolean} [params.dev] - Use the development sandbox: `.env.development`, and its MongoDB and
  *   Valkey through their forwards on this host.
  * @param {string} [params.release] - Release id whose database the content partition binds to.
- * @returns {{deployId:string,host:string,path:string,db:Object,valkey:Object,release:string,releaseDatabase:string,workspaceDatabase:string}}
+ * @returns {{deployId:string,host:string,path:string,db:Object,apis:string[],valkey:Object,release:string,releaseDatabase:string,workspaceDatabase:string}}
  */
 function resolveDeployDb({ envPath, mongoHost, mongoDirect, dev, release } = {}) {
   const envFile = envPath || './.env';
@@ -593,6 +611,7 @@ function resolveDeployDb({ envPath, mongoHost, mongoDirect, dev, release } = {})
     host,
     path,
     db,
+    apis: hostConf.apis ?? [],
     valkey,
     owns,
     consumes: consumedApisOf(hostConf),
@@ -641,6 +660,21 @@ async function connectEngineCache({ host, path, valkey }) {
   if (ValkeyAPI.isConnected({ host, path })) return;
   closeValkeyConnection({ host, path });
   logger.warn('Valkey is not reachable: the engine caches serve their values until they expire');
+}
+
+/**
+ * Invalidates the content caches of a deploy host after a write that committed, and warns when Valkey
+ * holds an invalidation back: the engine serves those values until their TTL ends.
+ * @param {{host:string, path:string, valkey?:Object}} target - {@link resolveDeployDb} output.
+ * @returns {Promise<{invalidated:string[], pending:string[]}>}
+ */
+async function refreshContentCache(target) {
+  await connectEngineCache(target);
+  const invalidated = await invalidateContentCache(target);
+  const pending = CacheService.pending();
+  if (pending.length > 0)
+    logger.warn(`Valkey holds back the invalidation of ${pending.join(', ')}: the engine serves them until their TTL ends`);
+  return { invalidated, pending };
 }
 
 /**
@@ -1053,6 +1087,8 @@ async function runIdentityMigration(models, context) {
     logger.info(`Dropped ${dropped} canonical-bytes pin record(s); the Object Layer authority holds them`);
   const seeded = await seedItemCatalog(models);
   if (seeded.bound > 0) logger.info(`Bound ${seeded.bound} item label(s) to their single definition`);
+  for (const { itemId, cids, reason } of seeded.refused)
+    logger.error(`Item "${itemId}" stays unbound: ${reason} (${cids.join(', ')})`);
   if (seeded.ambiguous.length > 0) {
     for (const { itemId, cids } of seeded.ambiguous) {
       logger.error(`Item "${itemId}" has ${cids.length} definitions and no binding: ${cids.join(', ')}`);
@@ -1063,9 +1099,6 @@ async function runIdentityMigration(models, context) {
     process.exit(1);
   }
 }
-
-/** Default source of recorded `<name>.wav` + `<name>.json` pairs for `cyberia content audio --import`. */
-const DEFAULT_AUDIO_RECORDS_PATH = './cyberia-audio/records';
 
 /** The product repositories whose checkouts the content and deployment roots name. */
 const CONTENT_SOURCE = 'cyberia-content';
@@ -2182,8 +2215,13 @@ try {
           process.exit(1);
         }
 
-        // Only a content source checkout takes an export by default; a packed artifact never does.
+        // Only a content checkout takes an export by default: an image holds its sources without history.
         const intoSource = !(typeof options.export === 'string' && options.export);
+        if (intoSource && !hasContentCheckout()) {
+          logger.error('This host holds no cyberia-content git checkout: name the directory of --export');
+          await DataBaseProviderService.getProvider({ host, path }, 'mongoose').close();
+          process.exit(1);
+        }
         const target = intoSource ? instanceSourceDir(instanceCode) : options.export;
         // The export is a projection of what this instance references: it writes a fresh directory and
         // replaces the target with it once complete, so a document that drops out of the world leaves
@@ -2222,7 +2260,6 @@ try {
         // writing it into the backup would carry the dangling id into every world restored from
         // it. Dropping it here repairs the live conf and the backup in one step.
         await CyberiaEntityTypeDefaultService.compactInstanceRefs({ host, path }, { instanceCode });
-        let economyItemIds = new Set();
         let instanceConf =
           (await CyberiaInstanceConf.findOne({ instanceCode }).lean()) ||
           (instance.conf ? await CyberiaInstanceConf.findById(instance.conf).lean() : null);
@@ -2257,7 +2294,6 @@ try {
               throw new Error(`Instance ${instanceCode} names economy ${economyCode}, which does not exist`);
             fs.writeJsonSync(`${backupDir}/cyberia-economy.json`, economy, { spaces: 2 });
             logger.info('Exported CyberiaEconomy', { economyCode, items: economy.items.length });
-            economyItemIds = collectEconomyItemIds(economy.items);
           }
         } else {
           logger.warn('Could not create or find CyberiaInstanceConf', { instanceCode });
@@ -2405,41 +2441,24 @@ try {
           });
         }
 
-        // 4b. Everything this instance names: what its maps place, what its entity-type defaults
-        //     wire, and what its vendor / assembler / quest catalogs trade. Every one of these
-        //     draws an icon somewhere, so the atlases travel with the backup even when no map
-        //     entity wears them. One rule, shared with the boot payload and the editor's sync.
-        const objectLayerItemIds = collectInstanceItemIds({ maps, entityDefaults, actions, quests });
-
-        // 4c. Export the skills this instance runs: the collection owns the definitions, and one
-        //     belongs here when its trigger item is an id the instance names — which is how a
-        //     trigger only a quest objective or a vendor's shelf mentions still travels. Their
-        //     summoned entities join the OL set, so this runs before the dialogue + OL queries.
-        {
-          const skills = selectInstanceSkills(await CyberiaSkill.find({}).lean(), objectLayerItemIds);
-          if (skills.length > 0) {
-            fs.ensureDirSync(`${backupDir}/cyberia-skills`);
-            for (const skill of skills) {
-              fs.writeJsonSync(`${backupDir}/cyberia-skills/${encodeURIComponent(skill.triggerItemId)}.json`, skill, {
-                spaces: 2,
-              });
-            }
-            for (const summoned of collectSummonedItemIds(skills)) objectLayerItemIds.add(summoned);
-            logger.info(`Exported ${skills.length} CyberiaSkill document(s)`, {
-              triggerItemIds: skills.map((sk) => sk.triggerItemId),
+        // 4b. The snapshot holds each item and skill the world load runs, the baseline rows included.
+        const { itemIds: objectLayerItemIds, skillDocs: skills } = await loadWorld(
+          getInstanceModels({ host, path }),
+          instanceCode,
+        );
+        if (skills.length > 0) {
+          fs.ensureDirSync(`${backupDir}/cyberia-skills`);
+          for (const skill of skills) {
+            fs.writeJsonSync(`${backupDir}/cyberia-skills/${encodeURIComponent(skill.triggerItemId)}.json`, skill, {
+              spaces: 2,
             });
           }
+          logger.info(`Exported ${skills.length} CyberiaSkill document(s)`, {
+            triggerItemIds: skills.map((sk) => sk.triggerItemId),
+          });
         }
 
-        // 4d. The economy of the world runs on the bindings of the items it names: they travel too.
-        for (const itemId of economyItemIds) objectLayerItemIds.add(itemId);
-
-        // 4e. Export sagas related to this instance. A saga is considered related
-        //     when its code matches the instance code (direct namespace match), or
-        //     when its mapCodes or itemIds overlap with the instance's data.
-        //     At this point objectLayerItemIds contains all map-entity, instance-level,
-        //     conf-default, and skill-summoned item IDs — giving the broadest possible
-        //     match surface for saga discovery.
+        // 4c. Export the saga whose code is the instance code.
         const sagaCodeMatch = instanceCode ? await CyberiaSaga.find({ code: instanceCode }).lean() : [];
         const allSagas = [...new Map(sagaCodeMatch.map((s) => [s._id.toString(), s])).values()];
         if (allSagas.length > 0) {
@@ -2450,7 +2469,7 @@ try {
           logger.info(`Exported ${allSagas.length} CyberiaSaga document(s)`, { codes: allSagas.map((s) => s.code) });
         }
 
-        // 4f. Export dialogues for all relevant object-layer items (codes follow the
+        // 4d. Export dialogues for all relevant object-layer items (codes follow the
         //     pattern "default-<itemId>") plus the dialogue codes the instance's
         //     actions reference. An item with no stored dialogue serves the flavor
         //     text of its content definition, so nothing is exported for it.
@@ -2495,6 +2514,16 @@ try {
               definition,
             ]),
           );
+          const identityProblems = [...bindings]
+            .map(([boundItemId, cid]) => [
+              boundItemId,
+              walletIdentityProblem(boundItemId, definitions.get(cid)?.data?.item?.type),
+            ])
+            .filter(([, problem]) => problem);
+          if (identityProblems.length > 0)
+            throw new Error(
+              `The snapshot is not exported: ${identityProblems.map(([boundItemId, problem]) => `${boundItemId}: ${problem}`).join('; ')}`,
+            );
           for (const [boundItemId, cid] of bindings) {
             const definition = definitions.get(cid);
             if (!definition) {
@@ -2538,6 +2567,14 @@ try {
 
         if (!fs.existsSync(backupDir)) {
           logger.error(`Backup directory not found: ${backupDir}`);
+          await DataBaseProviderService.getProvider({ host, path }, 'mongoose').close();
+          process.exit(1);
+        }
+
+        const itemProblems = snapshotItemProblems(backupDir);
+        if (itemProblems.length > 0) {
+          for (const problem of itemProblems) logger.error(`Snapshot object layer ${problem}`);
+          logger.error('The snapshot is not imported: correct the content and export it again');
           await DataBaseProviderService.getProvider({ host, path }, 'mongoose').close();
           process.exit(1);
         }
@@ -3400,7 +3437,7 @@ try {
           `seed-audio --instance ${options.instance}: ${result.assets.length} assets, ${result.maps.length} maps`,
         );
       } else if (options.import) {
-        const recordsPath = options.recordsPath || DEFAULT_AUDIO_RECORDS_PATH;
+        const recordsPath = options.recordsPath || audioRecordsPath();
         const codes = audioCode
           ? audioCode
               .split(',')
@@ -3444,7 +3481,7 @@ try {
     .option('--import', 'Import <name>.wav + <name>.json pairs into MongoDB (all pairs when no id is given)')
     .option(
       '--records-path <records-path>',
-      `Records directory to import from (default: ${DEFAULT_AUDIO_RECORDS_PATH})`,
+      `Records directory to import from (default: ${audioRecordsPath()})`,
     )
     .option('--map <map-code>', 'Target cyberia-map code to read or configure')
     .option('--set-default-music <audio-code>', 'Set the default background music of --map')
@@ -4718,7 +4755,6 @@ try {
         record: {
           repository,
           sourceRevision: revision,
-          version: artifact.version,
           digest: artifact.digest,
           channel: options.channel,
           sourceRepository,
@@ -4780,7 +4816,10 @@ try {
                 sourceRevision: record.sourceRevision,
               },
               sources: record.sources,
-              content: { version: record.version, digest: record.digest },
+              content: {
+                version: fs.readJsonSync(nodePath.join(workspace.sourceDir, 'package.json')).version,
+                digest: record.digest,
+              },
             },
             build: async ({ stage, step, ingest }) => {
               // The artifact is built and verified once per release; a retry reads it from the candidate.
@@ -5684,10 +5723,13 @@ try {
     ...ITEM_DEFINITION_APIS,
   ];
 
-  /** Opens the content models of the deploy host. */
-  const openContent = async (options) => {
+  /** The models the Saga Engine workflow of a moderator needs beside the content models. */
+  const SAGA_ENGINE_APIS = ['user', 'cyberia-saga-workflow'];
+
+  /** Opens the content models of the deploy host, or the models of `apis`. */
+  const openContent = async (options, apis = CONTENT_APIS) => {
     const { host, path, db, valkey, consumes } = resolveDeployDb(options);
-    await DataBaseProviderService.load({ apis: CONTENT_APIS, host, path, db });
+    await DataBaseProviderService.load({ apis, host, path, db });
     return { host, path, valkey, consumes, provider: DataBaseProviderService.getProvider({ host, path }, 'mongoose') };
   };
 
@@ -5805,10 +5847,36 @@ try {
       );
   };
 
+  /**
+   * Ensures the Saga Engine workflow of a saga for a moderator, the workflow Studio opens; plans it on a
+   * dry run. A workflow that exists keeps its candidates.
+   */
+  const ensureSagaEngine = async ({ host, path }, { models }, { saga: code, moderator, dryRun }) => {
+    const user = await models.User.findOne({ username: moderator }, { role: 1 }).lean();
+    if (!user || !commonModeratorGuard(user.role))
+      throw Object.assign(new Error(`${host}${path} has no moderator ${moderator}: pass --moderator <username>`), {
+        status: 404,
+      });
+    const workflows = workflowModels({ host, path });
+    const entry = await ensureWorkflow({ models: workflows, code, actor: String(user._id), dryRun: !!dryRun });
+    if (entry.status === 'differs')
+      logger.warn(
+        `The workflow of ${moderator} holds revision ${entry.revision} (${entry.digest}), not the ${entry.source.kind} package ${entry.source.digest ?? ''}: kept. Save a package in Studio to replace it`,
+      );
+    else logger.info(`Saga Engine workflow of ${code} for ${moderator}: ${entry.status}`);
+    return { context: `${host}${path}`, database: workflows.CyberiaSagaWorkflow.db.name, moderator, ...entry };
+  };
+
   releaseEnvOptions(
     content
       .command('import')
       .option('--saga <code>', 'Import this saga of the artifact instead of the foundation')
+      .option('--saga-engine', 'With --saga: also ensure the Saga Engine workflow of the saga for --moderator')
+      .option(
+        '--saga-engine-only',
+        'With --saga: only ensure the Saga Engine workflow of the saga; import no documents',
+      )
+      .option('--moderator <username>', 'The moderator who owns the Saga Engine workflow', 'admin')
       .option('--global', 'Import the global content of the artifact instead of the foundation')
       .option('--release <release-id>', 'Import into the content release database of this id instead of the workspace')
       .option('--rebind', 'Move differing labels and documents to the artifact; render and placement stay')
@@ -5821,9 +5889,45 @@ try {
           'defaults, skills, maps, quests, dialogues, markets, actions and economies of the foundation, or of one ' +
           'saga with its record and the world it joins; or the global content: each definition, its render, its ' +
           'row and the item ids bound to it. Adds only: a stored record, world setting or map list stays. ' +
-          'Idempotent. Prints the report as JSON',
+          'With --saga-engine, the saga also gets the Saga Engine workflow Studio opens: on the content source ' +
+          'package, and a workflow that exists keeps its candidates. Idempotent. Prints the report as JSON',
       ),
   ).action(async (options = {}) => {
+    if (options.sagaEngine && options.sagaEngineOnly) {
+      logger.error(
+        '--saga-engine and --saga-engine-only exclude each other: --saga-engine imports the saga and ensures its ' +
+          'workflow, --saga-engine-only ensures the workflow alone. Pass one',
+      );
+      process.exit(1);
+    }
+    if ((options.sagaEngine || options.sagaEngineOnly) && (!options.saga || options.release)) {
+      logger.error('--saga-engine and --saga-engine-only take --saga and author in the workspace: no --release');
+      process.exit(1);
+    }
+    if (options.saga)
+      try {
+        assertSagaOperable(options.saga);
+      } catch (error) {
+        logger.error(error.message);
+        process.exit(1);
+      }
+    if (options.sagaEngineOnly) {
+      if (options.rebind || options.instance || options.createInstance || options.cycle) {
+        logger.error('--saga-engine-only imports no documents: no --rebind, --instance, --create-instance or --cycle');
+        process.exit(1);
+      }
+      const { host, path, provider } = await openContent(options, ['cyberia-saga', ...SAGA_ENGINE_APIS]);
+      const report = { database: provider.models.CyberiaSaga.db.name, dryRun: !!options.dryRun, documents: 'skipped' };
+      try {
+        report.sagaEngine = await ensureSagaEngine({ host, path }, provider, options);
+      } catch (error) {
+        report.errors = [{ status: error.status ?? 500, message: error.message }];
+        process.exitCode = exitCodeOf(error);
+      }
+      console.log(JSON.stringify(report, null, 2));
+      await provider.close();
+      process.exit(process.exitCode || 0);
+    }
     const artifact = contentArtifact();
     if (options.global) {
       if (options.saga || options.dryRun || options.rebind) {
@@ -5847,7 +5951,10 @@ try {
     const saga = options.saga ? artifact.saga(options.saga) : null;
     const families = saga ? saga.families : artifact.foundation;
     const rebind = !!options.rebind;
-    const { host, path, valkey, provider } = await openContent(options);
+    const { host, path, valkey, provider } = await openContent(
+      options,
+      options.sagaEngine ? [...CONTENT_APIS, ...SAGA_ENGINE_APIS] : CONTENT_APIS,
+    );
     const { models } = provider;
     const database = models.CyberiaMap.db.name;
     const served = await (await MongooseDB.bindModel(provider.connection, 'cyberia-content-release')).active();
@@ -5885,9 +5992,6 @@ try {
           });
           printPlan(plan, rebind);
           Object.assign(report, imported);
-          const { targetInstance, maps } = imported;
-          if (!options.dryRun && !options.release && (targetInstance.created || targetInstance.confLinked || maps.attached.length))
-            await CacheService.invalidate(instanceCache({ host, path }));
         } else if (options.dryRun) {
           const plan = await planContent({ families, models });
           printPlan(plan, rebind);
@@ -5904,6 +6008,8 @@ try {
           scope: saga ? { sagas: [options.saga], instances: [targetInstance.code], maps: maps.attached } : {},
         };
       });
+      if (!options.dryRun && !options.release) report.cache = await refreshContentCache({ host, path, valkey });
+      if (options.sagaEngine) report.sagaEngine = await ensureSagaEngine({ host, path }, provider, options);
     } catch (error) {
       Object.assign(report, error.report, { errors: [{ status: error.status ?? 500, message: error.message }] });
       process.exitCode = exitCodeOf(error);
@@ -5965,6 +6071,23 @@ try {
       if (!saga) throw new Error(`No source of this host holds saga ${code}`);
       return { result: saga };
     }),
+  );
+
+  releaseEnvOptions(
+    sagaCommand
+      .command('consolidate')
+      .option('--apply', 'Write the merge')
+      .description(
+        'Merge the Saga Engine workflows each moderator kept for one saga into one, so a moderator has one ' +
+          'workflow per saga: every candidate once by digest and every generation, renumbered by time; the ' +
+          'newest check, application and exclusions; the whole history. A generation that runs is cancelled ' +
+          'and an Auto Run ends. A workflow that names no saga holds no package and goes. Run it before the ' +
+          'runtime index sync. Prints the report as JSON; writes nothing without --apply',
+      ),
+  ).action(async (options) =>
+    runOnHost(options, async (host) => ({
+      result: await consolidateWorkflows(workflowModels(host), { apply: Boolean(options.apply) }),
+    })),
   );
 
   releaseEnvOptions(
@@ -6234,92 +6357,112 @@ try {
   const workspace = content
     .command('workspace')
     .description(
-      'The content workspace of this host: import the release content of the artifact, drop it, or reset it with both',
+      'The content workspace of this host: inspect its collections, import the release content of the artifact, ' +
+        'drop it, or reset it with both',
     );
 
-  /** The Cyberia content collections a workspace drop empties; the runtime records stay. */
-  const WORKSPACE_APIS = Object.freeze([
-    'cyberia-entity',
-    'cyberia-map',
-    'cyberia-instance',
-    'cyberia-instance-conf',
-    'cyberia-dialogue',
-    'cyberia-quest',
-    'cyberia-action',
-    'cyberia-skill',
-    'cyberia-entity-type-default',
-    'cyberia-client-hints',
-    'cyberia-saga',
-    'cyberia-audio',
-    'cyberia-map-audio-conf',
-  ]);
+  /**
+   * The Cyberia collections of the deploy host for a workspace command: the models `apis` it writes with,
+   * then the endpoint of the Underpost collection operations over the same connection. Inspecting binds
+   * no model, so it creates no collection.
+   */
+  const openWorkspace = async (options, apis = []) => {
+    const target = resolveDeployDb(options);
+    const { deployId, host, path, db } = target;
+    await DataBaseProviderService.load({ apis, host, path, db });
+    const provider = dataOperationsProvider(db.provider, 'empty');
+    const endpoint = await provider.openEndpoint({ deployId, host, path, db });
+    return { target, scopes: workspaceScopes(target.apis), provider, endpoint };
+  };
+
+  /** Where a workspace command works: the deploy host, its environment, and the workspace or the release. */
+  const workspaceTarget = ({ deployId, host, path, release, releaseDatabase, workspaceDatabase, db }) => ({
+    deployId,
+    host,
+    path,
+    environment: process.env.NODE_ENV || 'development',
+    target: release
+      ? { kind: 'release', releaseId: release, database: releaseDatabase }
+      : { kind: 'workspace', database: workspaceDatabase || db.name },
+  });
 
   /**
    * Empties the Cyberia content collections of the workspace, or of one release database, with the
-   * File documents they own; with `objectLayers`, also every Object Layer definition. A dry run counts
-   * what a drop removes and removes nothing. A development drop writes only to the MongoDB of a
-   * Development Sandbox session of this host, and in a cycle refuses the replica set the baseline of
-   * the cycle came from.
+   * File documents only they referenced; with `objectLayers`, also every Object Layer definition the
+   * purge may remove; with --include-runtime the player records, and with --include-saga-engine the
+   * Saga Engine workflows. A dry run reports what each database loses and keeps, and removes nothing. A
+   * development drop writes only to the MongoDB of a Development Sandbox session of this host, and in a
+   * cycle refuses the replica set the baseline of the cycle came from. Before the first write the target
+   * resolves again and must still be the one the plan read.
    */
   const dropWorkspace = async (options, { objectLayers = false, cycle = null, store = null } = {}) => {
-    const { deployId, host, path, db, owns } = resolveDeployDb(options);
+    const resolved = resolveDeployDb(options);
+    const { deployId, host, path, owns } = resolved;
     if (options.confirm !== deployId)
       throw failure(
         'blocked',
         `A workspace drop destroys data of ${deployId}: pass --confirm ${deployId}. It is never part of a deploy`,
       );
+    if (options.includeSagaEngine && (!options.dev || options.release))
+      throw failure(
+        'blocked',
+        '--include-saga-engine removes the Saga Engine workflows of every moderator from the main database: it runs ' +
+          'on a development host (--dev) and with no --release',
+      );
     if (options.dev && !options.dryRun) await developmentSandbox(options, store);
-    const apis = [...WORKSPACE_APIS, ...(options.includeRuntime ? CYBERIA_PLAYER_APIS : [])];
-    await DataBaseProviderService.load({
-      apis: [
-        ...apis,
-        'file',
-        ...(objectLayers ? [...ITEM_DEFINITION_APIS, ...(owns('item-ledger') ? ['item-ledger'] : [])] : []),
-      ],
-      host,
-      path,
-      db,
-    });
-    const model = (api) => DataBaseProviderService.getModel(api, { host, path });
+    const include = {
+      runtime: !!options.includeRuntime,
+      objectLayer: objectLayers,
+      sagaEngine: !!options.includeSagaEngine,
+    };
+    const { target, scopes, provider, endpoint } = await openWorkspace(
+      options,
+      objectLayers ? [...ITEM_DEFINITION_APIS, ...(owns('item-ledger') ? ['item-ledger'] : [])] : [],
+    );
     try {
       if (options.dev && cycle?.references?.baselineId)
         await assertDevelopmentTarget({
-          client: DataBaseProviderService.getProvider({ host, path }, 'mongoose').connection.getClient(),
+          client: endpoint.client,
           manifest: await readContentBaseline({
             store: objectStore(),
             deployId,
             backupId: cycle.references.baselineId,
           }),
         });
-      const counts = {};
-      for (const api of apis) counts[api] = await model(api).countDocuments();
-      if (objectLayers) counts['object-layer'] = await model('object-layer').countDocuments();
-      if (options.dryRun) return { dryRun: true, deployId, release: options.release || '', counts };
-      // Every File _id a Cyberia document owns, read from the registry that maps a model to its File
-      // fields, before anything is dropped. Release databases share their Files, so those stay.
-      const fileIds = new Set();
-      for (const api of apis)
-        for (const field of fileRefFields(api))
-          for (const doc of await model(api).find({ [field]: { $ne: null } }, { [field]: 1 }).lean())
-            fileIds.add(String(doc[field]));
-      const files = db.partitions?.[CONTENT_PARTITION]?.name
-        ? 0
-        : (await model('file').deleteMany({ _id: { $in: [...fileIds] } })).deletedCount;
-      const dropped = {};
-      for (const api of apis) dropped[api] = (await model(api).deleteMany()).deletedCount;
-      const purged =
-        objectLayers &&
-        (await purgeObjectLayers({ options: { host, path, extension: cyberiaStudio }, filter: {}, pruneOrphans: true }));
-      return {
-        dryRun: false,
-        deployId,
-        release: options.release || '',
-        dropped,
-        files,
-        ...(purged && { objectLayers: { definitions: purged.objectLayers, atlases: purged.atlases, kept: purged.kept.length } }),
-      };
+      const { plan, result } = await cleanWorkspace({
+        provider,
+        endpoint,
+        scopes,
+        include,
+        apply: !options.dryRun,
+        purge: () =>
+          purgeObjectLayers({ options: { host, path, extension: cyberiaStudio }, filter: {}, pruneOrphans: true }),
+        revalidate: async (planned) => {
+          const again = resolveDeployDb(options);
+          const same =
+            again.deployId === deployId &&
+            `${again.host}${again.path}` === `${host}${path}` &&
+            JSON.stringify(provider.databaseLayout(again).databases) === JSON.stringify(endpoint.databases) &&
+            planned.server === endpoint.server;
+          if (!same)
+            throw failure('blocked', `The target of the drop changed after its plan: run it again to read the new one`);
+        },
+      });
+      const summary = { ...workspaceTarget(target), dryRun: !!options.dryRun, plan };
+      if (!result) return summary;
+      if (!options.release && result.completed.length > 0) summary.cache = await refreshContentCache(resolved);
+      if (result.failed)
+        throw Object.assign(
+          failure(
+            'failed',
+            `The drop stopped at ${result.failed.api ?? result.failed.scope}: ${result.failed.message}. ` +
+              `Run the same command again to complete it`,
+          ),
+          { report: { ...summary, result } },
+        );
+      return { ...summary, result };
     } finally {
-      await DataBaseProviderService.getProvider({ host, path }, 'mongoose').close();
+      await endpoint.close();
     }
   };
 
@@ -6356,15 +6499,40 @@ try {
     }
   };
 
-  /** Runs a workspace command: prints the JSON summary of its outcome, or its error and the exit code of its outcome. */
+  /**
+   * Runs a workspace command: prints the JSON summary of its outcome, or its error, the report of what it
+   * completed before it, then exits with the code of its outcome. Open database watchers never end the process.
+   */
   const runWorkspace = async (command) => {
     try {
       console.log(JSON.stringify((await command()).summary, null, 2));
     } catch (error) {
+      if (error.report) console.log(JSON.stringify(error.report, null, 2));
       logger.error(error.message);
       process.exitCode = exitCodeOf(error);
     }
+    process.exit(process.exitCode ?? 0);
   };
+
+  releaseEnvOptions(
+    workspace
+      .command('inspect')
+      .option('--release <release-id>', 'Inspect the content of one release database instead of the workspace')
+      .description(
+        'Report the Cyberia collections of this host by cleanup scope: content, runtime, Object Layer and Saga Engine, ' +
+          'each with its database, documents and File references, the workflows of each moderator, and every ' +
+          'other collection with the class that keeps it. Reads only; prints no credential. Prints JSON',
+      ),
+  ).action((options = {}) =>
+    runWorkspace(async () => {
+      const { target, scopes, provider, endpoint } = await openWorkspace(options);
+      try {
+        return { summary: { ...workspaceTarget(target), ...(await inspectWorkspace({ provider, endpoint, scopes })) } };
+      } finally {
+        await endpoint.close();
+      }
+    }),
+  );
 
   cycleOption(
     releaseEnvOptions(
@@ -6391,10 +6559,15 @@ try {
         .option('--confirm <deploy-id>', 'Confirm the drop against this deploy id')
         .option('--release <release-id>', 'Drop the content of one release database instead of the workspace')
         .option('--include-runtime', 'Also drop the player records. Off by default: content drops never touch runtime state')
-        .option('--dry-run', 'Count what the drop removes; remove nothing')
+        .option(
+          '--include-saga-engine',
+          'Also drop the Saga Engine workflows of every moderator, in the main database. Development hosts only (--dev)',
+        )
+        .option('--dry-run', 'Report what each database loses and keeps; remove nothing')
         .description(
-          'Bootstrap only: drop the Cyberia content collections and the File documents they own. Needs --confirm ' +
-            '<deploy-id>; never part of a deploy. Prints JSON',
+          'Bootstrap only: drop the Cyberia content collections and the File documents only they referenced. Users, ' +
+            'platform records, releases, lifecycle journals, registries and Object Layer definitions stay. Needs ' +
+            '--confirm <deploy-id>; never part of a deploy. A rerun completes an interrupted drop. Prints JSON',
         ),
     ),
   ).action((options = {}) =>
@@ -6413,10 +6586,12 @@ try {
           .option('--confirm <deploy-id>', 'Confirm the reset against this deploy id')
           .option('--dry-run', 'Count what the reset drops; drop and import nothing')
           .description(
-            'On a development host: drop the content collections and every Object Layer definition of the workspace ' +
-              'in the MongoDB of the Development Sandbox, import the release content of the artifact, then check the ' +
-              'workspace holds it. Needs --dev and --confirm <deploy-id>. In a cycle, the artifact must be the build of ' +
-              'the committed live export of the cycle. Keeps the restored baseline and the lifecycle records. Prints JSON',
+            'On a development host: drop the content collections and each Object Layer definition the purge may ' +
+              'remove (a definition ItemLedger registers stays) in the MongoDB of the Development Sandbox, import the ' +
+              'release content of the artifact, then check the workspace holds it: a reset rebuilds the workspace from ' +
+              'the artifact. Needs --dev and --confirm <deploy-id>. In a cycle, the artifact must be the build of the ' +
+              'committed live export of the cycle. Keeps the Saga Engine workflows, the restored baseline and the ' +
+              'lifecycle records. Prints JSON',
           ),
       ),
     ),
@@ -6434,7 +6609,7 @@ try {
           const verified = await verifyWorkspace(options, imported);
           return {
             summary: { dropped, imported, verified },
-            evidence: { ...imported, dropped: dropped.dropped, verified },
+            evidence: { ...imported, dropped: dropped.result.completed, verified },
             references: {},
           };
         },
@@ -6860,16 +7035,121 @@ try {
 
   const cache = program.command('cache').description('The platform cache of this deploy host in Valkey');
 
+  /** Connects the Valkey of the deploy host and reads what it holds for the host, without a value. */
+  const openCache = async (options) => {
+    const target = resolveDeployDb(options);
+    const { host, path, valkey } = target;
+    if (!valkey) throw new Error(`${host}${path} declares no valkey connection`);
+    await createValkeyConnection({ host, path }, valkey);
+    return { target, held: await CacheService.inspect({ host, path }) };
+  };
+
+  /**
+   * The content data the running engine reads: the database of the active content release, else the
+   * databases of its own partitions (`base`).
+   */
+  const servedContentData = async (options) => {
+    const { db, provider } = await openContent(options, ['cyberia-content-release']);
+    try {
+      const active = await provider.models.CyberiaContentRelease.active();
+      const partitions = DataBaseProviderService.partitionsOf(db);
+      return {
+        release: active ? { releaseId: active.releaseId, database: active.database } : null,
+        data: dataKeyOf(active ? servedSignature({ [CONTENT_PARTITION]: active.database }, partitions) : ''),
+      };
+    } finally {
+      await provider.close();
+    }
+  };
+
+  releaseEnvOptions(
+    cache
+      .command('status')
+      .option('--metrics-url <url>', 'Also read the cache measurements of the running engine from its metrics endpoint')
+      .description(
+        'Report the cache of this deploy host in this environment: Valkey connectivity, each namespace with its scope, ' +
+          'version, keys and content data, the content data the engine serves and whether the cached keys belong to ' +
+          'it, the invalidations this process holds back, and with --metrics-url the hit ratio, latencies, errors, ' +
+          'bypasses and invalidations of each namespace. Reads no cached value. Prints JSON',
+      ),
+  ).action(async (options = {}) => {
+    const { target, held } = await openCache(options);
+    const { deployId, host, path, valkey } = target;
+    const content = new Set(contentCacheNamespaces({ host, path }).map(({ label }) => label));
+    const namespaces = held.namespaces.map((namespace) => ({
+      ...namespace,
+      scope: content.has(namespace.label) ? 'content' : 'host',
+    }));
+    const report = {
+      deployId,
+      host,
+      path,
+      environment: process.env.NODE_ENV || 'development',
+      valkey: { host: valkey.host, port: valkey.port, connected: held.connected },
+      keys: held.keys,
+      namespaces,
+      content: await servedContentData(options)
+        .then((served) => {
+          const cached = [...new Set(namespaces.filter(({ scope }) => scope === 'content').flatMap(({ data }) => data))];
+          return { ...served, cached, matches: cached.every((data) => data === served.data) };
+        })
+        .catch((error) => ({ error: error.message })),
+      pending: CacheService.pending(),
+    };
+    if (options.metricsUrl) {
+      const own = CacheService.namespace({ host, path }, '').label;
+      report.metrics = await fetch(options.metricsUrl)
+        .then(async (response) => ({
+          source: options.metricsUrl,
+          namespaces: CacheService.measurements(await response.text()).filter(({ namespace }) =>
+            namespace.startsWith(own),
+          ),
+        }))
+        .catch((error) => ({ source: options.metricsUrl, error: error.message }));
+    }
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(0);
+  });
+
   releaseEnvOptions(
     cache
       .command('clear')
-      .description('Remove every cached value of this deploy host in this environment. MongoDB is untouched'),
+      .option(
+        '--scope <scope>',
+        'host: remove every cached value of this deploy host; content: invalidate only the namespaces of its content',
+        'host',
+      )
+      .option('--dry-run', 'Report what the clear removes or invalidates; change nothing')
+      .description(
+        'Clear the platform cache of this deploy host in this environment: every value (host), or a fresh version of ' +
+          'each content namespace (content). MongoDB is untouched. Prints JSON',
+      ),
   ).action(async (options = {}) => {
-    const { host, path, valkey } = resolveDeployDb(options);
-    if (!valkey) throw new Error(`${host}${path} declares no valkey connection`);
-    await createValkeyConnection({ host, path }, valkey);
-    const removed = await CacheService.clear({ host, path });
-    logger.info(`Removed ${removed} cached values of ${host}${path} (${process.env.NODE_ENV || 'development'})`);
+    if (!['host', 'content'].includes(options.scope)) {
+      logger.error(`--scope is host or content, not ${options.scope}`);
+      process.exit(1);
+    }
+    const { target, held } = await openCache(options);
+    const { host, path } = target;
+    if (!held.connected) {
+      logger.error(`The Valkey of ${host}${path} is not reachable: nothing is cleared`);
+      process.exit(1);
+    }
+    const keysOf = (label) => held.namespaces.find((namespace) => namespace.label === label)?.keys ?? 0;
+    const environment = process.env.NODE_ENV || 'development';
+    if (options.scope === 'content') {
+      const labels = contentCacheNamespaces({ host, path }).map(({ label }) => label);
+      if (!options.dryRun) await invalidateContentCache({ host, path });
+      const pending = CacheService.pending();
+      const namespaces = labels.map((label) => ({ label, keys: keysOf(label) }));
+      console.log(JSON.stringify({ scope: 'content', environment, dryRun: !!options.dryRun, namespaces, pending }, null, 2));
+      process.exit(pending.length > 0 ? 1 : 0);
+    }
+    const removed = options.dryRun ? 0 : await CacheService.clear({ host, path });
+    const namespaces = held.namespaces.map(({ label, keys }) => ({ label, keys }));
+    console.log(
+      JSON.stringify({ scope: 'host', environment, dryRun: !!options.dryRun, keys: held.keys, removed, namespaces }, null, 2),
+    );
     process.exit(0);
   });
 
@@ -6923,7 +7203,7 @@ try {
 
   runner
     .command('seed-audio')
-    .option('--records-path <path>', 'Recorded WAV and manifest directory', DEFAULT_AUDIO_RECORDS_PATH)
+    .option('--records-path <path>', 'Recorded WAV and manifest directory', audioRecordsPath())
     .option('--records-only', 'Record the WAV and manifest pairs without touching the database')
     .option(
       '--instance <instance-code>',
@@ -6940,7 +7220,7 @@ try {
       }
       // Recording writes only `records/`: the client bundles no audio and fetches every asset
       // from engine-cyberia by code, so seeding the database is what makes a recording reachable.
-      await recordAudioBank({ recordsPath: options.recordsPath ?? DEFAULT_AUDIO_RECORDS_PATH });
+      await recordAudioBank({ recordsPath: options.recordsPath ?? audioRecordsPath() });
       if (!options.recordsOnly) await runAudioCommand(undefined, { ...options, import: true, seedWorld: true });
       logger.info('seed-audio complete');
     });

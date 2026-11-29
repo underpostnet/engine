@@ -108,13 +108,13 @@ class ProceduralEngineCyberia {
   static previews = {};
 
   /**
-   * Opens the view, on a job or a map population when one is given, on a step and an item of it.
-   * From the Object Layer Studio, the Map Studio and the Entity Studio this is the way back: a
-   * population already open keeps its selections.
-   * @param {{jobId?: string, populationId?: string, step?: string, itemId?: string}} [params]
+   * Opens the view, on a job or a map population when one is given, on a step and an item of it, or
+   * on a live map to read. From the Object Layer Studio, the Map Studio and the Entity Studio this is
+   * the way back: a population already open keeps its selections.
+   * @param {{jobId?: string, populationId?: string, step?: string, itemId?: string, mapCode?: string}} [params]
    * @returns {boolean} Whether the host offers the view.
    */
-  static open({ jobId, populationId, step, itemId } = {}) {
+  static open({ jobId, populationId, step, itemId, mapCode } = {}) {
     const entry = s(`.main-btn-${ROUTE}`);
     if (!entry) return false;
     setPath(`${getProxyPath()}${ROUTE}`);
@@ -123,10 +123,11 @@ class ProceduralEngineCyberia {
         cid: null,
         review: null,
         id: null,
-        mapCode: null,
+        mapCode: populationId ? null : (mapCode ?? null),
         job: jobId ?? null,
         population: populationId ?? null,
         ...(populationId && { workflow: 'map', step: step ?? null, item: itemId ?? null }),
+        ...(mapCode && !populationId && { workflow: 'map' }),
       },
       { replace: true },
     );
@@ -135,6 +136,9 @@ class ProceduralEngineCyberia {
         Tabs.select(s(`.${TABS}`), 'map');
         if (ProceduralPopulation.population?._id === populationId) ProceduralPopulation.resume(step, itemId);
         else ProceduralPopulation.select(populationId, { step, itemId });
+      } else if (mapCode) {
+        Tabs.select(s(`.${TABS}`), 'map');
+        ProceduralPopulation.inspectMap(mapCode);
       } else ProceduralEngineCyberia.route(jobId ?? '');
     }
     entry.click();
@@ -292,10 +296,6 @@ class ProceduralEngineCyberia {
           line-height: 1.4;
           white-space: nowrap;
           cursor: pointer;
-        }
-        .procedural-engine .procedural-cell-actions button:disabled {
-          opacity: 0.4;
-          cursor: not-allowed;
         }
         .procedural-engine .procedural-cell-text {
           display: block;

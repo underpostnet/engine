@@ -3,7 +3,8 @@
  * the loaded map. `idle` plays no binding: it names the default music the map falls back to.
  *
  * The map editor owns the map. The section reads and writes the map's audio configuration by its
- * code, and "Seed default" writes the same configuration as `run-workflow seed-audio` does.
+ * code, and "Seed default" writes the same configuration as `run-workflow seed-audio` does. A draft
+ * context locks the section: a draft stages no audio.
  *
  * @module src/client/components/cyberia/MapAudioCyberia.js
  */
@@ -23,6 +24,8 @@ const dropdownId = (logicEventId) => `map-audio-${logicEventId}`;
 
 class MapAudioCyberia {
   static mapCode = null;
+  /** Why the section takes no write, or '': a draft context stages no audio. */
+  static locked = '';
 
   /** The section, collapsed, for the editor's markup. */
   static async renderPanel() {
@@ -47,6 +50,7 @@ class MapAudioCyberia {
         label: html`<i class="fa-solid fa-caret-right map-audio-caret"></i> Audio`,
       })}
       <div class="in map-audio-body hide">
+        <div class="in studio-form-hint map-audio-locked" role="note" hidden></div>
         ${rows.join('')}
         <div class="fl">
           <div class="in fll" style="width: 50%;">
@@ -75,6 +79,18 @@ class MapAudioCyberia {
     };
     s('.btn-map-audio-seed-default').onclick = () => MapAudioCyberia.seedDefault();
     s('.btn-map-audio-save').onclick = () => MapAudioCyberia.save();
+  }
+
+  /** Refuses the writes of the section with the reason it shows, or takes them again with ''. */
+  static lock(reason) {
+    MapAudioCyberia.locked = reason;
+    const note = s('.map-audio-locked');
+    if (note) {
+      note.textContent = reason;
+      note.hidden = !reason;
+    }
+    for (const button of ['.btn-map-audio-seed-default', '.btn-map-audio-save'])
+      if (s(button)) s(button).disabled = Boolean(reason);
   }
 
   static async searchAudioCodes(q) {
@@ -115,7 +131,8 @@ class MapAudioCyberia {
 
   /** Stores the section as the map's complete configuration: an event with no asset loses its binding. */
   static async save() {
-    const { mapCode } = MapAudioCyberia;
+    const { mapCode, locked } = MapAudioCyberia;
+    if (locked) return NotificationManager.Push({ html: locked, status: 'warning' });
     if (!mapCode) return MapAudioCyberia.notifyNoMap();
     const events = AUDIO_EVENTS.filter(({ id }) => id !== IDLE)
       .map(({ id }) => ({ logicEventId: id, audioCode: MapAudioCyberia.readCode(id) }))
@@ -128,7 +145,8 @@ class MapAudioCyberia {
   }
 
   static async seedDefault() {
-    const { mapCode } = MapAudioCyberia;
+    const { mapCode, locked } = MapAudioCyberia;
+    if (locked) return NotificationManager.Push({ html: locked, status: 'warning' });
     if (!mapCode) return MapAudioCyberia.notifyNoMap();
     const answer = await Modal.RenderConfirm({
       id: 'map-audio-seed-default-confirm',

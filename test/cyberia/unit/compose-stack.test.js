@@ -28,6 +28,9 @@ const { composeStacks, cyberiaComposeStack, gatewayHostAliases } =
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 const { deployHostPortsFactory } = await import('../../../src/server/network/router.js');
 
+const [MAIN, WORLD] = RELEASE_CONTENT.instances;
+const SLUG = WORLD.path.slice(1);
+
 const generate = (env = 'development') => {
   const nginx = new NginxService();
   const compose = cyberiaComposeStack({ deployId: 'dd-fixture', env, nginx });
@@ -46,28 +49,28 @@ describe('the dd-cyberia compose stack', () => {
 
   it('runs one game server and one game client per release instance', () => {
     const { services } = generate();
-    const [main, test] = RELEASE_CONTENT.instances;
+    const server = services[`cyberia-server-${SLUG}`];
     expect(services['cyberia-server-runtime'].environment).toMatchObject({
-      INSTANCE_CODE: main.instanceCode,
+      INSTANCE_CODE: MAIN.instanceCode,
       CYBERIA_BASE_PATH: '/',
     });
-    expect(services['cyberia-server-test'].environment).toMatchObject({
-      INSTANCE_CODE: test.instanceCode,
-      CYBERIA_BASE_PATH: '/test',
-      CYBERIA_PUBLIC_URL: '${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}/test',
+    expect(server.environment).toMatchObject({
+      INSTANCE_CODE: WORLD.instanceCode,
+      CYBERIA_BASE_PATH: WORLD.path,
+      CYBERIA_PUBLIC_URL: `\${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}${WORLD.path}`,
     });
-    expect(services['cyberia-client-test'].environment.CYBERIA_INSTANCE_CODE).toBe(test.instanceCode);
-    expect(services['cyberia-server-test'].container_name).toBe('dd-fixture-server-test');
-    expect(services['cyberia-server-test'].healthcheck.test[1]).toContain(':8081/test/api/v1/health/ready');
+    expect(services[`cyberia-client-${SLUG}`].environment.CYBERIA_INSTANCE_CODE).toBe(WORLD.instanceCode);
+    expect(server.container_name).toBe(`dd-fixture-server-${SLUG}`);
+    expect(server.healthcheck.test[1]).toContain(`:8081${WORLD.path}/api/v1/health/ready`);
   });
 
   it('starts each client after its own server, and every server after the content import and the universe seed', () => {
     const { services } = generate();
     const completed = { condition: 'service_completed_successfully' };
-    expect(services['cyberia-client-test'].depends_on).toEqual({
-      'cyberia-server-test': { condition: 'service_healthy' },
+    expect(services[`cyberia-client-${SLUG}`].depends_on).toEqual({
+      [`cyberia-server-${SLUG}`]: { condition: 'service_healthy' },
     });
-    for (const server of ['cyberia-server-runtime', 'cyberia-server-test'])
+    for (const server of ['cyberia-server-runtime', `cyberia-server-${SLUG}`])
       expect(services[server].depends_on['engine-cyberia-universe']).toEqual(completed);
     // A development bootstrap, no release: the ordered artifact import into the workspace, then the universe.
     const steps = {
@@ -121,10 +124,10 @@ describe('the dd-cyberia compose stack', () => {
     for (const match of ['/api/', '/assets/'])
       expect(locationOf(nginx, match), match).toContain('engine-cyberia-runtime:4001;');
     expect(locationOf(nginx, '= /ws')).toContain('cyberia-server-runtime:8081;');
-    expect(locationOf(nginx, '= /test/ws')).toContain('cyberia-server-test:8081;');
-    expect(locationOf(nginx, '= /test')).toContain('return 301 /test/;');
+    expect(locationOf(nginx, `= ${WORLD.path}/ws`)).toContain(`cyberia-server-${SLUG}:8081;`);
+    expect(locationOf(nginx, `= ${WORLD.path}`)).toContain(`return 301 ${WORLD.path}/;`);
     const serverGateway = nginx.slice(nginx.indexOf('server_name cyberia-server'));
-    expect(locationOf(serverGateway, '^~ /test/')).toContain('cyberia-server-test:8081;');
+    expect(locationOf(serverGateway, `^~ ${WORLD.path}/`)).toContain(`cyberia-server-${SLUG}:8081;`);
     expect(locationOf(serverGateway, '/')).toContain('cyberia-server-runtime:8081;');
     expect(nginx).toContain('listen 8081 default_server;');
   });

@@ -11,6 +11,10 @@ import {
   compileEconomySnapshot,
   confEconomyCode,
   defaultEconomySnapshot,
+  economyDocument,
+  economyRevisionConflict,
+  readEconomy,
+  replaceEconomy,
   universeWalletDefect,
 } from '../../../src/projects/cyberia/economy/economy-policy.js';
 
@@ -210,5 +214,78 @@ describe('universe wallet', () => {
   it('runs the economy a conf names, else the default profile', () => {
     expect(confEconomyCode({ economyCode: 'frontier' })).toBe('frontier');
     expect(confEconomyCode({})).toBe('standard');
+  });
+});
+
+describe('economy document', () => {
+  /** Economy and row collections that take the writes of a replace, in one session. */
+  const writable = (economies = [], rows = []) => {
+    const Economy = collection(economies);
+    const Policy = collection(rows);
+    Economy.db = {
+      startSession: async () => ({ withTransaction: async (work) => await work(), endSession: () => {} }),
+    };
+    Economy.updateOne = async (filter, { $set }) => {
+      const stored = Economy.docs.find((doc) => matches(doc, filter));
+      if (stored) Object.assign(stored, $set);
+      else Economy.docs.push({ ...filter, ...$set });
+    };
+    Policy.deleteMany = async (filter) => {
+      Policy.docs.splice(0, Policy.docs.length, ...Policy.docs.filter((doc) => !matches(doc, filter)));
+    };
+    Policy.insertMany = async (list) => Policy.docs.push(...list);
+    return { CyberiaEconomy: Economy, CyberiaEconomicItemPolicy: Policy };
+  };
+  const draft = {
+    code: 'frontier',
+    items: [
+      { itemId: 'violet-node-core', burn: true },
+      { itemId: 'hatchet', buyback: true },
+      { itemId: 'composite-bark-plating', market: true },
+    ],
+  };
+
+  it('holds its rows in item id order, as the store reads them', async () => {
+    expect(economyDocument(draft).items.map(({ itemId }) => itemId)).toEqual([
+      'composite-bark-plating',
+      'hatchet',
+      'violet-node-core',
+    ]);
+    expect(economyDocument(draft).code).toBe('frontier');
+    expect(draft.items[0].itemId).toBe('violet-node-core');
+    const models = writable(
+      [{ code: 'frontier', revision: 1, status: 'active' }],
+      draft.items.map((row) => ({ economyCode: 'frontier', ...row })),
+    );
+    const order = ({ items }) => items.map(({ itemId }) => itemId);
+    expect(order(await readEconomy(models, 'frontier'))).toEqual(order(economyDocument(draft)));
+  });
+
+  it('is replaced only at the revision the writer read, unless a restore names none', async () => {
+    const models = writable([{ code: 'frontier', revision: 2, status: 'active' }]);
+    await expect(replaceEconomy(models, draft, { expectedRevision: 1 })).rejects.toMatchObject({
+      status: 409,
+      message: 'Economy frontier is at revision 2, not at revision 1: read it again',
+    });
+    await expect(replaceEconomy(models, { ...draft, code: 'absent' }, { expectedRevision: 2 })).rejects.toThrow(
+      'Economy absent is absent, not at revision 2',
+    );
+    await replaceEconomy(models, draft, { expectedRevision: 2 });
+    expect(models.CyberiaEconomy.docs[0].revision).toBe(3);
+    expect(models.CyberiaEconomicItemPolicy.docs).toHaveLength(3);
+    await replaceEconomy(models, draft);
+    expect(models.CyberiaEconomy.docs[0].revision).toBe(4);
+    await replaceEconomy(models, { ...draft, code: 'fresh' }, { expectedRevision: null });
+    expect(models.CyberiaEconomy.docs.find(({ code }) => code === 'fresh').revision).toBe(1);
+  });
+
+  it('names a conflict by its code, the revision it holds and the revision the writer read', () => {
+    expect(economyRevisionConflict('standard', 3, 2)).toMatchObject({
+      status: 409,
+      message: 'Economy standard is at revision 3, not at revision 2: read it again',
+    });
+    expect(economyRevisionConflict('standard', null, 2).message).toBe(
+      'Economy standard is absent, not at revision 2: read it again',
+    );
   });
 });

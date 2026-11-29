@@ -54,10 +54,6 @@ class GraphLayoutCyberia {
       color: inherit;
       cursor: pointer;
     }
-    .graph-layout-toolbar > button:hover {
-      background: #8882;
-    }
-    .graph-layout-toolbar > button:focus-visible,
     .graph-layout-node:focus-visible {
       outline: 2px solid var(--studio-accent, #2196f3);
       outline-offset: 2px;
@@ -88,6 +84,22 @@ class GraphLayoutCyberia {
       stroke: var(--studio-accent, #2196f3);
       stroke-width: 3;
       fill: none;
+    }
+    .graph-layout-edge.tone-added {
+      stroke: var(--studio-positive, #2e9d57);
+    }
+    .graph-layout-edge.tone-removed {
+      stroke: var(--studio-accent-warm, #e53935);
+      stroke-dasharray: 10 6;
+    }
+    .graph-layout-edge.tone-redirected,
+    .graph-layout-edge.tone-decision {
+      stroke: var(--studio-warning, #c77700);
+      stroke-dasharray: 4 4;
+    }
+    .graph-layout-edge.tone-invalid {
+      stroke: #e53935;
+      stroke-width: 5;
     }
     .graph-layout-edge-label {
       font: 12px monospace;
@@ -230,7 +242,8 @@ class GraphLayoutCyberia {
    * @param {(code: string|null) => void} [handlers.onSelect] - A node was selected, or none.
    * @returns {{update: (graph: {nodes: Object[], edges: Object[], selected?: string|null, empty?: string, hint?: string}) => void, fit: () => void}}
    *   Each node is `{code, label, sublabel?, note?, x, y, image?, status?, current?, muted?, loops?}`; each edge
-   *   `{source, target, bidirectional?, label?}`.
+   *   `{source, target, bidirectional?, label?, tone?}`: a tone (`added`, `removed`, `redirected`, `decision` or
+   *   `invalid`) marks a change, and its label names it in words.
    */
   static bind(root, { editable = () => true, onMove = () => {}, onSelect = () => {}, onDestroy = () => {} } = {}) {
     const events = new AbortController();
@@ -335,7 +348,7 @@ class GraphLayoutCyberia {
         // An edge leaves a square node at its border.
         const reach = half / Math.max(Math.abs(ux), Math.abs(uy));
         const line = svg('line', {
-          class: 'graph-layout-edge',
+          class: edge.tone ? `graph-layout-edge tone-${edge.tone}` : 'graph-layout-edge',
           x1: ax + ux * reach,
           y1: ay + uy * reach,
           x2: bx - ux * reach,

@@ -233,13 +233,41 @@ export function assertEconomyProfile(economy) {
 }
 
 /**
+ * Why a write refuses an economy: it is not at the revision the writer read.
+ * @param {string} code
+ * @param {number|null} current - Its revision now; null when it is absent.
+ * @param {number|null} expected - The revision the writer read; null when it read no economy.
+ * @returns {Error} A 409.
+ * @memberof CyberiaEconomyPolicy
+ */
+export const economyRevisionConflict = (code, current, expected) => {
+  const at = (revision) => (revision === null ? 'absent' : `at revision ${revision}`);
+  return httpError(409, `Economy ${code} is ${at(current)}, not ${at(expected)}: read it again`);
+};
+
+/**
+ * An economy document in its canonical form: its item rows in item id order, as the store reads them.
+ * A compare of two documents and the digest of one read this form.
+ * @param {{items?: Object[]}} economy
+ * @returns {Object}
+ * @memberof CyberiaEconomyPolicy
+ */
+export const economyDocument = ({ items = [], ...economy }) => ({
+  ...economy,
+  items: [...items].sort(({ itemId: a }, { itemId: b }) => (a < b ? -1 : a > b ? 1 : 0)),
+});
+
+/**
  * Writes an economy and its item rows in one transaction: the profile by code, and the rows
  * replaced whole. The revision rises when the profile existed. An import uses it.
  * @param {Object} models - Content models with `CyberiaEconomy`, `CyberiaEconomicItemPolicy`.
  * @param {{code: string, items?: Object[]}} economy - A runtime economy document with its rows.
+ * @param {{expectedRevision?: number|null}} [guard] - The revision the writer read, null for an absent
+ *   economy; a restore that replaces whatever the store holds leaves it out.
+ * @throws {Error} 409 when the economy is not at `expectedRevision`.
  * @memberof CyberiaEconomyPolicy
  */
-export async function replaceEconomy(models, { items = [], ...economy }) {
+export async function replaceEconomy(models, { items = [], ...economy }, { expectedRevision } = {}) {
   const profile = assertEconomyProfile(economy);
   for (const row of items) {
     const defect = itemPolicyDefect(row);
@@ -250,6 +278,8 @@ export async function replaceEconomy(models, { items = [], ...economy }) {
   try {
     await session.withTransaction(async () => {
       const stored = await models.CyberiaEconomy.findOne({ code }, { revision: 1 }, { session }).lean();
+      if (expectedRevision !== undefined && (stored?.revision ?? null) !== expectedRevision)
+        throw economyRevisionConflict(code, stored?.revision ?? null, expectedRevision);
       await models.CyberiaEconomy.updateOne(
         { code },
         {
@@ -270,7 +300,7 @@ export async function replaceEconomy(models, { items = [], ...economy }) {
 }
 
 /**
- * The runtime document of an economy with its item rows, as an export writes it.
+ * The runtime document of an economy with its item rows, as an export writes it: {@link economyDocument}.
  * @param {Object} models - Content models with `CyberiaEconomy`, `CyberiaEconomicItemPolicy`.
  * @param {string} code
  * @returns {Promise<Object|null>}
@@ -285,8 +315,6 @@ export async function readEconomy(models, code) {
   const items = await models.CyberiaEconomicItemPolicy.find(
     { economyCode: code },
     { _id: 0, economyCode: 0, createdAt: 0, updatedAt: 0, __v: 0 },
-  )
-    .sort({ itemId: 1 })
-    .lean();
-  return { ...economy, items };
+  ).lean();
+  return economyDocument({ ...economy, items });
 }

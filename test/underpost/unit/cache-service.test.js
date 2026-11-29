@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // The provider under the cache: an in-memory Valkey with the commands the cache uses.
 const store = new Map();
+// The TTL each key was written with.
+const ttls = new Map();
 // `versionGate` holds the answer of a version read, taken when the command runs, until it opens.
 const valkey = { connected: true, failing: false, versionGate: null };
 const command =
@@ -25,8 +27,9 @@ vi.mock('../../../src/db/valkey/valkey.js', () => ({
       if (valkey.versionGate && key.endsWith(':version')) await valkey.versionGate;
       return raw === undefined ? null : JSON.parse(raw);
     }),
-    set: command(async (_options, key, payload) => {
+    set: command(async (_options, key, payload, ttlMs) => {
       store.set(key, typeof payload === 'string' ? JSON.stringify(payload) : JSON.stringify(payload));
+      ttls.set(key, ttlMs);
       return 'OK';
     }),
     client: () => client,
@@ -41,6 +44,7 @@ const loader = (value) => vi.fn(async () => value);
 
 beforeEach(() => {
   store.clear();
+  ttls.clear();
   valkey.connected = true;
   valkey.failing = false;
   valkey.versionGate = null;
@@ -266,5 +270,79 @@ describe('a failing provider', () => {
     valkey.failing = true;
     expect(await CacheService.getOrLoad(namespace, { identifier: 'list', load: loader('live') })).toBe('live');
     await expect(CacheService.invalidate(namespace)).resolves.toBeUndefined();
+  });
+});
+
+describe('what an operator reads of the cache', () => {
+  it('reports each namespace with its version, its keys and their content data, and never a value', async () => {
+    const maps = CacheService.namespace(options, 'cyberia-map');
+    const layers = CacheService.namespace(options, 'object-layer', CACHE_POLICY.registry);
+    await CacheService.getOrLoad(maps, { identifier: 'list', load: loader({ secret: 'map' }) });
+    await CacheService.getOrLoad(maps, { identifier: 'one', load: loader({ secret: 'map' }) });
+    recordServedDatabases('objectlayer.org/', 'content=release-a');
+    await CacheService.getOrLoad(layers, { identifier: 'list', load: loader({ secret: 'layer' }) });
+    recordServedDatabases('objectlayer.org/', '');
+    await CacheService.getOrLoad(CacheService.namespace({ host: 'other', path: '/' }, 'x'), {
+      identifier: 'list',
+      load: loader(1),
+    });
+    const report = await CacheService.inspect(options);
+    expect(report).toMatchObject({ connected: true, keys: 5 });
+    expect(report.namespaces).toEqual([
+      expect.objectContaining({ resource: 'cyberia-map', keys: 2, data: ['base'] }),
+      expect.objectContaining({ resource: 'object-layer', keys: 1, data: ['served@content=release-a'] }),
+    ]);
+    expect(JSON.stringify(report)).not.toContain('secret');
+    valkey.connected = false;
+    expect(await CacheService.inspect(options)).toMatchObject({ connected: false, namespaces: [] });
+  });
+
+  it('names each invalidation it holds back while the provider is down, until the provider applies it', async () => {
+    const namespace = CacheService.namespace(options, 'held-back');
+    await CacheService.getOrLoad(namespace, { identifier: 'list', load: loader('old') });
+    valkey.failing = true;
+    await CacheService.invalidate(namespace);
+    expect(CacheService.pending()).toContain(namespace.label);
+    valkey.failing = false;
+    await CacheService.getOrLoad(namespace, { identifier: 'list', load: loader('new') });
+    expect(CacheService.pending()).not.toContain(namespace.label);
+  });
+
+  it('writes each value with the TTL of its policy: a held-back invalidation a process loses ends with that TTL', async () => {
+    for (const policy of [CACHE_POLICY.mutable, CACHE_POLICY.registry, CACHE_POLICY.immutable]) {
+      const namespace = CacheService.namespace(options, `ttl-${policy.ttlMs}`, policy);
+      await CacheService.getOrLoad(namespace, { identifier: 'list', load: loader('value') });
+      const value = [...ttls.keys()].find(
+        (key) => key.startsWith(`${namespace.prefix}:v`) && !key.endsWith(':version'),
+      );
+      expect(ttls.get(value)).toBe(policy.ttlMs);
+    }
+  });
+
+  it('reads the measurements of each namespace from a metrics exposition, with no key or user label', () => {
+    const text = [
+      '# TYPE underpost_cache_operations_total counter',
+      'underpost_cache_operations_total{namespace="objectlayer.org/:cyberia-map",result="hit"} 9',
+      'underpost_cache_operations_total{namespace="objectlayer.org/:cyberia-map",result="miss"} 3',
+      'underpost_cache_operations_total{namespace="objectlayer.org/:cyberia-map",result="deferred"} 1',
+      'underpost_cache_load_seconds_sum{namespace="objectlayer.org/:cyberia-map"} 0.6',
+      'underpost_cache_load_seconds_count{namespace="objectlayer.org/:cyberia-map"} 3',
+      'underpost_cache_load_seconds_bucket{le="0.1",namespace="objectlayer.org/:cyberia-map"} 2',
+      'underpost_request_total{instance="x"} 4',
+    ].join('\n');
+    const [measured, ...others] = CacheService.measurements(text);
+    expect(others).toEqual([]);
+    expect(measured).toMatchObject({
+      namespace: 'objectlayer.org/:cyberia-map',
+      hit: 9,
+      miss: 3,
+      bypass: 0,
+      error: 0,
+      invalidate: 0,
+      deferred: 1,
+      hitRatio: 0.75,
+      writeSeconds: null,
+    });
+    expect(measured.loadSeconds).toBeCloseTo(0.2);
   });
 });

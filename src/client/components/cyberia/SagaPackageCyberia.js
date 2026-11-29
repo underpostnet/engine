@@ -1,14 +1,15 @@
 /**
  * The package view of the Saga Engine: the full JSON of a candidate in an editor, its definitions
- * grouped by kind with the references between them, the findings of its last check at their JSON
- * paths, the differences from another revision, and the save, check and apply of a revision. The
- * server checks, diffs, saves and applies; this view shows the results and sends the moderator's
- * decisions.
+ * grouped by kind with the references between them, the blocking findings and warnings of the last
+ * validation at their JSON paths, the differences from another revision, the save and validation of
+ * the newest revision, and the download of the approved one. The server validates, diffs and saves;
+ * this view shows the results and sends the moderator's decisions.
  *
  * @module src/client/components/cyberia/SagaPackageCyberia.js
  */
 import { createJSONEditor } from 'vanilla-jsoneditor';
 import { ThemeEvents, darkTheme } from '../core/Css.js';
+import { loggerFactory } from '../core/Logger.js';
 import { Modal } from '../core/Modal.js';
 import { NotificationManager } from '../core/NotificationManager.js';
 import { getProxyPath } from '../core/Router.js';
@@ -22,8 +23,21 @@ const ID_PATTERN = /^[a-z]+\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** The longest value a diff entry shows. */
 const VALUE_LENGTH = 160;
 
+const logger = loggerFactory(import.meta);
+
 const canonical = (value) => JSON.stringify(value, null, 2);
 const kindOf = (id) => String(id).split('.')[0];
+/** The longest start of a path that names a value of a document: a finding on a missing value shows on its parent. */
+const presentPath = (json, path = []) => {
+  const present = [];
+  let value = json;
+  for (const key of path) {
+    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) break;
+    value = value[key];
+    present.push(key);
+  }
+  return present;
+};
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 const shortValue = (value) => {
   const text = value === undefined ? '' : JSON.stringify(value);
@@ -47,6 +61,45 @@ const referencesOf = (definition) =>
 
 const notify = (html, status = 'success') => NotificationManager.Push({ html, status });
 
+/** The mark and the name of each operation of a JSON difference. */
+const OPS = Object.freeze({
+  add: ['fa-plus', 'Added'],
+  remove: ['fa-minus', 'Removed'],
+  change: ['fa-pen', 'Changed'],
+});
+
+/** The look of a {@link changeList}. */
+const CHANGE_STYLE = css`
+  .saga-change {
+    padding: 4px 0;
+    border-top: 1px solid var(--studio-subtle-border, #8884);
+    font-size: 12px;
+  }
+  .saga-change code {
+    overflow-wrap: anywhere;
+  }
+`;
+
+/**
+ * The entries of a JSON difference as markup: each path with its operation, what it was and what it
+ * is now.
+ * @param {Array<{path:Array<string|number>, op:'add'|'remove'|'change', before?:*, after?:*}>} entries
+ * @param {string} [root] - The name of the empty path.
+ * @returns {string}
+ */
+const changeList = (entries, root = '(package)') =>
+  entries
+    .map(
+      ({ path, op, before, after }) =>
+        html`<div class="saga-change">
+          <i class="fa-solid ${OPS[op][0]}" aria-hidden="true"></i> ${OPS[op][1]}
+          <code>${escapeHtml(path.join(' › ') || root)}</code>
+          ${op !== 'add' ? html`<div class="studio-form-hint">was <code>${escapeHtml(shortValue(before))}</code></div>` : ''}
+          ${op !== 'remove' ? html`<div class="studio-form-hint">now <code>${escapeHtml(shortValue(after))}</code></div>` : ''}
+        </div>`,
+    )
+    .join('');
+
 class SagaPackage {
   /** The workflow view the package belongs to. */
   static workflow = null;
@@ -55,6 +108,10 @@ class SagaPackage {
   /** The JSON in the editor, or null while it does not parse. */
   static current = null;
   static editor = null;
+  /** `loading` while a revision is read, `ready` on a revision, `empty` with no revision, `error` when it cannot show one. */
+  static state = 'loading';
+  /** What the retry of an error state runs. */
+  static retry = null;
   static busy = false;
   static canMutate = false;
   /** Runs with the workflow view an operation answers. */
@@ -74,8 +131,14 @@ class SagaPackage {
       border: 1px solid var(--studio-subtle-border, #8884);
       border-radius: 6px;
     }
+    .saga-package-editor:empty {
+      display: none;
+    }
     .saga-package-editor .jse-main {
       height: 100%;
+    }
+    .saga-package-status:not(:empty) {
+      margin-bottom: 8px;
     }
     .saga-package-side {
       display: grid;
@@ -86,7 +149,7 @@ class SagaPackage {
       padding: 4px 0;
       border-top: 1px solid var(--studio-subtle-border, #8884);
     }
-    .saga-package .saga-package-link {
+    .studio-form .saga-package-link {
       appearance: none;
       padding: 0;
       border: 0;
@@ -99,15 +162,12 @@ class SagaPackage {
       overflow-wrap: anywhere;
       cursor: pointer;
     }
-    .saga-package-finding,
-    .saga-package-change {
+    .saga-package-finding {
       padding: 4px 0;
       border-top: 1px solid var(--studio-subtle-border, #8884);
       font-size: 12px;
     }
-    .saga-package-change code {
-      overflow-wrap: anywhere;
-    }
+    ${CHANGE_STYLE}
   `;
 
   /** The view markup. Call {@link SagaPackage.mount} once it is in the page. */
@@ -117,6 +177,7 @@ class SagaPackage {
       </style>
       <div class="saga-package">
         <div class="studio-form-row saga-package-bar">
+          <span class="studio-form-chip saga-package-identity"></span>
           <label class="studio-form-field" style="flex: 0 1 14rem;"
             ><span>Revision</span>
             <select class="saga-package-revision" aria-label="Candidate revision"></select
@@ -128,16 +189,19 @@ class SagaPackage {
             <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset
           </button>
           <button type="button" class="studio-form-button saga-package-validate">
-            <i class="fa-solid fa-list-check" aria-hidden="true"></i> Validate
+            <i class="fa-solid fa-list-check" aria-hidden="true"></i> <span>Validate</span>
           </button>
-          <button type="button" class="studio-form-button saga-package-apply">
-            <i class="fa-solid fa-file-import" aria-hidden="true"></i> Apply to content source
+          <button type="button" class="studio-form-button saga-package-download">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Download JSON
           </button>
           <span class="studio-form-hint saga-package-state" role="status" aria-live="polite"></span>
         </div>
         <div class="saga-package-dirty"></div>
         <div class="studio-form-split">
-          <div style="flex: 3 1 420px;"><div class="saga-package-editor"></div></div>
+          <div style="flex: 3 1 420px;">
+            <div class="saga-package-status" aria-live="polite"></div>
+            <div class="saga-package-editor"></div>
+          </div>
           <div class="saga-package-side">
             <div class="studio-form-card saga-package-findings"></div>
             <div class="studio-form-card saga-package-summary"></div>
@@ -167,19 +231,17 @@ class SagaPackage {
    * @param {(view:Object)=>Promise<void>} params.onChanged
    */
   static async mount({ workflow, canMutate, onChanged }) {
-    Object.assign(SagaPackage, { workflow, canMutate, onChanged });
+    Object.assign(SagaPackage, { workflow, canMutate, onChanged, candidate: null, current: null, state: 'loading' });
     if (!s('.saga-package')) return;
     const on = (selector, handler) => (s(selector).onclick = handler);
     on('.saga-package-save', () => SagaPackage.save());
     on('.saga-package-reset', () => SagaPackage.reset());
     on('.saga-package-validate', () => SagaPackage.validate());
-    on('.saga-package-apply', () => SagaPackage.confirmApply());
+    on('.saga-package-download', () => SagaPackage.download());
     on('.saga-package-diff-run', () => SagaPackage.diff());
     s('.saga-package-revision').onchange = ({ target }) => SagaPackage.show(Number(target.value));
-    SagaPackage.createEditor();
     const newest = workflow.candidates.at(-1);
-    if (newest) SagaPackage.load({ ...newest, package: workflow.package });
-    else SagaPackage.load(null);
+    SagaPackage.load(newest ? { ...newest, package: workflow.package } : null);
   }
 
   /** The workflow the server answered; the editor keeps its content. */
@@ -188,10 +250,22 @@ class SagaPackage {
     SagaPackage.renderRevisions();
     SagaPackage.renderState();
     SagaPackage.renderFindings();
-    SagaPackage.editor?.updateProps({ validator: () => SagaPackage.validationErrors() });
+    SagaPackage.editor?.updateProps({
+      readOnly: !SagaPackage.editable(),
+      validator: (json) => SagaPackage.validationErrors(json),
+    });
   }
 
-  static createEditor() {
+  /** Whether the moderator edits the package: an approved revision, or a stale workflow, is read only. */
+  static editable() {
+    return SagaPackage.canMutate && !SagaPackage.workflow?.locks?.metadata;
+  }
+
+  /**
+   * Creates the editor on a document, once the view holds the candidate it shows. An editor that renders
+   * nothing shows the error state.
+   */
+  static createEditor(json) {
     if (!s('.jse-dark-theme-link'))
       append(
         'head',
@@ -202,56 +276,173 @@ class SagaPackage {
           href="${getProxyPath()}styles/vanilla-jsoneditor/jse-theme-dark.css"
         />`,
       );
-    SagaPackage.editor?.destroy();
-    SagaPackage.editor = createJSONEditor({
-      target: s('.saga-package-editor'),
+    const host = s('.saga-package-editor');
+    const editor = createJSONEditor({
+      target: host,
       props: {
-        content: { json: {} },
+        content: { json },
         mode: 'tree',
-        readOnly: !SagaPackage.canMutate,
+        readOnly: !SagaPackage.editable(),
         mainMenuBar: true,
         navigationBar: true,
         statusBar: true,
-        validator: () => SagaPackage.validationErrors(),
+        validator: (value) => SagaPackage.validationErrors(value),
         onChange: (content) => SagaPackage.changed(content),
       },
     });
-    const theme = () => s('.saga-package-editor')?.classList.toggle('jse-theme-dark', darkTheme);
+    const theme = () => host.classList.toggle('jse-theme-dark', darkTheme);
     theme();
     ThemeEvents['saga-package-json-editor'] = theme;
+    requestAnimationFrame(() => {
+      if (SagaPackage.editor === editor && !host.firstElementChild)
+        SagaPackage.fail('The JSON editor rendered nothing', () => SagaPackage.reopen());
+    });
+    return editor;
   }
 
-  /** The findings of the last check, at their paths, while the editor holds the revision it checked. */
-  static validationErrors() {
+  /** Shows a document in the editor, and creates the editor on it when there is none. */
+  static open(json) {
+    if (!s('.saga-package-editor')) return;
+    try {
+      if (SagaPackage.editor) SagaPackage.editor.set({ json });
+      else SagaPackage.editor = SagaPackage.createEditor(json);
+    } catch (error) {
+      SagaPackage.fail(`The JSON editor cannot show the package: ${error.message}`, () => SagaPackage.reopen());
+    }
+  }
+
+  /** Creates the editor again on what it held, unsaved changes included. */
+  static reopen() {
+    SagaPackage.unmount();
+    SagaPackage.state = SagaPackage.candidate ? 'ready' : 'empty';
+    SagaPackage.renderStatus();
+    SagaPackage.open(SagaPackage.current ?? SagaPackage.candidate?.package ?? {});
+  }
+
+  /** Shows the error state with its retry, and reports the failure. */
+  static fail(message, retry) {
+    logger.error(message);
+    Object.assign(SagaPackage, { state: 'error', retry });
+    SagaPackage.renderStatus(message);
+  }
+
+  /** The state of the editor above it: nothing once it shows a revision. */
+  static renderStatus(message = '') {
+    const slot = s('.saga-package-status');
+    if (!slot) return;
+    slot.dataset.state = SagaPackage.state;
+    if (SagaPackage.state === 'error') {
+      slot.innerHTML = html`<div class="studio-form-dirty" role="alert">
+        ${escapeHtml(message)}
+        <button type="button" class="studio-form-button saga-package-retry">
+          <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Try again
+        </button>
+      </div>`;
+      slot.querySelector('.saga-package-retry').onclick = () => SagaPackage.retry?.();
+      return;
+    }
+    slot.innerHTML =
+      SagaPackage.state === 'loading' && message
+        ? html`<div class="studio-form-hint" role="status">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> ${escapeHtml(message)}
+          </div>`
+        : '';
+  }
+
+  /**
+   * The findings of the last validation, while the editor holds the revision it validated, each at the
+   * nearest node of `json` its path names.
+   */
+  static validationErrors(json) {
     const { validation } = SagaPackage.workflow ?? {};
     if (!validation || validation.revision !== SagaPackage.candidate?.revision || SagaPackage.dirty()) return [];
-    return validation.findings.map(({ path, message }) => ({ path, message, severity: 'error' }));
+    const at =
+      (severity) =>
+      ({ path, message }) => ({ path: presentPath(json, path), message, severity });
+    return [...validation.findings.map(at('error')), ...(validation.warnings ?? []).map(at('warning'))];
   }
 
-  /** Puts a candidate in the editor: its package becomes the content to compare edits with. */
+  /**
+   * Puts a candidate in the editor: its package becomes the content to compare edits with. No candidate
+   * is the empty state: the editor holds an empty package to write. A candidate without its package is
+   * an error, never an empty document.
+   */
   static load(candidate) {
-    SagaPackage.candidate = candidate;
-    SagaPackage.current = candidate?.package ?? null;
-    SagaPackage.editor?.set({ json: candidate?.package ?? {} });
+    if (candidate && (candidate.package === null || typeof candidate.package !== 'object'))
+      return SagaPackage.fail(`Revision ${candidate.revision} came without its package`, () =>
+        SagaPackage.show(candidate.revision),
+      );
+    Object.assign(SagaPackage, {
+      candidate,
+      current: candidate?.package ?? null,
+      state: candidate ? 'ready' : 'empty',
+      retry: null,
+    });
+    SagaPackage.renderStatus();
+    SagaPackage.open(candidate?.package ?? {});
     SagaPackage.renderRevisions();
     SagaPackage.renderState();
     SagaPackage.renderFindings();
     SagaPackage.renderSummary();
-    htmls('.saga-package-diff-list', '');
+    if (s('.saga-package-diff-list')) htmls('.saga-package-diff-list', '');
   }
 
-  /** Reads one candidate revision and puts it in the editor, once unsaved changes are confirmed away. */
+  /**
+   * Reads one candidate revision and puts it in the editor, once unsaved changes are confirmed away. A
+   * read the workflow outlived shows nothing.
+   */
   static async show(revision) {
     if (SagaPackage.dirty() && !(await SagaPackage.confirm('Leave the unsaved changes of the editor?'))) {
       SagaPackage.renderRevisions();
       return;
     }
+    const id = SagaPackage.workflow._id;
+    SagaPackage.state = 'loading';
+    SagaPackage.renderStatus(`Reading revision ${revision}…`);
+    const { status, data, message } = await CyberiaSagaWorkflowService.getCandidate({ id, revision }).catch(
+      (error) => ({ status: 'error', message: error.message }),
+    );
+    if (SagaPackage.workflow?._id !== id) return;
+    if (status !== 'success') {
+      SagaPackage.renderRevisions();
+      return SagaPackage.fail(`Revision ${revision} cannot be read: ${message}`, () => SagaPackage.show(revision));
+    }
+    SagaPackage.load(data);
+  }
+
+  /**
+   * Puts a package over the revision the editor holds, as unsaved changes: a package a generation made
+   * but no candidate took. A save makes it a revision. With `revision`, the differences from that
+   * revision show at once.
+   * @param {Object} pkg
+   * @param {number|null} [revision]
+   */
+  static async propose(pkg, revision = null) {
+    SagaPackage.open(pkg);
+    SagaPackage.changed({ json: pkg });
+    const from = s('.saga-package-diff-from');
+    if (!revision || !from?.querySelector(`option[value="${revision}"]`)) return;
+    from.value = String(revision);
+    await SagaPackage.diff();
+  }
+
+  /**
+   * Saves the package of the approved revision as `<saga-code>.json`, exactly as the revision holds it,
+   * in the canonical form of its content file. It reads the revision and writes nothing.
+   */
+  static async download() {
+    const { approval, approved, _id: id, sagaCode } = SagaPackage.workflow ?? {};
+    if (!approved) return;
     const { status, data, message } = await CyberiaSagaWorkflowService.getCandidate({
-      id: SagaPackage.workflow._id,
-      revision,
+      id,
+      revision: approval.revision,
     });
     if (status !== 'success') return notify(escapeHtml(message), 'error');
-    SagaPackage.load(data);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([`${canonical(data.package)}\n`], { type: 'application/json' }));
+    link.download = `${data.package.saga?.code || sagaCode}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
   }
 
   static changed(content) {
@@ -271,6 +462,7 @@ class SagaPackage {
   }
 
   static renderRevisions() {
+    if (!s('.saga-package-revision')) return;
     const { candidates = [] } = SagaPackage.workflow ?? {};
     const option = ({ revision, kind, sagaCode, at }) =>
       html`<option value="${revision}" ${revision === SagaPackage.candidate?.revision ? 'selected' : ''}>
@@ -287,29 +479,36 @@ class SagaPackage {
   static renderState() {
     const { workflow, candidate } = SagaPackage;
     if (!workflow || !s('.saga-package-state')) return;
+    s('.saga-package-identity').textContent =
+      `${workflow.sagaCode || 'New saga'} · ${candidate ? `revision ${candidate.revision}` : 'no revision yet'}`;
     const dirty = SagaPackage.dirty();
-    const checked = workflow.validation?.digest === candidate?.digest ? workflow.validation : null;
-    const applied = workflow.applied?.digest === candidate?.digest;
-    const sources = workflow.capabilities?.sources;
+    const newest = workflow.latest;
+    const validation = workflow.validation?.digest === candidate?.digest ? workflow.validation : null;
+    const approved = workflow.approved && newest?.digest === candidate?.digest;
+    const { sources } = workflow.capabilities ?? {};
+    const lock = workflow.locks?.metadata ?? '';
     const text = !candidate
-      ? 'No candidate yet: generate one, or write a package and save it.'
-      : SagaPackage.current === null
-        ? 'The editor holds text that is not JSON.'
-        : dirty
-          ? `Unsaved changes over revision ${candidate.revision}.`
-          : applied
-            ? `Revision ${candidate.revision} is in the content source.`
-            : checked
-              ? checked.ok
-                ? `Revision ${candidate.revision} passes the content rules. Apply it to the content source.`
-                : `Revision ${candidate.revision} has ${plural(checked.findings.length, 'finding')}.`
-              : `Revision ${candidate.revision} is not checked yet.`;
+      ? 'No candidate yet: write a package and validate it, or generate one with AI.'
+      : lock && !dirty
+        ? `Read only. ${lock}.`
+        : SagaPackage.current === null
+          ? 'The editor holds text that is not JSON.'
+          : dirty
+            ? `Unsaved changes over revision ${candidate.revision}: Save and validate makes them the newest revision.`
+            : candidate.revision !== newest?.revision
+              ? `Revision ${candidate.revision} is older than the newest revision ${newest?.revision}: save it to make it the newest again.`
+              : approved
+                ? `Revision ${candidate.revision} is valid and approved: continue to the Procedural Auto Run.`
+                : validation
+                  ? `Revision ${candidate.revision} has ${plural(validation.findings.length, 'blocking finding')}.`
+                  : `Revision ${candidate.revision} is not validated yet.`;
     htmls('.saga-package-state', escapeHtml(text));
     htmls(
       '.saga-package-dirty',
       dirty && SagaPackage.current !== null
         ? html`<div class="studio-form-dirty" role="status">
-            Unsaved changes. Save a draft to keep them as a new revision; nothing changes outside this workflow.
+            Unsaved changes. Save a draft, or Save and validate, to keep them as a new revision; nothing changes outside
+            this workflow.
           </div>`
         : '',
     );
@@ -319,18 +518,27 @@ class SagaPackage {
       button.disabled = disabled;
       button.title = title;
     };
-    const idle = !SagaPackage.busy && SagaPackage.canMutate;
-    set('.saga-package-save', !idle || !dirty || SagaPackage.current === null);
+    const idle = !SagaPackage.busy && SagaPackage.editable();
+    set(
+      '.saga-package-save',
+      !idle || SagaPackage.current === null || (!dirty && candidate?.revision === newest?.revision),
+    );
     set('.saga-package-reset', !dirty);
+    const label = s('.saga-package-validate span');
+    if (label) label.textContent = dirty ? 'Save and validate' : 'Validate';
     set(
       '.saga-package-validate',
-      !idle || !candidate || dirty || !sources,
-      sources ? '' : 'This host has no content source checkout',
+      !idle || SagaPackage.current === null || (!dirty && candidate?.revision !== newest?.revision) || !sources,
+      sources
+        ? 'Validate the newest revision with no LLM: a valid package becomes the approved revision'
+        : 'This host has no content source checkout',
     );
     set(
-      '.saga-package-apply',
-      !idle || !candidate || dirty || !checked?.ok || applied || !sources,
-      checked?.ok ? '' : 'Validate the revision and clear its findings first',
+      '.saga-package-download',
+      !workflow.approved,
+      workflow.approved
+        ? `Download revision ${workflow.approval.revision}, the approved revision`
+        : 'Validate a revision first: Download JSON saves the approved revision',
     );
   }
 
@@ -343,20 +551,36 @@ class SagaPackage {
         '.saga-package-findings',
         html`<h4>Validation</h4>
           <div class="studio-form-hint">
-            Validate runs the cyberia-content rules on this revision: the package schema, the foundation and every other
-            saga, the quest graph and the interactions. It changes nothing.
+            Validate checks the newest revision with no LLM: the cyberia-content rules against the foundation, every
+            other saga and the runtime contract, and every metadata gate of its completeness report. It changes nothing,
+            and a valid revision becomes the approved revision.
           </div>`,
       );
       return;
     }
+    const warnings = validation.warnings ?? [];
+    const entries = [
+      ...validation.findings.map((finding) => ({ ...finding, level: 'Blocks' })),
+      ...warnings.map((finding) => ({ ...finding, level: 'Warning' })),
+    ];
     htmls(
       '.saga-package-findings',
-      html`<h4>Validation · ${validation.ok ? 'passes' : plural(validation.findings.length, 'finding')}</h4>
+      html`<h4>
+          Validation ·
+          ${
+            validation.ok
+              ? warnings.length > 0
+                ? `valid with ${plural(warnings.length, 'warning')}`
+                : 'valid'
+              : plural(validation.findings.length, 'blocking finding')
+          }
+        </h4>
         <div class="studio-form-hint">Checked ${escapeHtml(new Date(validation.checkedAt).toLocaleString())}</div>
-        ${validation.findings
+        ${entries
           .map(
             (finding, index) =>
               html`<div class="saga-package-finding">
+                <strong>${finding.level}</strong>
                 <button type="button" class="saga-package-link" data-finding="${index}">
                   ${escapeHtml(finding.id)}
                 </button>
@@ -366,7 +590,7 @@ class SagaPackage {
           .join('')}`,
     );
     for (const button of document.querySelectorAll('.saga-package-findings [data-finding]'))
-      button.onclick = () => SagaPackage.focus(validation.findings[Number(button.dataset.finding)].path);
+      button.onclick = () => SagaPackage.focus(entries[Number(button.dataset.finding)].path);
   }
 
   /** The definitions of the editor by kind, each with what it names; a name of the package opens it. */
@@ -460,6 +684,10 @@ class SagaPackage {
   }
 
   /** Runs one server operation at a time; its answer is the new workflow view. */
+  /**
+   * Sends one request and shows the workflow it answers. `done` is the notice, or a function of the
+   * answer that gives the notice and its status.
+   */
   static async operate(run, done) {
     if (SagaPackage.busy) return null;
     SagaPackage.busy = true;
@@ -471,7 +699,8 @@ class SagaPackage {
       SagaPackage.renderState();
       return null;
     }
-    notify(done);
+    const [text, status] = typeof done === 'function' ? done(result.data) : [done, 'success'];
+    notify(escapeHtml(text), status);
     await SagaPackage.onChanged(result.data);
     return result.data;
   }
@@ -486,6 +715,7 @@ class SagaPackage {
       'Draft saved as a new revision',
     );
     if (view) SagaPackage.load({ ...view.candidates.at(-1), package: view.package });
+    return view;
   }
 
   static async reset() {
@@ -493,30 +723,24 @@ class SagaPackage {
     SagaPackage.load(SagaPackage.candidate);
   }
 
+  /**
+   * Validates the newest revision with no LLM. Unsaved changes first become the newest revision, so the
+   * validation reads what the editor shows.
+   * @returns {Promise<Object|null>} The workflow view, or null when nothing was validated.
+   */
   static async validate() {
-    const { revision } = SagaPackage.candidate ?? {};
-    if (!revision) return;
-    await SagaPackage.operate(
-      () => CyberiaSagaWorkflowService.validate({ id: SagaPackage.workflow._id, revision }),
-      `Revision ${revision} checked`,
-    );
-  }
-
-  static async confirmApply() {
-    const { revision, sagaCode } = SagaPackage.candidate ?? {};
-    const code = sagaCode || SagaPackage.current?.saga?.code;
-    if (
-      !revision ||
-      !(await SagaPackage.confirm(
-        `Write revision ${revision} to src/content/sagas/${escapeHtml(code)}.json of the content source? Nothing is built,
-        imported or released: commit, build and import it with the content release steps.`,
-        'Apply',
-      ))
-    )
-      return;
-    await SagaPackage.operate(
-      () => CyberiaSagaWorkflowService.apply({ id: SagaPackage.workflow._id, revision }),
-      `Revision ${revision} is in the content source`,
+    if (SagaPackage.dirty() && !(await SagaPackage.save())) return null;
+    const { _id: id, latest } = SagaPackage.workflow ?? {};
+    if (!latest) return null;
+    return await SagaPackage.operate(
+      () => CyberiaSagaWorkflowService.validate({ id, revision: latest.revision }),
+      ({ validation }) =>
+        validation.ok
+          ? [`Revision ${validation.revision} is valid and approved: continue to the Procedural Auto Run`, 'success']
+          : [
+              `Revision ${validation.revision} has ${plural(validation.findings.length, 'blocking finding')}`,
+              'warning',
+            ],
     );
   }
 
@@ -529,7 +753,6 @@ class SagaPackage {
       body: { package: SagaPackage.current, revision },
     });
     if (status !== 'success') return notify(escapeHtml(message), 'error');
-    const OPS = { add: ['fa-plus', 'Added'], remove: ['fa-minus', 'Removed'], change: ['fa-pen', 'Changed'] };
     htmls(
       '.saga-package-diff-list',
       data.total === 0
@@ -538,26 +761,16 @@ class SagaPackage {
               ${plural(data.total, 'difference')} from revision
               ${data.revision}${data.total > data.entries.length ? `; the first ${data.entries.length} show` : ''}
             </div>
-            ${data.entries
-              .map(
-                ({ path, op, before, after }) =>
-                  html`<div class="saga-package-change">
-                    <i class="fa-solid ${OPS[op][0]}" aria-hidden="true"></i> ${OPS[op][1]}
-                    <code>${escapeHtml(path.join(' › ') || '(package)')}</code>
-                    ${op !== 'add' ? html`<div class="studio-form-hint">was <code>${escapeHtml(shortValue(before))}</code></div>` : ''}
-                    ${op !== 'remove' ? html`<div class="studio-form-hint">now <code>${escapeHtml(shortValue(after))}</code></div>` : ''}
-                  </div>`,
-              )
-              .join('')}`,
+            ${changeList(data.entries)}`,
     );
   }
 
   /** Frees the editor and its theme hook. */
   static unmount() {
-    SagaPackage.editor?.destroy();
+    SagaPackage.editor?.destroy().catch((error) => logger.warn(`The JSON editor did not close: ${error.message}`));
     SagaPackage.editor = null;
     delete ThemeEvents['saga-package-json-editor'];
   }
 }
 
-export { SagaPackage };
+export { SagaPackage, CHANGE_STYLE, changeList };

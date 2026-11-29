@@ -65,3 +65,16 @@ export function resolveGenerator({ id, itemType, mode }) {
   if (!generator.modes.includes(mode)) throw new RangeError(`Generator ${generator.id} does not run ${mode}`);
   return generator;
 }
+
+/**
+ * What the render contract of an item type finds wrong in a render: the `renderProblems` of each
+ * generator of the type. A type no generator checks has no contract beyond the render itself.
+ * @param {string} itemType
+ * @param {Object} renderSource - A decoded render source.
+ * @returns {string[]}
+ * @memberof CyberiaProceduralGenerators
+ */
+export const renderContractProblems = (itemType, renderSource) =>
+  Object.values(GENERATORS)
+    .filter((generator) => generator.itemType === itemType && generator.renderProblems)
+    .flatMap((generator) => generator.renderProblems(renderSource));

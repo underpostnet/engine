@@ -41,6 +41,11 @@ const CyberiaProceduralPopulationController = {
   publish: serviceHandler(Service.publish),
   retryPublication: serviceHandler(Service.retryPublication),
   cancelPublication: serviceHandler(Service.cancelPublication),
+  autoRun: serviceHandler(Service.autoRun),
+  autoRunEvents: serviceHandler(Service.autoRunEvents),
+  pauseAutoRun: serviceHandler(Service.pauseAutoRun),
+  resumeAutoRun: serviceHandler(Service.resumeAutoRun),
+  stopAutoRun: serviceHandler(Service.stopAutoRun),
   cancel: serviceHandler(Service.cancel),
   delete: serviceHandler(Service.delete),
 };

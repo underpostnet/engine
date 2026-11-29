@@ -1754,9 +1754,10 @@ class Modal {
    * Render a confirmation dialog and return a promise resolving to the user's choice. One dialog
    * per id: a call for an id whose dialog is open waits for the same answer. The body scrolls inside
    * the viewport and the buttons stay in view. `confirmLabel` names the action; `danger` marks it
-   * destructive and gives the focus to Cancel.
+   * destructive and gives the focus to Cancel. The answer holds the value of each named field of the
+   * dialog as it closes (a checkbox or a radio only when checked; one value per name).
    * @param {{ id: string, html: Function, icon?: string, confirmLabel?: string, danger?: boolean, disableBtnCancel?: boolean }} options
-   * @returns {Promise<{ status: 'confirm'|'cancelled' }>}
+   * @returns {Promise<{ status: 'confirm'|'cancelled', values: Object<string, string> }>}
    */
   static RenderConfirm(options) {
     const { id } = options;
@@ -1933,6 +1934,12 @@ class Modal {
       const end = (status) => {
         if (closing) return;
         closing = true;
+        // The dialog leaves the DOM before it answers: the answer carries what its named fields hold.
+        const values = Object.fromEntries(
+          [...(s(`.${id}`)?.querySelectorAll('[name]') ?? [])]
+            .filter((field) => !['checkbox', 'radio'].includes(field.type) || field.checked)
+            .map((field) => [field.name, field.value]),
+        );
         const background = s(`.background-confirm-modal-${id}`);
         if (background) {
           background.style.pointerEvents = 'none';
@@ -1945,7 +1952,7 @@ class Modal {
           done = true;
           if (background) background.remove();
           Modal.removeModal(id);
-          resolve({ status });
+          resolve({ status, values });
         };
         const modal = s(`.${id}`);
         if (!modal) return finish();

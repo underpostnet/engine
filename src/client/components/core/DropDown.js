@@ -86,14 +86,15 @@ class DropDown {
   static Tokens = {};
   static async instance(options) {
     const id = options.id ? options.id : getId(DropDown.Tokens, 'dropdown-');
-    // The deferred work below acts only while this instance owns the id: a newer one replaces it.
+    // The deferred work below acts only while this instance owns the id and its markup is in the page:
+    // a newer instance replaces it, and a caller may drop or detach the markup it returns.
     const token = (DropDown.Tokens[id] = {
       onClickEvents: {},
       lastSelectValue: undefined,
       oncheckvalues: {},
       originData: options.data ? newInstance(options.data) : [],
     });
-    const owned = () => DropDown.Tokens[id] === token;
+    const owned = () => DropDown.Tokens[id] === token && Boolean(s(`.${id}`));
     const listboxId = `${id}-listbox`;
     const searchVisible = !options.disableSearchBox;
     const panel = () => s(`.dropdown-option-${id}`);
@@ -318,6 +319,7 @@ class DropDown {
         const isGroup = optionData.kind === 'group' || optionData.nonSelectable === true;
         if (!isGroup) {
           setTimeout(() => {
+            if (!owned()) return;
             const onclick = async (e) => {
               if (options && options.lastSelectClass && s(`.dropdown-option-${DropDown.Tokens[id].lastSelectValue}`)) {
                 s(`.dropdown-option-${DropDown.Tokens[id].lastSelectValue}`).classList.remove(options.lastSelectClass);

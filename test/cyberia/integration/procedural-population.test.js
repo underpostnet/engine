@@ -13,6 +13,7 @@ import {
   cancelPopulation,
   createPopulation,
   deletePopulation,
+  followImportedBindings,
   forgetRemoved,
   getDraft,
   getPopulation,
@@ -601,6 +602,33 @@ describe.skipIf(!mongodBinary)('map population on a real MongoDB', () => {
         status: 400,
         message: 'definition is not a resolution: keep, render, template, author',
       });
+      await deletePopulation({ models: all(), id: population._id, options: host });
+    });
+
+    it('follows a binding a saga import moved for a kept item, and keeps the conflict of any other binding', async () => {
+      const population = await create('violet-array');
+      const binding = (await models().CyberiaItemCatalog.bindingsOf(['small-skin'])).get('small-skin');
+      const kept = await keep(population._id, 'small-skin');
+      const imported = await publishItem('small-import', { renderSource: square(24) });
+      await rebind('small-skin', imported);
+      expect(targetOf(await view(population._id), 'small-skin').state).toBe('conflict');
+      const move = { itemId: 'small-skin', from: cids['small-skin'], to: imported };
+      const follow = (moves) => followImportedBindings({ models: all(), id: population._id, moves });
+
+      expect(await follow([{ ...move, to: 'another-definition' }])).toEqual([]);
+      expect(targetOf(await view(population._id), 'small-skin').state).toBe('conflict');
+      expect(await follow([move])).toEqual([move]);
+      const followed = await view(population._id);
+      expect(targetOf(followed, 'small-skin')).toMatchObject({
+        state: 'kept',
+        cid: imported,
+        hasRender: true,
+        observed: { cid: imported, bindingRevision: binding.revision + 1 },
+      });
+      expect(followed.revision).toBe(kept.revision);
+      expect(await follow([move])).toEqual([]);
+
+      await rebind('small-skin', cids['small-skin']);
       await deletePopulation({ models: all(), id: population._id, options: host });
     });
 

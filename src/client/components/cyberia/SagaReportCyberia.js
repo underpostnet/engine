@@ -1,8 +1,9 @@
 /**
- * The completeness report view of the Saga Engine: the seven gates, then one row per dependency by
+ * The completeness report view of the Saga Engine: the readiness gates, then one row per dependency by
  * category, with its status, what resolves it, the sagas and worlds that share it, and the editor
- * that owns it. The server builds the report; this view shows it, filters it, and sends the links and
- * exclusions the moderator picks.
+ * that owns it. A row the publication writes is pending, apart from what blocks the candidate. The
+ * server builds the report; this view shows it, filters it, and sends the links and exclusions the
+ * moderator picks.
  *
  * @module src/client/components/cyberia/SagaReportCyberia.js
  */
@@ -11,20 +12,23 @@ import { escapeHtml } from '../core/VanillaJs.js';
 /** The categories of a report, in the order a moderator works through them. */
 const CATEGORIES = Object.freeze([
   { id: 'semantic', label: 'Package', icon: 'fa-solid fa-file-code' },
+  { id: 'composition', label: 'Map compositions', icon: 'fa-solid fa-layer-group' },
+  { id: 'coverage', label: 'Gameplay coverage', icon: 'fa-solid fa-chess-board' },
   { id: 'maps', label: 'Maps', icon: 'fa-solid fa-map' },
   { id: 'items', label: 'Items', icon: 'fa-solid fa-cube' },
   { id: 'providers', label: 'Characters and providers', icon: 'fa-solid fa-user-tag' },
   { id: 'quests', label: 'Quests', icon: 'fa-solid fa-scroll' },
   { id: 'actions', label: 'Actions', icon: 'fa-solid fa-handshake' },
+  { id: 'world', label: 'World drafts', icon: 'fa-solid fa-earth-americas' },
   { id: 'dialogues', label: 'Dialogues', icon: 'fa-solid fa-comments' },
   { id: 'skills', label: 'Skills', icon: 'fa-solid fa-wand-sparkles' },
-  { id: 'release', label: 'Release', icon: 'fa-solid fa-box-archive' },
   { id: 'definitions', label: 'Definitions and sources', icon: 'fa-solid fa-sitemap' },
 ]);
 
 const LEVELS = Object.freeze({
   error: { label: 'Blocking', icon: 'fa-solid fa-circle-xmark' },
   warning: { label: 'Warning', icon: 'fa-solid fa-triangle-exclamation' },
+  pending: { label: 'Pending publication', icon: 'fa-solid fa-hourglass-half' },
   excluded: { label: 'Excluded', icon: 'fa-solid fa-ban' },
   ok: { label: 'OK', icon: 'fa-solid fa-circle-check' },
 });
@@ -32,6 +36,7 @@ const LEVELS = Object.freeze({
 const GATE_STATES = Object.freeze({
   pass: { label: 'Passes', icon: 'fa-solid fa-circle-check' },
   warning: { label: 'Warnings', icon: 'fa-solid fa-triangle-exclamation' },
+  pending: { label: 'Valid candidate — pending publication', icon: 'fa-solid fa-hourglass-half' },
   blocked: { label: 'Blocked', icon: 'fa-solid fa-circle-xmark' },
 });
 
@@ -40,8 +45,7 @@ const REMEDIES = Object.freeze({
   generate: 'Generate or place it',
   decide: 'Decide',
   broken: 'Broken reference',
-  import: 'Build and import',
-  apply: 'Apply the candidate',
+  publish: 'Publication writes it',
   sync: 'Synchronize',
   shared: 'Shared',
   excluded: 'Excluded',
@@ -49,23 +53,46 @@ const REMEDIES = Object.freeze({
 });
 
 /** The label of the action a link opens. */
-const linkLabel = ({ view, action }) =>
+const linkLabel = ({ view, action, draft }) =>
   action === 'generate-item'
     ? 'Generate variants'
     : action === 'start-population'
       ? 'Start a map population'
-      : ({
-          package: 'Open in the package',
-          procedural: 'Open in the Procedural Engine',
-          'action-engine': 'Open in the Action Engine',
-          'entity-engine': 'Open in the Entity Engine',
-          'item-catalog': 'Open the item catalog',
-          'economy-engine': 'Open the economy',
-          'market-engine': 'Open the market',
-          'instance-engine': 'Open the Instance Studio',
-          integration: 'Resolve the provider',
-          release: 'Release steps',
-        }[view] ?? 'Open');
+      : view === 'map-engine' && draft
+        ? 'Open the map draft in the Map Engine'
+        : ({
+            package: 'Open in the package',
+            procedural: 'Open in the Procedural Engine',
+            'action-engine': 'Open in the Action Engine',
+            'entity-engine': 'Open in the Entity Engine',
+            'item-catalog': 'Open the item catalog',
+            'economy-engine': 'Open the economy',
+            'market-engine': 'Open the market',
+            'instance-engine': 'Open the Instance Studio',
+            'map-engine': 'Open in the Map Engine',
+            integration: 'Resolve the provider',
+            'metadata-run': 'Open Metadata review',
+            drafts: 'Review the world draft',
+            'topology-review': 'Open the World Topology Review',
+          }[view] ?? 'Open');
+
+/**
+ * The control of a review link: a button that opens it, or, for a live document the saga does not
+ * change (`live`), a disabled button with the reason beside it.
+ * @param {Object} link
+ * @param {string} className - The class the host binds its click on.
+ * @param {string} data - The data attributes of the button, escaped.
+ * @returns {string}
+ */
+const linkControl = (link, className, data) =>
+  link.live
+    ? html`<button type="button" class="studio-form-button" disabled title="${escapeHtml(link.live)}">
+          ${escapeHtml(linkLabel(link))}
+        </button>
+        <span class="studio-form-hint">${escapeHtml(link.live)}</span>`
+    : html`<button type="button" class="studio-form-button ${className}" ${data}>
+        ${escapeHtml(linkLabel(link))}
+      </button>`;
 
 class SagaReport {
   static style = css`
@@ -98,7 +125,9 @@ class SagaReport {
     .saga-report-gate[data-state='pass'] {
       border-left-color: #2e9d57;
     }
-    .saga-report [data-level='excluded'] {
+    .saga-report [data-level='excluded'],
+    .saga-report [data-level='pending'],
+    .saga-report-gate[data-state='pending'] {
       border-left-color: #888;
     }
     .saga-report [data-level='error'] > .saga-report-row-head i,
@@ -166,7 +195,7 @@ class SagaReport {
     const { level = 'open', categories = CATEGORIES.map((category) => category.id) } = filter;
     const shown = (row) =>
       level === 'all' || (level === 'open' ? row.level === 'error' || row.level === 'warning' : row.level === level);
-    const order = ['error', 'warning', 'excluded', 'ok'];
+    const order = ['error', 'warning', 'pending', 'excluded', 'ok'];
     const rowHtml = (row) =>
       html`<div class="saga-report-row" data-level="${row.level}">
         <div class="saga-report-row-head">
@@ -190,19 +219,9 @@ class SagaReport {
         ${row.exclusion ? html`<div class="studio-form-hint">Excluded: ${escapeHtml(row.exclusion.reason)}</div>` : ''}
         ${row.link?.command ? html`<div class="studio-form-hint">Run <code>${escapeHtml(row.link.command)}</code></div>` : ''}
         <div class="saga-report-row-actions">
+          ${row.link && !row.link.command ? linkControl(row.link, 'saga-report-link', `data-key="${escapeHtml(row.key)}"`) : ''}
           ${
-            row.link && !row.link.command
-              ? html`<button
-                  type="button"
-                  class="studio-form-button saga-report-link"
-                  data-key="${escapeHtml(row.key)}"
-                >
-                  ${escapeHtml(linkLabel(row.link))}
-                </button>`
-              : ''
-          }
-          ${
-            canExclude && (row.level === 'error' || row.level === 'warning')
+            canExclude && !row.mandatory && (row.level === 'error' || row.level === 'warning')
               ? html`<button
                   type="button"
                   class="studio-form-button saga-report-exclude"
@@ -266,18 +285,20 @@ class SagaReport {
                     ${escapeHtml(gate.label)}</strong
                   >
                   ${escapeHtml(GATE_STATES[gate.status].label)} · ${gate.errors} blocking · ${gate.warnings}
-                  warnings${gate.excluded ? ` · ${gate.excluded} excluded` : ''}
+                  warnings${gate.pending ? ` · ${gate.pending} pending publication` : ''}${gate.excluded ? ` · ${gate.excluded} excluded` : ''}
                 </div>`,
             )
             .join('')}
         </div>
         <div class="studio-form-hint" role="status">
-          ${report.counts.error ?? 0} blocking · ${report.counts.warning ?? 0} warnings · ${report.counts.excluded ?? 0}
-          excluded · ${report.counts.ok ?? 0} ready · read ${escapeHtml(new Date(report.generatedAt).toLocaleString())}
+          ${report.counts.error ?? 0} blocking · ${report.counts.warning ?? 0} warnings · ${report.counts.pending ?? 0}
+          pending publication · ${report.counts.excluded ?? 0} excluded · ${report.counts.ok ?? 0} ready · read
+          ${escapeHtml(new Date(report.generatedAt).toLocaleString())}
         </div>
         <div class="saga-report-filters" role="group" aria-label="Show rows">
           ${levelButton('open', 'Open work')} ${levelButton('error', 'Blocking')} ${levelButton('warning', 'Warnings')}
-          ${levelButton('excluded', 'Excluded')} ${levelButton('all', 'All')}
+          ${levelButton('pending', 'Pending publication')} ${levelButton('excluded', 'Excluded')}
+          ${levelButton('all', 'All')}
         </div>
         ${groups}
       </div>`;
@@ -316,4 +337,4 @@ class SagaReport {
   }
 }
 
-export { SagaReport };
+export { SagaReport, linkControl };

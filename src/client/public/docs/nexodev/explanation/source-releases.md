@@ -35,12 +35,12 @@ A repository never pins itself, so the deployment repository holds the lock and 
 
 ```json
 {
-  "lockVersion": 1,
+  "lockVersion": 2,
   "sources": {
     "cyberia-content": {
       "repository": "underpostnet/cyberia-content",
       "revision": "04f978b0c3b704b22d29813d291fab1240cb1991",
-      "artifact": { "version": "3.0.0", "digest": "sha256:6768c5c7…" }
+      "artifact": { "digest": "sha256:6768c5c7…" }
     },
     "cyberia-server": {
       "repository": "underpostnet/cyberia-server",
@@ -50,18 +50,39 @@ A repository never pins itself, so the deployment repository holds the lock and 
 }
 ```
 
-| Field            | Holds                                                                           |
-| ---------------- | ------------------------------------------------------------------------------- |
-| `lockVersion`    | The version of the document: `1`                                                |
-| `sources.<name>` | One entry per repository, by repository name, in name order                     |
-| `repository`     | The public `owner/name`; the source channel resolves the private mirror         |
-| `revision`       | The exact 40-character commit                                                   |
-| `artifact`       | For a repository that builds an artifact: its `version` and its `sha256` digest |
+| Field            | Holds                                                                   |
+| ---------------- | ----------------------------------------------------------------------- |
+| `lockVersion`    | The version of the document: `2`                                        |
+| `sources.<name>` | One entry per repository, by repository name, in name order             |
+| `repository`     | The public `owner/name`; the source channel resolves the private mirror |
+| `revision`       | The exact 40-character commit                                           |
+| `artifact`       | For a repository that builds an artifact: its `sha256` `digest`         |
+
+A revision and a digest are the identity of a source. A version label is not: the revision fixes the
+package version, and two builds of one version can differ. Repositories released together never share
+a version number.
 
 The lock names no channel: the same lock deploys from either channel. A reader refuses an unknown
 field, a moving reference and a private repository name. `src/server/release/source-lock.js` reads,
 writes and checks it; a product CLI writes it from its checkouts and checks an installed artifact
 against it.
+
+## Versions and identities
+
+Each version-like identifier has one job:
+
+| Identifier                                                  | Identifies                                                | Changes                                                             |
+| ----------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------- |
+| The Underpost version (`package.json`, `Underpost.version`) | A release of the Underpost toolchain and engine           | At an Underpost release: `underpost release` sets every copy        |
+| A source revision                                           | The exact source of one repository                        | At each commit; the lock pins each repository on its own            |
+| An artifact digest                                          | The exact bytes of an artifact                            | With the content: the revision and the digest are its identity      |
+| A product package version                                   | A packed tarball                                          | Only for a distribution that needs one                              |
+| A schema version                                            | A persisted format: a package, a layout, a record, a lock | Only when that format changes; a migration reads the version before |
+| An algorithm version                                        | The rules a seed derives deterministic output from        | Only when the output for the same seed must change                  |
+
+A version label never decides equality: a revision or a digest does. A digest or a fingerprint of the
+inputs replaces a counter that only marks outputs as old. A product repository keeps its own release
+model, and repositories released together never share a version number.
 
 ## Release profiles
 

@@ -119,8 +119,8 @@ describe('the local stack', () => {
       expect.arrayContaining([
         'http://cyberia-client/',
         'http://cyberia-server/api/v1/health/ready',
-        'http://cyberia-client/test/',
-        'http://cyberia-server/test/api/v1/health/ready',
+        `http://cyberia-client${RELEASE_CONTENT.instances[1].path}/`,
+        `http://cyberia-server${RELEASE_CONTENT.instances[1].path}/api/v1/health/ready`,
       ]),
     );
   });
@@ -135,12 +135,12 @@ describe('the local stack', () => {
     );
   });
 
-  it('stages the working trees and the content artifact of the workspace', () => {
+  it('stages the working trees, the content sources among them, and the content artifact of the workspace', () => {
     const context = tempDir('local-stack-context-');
     fs.outputFileSync(path.join(context, 'source/stale.txt'), 'old');
-    const contentRoot = tempDir('local-stack-content-');
+    const contentRoot = workingTree('content');
+    fs.outputFileSync(path.join(contentRoot, '.gitignore'), 'ignored.txt\ndist/\n');
     fs.outputFileSync(path.join(contentRoot, 'dist/manifest.json'), '{}');
-    fs.outputFileSync(path.join(contentRoot, 'src/authored.json'), '{}');
 
     const source = stageLocalEngineSource({
       context,
@@ -154,7 +154,14 @@ describe('the local stack', () => {
     const files = (dir) => fs.readdirSync(path.join(source, dir), { recursive: true }).sort();
     expect(files('engine')).toEqual(['.gitignore', 'tracked', 'tracked/file.txt', 'untracked.txt']);
     expect(fs.readFileSync(path.join(source, 'cyberia-deployment/untracked.txt'), 'utf8')).toBe('deployment untracked');
-    expect(files('cyberia-content')).toEqual(['dist', 'dist/manifest.json']);
+    expect(files('cyberia-content')).toEqual([
+      '.gitignore',
+      'dist',
+      'dist/manifest.json',
+      'tracked',
+      'tracked/file.txt',
+      'untracked.txt',
+    ]);
     expect(fs.existsSync(path.join(source, 'stale.txt'))).toBe(false);
   });
 

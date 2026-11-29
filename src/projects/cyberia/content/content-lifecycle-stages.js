@@ -202,7 +202,6 @@ export const STAGE_VERIFIERS = Object.freeze({
         lockDigest,
         deploymentRevision: head,
         sources: Object.fromEntries(Object.entries(lock.sources).map(([name, entry]) => [name, entry.revision])),
-        contentVersion: content.artifact?.version ?? '',
         contentDigest: content.artifact?.digest ?? '',
       },
       references: { lockDigest, contentDigest: content.artifact?.digest ?? '' },

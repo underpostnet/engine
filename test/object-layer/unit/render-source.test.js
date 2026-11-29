@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  MINIMUM_RENDER_CONTRACT,
   RENDER_SOURCE_FORMAT,
   framesByDirection,
   fromWire,
   hexToRgba,
+  minimumRenderProblems,
   rgbaFrame,
   rgbaToHex,
   sameSource,
@@ -126,5 +128,42 @@ describe('render source by direction', () => {
   it('leaves out a direction with no frame', () => {
     const source = sourceFromDirectionFrames({ framesByCode: { '08': [frame], '02': [] }, frameDurationMs: 90 });
     expect(Object.keys(source.frames)).not.toContain('up_idle');
+  });
+});
+
+describe('the minimum render contract', () => {
+  const idle = (frame) => sourceFromDirectionFrames({ framesByCode: { '08': [frame] }, frameDurationMs: 100 });
+  const drawn = () =>
+    idle([
+      [CLEAR, RED],
+      [RED, CLEAR],
+    ]);
+
+  it('passes a render with an idle frame facing down that shows a pixel', () => {
+    expect(MINIMUM_RENDER_CONTRACT).toEqual({ version: 1, idleCode: '08' });
+    expect(minimumRenderProblems(drawn())).toEqual([]);
+  });
+
+  it('refuses no render, a canvas with no size, a frame of another size and a bad frame duration', () => {
+    expect(minimumRenderProblems(null)).toEqual(['it has no render']);
+    expect(minimumRenderProblems({ ...drawn(), width: 0 })).toEqual(['its canvas is 0×2, not a positive integer size']);
+    expect(minimumRenderProblems({ ...drawn(), frameDurationMs: 0 })).toEqual(['its frame duration is not positive']);
+    const source = drawn();
+    const torn = { ...source, frames: { ...source.frames, down_idle: [Uint8Array.from([0, 1, 0])] } };
+    expect(minimumRenderProblems(torn)).toContain('frame 0 of down_idle is not 2×2 palette indexes');
+  });
+
+  it('refuses a palette index past the palette and a palette of no color', () => {
+    const source = drawn();
+    expect(minimumRenderProblems({ ...source, frames: { down_idle: [Uint8Array.from([0, 1, 1, 9])] } })).toContain(
+      'frame 0 of down_idle is not 2×2 palette indexes',
+    );
+    expect(minimumRenderProblems({ ...source, palette: [] })[0]).toContain('palette holds 1 to');
+  });
+
+  it('refuses a render with no idle frame facing down, or one that shows nothing', () => {
+    const walking = sourceFromDirectionFrames({ framesByCode: { 18: [[[RED]]] }, frameDurationMs: 100 });
+    expect(minimumRenderProblems(walking)).toEqual(['it has no idle frame facing down (08)']);
+    expect(minimumRenderProblems(idle([[CLEAR, CLEAR]]))).toEqual(['its idle frames (08) show no pixel']);
   });
 });

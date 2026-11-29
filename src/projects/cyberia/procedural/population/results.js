@@ -8,7 +8,8 @@
  *
  * A target keeps at most {@link RESULT_LIMIT} results: Generate and a Studio save refuse beyond it.
  * Generate stores new runs, each under the seed of a run index of the population no other run took.
- * Retry runs a failed candidate again under its own seed. A delete stops a run first, then removes
+ * Retry runs a failed candidate again under its own seed. The fallback render is a draft the target
+ * owns, as a Studio save is, and it shows among the results while the target records it. A delete stops a run first, then removes
  * what only that result keeps: the run with its candidate, revisions, render frames, atlas and audit
  * trail, or the draft. Reset deletes every result the workflow owns and keeps what anything else
  * uses. The population audit records each delete and reset.
@@ -16,17 +17,21 @@
  * @module src/projects/cyberia/procedural/population/results.js
  * @namespace CyberiaPopulationResults
  */
-import { runsAnother } from '../../../../api/cyberia-item-catalog/cyberia-item-catalog.model.js';
+import { fallbackText } from '../../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { fromWire } from '../../../../client/components/objectlayer-studio/RenderSource.js';
 import { renderedCids } from '../../catalog/object-layer-catalog.js';
 import { ObjectLayerEngine } from '../../object-layer/object-layer.js';
 import { deleteJob, purgeRevisions, recordAudit, requestError, revisionKeepers } from '../engine.js';
-import { storeJob } from '../jobs/job.js';
+import { fallbackRender } from '../fallback.js';
+import { reserveItems, storeJob } from '../jobs/job.js';
 import { approveItem, retryItem, withdrawApproval } from '../jobs/review.js';
 import { resolveSpec } from '../spec.js';
 import {
   addTarget,
+  bindingProblem,
   capabilitiesNow,
+  choiceAfter,
+  createsItem,
   closedReason,
   entriesOf,
   findDefinitions,
@@ -144,7 +149,7 @@ function draftActions(draft, target, { owned, keptBy }) {
 
 /** The stored definitions a target authored, and the one it uses, newest first. */
 async function definitionsOf({ ObjectLayer }, target) {
-  const cids = [...new Set([...target.drafts, target.definitionCid].filter(Boolean))];
+  const cids = [...new Set([...target.drafts, target.definitionCid, target.fallback?.cid].filter(Boolean))];
   return await ObjectLayer.find(
     { cid: { $in: cids } },
     { cid: 1, origin: 1, archivedAt: 1, createdBy: 1, createdAt: 1, updatedAt: 1 },
@@ -212,6 +217,7 @@ export async function targetResults(models, id, itemId) {
       hasRender,
       keptBy,
       createdBy: definition.createdBy ?? '',
+      fallback: definition.cid === target.fallback?.cid,
       createdAt: definition.createdAt,
       updatedAt: definition.updatedAt,
       actions: closedActions(draftActions({ ...definition, hasRender }, target, { owned, keptBy })),
@@ -268,7 +274,8 @@ async function assertRoom(models, population, target, adding) {
 /**
  * Generates new results of a target from its configuration as it is: `count` runs, each a job under
  * the seed of a run index of the population no other run took, so a reset, a delete or a target added
- * again never brings an earlier result back. A target whose binding moved since the population read it generates nothing.
+ * again never brings an earlier result back. A target whose binding moved since the population read it
+ * generates nothing; a target of an item the saga drafts reads that draft until the publication binds it.
  * @param {Object} params
  * @param {Object} params.models - {@link populationModels}.
  * @param {string} params.id
@@ -277,7 +284,8 @@ async function assertRoom(models, population, target, adding) {
  * @param {string} params.actor
  * @returns {Promise<Object>} {@link populationView}.
  * @throws {Error} 400 for a count out of range or a target no resolution generates; 409 for a closed
- *   population, a moved binding, or a target that keeps {@link RESULT_LIMIT} results.
+ *   population, a moved binding, a new item id another population reserved (with `reservation`), or a
+ *   target that keeps {@link RESULT_LIMIT} results.
  * @memberof CyberiaPopulationResults
  */
 export async function generateTarget({ models, id, itemId, count = 1, actor }) {
@@ -289,23 +297,55 @@ export async function generateTarget({ models, id, itemId, count = 1, actor }) {
     throw requestError(`${itemId} generates nothing: choose a template or its current artwork as the start`);
   const { own, current } = await capabilitiesNow(models, target);
   checkResolution(itemId, current, own, target.resolution);
-  const binding = (await models.CyberiaItemCatalog.resolve([itemId])).get(itemId) ?? null;
-  if (binding !== target.cid)
-    throw requestError(
-      `${runsAnother(itemId, binding, target.cid)}. Keep it to read what it runs now, then choose how to generate it.`,
-      409,
-    );
+  const binding = (await models.CyberiaItemCatalog.resolve([itemId])).get(itemId) ?? '';
+  const draft = population.context.drafts?.[itemId]?.cid ?? '';
+  const moved = bindingProblem({ itemId, previousCid: target.cid ?? '' }, binding, draft, true);
+  if (moved) throw requestError(`${moved}. Keep it to read what it runs now, then choose how to generate it.`, 409);
   await assertRoom(models, population, target, count);
+  if (createsItem(target)) await reserveItems(models, [itemId], population._id);
   const { nextRun: first } = await models.CyberiaProceduralPopulation.findOneAndUpdate(
     { _id: population._id },
     { $inc: { nextRun: count, revision: 1 } },
     { projection: { nextRun: 1 }, returnDocument: 'before' },
   ).lean();
   for (let run = first; run < first + count; run++) {
-    const { spec } = await resolveSpec(models, targetRequest(target, population, run));
+    const { spec } = await resolveSpec(models, targetRequest(target, population, run), population.context.drafts);
     await storeJob({ models, spec, actor, populationId: population._id, populationItemId: itemId });
   }
   return await getPopulation(models, id);
+}
+
+/**
+ * Stores artwork of a target as a draft definition by the one persistence path of the Studio, and
+ * lists it among the drafts of the target when this save created it. Nothing is published or bound
+ * before the population publishes.
+ * @param {Object} params
+ * @param {Object} params.models - {@link populationModels}.
+ * @param {Object} params.population - The open population as read.
+ * @param {Object} params.target
+ * @param {Object} params.data - `item` and `stats`.
+ * @param {Object} params.renderSource - A decoded render source.
+ * @param {string} params.actor
+ * @param {Object} params.options - The API context.
+ * @param {boolean} [params.adds] - Whether the save may add a result, so the target needs room for it.
+ * @returns {Promise<Object>} The stored definition.
+ * @throws {Error} 409 for a target that keeps {@link RESULT_LIMIT} results.
+ */
+async function storeArtwork({ models, population, target, data, renderSource, actor, options, adds = true }) {
+  if (adds) await assertRoom(models, population, target, 1);
+  const startedAt = new Date();
+  const definition = await ObjectLayerEngine.persistObjectLayerDocuments({
+    models,
+    objectLayerRenderFramesData: renderSource,
+    objectLayerData: { data, createdBy: actor },
+    persistOptions: { options, draft: true },
+  });
+  if (definition.origin === 'draft' && definition.createdAt >= startedAt)
+    await models.CyberiaProceduralPopulation.updateOne(
+      { _id: population._id, 'targets.itemId': target.itemId },
+      { $addToSet: { 'targets.$.drafts': definition.cid }, $inc: { revision: 1 } },
+    );
+  return definition;
 }
 
 /**
@@ -331,21 +371,58 @@ export async function authorTarget({ models, id, itemId, body, actor, options })
   if (body.data.item.type !== target.itemType)
     throw requestError(`${itemId} is a ${target.itemType} item, not a ${body.data.item.type} item`);
   if (!body.objectLayerRenderFramesData) throw requestError('The artwork needs its render frames');
-  await assertRoom(models, population, target, 1);
-  const startedAt = new Date();
-  const definition = await ObjectLayerEngine.persistObjectLayerDocuments({
-    models,
-    objectLayerRenderFramesData: fromWire(body.objectLayerRenderFramesData),
-    objectLayerData: { data: body.data, createdBy: actor },
-    persistOptions: { options, draft: true },
-  });
-  if (definition.origin === 'draft' && definition.createdAt >= startedAt)
-    await models.CyberiaProceduralPopulation.updateOne(
-      { _id: population._id, 'targets.itemId': itemId },
-      { $addToSet: { 'targets.$.drafts': definition.cid }, $inc: { revision: 1 } },
-    );
-  await addTarget({ models, id, body: { itemId, cid: definition.cid }, actor });
+  const renderSource = fromWire(body.objectLayerRenderFramesData);
+  const definition = await storeArtwork({ models, population, target, data: body.data, renderSource, actor, options });
+  await addTarget({ models, id: population._id, body: { itemId, cid: definition.cid }, actor });
   return definition;
+}
+
+/**
+ * Gives a target its fallback render ({@link fallbackRender}), an item-type reference mutation else the
+ * primitive fallback, under the semantics of its draft definition when the population holds one. The
+ * target uses it under `author` and records it with its strategy and provenance as its `fallback`: the
+ * item is ready, and a moderator can refine it in the Object Layer Studio. A second call stores nothing
+ * new.
+ * @param {Object} params
+ * @param {Object} params.models - {@link populationModels}.
+ * @param {string} params.id
+ * @param {string} params.itemId
+ * @param {string} params.actor
+ * @param {Object} params.options - The API context.
+ * @param {Date} [params.now]
+ * @returns {Promise<Object>} The `fallback` of the target, with the `refusal` a failed mutation left.
+ * @throws {Error} 404 for an unknown target; 409 for a closed population, a fallback
+ *   {@link fallbackRender} refuses, or a target that keeps {@link RESULT_LIMIT} results.
+ * @memberof CyberiaPopulationResults
+ */
+export async function fallbackTarget({ models, id, itemId, actor, options, now = new Date() }) {
+  const population = await openPopulation(models, id);
+  const { target } = targetOf(population, itemId);
+  const held = Boolean(target.fallback) && target.drafts.includes(target.fallback.cid);
+  const drawn = await fallbackRender({
+    models,
+    itemId,
+    itemType: target.itemType,
+    drafts: population.context.drafts,
+    store: (artwork) => storeArtwork({ models, population, target, ...artwork, actor, options, adds: !held }),
+    options,
+  });
+  const fresh = await openPopulation(models, id);
+  const { at, target: current } = targetOf(fresh, itemId);
+  const fallback = { ...drawn, by: actor, at: now };
+  const used = await resolvedTarget(models, fresh, current, 'author', actor);
+  const chosen = choiceAfter(actor, current, 'author', now);
+  await writeTargets(models, fresh, replaced(fresh, at, { ...used, definitionCid: drawn.cid, chosen, fallback }));
+  await recordAudit(models, {
+    action: 'target.fallback_prepared',
+    actor,
+    populationId: fresh._id,
+    itemId,
+    previousCid: current.definitionCid,
+    newCid: drawn.cid,
+    reason: `${fallbackText(drawn)} (${drawn.semantics} semantics, v${drawn.version}, render contract v${drawn.contractVersion})`,
+  });
+  return fallback;
 }
 
 /** The generated result of a target by its candidate id, with every generated result of the target. */
@@ -384,10 +461,11 @@ export async function selectEntry({ models, id, itemId, body, actor }) {
   if (target.resolution !== entry.source) {
     const { own, current } = await capabilitiesNow(models, target);
     checkResolution(itemId, current, own, entry.source);
+    const switched = await resolvedTarget(models, population, target, entry.source, actor);
     await writeTargets(
       models,
       population,
-      replaced(population, at, await resolvedTarget(models, population, target, entry.source, actor)),
+      replaced(population, at, { ...switched, chosen: choiceAfter(actor, target, entry.source) }),
     );
   }
   if (entry.state !== 'selected')
@@ -439,12 +517,17 @@ async function deleteEntry(models, population, entry, { itemId, actor, options, 
   return drafts;
 }
 
-/** Drops draft CIDs from the drafts of a target. */
-const dropDrafts = (models, population, itemId, cids) =>
-  models.CyberiaProceduralPopulation.updateOne(
+/** Drops draft CIDs from the drafts of a target, and its fallback when it is one of them. */
+async function dropDrafts(models, population, itemId, cids) {
+  await models.CyberiaProceduralPopulation.updateOne(
     { _id: population._id, 'targets.itemId': itemId },
     { $pull: { 'targets.$.drafts': { $in: cids } }, $inc: { revision: 1 } },
   );
+  await models.CyberiaProceduralPopulation.updateOne(
+    { _id: population._id, targets: { $elemMatch: { itemId, 'fallback.cid': { $in: cids } } } },
+    { $set: { 'targets.$.fallback': null } },
+  );
+}
 
 /** Deletes one draft the target stored, when it does not use it and nothing keeps it. Answers the CIDs removed. */
 async function deleteDraft(models, population, target, cid, { actor, options }) {
@@ -562,6 +645,8 @@ export async function resetTarget({ models, id, itemId, actor, options, now = ne
     templateId: own.usable[0] ?? '',
     variation: null,
     palette: { slots: {} },
+    chosen: null,
+    fallback: null,
     hasRender: Boolean(bound) && (await renderedCids(models, [bound])).has(bound),
   };
   const next = await resolvedTarget(

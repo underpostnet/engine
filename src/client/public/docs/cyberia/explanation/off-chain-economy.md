@@ -14,10 +14,18 @@ tests.
   integer. The profile sets the wallet maximum, `currency.maxBalance`, at most 4294967295.
 - An operation that would credit a player past the maximum is refused with `wallet_full`. Nothing
   clamps a player credit. A coin token that a full wallet cannot take stays on the ground.
+- The wallet item is `coin`: the one Object Layer item of type `coin` (`WALLET_ITEM_ID`). Its id is
+  the currency code. The system owns it: the foundation defines it once as `currency.coin`, and no
+  saga defines a currency. A catalog bind, a snapshot export or import and a world load refuse another
+  item of type `coin` and a `coin` of another type (`walletIdentityProblem`). The client and the server
+  find the wallet by this id (`coinItemId` of the economy view), never by the item type.
 - The coin Object Layer stack only shows the balance. `SyncCoinOL` sets its quantity on every change
   and keeps it inactive. It is no stack: no trade line, drop, sale or burn names it. A trade moves
   coins in its own field, and the bar pins the coin slot outside the
   [capacity](inventory-capacity.md#model).
+- An item of exchange, such as a card a saga uses as local money, is an ordinary item (a `resource`).
+  A shop line priced in it is a barter: `ExchangeItems` takes the price stack and gives the item in one
+  change, or changes nothing.
 - An account keeps one wallet per universe in its profile. A guest wallet ends with its session
   ([player identity](player-identity-and-profile.md#session-identity)).
 
@@ -41,6 +49,12 @@ profile, and several worlds may name the same one.
 
 A `CyberiaEconomicItemPolicy` row sets what one item may do. Its key is `{economyCode, itemId}`,
 unique. A field the row leaves out inherits `itemDefaults`.
+
+Every write names the revision of the profile it read: a profile save, a row create, update or
+delete, and an import. The write and the rise of `revision` land in one transaction, and only at that
+revision; a write of an older read changes nothing and answers 409 with the code, the revision the
+profile holds and the revision the write read. A profile and its rows compare in one form: the rows in
+item id order (`economyDocument`).
 
 | Field            | Default | Bounds          | Meaning                                        |
 | ---------------- | ------: | --------------- | ---------------------------------------------- |
@@ -404,6 +418,16 @@ fails gives the refusal.
 The server checks steps 1 to 8 and the engine checks 9 and 10 again, in the transaction of the
 listing.
 
+Each `market` view carries what the terminal accepts and the verdict of the server on each bag stack of
+the viewer, so the client explains a refusal before a seller tries. `accepted` lists the items of a
+`selection: items` terminal, or the economy rows that allow `market` for a `policy` terminal, each with
+its item type; `anyAllowed` says a `policy` terminal also takes every item no row names; `refused`
+lists the rows that refuse `market`. `stacks` holds each bag stack that takes a slot, `{ slot, itemId,
+type, reason }`, where `reason` is the refusal of steps 4, 6 and 8 for the item (`no_stack`,
+`not_offered`, `incompatible`, `policy_refused`), or empty when the stack may be listed. The client lists
+only the stacks the server allows, and names the reason of each other one; it never rebuilds the rule.
+A stack the view did not judge, such as one picked up after it, asks for a fresh view once.
+
 A profile fits a world when the world has a scope key for it and pays in its currency. An item
 with no policy row takes `itemDefaults`, and `market` defaults to `false`: a new item lists nowhere
 until its economy allows it.
@@ -480,27 +504,27 @@ modes, the effective `market` flag and the refusal.
 
 ## Game link
 
-| Message                          | Direction        | Payload                                                                           |
-| -------------------------------- | ---------------- | --------------------------------------------------------------------------------- |
-| `item_drop`                      | Client to server | `box`, `slot`, `quantity`, target cell `x`, `y` (negative: feet)                  |
-| `item_drop_ack`                  | Server to client | `status` `pending` or `public`, or `reason`                                       |
-| `item_quote`                     | Client to server | `kind` `sell` or `burn`, `entityId`, `box`, `slot`                                |
-| `item_quote_ack`                 | Server to client | `ok`, `reason`, `kind`, `itemId`, `quoteId`, `unit`, `maxQuantity`, `expiresInMs` |
-| `item_sell`, `item_burn`         | Client to server | `quoteId`, `quantity`                                                             |
-| `item_sell_ack`, `item_burn_ack` | Server to client | `ok`, `reason`, `itemId`, `quantity`, `unit`, `coins`                             |
-| `trade_request`                  | Client to server | `toId`                                                                            |
-| `trade_reply`                    | Client to server | `fromId`, `accept`                                                                |
-| `trade_offer`                    | Client to server | `items [{box, slot, quantity}]`, `coins`: the whole offer                         |
-| `trade_confirm`                  | Client to server | `revision`                                                                        |
-| `trade_cancel`                   | Client to server | `{}`                                                                              |
-| `trade_ack`                      | Server to client | `action`, `ok`, `reason`                                                          |
-| `market_open`                    | Client to server | `entityId`, `itemId`, `mode`, `after`: the cursor of the page                     |
-| `market`                         | Server to client | The profile terms, the terminal rules, `listings`, `next`, `mine`, `claims`       |
-| `market_list`                    | Client to server | `entityId`, `box`, `slot`, `quantity`, `mode`, `price`, `hours`                   |
-| `market_cancel`, `market_buy`    | Client to server | `entityId`, `listingId`                                                           |
-| `market_bid`                     | Client to server | `entityId`, `listingId`, `price`                                                  |
-| `market_collect`                 | Client to server | `entityId`                                                                        |
-| `market_ack`                     | Server to client | `action`, `ok`, `reason`                                                          |
+| Message                          | Direction        | Payload                                                                                                                    |
+| -------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `item_drop`                      | Client to server | `box`, `slot`, `quantity`, target cell `x`, `y` (negative: feet)                                                           |
+| `item_drop_ack`                  | Server to client | `status` `pending` or `public`, or `reason`                                                                                |
+| `item_quote`                     | Client to server | `kind` `sell` or `burn`, `entityId`, `box`, `slot`                                                                         |
+| `item_quote_ack`                 | Server to client | `ok`, `reason`, `kind`, `itemId`, `quoteId`, `unit`, `maxQuantity`, `expiresInMs`                                          |
+| `item_sell`, `item_burn`         | Client to server | `quoteId`, `quantity`                                                                                                      |
+| `item_sell_ack`, `item_burn_ack` | Server to client | `ok`, `reason`, `itemId`, `quantity`, `unit`, `coins`                                                                      |
+| `trade_request`                  | Client to server | `toId`                                                                                                                     |
+| `trade_reply`                    | Client to server | `fromId`, `accept`                                                                                                         |
+| `trade_offer`                    | Client to server | `items [{box, slot, quantity}]`, `coins`: the whole offer                                                                  |
+| `trade_confirm`                  | Client to server | `revision`                                                                                                                 |
+| `trade_cancel`                   | Client to server | `{}`                                                                                                                       |
+| `trade_ack`                      | Server to client | `action`, `ok`, `reason`                                                                                                   |
+| `market_open`                    | Client to server | `entityId`, `itemId`, `mode`, `after`: the cursor of the page                                                              |
+| `market`                         | Server to client | The profile terms, the terminal rules, `accepted`, `anyAllowed`, `refused`, `stacks`, `listings`, `next`, `mine`, `claims` |
+| `market_list`                    | Client to server | `entityId`, `box`, `slot`, `quantity`, `mode`, `price`, `hours`                                                            |
+| `market_cancel`, `market_buy`    | Client to server | `entityId`, `listingId`                                                                                                    |
+| `market_bid`                     | Client to server | `entityId`, `listingId`, `price`                                                                                           |
+| `market_collect`                 | Client to server | `entityId`                                                                                                                 |
+| `market_ack`                     | Server to client | `action`, `ok`, `reason`                                                                                                   |
 
 The snapshot carries `self.trade`, absent when the player trades with nobody. The `economy` object
 of the metadata carries the fees, the wallet maximum, the coin item and each item policy.

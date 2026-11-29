@@ -10,7 +10,8 @@
  * writes the draft of the population and returns here. **Publish**: a check, then a background
  * publication applies everything in one commit.
  * A population stays on the server, so a reload, another browser or another moderator opens it as
- * it was saved. Every state this view shows comes from the server; it computes none.
+ * it was saved. An optional automatic run does the same work step by step on the drafts; its panel
+ * shows above the steps. Every state this view shows comes from the server; it computes none.
  *
  * @module src/client/components/cyberia/ProceduralPopulationCyberia.js
  */
@@ -18,12 +19,15 @@ import { Modal } from '../core/Modal.js';
 import { getProxyPath, getQueryParams, setPath, setQueryParams } from '../core/Router.js';
 import { escapeHtml, htmls, s } from '../core/VanillaJs.js';
 import { ObjectLayerEngineModal } from '../objectlayer-studio/ObjectLayerEngineModal.js';
-import { animationPace, drawEntities, mapMediaLabel } from './MapPlacementCyberia.js';
+import { animationPace, drawEntities, entityKey, mapMediaLabel } from './MapPlacementCyberia.js';
+import { ProceduralAutoRun } from './ProceduralAutoRunCyberia.js';
 import { ProceduralGrid } from './ProceduralGridCyberia.js';
 import { ProceduralPalette, swatches } from './ProceduralPaletteCyberia.js';
-import { authoringKey } from './SharedDefaultsCyberia.js';
+import { RENDER_STRATEGIES, authoringKey } from './SharedDefaultsCyberia.js';
 import { StudioCyberia } from './StudioCyberia.js';
 import {
+  badge,
+  button,
   column,
   decide,
   denied,
@@ -49,7 +53,10 @@ const ENTITY_STUDIO = 'cyberia-entity-engine';
 const INSTANCE_STUDIO = 'cyberia-instance-engine';
 const UNIVERSE_STUDIO = 'cyberia-universe-engine';
 const MAPS_GRID = 'procedural-maps-grid';
-const POLL_MS = 3000;
+/** The first wait between two reads while the server works; it grows while nothing changes. */
+const POLL_MS = 2000;
+/** The longest wait between two reads while the server works. */
+const POLL_MAX_MS = 15000;
 /** The most results one Generate asks for. */
 const MAX_RUNS = 4;
 /** Pixels per cell of each zoom of the map preview; `fit` shows the whole map. */
@@ -91,10 +98,16 @@ const ITEM_STATE = Object.freeze({
   conflict: ['Not ready: rebound since kept', 'bad'],
   authored: ['Ready · hand-authored', 'good'],
 });
+/** The label of the fallback render of an item: the strategy that drew it. */
+const fallbackLabel = ({ fallback }) => RENDER_STRATEGIES[fallback?.strategy ?? 'primitive-fallback'];
+/** The state of an item as it shows: a fallback render is ready, never hand-authored artwork. */
+const stateOf = (target) =>
+  target.artwork.source === 'fallback' ? [`Ready · ${fallbackLabel(target)}`, 'good'] : ITEM_STATE[target.state];
 /** Where the artwork an item shows comes from, as the server resolves it: a label and a tone. */
 const ARTWORK_SOURCE = Object.freeze({
   kept: ['Kept', 'good'],
   authored: ['Authored', 'good'],
+  fallback: ['Fallback render', 'good'],
   selected: ['Selected result', 'good'],
   published: ['Published', 'live'],
   draft: ['Newest result, not selected', 'draft'],
@@ -246,7 +259,6 @@ const PHASE_STATE = Object.freeze({
   cancelled: ['fa-solid fa-ban', 'procedural-muted', 'Cancelled'],
 });
 
-const badge = ([label, tone]) => element('span', `procedural-state procedural-state-${tone}`, label);
 const count = (n, noun, plural = `${noun}s`) => `${n} ${n === 1 ? noun : plural}`;
 const fact = (label, value) => {
   const row = element('div', 'procedural-fact');
@@ -279,14 +291,6 @@ const pictureFigure = (alt, source, load) => {
     caption.textContent = StudioCyberia.previewLabel(picture, source);
   });
   return figure;
-};
-const button = (icon, label, onclick, { primary = false, title = '' } = {}) => {
-  const control = element('button', `procedural-action${primary ? ' procedural-action-primary' : ''}`, ` ${label}`);
-  control.type = 'button';
-  control.prepend(element('i', icon));
-  control.title = title || label;
-  control.onclick = onclick;
-  return control;
 };
 /** A table in a horizontal scroll; a cell is text, a node, or a list of them. */
 const table = (headers, rows) => {
@@ -445,6 +449,8 @@ class ProceduralPopulation {
   static palette = null;
   static zoom = 'fit';
   static timer = null;
+  /** What the last read showed, and the wait before the next one. */
+  static poll = { key: '', delay: POLL_MS };
   static frameTimer = null;
   /** Whether a write waits for its answer. */
   static sending = false;
@@ -613,6 +619,20 @@ class ProceduralPopulation {
     }
     .procedural-population .procedural-figure {
       margin: 8px 0;
+    }
+    .procedural-population .procedural-fallback {
+      display: grid;
+      gap: 4px;
+      flex-basis: 100%;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    .procedural-population .procedural-swatch {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      vertical-align: middle;
+      border: 1px solid var(--studio-subtle-border);
     }
     .procedural-population .procedural-world-preview {
       display: block;
@@ -861,6 +881,7 @@ class ProceduralPopulation {
           <span class="procedural-run-status" aria-live="polite"></span>
           <span class="procedural-buttons procedural-run-actions" style="margin: 0 0 0 auto;"></span>
         </div>
+        <div class="procedural-auto-run-slot"></div>
         <ol class="procedural-stepper" aria-label="Population steps"></ol>
         <div class="procedural-step-detail" aria-live="polite"></div>
         <div class="procedural-run-notice"></div>
@@ -901,11 +922,19 @@ class ProceduralPopulation {
     ];
   }
 
-  /** Reads the map grid, and the population, step and item the URL names. */
+  /** Reads the map grid, and the population, step and item, or the live map, the URL names. */
   static async mount() {
     await ProceduralGrid.load(MAPS_GRID);
-    const { population, step, item } = getQueryParams();
+    const { population, step, item, mapCode } = getQueryParams();
     if (population) await ProceduralPopulation.select(population, { step, itemId: item });
+    else if (mapCode) await ProceduralPopulation.inspectMap(mapCode);
+  }
+
+  /** Shows a live map to read, as a saga that reused it names it: its context and its stored picture. */
+  static async inspectMap(code) {
+    await ProceduralPopulation.select('');
+    await ProceduralPopulation.selectMap({ code });
+    s('.procedural-map-context')?.scrollIntoView({ block: 'start' });
   }
 
   /** The findings of a context, grouped by what they ask: blocking, a choice, or nothing. */
@@ -936,7 +965,13 @@ class ProceduralPopulation {
     const { map, biome, instances, foundation, targets } = context;
     const card = element('div', 'procedural-card');
     const head = element('div', 'procedural-card-head', map.name || map.code);
-    head.append(element('span', 'procedural-muted', `${map.code} · revision ${map.revision}`));
+    head.append(
+      element(
+        'span',
+        'procedural-muted',
+        `${map.code} · ${map.draft ? 'saga draft' : 'live map'} · revision ${map.revision}`,
+      ),
+    );
     card.append(
       head,
       fact('Instance', instances.map(({ code, name }) => name || code).join(', ') || 'none'),
@@ -946,6 +981,14 @@ class ProceduralPopulation {
       fact('Placed', map.entityCount ? count(map.entityCount, 'entity', 'entities') : 'none'),
       fact('Items', `${count(targets.length, 'item')} · ${targets.filter(({ cid }) => !cid).length} new`),
       ProceduralPopulation.findings(context.findings),
+      ...(map.draft
+        ? []
+        : [
+            pictureFigure(`Live map ${map.code}, revision ${map.revision}`, 'persisted', async () => ({
+              state: 'ready',
+              url: CyberiaMapService.previewUrl(map.code),
+            })),
+          ]),
     );
     const blocked = context.findings.find(({ level, itemId }) => level === 'blocker' && !itemId);
     const actions = element('div', 'procedural-buttons');
@@ -1026,9 +1069,10 @@ class ProceduralPopulation {
     await ProceduralPopulation.refresh();
   }
 
-  /** Whether the server still works for the population: an entry generates, or a publication runs or waits. */
-  static working({ targets, publication }) {
+  /** Whether the server still works for the population: an entry generates, an automatic run works, or a publication runs or waits. */
+  static working({ targets, publication, autoRun }) {
     return (
+      ProceduralAutoRun.working(autoRun) ||
       targets.some(({ state, counts }) => state === 'generating' || counts.generating > 0) ||
       RUNNING.includes(publication?.status) ||
       Boolean(publication?.status === 'published_reload_pending' && publication.nextAttemptAt)
@@ -1050,10 +1094,37 @@ class ProceduralPopulation {
     if (!population.targets.some(({ itemId }) => itemId === ProceduralPopulation.itemId))
       ProceduralPopulation.itemId = population.targets[0]?.itemId ?? '';
     ProceduralPopulation.paintHead();
+    ProceduralAutoRun.update(s('.procedural-auto-run-slot'), {
+      population,
+      canMutate: ProceduralPopulation.canMutate,
+      open: (step, itemId) => ProceduralPopulation.openReviewed(step, itemId),
+      refresh: () => ProceduralPopulation.refresh(),
+      draftCanvas: (draft, { marks }) => ProceduralPopulation.draftCanvas(draft, 'fit', { animate: false, marks }),
+    });
     ProceduralPopulation.paintStepper();
     await ProceduralPopulation.paintStep();
-    if (ProceduralPopulation.working(population))
-      ProceduralPopulation.timer = setTimeout(() => ProceduralPopulation.refresh(), POLL_MS);
+    if (ProceduralPopulation.working(population)) ProceduralPopulation.schedule(population);
+  }
+
+  /**
+   * Plans the next read while the server works: soon after a change, then less often while nothing
+   * changes, and only once the page shows again while it is hidden.
+   */
+  static schedule(population) {
+    const { poll } = ProceduralPopulation;
+    const key = JSON.stringify([
+      population.revision,
+      population.draft?.revision,
+      population.autoRun?.status,
+      population.autoRun?.sequence,
+      population.publication?.status,
+      population.targets.map(({ state, counts }) => [state, counts.generating]),
+    ]);
+    poll.delay = key === poll.key ? Math.min(Math.round(poll.delay * 1.5), POLL_MAX_MS) : POLL_MS;
+    poll.key = key;
+    if (document.hidden)
+      return document.addEventListener('visibilitychange', () => ProceduralPopulation.refresh(), { once: true });
+    ProceduralPopulation.timer = setTimeout(() => ProceduralPopulation.refresh(), poll.delay);
   }
 
   static paintHead() {
@@ -1281,7 +1352,7 @@ class ProceduralPopulation {
     };
     const open = element('button', 'procedural-item-open');
     open.type = 'button';
-    open.append(element('span', 'procedural-item-id', target.itemId), badge(ITEM_STATE[target.state]));
+    open.append(element('span', 'procedural-item-id', target.itemId), badge(stateOf(target)));
     open.onclick = () => ProceduralPopulation.openItem(target.itemId);
     row.append(box, spriteView(target.artwork.cid, 40, `${target.itemId} artwork`), open);
     return row;
@@ -1360,7 +1431,7 @@ class ProceduralPopulation {
     head.append(
       element('span', 'procedural-editor-title', target.itemId),
       element('span', 'procedural-chip', target.itemType),
-      badge(ITEM_STATE[target.state]),
+      badge(stateOf(target)),
     );
     for (const source of target.sources)
       head.append(
@@ -1398,6 +1469,7 @@ class ProceduralPopulation {
           `${target.itemId} was bound again after you kept it. Keep current artwork records what it runs now; or choose new artwork.`,
         ),
       );
+    if (source === 'fallback') root.append(ProceduralPopulation.fallbackNotice(target));
     if (cid && target.binding && cid !== target.binding.cid) {
       const { hasRender } = target.binding;
       const label = hasRender ? ARTWORK_SOURCE.bound[0] : ARTWORK_SOURCE.unrendered[0];
@@ -1409,6 +1481,54 @@ class ProceduralPopulation {
       root.append(now);
     }
     return root;
+  }
+
+  /** How the fallback render of an item was drawn: information, never a step to take. */
+  static fallbackNotice(target) {
+    const { fallback } = target;
+    const box = element('div', 'procedural-fallback');
+    box.setAttribute('role', 'note');
+    if (fallback.strategy === 'mutate-item-type-ref') {
+      const { reference, paletteId, frames, accepted, version, semantics } = fallback;
+      box.append(
+        element('strong', '', `${fallbackLabel(target)} · ${reference.itemId} · ${paletteId}`),
+        element(
+          'div',
+          '',
+          `Generated automatically from the frames of the live ${target.itemType} definition ${reference.itemId}, with a new palette and contour, because no valid artwork or template was available. Can be refined in Object Layer Studio.`,
+        ),
+        element(
+          'div',
+          'procedural-muted',
+          `${frames} frames · ${accepted} contour moves · semantics from its ${semantics} · mutation v${version}`,
+        ),
+      );
+      return box;
+    }
+    const { shape, color, colorSource, version, semantics } = fallback;
+    const swatch = element('span', 'procedural-swatch');
+    swatch.style.background = color;
+    swatch.setAttribute('aria-hidden', 'true');
+    const head = element(
+      'strong',
+      '',
+      ` ${fallbackLabel(target)} · ${shape[0].toUpperCase()}${shape.slice(1)} · ${color}`,
+    );
+    head.prepend(swatch);
+    box.append(
+      head,
+      element(
+        'div',
+        '',
+        'Generated automatically because no valid artwork or template was available. Can be refined in Object Layer Studio.',
+      ),
+      element(
+        'div',
+        'procedural-muted',
+        `${colorSource} colors · semantics from its ${semantics} · fallback v${version}`,
+      ),
+    );
+    return box;
   }
 
   /**
@@ -1435,7 +1555,14 @@ class ProceduralPopulation {
       ProceduralPopulation.paintPrimary(target);
     });
     group.setAttribute('aria-labelledby', head.id);
-    root.append(head, group, details, ProceduralPopulation.primaryAction(target));
+    const origin = element(
+      'div',
+      'procedural-muted',
+      target.chosen
+        ? `Chosen by ${target.chosen.by} ${stamp(target.chosen.at)}: an automatic run keeps it.`
+        : 'Recommended by the system: an automatic run may change it to give the item a render.',
+    );
+    root.append(head, origin, group, details, ProceduralPopulation.primaryAction(target));
     ProceduralPopulation.paintConfigDetails(target, details);
     return root;
   }
@@ -1797,7 +1924,7 @@ class ProceduralPopulation {
     card.dataset.state = row.state;
     const generating = row.state === 'generating';
     const chips = element('div', 'procedural-buttons');
-    chips.append(element('span', 'procedural-chip', RESULT_SOURCE[row.source]));
+    chips.append(element('span', 'procedural-chip', row.fallback ? fallbackLabel(target) : RESULT_SOURCE[row.source]));
     if (row.cid && row.cid === target.binding?.cid) chips.append(element('span', 'procedural-chip', 'Runs now'));
     card.append(
       spriteView(
@@ -2072,12 +2199,12 @@ class ProceduralPopulation {
           Remove ${target.itemId} from this population? Generation in progress stops; its results, the item, its
           definitions, its binding and its placements stay. You can add it back.
           <label class="procedural-field" style="display: flex; margin: 8px auto; max-width: 24rem;"
-            >Reason <input class="procedural-remove-reason" maxlength="200"
+            >Reason <input class="procedural-remove-reason" name="reason" maxlength="200"
           /></label>
         </div>`,
     });
     if (answer.status !== 'confirm') return;
-    const reason = s('.procedural-remove-reason')?.value ?? '';
+    const reason = answer.values.reason ?? '';
     await ProceduralPopulation.send(
       () => Population.removeTarget({ id: ProceduralPopulation.population._id, itemId: target.itemId, reason }),
       `${target.itemId} removed from the population.`,
@@ -3091,7 +3218,9 @@ class ProceduralPopulation {
       control.setAttribute('aria-pressed', String(zoom === ProceduralPopulation.zoom));
       zooms.append(control);
     }
-    const preview = ProceduralPopulation.draftCanvas(draft, ProceduralPopulation.zoom);
+    const marks = ProceduralAutoRun.marksOf(population.autoRun);
+    const preview = ProceduralPopulation.draftCanvas(draft, ProceduralPopulation.zoom, { marks });
+    const changes = ProceduralAutoRun.changesCard(population.autoRun);
     const studio = button(
       'fa-solid fa-pen-ruler',
       'Open in Map Studio',
@@ -3108,18 +3237,35 @@ class ProceduralPopulation {
     discard.disabled = !open || !population.draft;
     const actions = element('div', 'procedural-buttons');
     actions.append(studio, discard);
-    parts.push(actions, zooms, preview.frame);
+    parts.push(
+      actions,
+      zooms,
+      preview.frame,
+      ...(marks.length > 0 ? [ProceduralAutoRun.legend(marks)] : []),
+      ...(changes ? [changes] : []),
+    );
     s('.procedural-map').replaceChildren(...parts);
     preview.paint();
   }
 
   /**
    * The draft of a map as the game client draws it, each placement by the artwork its items show
-   * (`previewKeys` of the draft), animated; `paint` starts it once the frame is in the page.
+   * (`previewKeys` of the draft), animated unless `animate` is false, with each placement a mark names
+   * outlined in its color; `paint` draws it once the frame is in the page. One animated picture runs
+   * at a time.
    * @returns {{frame:HTMLElement,paint:()=>void}}
    */
-  static draftCanvas(draft, zoom) {
+  static draftCanvas(draft, zoom, { animate = true, marks = [] } = {}) {
     const { gridX, gridY } = draft.grid;
+    const outlined = marks
+      .map((mark) => ({
+        ...mark,
+        entity: draft.entities.find(
+          (entity) =>
+            entity.initCellX === mark.cellX && entity.initCellY === mark.cellY && entityKey(entity) === mark.key,
+        ),
+      }))
+      .filter(({ entity }) => entity);
     const frame = element('div', 'procedural-preview-frame');
     const canvas = element('canvas', zoom === 'fit' ? 'procedural-preview-fit' : '');
     canvas.setAttribute('role', 'img');
@@ -3130,7 +3276,7 @@ class ProceduralPopulation {
         ? AtlasSpriteSheetService.sprite(draft.previewKeys[itemId])
         : { missing: draft.missing.find((entry) => entry.itemId === itemId)?.reason ?? 'no artwork' };
     const paint = () => {
-      clearTimeout(ProceduralPopulation.frameTimer);
+      if (animate) clearTimeout(ProceduralPopulation.frameTimer);
       if (!canvas.isConnected) return;
       const fit = Math.min((frame.clientWidth || 640) / gridX, (window.innerHeight * FRAME_HEIGHT - 2) / gridY);
       const cell = ZOOMS[zoom] || Math.max(2, Math.floor(fit));
@@ -3149,7 +3295,19 @@ class ProceduralPopulation {
         for (let x = 0; x <= gridX; x++) ctx.strokeRect(x * cell, 0, 0, gridY * cell);
         for (let y = 0; y <= gridY; y++) ctx.strokeRect(0, y * cell, gridX * cell, 0);
       }
-      const pace = animationPace(draft.entities, spriteOf);
+      const line = Math.max(1, Math.floor(cell / 4));
+      ctx.lineWidth = line;
+      for (const { color, entity } of outlined) {
+        ctx.strokeStyle = color;
+        ctx.strokeRect(
+          entity.initCellX * cell + line / 2,
+          entity.initCellY * cell + line / 2,
+          entity.dimX * cell - line,
+          entity.dimY * cell - line,
+        );
+      }
+      ctx.lineWidth = 1;
+      const pace = animate && animationPace(draft.entities, spriteOf);
       if (pace && canvas.offsetParent) ProceduralPopulation.frameTimer = setTimeout(paint, pace);
     };
     return {
@@ -3374,7 +3532,7 @@ class ProceduralPopulation {
           }
           return [
             ProceduralPopulation.artworkTile(target.itemId, { itemType: target.itemType, ...target.artwork }),
-            badge(ITEM_STATE[target.state]),
+            badge(stateOf(target)),
             operation[target.state]
               ? [
                   element('div', '', operation[target.state]),
@@ -3469,8 +3627,10 @@ class ProceduralPopulation {
     return { card, paint: () => preview?.paint() };
   }
 
-  /** Opens a step of the population, on an item of it, from the review. */
+  /** Opens a step of the population, on an item of it, from the review or the automatic run. */
   static async openReviewed(step, itemId) {
+    if (step === 'items' && itemId && ProceduralPopulation.step === 'items')
+      return await ProceduralPopulation.openItem(itemId);
     if (itemId) {
       ProceduralPopulation.itemId = itemId;
       setQueryParams({ item: itemId }, { replace: true });

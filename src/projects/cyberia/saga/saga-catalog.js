@@ -1,22 +1,16 @@
 /**
  * The saga catalog of a host: one row per saga that its content source checkout, its content
  * artifact, its workspace database or a Saga Engine workflow holds. A row keeps the state of each
- * source apart and never merges them into one status. A selected content release adds whether that
- * release holds the saga. The catalog reads every saga code once, then the details of one page.
+ * source apart and never merges them into one status: a seed of the content source is never a
+ * workflow. A selected content release adds whether that release holds the saga. A saga the content
+ * configuration ignores has no row. The catalog reads every saga code once, then the details of one page.
  *
  * @module src/projects/cyberia/saga/saga-catalog.js
  * @namespace CyberiaSagaCatalog
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import {
-  hasContentSources,
-  holdsContent,
-  optionalContentArtifact,
-  sagaSourceDir,
-} from '../content/content-artifact.js';
-import { listWorkflows, workflowModels } from './saga-workflow.js';
+import { hasContentSources, holdsContent, ignoredSagas, optionalContentArtifact } from '../content/content-artifact.js';
+import { listWorkflows, sourceCodes, sourcePackage, workflowModels } from './saga-workflow.js';
 
 /** The most sagas, workflows or releases one catalog reads. */
 export const CATALOG_LIMIT = 500;
@@ -29,32 +23,29 @@ export const CATALOG_FILTERS = Object.freeze({
   source: Object.freeze(['present', 'absent']),
   artifact: Object.freeze(['present', 'absent']),
   workspace: Object.freeze(['in-sync', 'differs', 'stored', 'absent']),
-  workflow: Object.freeze(['none', 'empty', 'generating', 'failed', 'draft', 'findings', 'checked', 'applied']),
+  workflow: Object.freeze([
+    'none',
+    'empty',
+    'generating',
+    'failed',
+    'draft',
+    'findings',
+    'checked',
+    'approved',
+    'published',
+  ]),
 });
 
 const httpError = (status, message) => Object.assign(new Error(message), { status, expected: true });
 
-/** The packages of the content checkout by code: name, description, places, definitions and file time. */
-function sourceSagas() {
-  const dir = sagaSourceDir();
-  if (!hasContentSources() || !fs.existsSync(dir)) return new Map();
-  const files = fs
-    .readdirSync(dir)
-    .filter((file) => file.endsWith('.json'))
-    .slice(0, CATALOG_LIMIT);
-  return new Map(
-    files.map((file) => {
-      const full = path.join(dir, file);
-      let pkg = {};
-      try {
-        pkg = JSON.parse(fs.readFileSync(full, 'utf8'));
-      } catch {
-        // A file that does not parse is still a saga of the checkout; the package check reports it.
-      }
-      return [file.slice(0, -'.json'.length), { pkg, modifiedAt: fs.statSync(full).mtime }];
-    }),
+/** The packages of the content source by code: the package (empty when it does not parse) and the file time. */
+const sourceSagas = () =>
+  new Map(
+    sourceCodes()
+      .slice(0, CATALOG_LIMIT)
+      .map((code) => [code, sourcePackage(code)])
+      .map(([code, { pkg, modifiedAt }]) => [code, { pkg: pkg ?? {}, modifiedAt }]),
   );
-}
 
 /** The dialogue groups the compiler gives a saga: one per item label it defines, one per quest talk. */
 const dialogueCount = (context, code) =>
@@ -98,13 +89,18 @@ export function catalogQuery(query = {}) {
  * A page of the saga catalog of a host.
  * @param {import('../../../api/types.js').ApiRouterContext} options
  * @param {Object} [query] - {@link catalogQuery} input.
- * @returns {Promise<{data:Object[], total:number, page:number, limit:number, drafts:Object[],
- *   releases:Object[], capabilities:{sources:boolean, artifact:boolean}}>} Each row holds `code`, `name`,
- *   `description`, `source`, `artifact`, `workspace`, `release`, `workflow`, `counts`, `shared`, `instances`,
- *   `placement` and `updatedAt`. `drafts` are the workflows that name no saga yet.
+ * @param {{owner?:string}} [scope] - The moderator whose workflow each row shows; the newest workflow
+ *   of any moderator without one.
+ * @returns {Promise<{data:Object[], total:number, page:number, limit:number, releases:Object[],
+ *   capabilities:{sources:boolean, artifact:boolean}}>} Each row holds `code`, `name`, `description`,
+ *   `lifecycle`, `source`, `artifact`, `workspace`, `release`, `workflow`, `counts`, `shared`,
+ *   `instances`, `placement` and `updatedAt`. `lifecycle` keeps the four states of a saga apart:
+ *   `seedAvailable` (the content source holds its package), `domainImported` (the workspace stores its
+ *   record), `workflowExists` (the moderator has a workflow) and `workflowActive` (that workflow holds a
+ *   revision to work on).
  * @memberof CyberiaSagaCatalog
  */
-export async function sagaCatalog(options, query = {}) {
+export async function sagaCatalog(options, query = {}, { owner } = {}) {
   const filters = catalogQuery(query);
   const model = (name) => DataBaseProviderService.getModel(name, options);
   const artifact = optionalContentArtifact();
@@ -119,14 +115,13 @@ export async function sagaCatalog(options, query = {}) {
     ).map((record) => [record.code, record]),
   );
   const { data: workflows } = await listWorkflows(workflowModels(options), {
-    query: {},
+    query: owner ? { createdBy: owner } : {},
     sort: { updatedAt: -1 },
     skip: 0,
     limit: CATALOG_LIMIT,
   });
   const workflowOf = new Map();
-  for (const workflow of workflows)
-    if (workflow.sagaCode && !workflowOf.has(workflow.sagaCode)) workflowOf.set(workflow.sagaCode, workflow);
+  for (const workflow of workflows) if (!workflowOf.has(workflow.sagaCode)) workflowOf.set(workflow.sagaCode, workflow);
   const releaseCodes = filters.release ? await releaseSagaCodes(options, filters.release) : null;
   const world = filters.instance
     ? await model('CyberiaInstance').findOne({ code: filters.instance }, { cyberiaMapCodes: 1 }).lean()
@@ -135,7 +130,10 @@ export async function sagaCatalog(options, query = {}) {
 
   // The newest compiled view of each saga: the artifact record, else the stored one.
   const compiled = (code) => artifactRecords.get(code) ?? stored.get(code) ?? null;
-  const codes = [...new Set([...sources.keys(), ...artifactRecords.keys(), ...stored.keys(), ...workflowOf.keys()])];
+  const ignored = ignoredSagas();
+  const codes = [
+    ...new Set([...sources.keys(), ...artifactRecords.keys(), ...stored.keys(), ...workflowOf.keys()]),
+  ].filter((code) => !ignored.has(code));
   const nameOf = (code) =>
     compiled(code)?.name || sources.get(code)?.pkg.saga?.name || workflowOf.get(code)?.name || code;
   const mapsOf = (code) => [...(compiled(code)?.mapCodes ?? []), ...(compiled(code)?.placeCodes ?? [])];
@@ -182,10 +180,9 @@ export async function sagaCatalog(options, query = {}) {
   await readFull(page);
 
   // Shared content: what another saga also lists.
-  const listings = [...new Set([...artifactRecords.keys(), ...stored.keys()])].map((code) => ({
-    code,
-    record: compiled(code),
-  }));
+  const listings = [...new Set([...artifactRecords.keys(), ...stored.keys()])]
+    .filter((code) => !ignored.has(code))
+    .map((code) => ({ code, record: compiled(code) }));
   const othersListing = (code, field, key) =>
     listings.some((other) => other.code !== code && (other.record?.[field] ?? []).includes(key));
 
@@ -216,12 +213,24 @@ export async function sagaCatalog(options, query = {}) {
       code,
       name: nameOf(code),
       description: record?.description ?? source?.pkg.saga?.description ?? '',
+      lifecycle: {
+        seedAvailable: Boolean(source),
+        domainImported: stored.has(code),
+        workflowExists: Boolean(workflow),
+        workflowActive: Boolean(workflow?.latest),
+      },
       source: { present: Boolean(source), modifiedAt: source?.modifiedAt ?? null },
       artifact: { present: artifactRecords.has(code) },
       workspace: { status: statusOf(code), updatedAt: stored.get(code)?.updatedAt ?? null },
       release: releaseCodes ? { releaseId: filters.release, present: releaseCodes.has(code) } : null,
       workflow: workflow
-        ? { _id: workflow._id, stage: workflow.stage, generation: workflow.generation, updatedAt: workflow.updatedAt }
+        ? {
+            _id: workflow._id,
+            stage: workflow.stage,
+            revision: workflow.latest?.revision ?? null,
+            generation: workflow.generation,
+            updatedAt: workflow.updatedAt,
+          }
         : null,
       counts: {
         maps: record ? own.length : ofKind('map'),
@@ -259,7 +268,6 @@ export async function sagaCatalog(options, query = {}) {
     total,
     page: filters.page,
     limit: filters.limit,
-    drafts: workflows.filter((workflow) => !workflow.sagaCode).slice(0, 20),
     releases,
     capabilities: { sources: hasContentSources(), artifact: Boolean(artifact) },
   };

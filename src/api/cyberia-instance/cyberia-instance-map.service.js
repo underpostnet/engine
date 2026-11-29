@@ -15,25 +15,14 @@ import {
 } from '../cyberia-server-defaults/cyberia-server-defaults.js';
 import { catalogModels, findBoundDefinitions } from '../../projects/cyberia/catalog/object-layer-catalog.js';
 import { parseRgba } from '../../projects/cyberia/instance-data.js';
-import { isImmortalBehavior, resolveGraphLayout } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
+import {
+  actionCapabilities,
+  isImmortalBehavior,
+  resolveGraphLayout,
+} from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 
 const actionHasStandalonePayload = (action) =>
   (action.shopItems || []).length > 0 || (action.craftRecipes || []).length > 0 || (action.storageSlots || 0) > 0;
-
-// The services an action configures, in the order the map lists them. A configured service is
-// not an open one: the client and the server still apply their own rules.
-const ACTION_SERVICES = Object.freeze([
-  ['shop', (action) => (action.shopItems || []).length > 0],
-  ['craft', (action) => (action.craftRecipes || []).length > 0],
-  ['storage', (action) => (action.storageSlots || 0) > 0],
-  ['market', (action) => Boolean(action.market?.marketCode)],
-  ['buyback', (action) => (action.buybackItems || []).length > 0],
-  ['burn', (action) => (action.burnItems || []).length > 0],
-  ['talk', (action) => Boolean(action.dialogCode)],
-]);
-
-const actionServices = (action) =>
-  ACTION_SERVICES.filter(([, configured]) => configured(action)).map(([service]) => service);
 
 // A random mode lands anywhere on the target map: the server drops the target cell, so the graph does too.
 const portalTargetCell = (portal) =>
@@ -124,8 +113,9 @@ const placedCounts = (placements = []) => ({
   resource: placements.filter(({ presence }) => presence === PRESENCE_STATUS.resource).length,
 });
 
-// An item a cell gives, and how: dropped by what is placed there, sold or assembled by its action.
-const YIELD_VIA = Object.freeze({ drop: 'drop', shop: 'shop', craft: 'craft' });
+// An item a cell gives, and how: dropped by what is placed there, sold or assembled by its action, or
+// given by a quest its provider offers there.
+const YIELD_VIA = Object.freeze({ drop: 'drop', shop: 'shop', craft: 'craft', reward: 'reward' });
 
 const addUnique = (list, row, same) => {
   if (!list.some((entry) => same(entry, row))) list.push(row);
@@ -203,8 +193,13 @@ const buildPresencePois = ({ instance, maps, quests, actions, placements }) => {
   const addCapability = (poi, capability) => {
     if (poi && !poi.capabilities.includes(capability)) poi.capabilities.push(capability);
   };
-  const addYield = (poi, itemId, via) =>
-    itemId && addUnique(poi.yields, { itemId, via }, (a, b) => a.itemId === b.itemId && a.via === b.via);
+  const addYield = (poi, itemId, via, questCode = '') =>
+    itemId &&
+    addUnique(
+      poi.yields,
+      { itemId, via, ...(questCode && { questCode }) },
+      (a, b) => a.itemId === b.itemId && a.via === b.via && a.questCode === b.questCode,
+    );
 
   // A bot is a `talk` target by its skin, and a `kill` target when mortal; what a bot or a
   // resource drops is a `collect` source. Each names its stat sum as placed.
@@ -243,15 +238,18 @@ const buildPresencePois = ({ instance, maps, quests, actions, placements }) => {
 
   // The client marks a quest or action POI active from its own quest state: a quest is actionable
   // while active, or acceptable once its prerequisites are complete; an action while it carries a
-  // standalone payload or fronts an actionable quest.
+  // standalone payload or fronts an actionable quest. A reward names its quest: a player who completed
+  // it earns the reward no more.
   for (const quest of quests) {
     const poi = getPoi(quest.sourceMapCode, quest.sourceCellX ?? 0, quest.sourceCellY ?? 0, PRESENCE_STATUS.passive);
     addCapability(poi, CAPABILITY_QUEST);
-    poi?.quests.push({
+    if (!poi) continue;
+    poi.quests.push({
       code: quest.code,
       title: quest.title || quest.code,
       prerequisiteCodes: [...(quest.prerequisiteCodes || [])],
     });
+    for (const { itemId } of quest.rewards || []) addYield(poi, itemId, YIELD_VIA.reward, quest.code);
   }
 
   for (const action of actions) {
@@ -263,7 +261,7 @@ const buildPresencePois = ({ instance, maps, quests, actions, placements }) => {
       label: action.label || '',
       questCodes: (action.questDialogueCodes || []).map((qd) => qd.questCode),
       standalone: actionHasStandalonePayload(action),
-      services: actionServices(action),
+      services: actionCapabilities(action),
     });
     for (const { itemId } of action.shopItems || []) addYield(poi, itemId, YIELD_VIA.shop);
     for (const recipe of action.craftRecipes || [])
@@ -364,7 +362,7 @@ const resolveInstanceWorld = async (instanceCode, options) => {
       .select('code name gridX gridY worldX worldY preview entities')
       .lean(),
     CyberiaQuest.find({ sourceMapCode: { $in: mapCodes } })
-      .select('code title prerequisiteCodes sourceMapCode sourceCellX sourceCellY')
+      .select('code title prerequisiteCodes rewards sourceMapCode sourceCellX sourceCellY')
       .lean(),
     CyberiaAction.find({ sourceMapCode: { $in: mapCodes } })
       .select(

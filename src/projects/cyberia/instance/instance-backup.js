@@ -29,6 +29,7 @@ import {
   publishItemDefinition,
 } from '../catalog/object-layer-catalog.js';
 import { fromWire, toWire } from '../../../client/components/objectlayer-studio/RenderSource.js';
+import { walletIdentityProblem } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -122,6 +123,29 @@ export function readObjectLayerBackup({ backupDir, itemId }) {
     }
   }
   return { objectLayer, renderFrames, atlas, files };
+}
+
+/**
+ * Why each object layer of a snapshot cannot be its item, as `<itemId>: <reason>`: it names another
+ * item, or it breaks the wallet identity. A snapshot with a problem changes nothing.
+ * @param {string} backupDir
+ * @returns {string[]}
+ * @memberof CyberiaInstanceBackup
+ */
+export function snapshotItemProblems(backupDir) {
+  const dir = path.join(backupDir, 'object-layers');
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .flatMap((name) => {
+      const itemId = name.slice(0, -'.json'.length);
+      const item = readIdentityDocument(path.join(dir, name))?.data?.item ?? {};
+      const reason =
+        item.id !== itemId ? `the object layer is item ${item.id ?? 'none'}` : walletIdentityProblem(itemId, item.type);
+      return reason ? [`${itemId}: ${reason}`] : [];
+    });
 }
 
 /** An atlas field that names a File: `fileId` and every `…FileId`. */
@@ -233,12 +257,14 @@ const backedRender = async ({ objectLayer, atlas, files }) => {
  * @param {{host: string, path: string}} params.options
  * @param {boolean} [params.clientPublic=false] - Also write the item's frames and metadata to the asset tree.
  * @returns {Promise<{itemId: string, cid: string, rebuilt: boolean, files: number, renderFrames: boolean, atlas: boolean, staticFiles: number}>}
- * @throws {Error} When the backup holds neither the named render nor the frames to rebuild it,
- *   or the definition cannot be published.
+ * @throws {Error} When the definition breaks the wallet identity, the backup holds neither the named
+ *   render nor the frames to rebuild it, or the definition cannot be published.
  * @memberof CyberiaInstanceBackup
  */
 export async function restoreObjectLayerBackup({ backupDir, itemId, options, clientPublic = false }) {
   const { objectLayer, renderFrames, atlas, files } = readObjectLayerBackup({ backupDir, itemId });
+  const identity = walletIdentityProblem(itemId, objectLayer.data?.item?.type);
+  if (identity) throw new Error(`'${itemId}' is not restored: ${identity}`);
   const models = catalogModels(options);
   const File = DataBaseProviderService.getModel('File', options);
 

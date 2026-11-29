@@ -222,10 +222,13 @@ class EditorCrud {
     return { result, body };
   }
 
-  /** Deletes the document `id` once the author confirms. Resolves to null without an id or a confirmation. */
-  static async remove(service, { id, subject, name }) {
+  /**
+   * Deletes the document `id` once the author confirms; `body` names what the delete read, such as a
+   * revision. Resolves to null without an id or a confirmation.
+   */
+  static async remove(service, { id, subject, name, body }) {
     if (!id || !(await EditorCrud.confirm('delete', `Delete the ${subject} "${name || id}"?`))) return null;
-    const result = await service.delete({ id });
+    const result = await service.delete({ id, ...(body && { body }) });
     EditorCrud.notify(result, 'item-success-delete');
     return result;
   }

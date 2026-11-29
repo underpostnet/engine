@@ -23,12 +23,11 @@ import { liveEndpoints } from '../cyberia-server-registry/cyberia-server-registr
 import { worldPreviewSize } from '../../projects/cyberia/instance/world-preview.js';
 import { entrySpawn } from '../../projects/cyberia/instance/entry-spawn.js';
 import { universeWalletDefect } from '../../projects/cyberia/economy/economy-policy.js';
+import { universeLinkDefects } from '../../projects/cyberia/instance/world-topology.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 const model = (name, options) => DataBaseProviderService.getModel(name, options);
-
-const linkKey = (a, b) => [a, b].sort().join('\u0000');
 
 /**
  * The first defect of a universe topology, or ''.
@@ -42,14 +41,7 @@ const universeDefect = ({ code, instances, links }) => {
   if (invalid !== undefined) return `the instance code "${invalid}" is invalid`;
   const layout = graphLayoutDefect(codes, instances, 'instanceCode');
   if (layout) return layout;
-  const linked = new Set();
-  for (const { sourceInstanceCode: source, targetInstanceCode: target } of links) {
-    if (!codes.includes(source) || !codes.includes(target)) return `the link ${source} → ${target} names a non-member`;
-    if (source === target) return `the link of ${source} goes nowhere`;
-    if (linked.has(linkKey(source, target))) return `${source} and ${target} have two links`;
-    linked.add(linkKey(source, target));
-  }
-  return '';
+  return universeLinkDefects({ instances, links })[0]?.message ?? '';
 };
 
 /**

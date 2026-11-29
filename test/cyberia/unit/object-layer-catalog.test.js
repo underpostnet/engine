@@ -92,8 +92,12 @@ const stubModels = ({ bindings = {}, definitions = [] } = {}) => {
     },
     aggregate: async () => {
       const groups = new Map();
-      for (const d of state.definitions) groups.set(d.data.item.id, [...(groups.get(d.data.item.id) ?? []), d.cid]);
-      return [...groups].map(([_id, cids]) => ({ _id, cids }));
+      for (const d of state.definitions) groups.set(d.data.item.id, [...(groups.get(d.data.item.id) ?? []), d]);
+      return [...groups].map(([_id, docs]) => ({
+        _id,
+        cids: docs.map(({ cid }) => cid),
+        types: [...new Set(docs.map(({ data }) => data.item.type))],
+      }));
     },
   };
   return { models: { ObjectLayer, CyberiaItemCatalog }, state };
@@ -334,6 +338,24 @@ describe('bindItem', () => {
     await expect(bindItem({ models, itemId: '', objectLayerCid: 'D', expectedCid: '' })).rejects.toThrow(/item id/);
     expect(state.bound).toEqual([]);
   });
+
+  it('refuses a coin definition for another item and another type for the coin, and binds the wallet coin', async () => {
+    const coin = (cid, id) => ({ cid, origin: 'canonical', data: { item: { id, type: 'coin' } } });
+    const { models, state } = stubModels({
+      definitions: [coin('C', 'coin'), coin('T', 'trading-card'), { ...def('W', 'coin'), origin: 'canonical' }],
+    });
+    const bind = (itemId, objectLayerCid) =>
+      bindItem({ models, itemId, objectLayerCid, expectedCid: '', source: 'saga' });
+    await expect(bind('trading-card', 'T')).rejects.toMatchObject({
+      status: 400,
+      message: /only the wallet item coin/,
+    });
+    await expect(bind('coin', 'W')).rejects.toMatchObject({ status: 400, message: /wallet coin: its type is coin/ });
+    await expect(bind('trading-card', 'C')).rejects.toMatchObject({ status: 400 });
+    expect(state.bound).toEqual([]);
+    await bind('coin', 'C');
+    expect(state.bindings.coin).toBe('C');
+  });
 });
 
 describe('reviseItemDefinition', () => {
@@ -403,5 +425,17 @@ describe('seedItemCatalog', () => {
     expect(result.bound).toBe(1);
     expect(state.bindings.shard).toBe('X');
     expect(result.ambiguous).toEqual([{ itemId: 'hatchet', cids: ['A', 'B'] }]);
+  });
+
+  it('leaves a label unbound when its definition breaks the wallet identity', async () => {
+    const { models, state } = stubModels({
+      definitions: [{ cid: 'T', data: { item: { id: 'trading-card', type: 'coin' } } }],
+    });
+    const result = await seedItemCatalog(models);
+    expect(result.bound).toBe(0);
+    expect(state.bindings).toEqual({});
+    expect(result.refused).toEqual([
+      { itemId: 'trading-card', cids: ['T'], reason: expect.stringMatching(/only the wallet item coin/) },
+    ]);
   });
 });

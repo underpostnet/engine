@@ -245,6 +245,22 @@ describe('instance map payload', () => {
     expect(idle.actions[0]).toMatchObject({ label: '', standalone: false, services: [] });
   });
 
+  it('gives each quest reward at the cell of its provider, with the quest that gives it', () => {
+    const payload = world(
+      [],
+      [
+        { code: 'first', sourceMapCode: 'a', sourceCellX: 2, sourceCellY: 2, rewards: [{ itemId: 'knot' }] },
+        { code: 'second', sourceMapCode: 'a', sourceCellX: 2, sourceCellY: 2, rewards: [{ itemId: 'knot' }] },
+      ],
+      [{ code: 'vendor', sourceMapCode: 'a', sourceCellX: 2, sourceCellY: 2, shopItems: [{ itemId: 'knot' }] }],
+    );
+    expect(payload.presencePois.find(({ cellX }) => 2 === cellX).yields).toEqual([
+      { itemId: 'knot', via: 'reward', questCode: 'first' },
+      { itemId: 'knot', via: 'reward', questCode: 'second' },
+      { itemId: 'knot', via: 'shop' },
+    ]);
+  });
+
   it('resolves the entry spawn as the server does, and names a cell only when it is fixed', () => {
     const spawn = (playerSpawn, maps = [{ ...map('a'), name: 'Alpha' }, map('b', 8, 8)]) =>
       buildStaticPayload({

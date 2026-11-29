@@ -14,7 +14,9 @@
  * `universeDrafts`) and entity-type default rows (`defaultDrafts`): each entry holds the revision of
  * the canonical document it starts from, or none for a new one, and its own revision for each save.
  * An instance draft holds the fields the Instance Studio edits, the conf fields it edits with the
- * default rows it references, and the instance-specific variants it references (`variant:<key>`).
+ * default rows it references, and the instance-specific variants it references (`variant:<key>`). Its
+ * conf is a change over its base: the graph and the publication merge it over the conf stored now
+ * ({@link mergeConf}), so a reference another writer adds meanwhile stays.
  * Each entry is checked against the typed contract of the population model. The same graph feeds the
  * runtime context step, the Studios a population opens, their previews, the portal connector and
  * topology, the map ownership checks, the defaults workspace, the publish review, the preflight, the
@@ -42,6 +44,7 @@ import {
 import { topologyOf, universeDefect } from '../../../../api/cyberia-universe/cyberia-universe.service.js';
 import { liveEndpoints } from '../../../../api/cyberia-server-registry/cyberia-server-registry.service.js';
 import { registryDefects } from '../../instance/map-registry.js';
+import { worldEntry } from '../../instance/world-topology.js';
 import { renderMapPreviewPng } from '../../instance/map-preview-generator.js';
 import { composeWorldPreview, storedMapsWithPictures, storedPictures } from '../../instance/world-preview.js';
 import { confEconomyCode, universeWalletDefect } from '../../economy/economy-policy.js';
@@ -89,6 +92,66 @@ export const servedModel = (name, options) => DataBaseProviderService.servedMode
 const pick = (value, fields) =>
   Object.fromEntries(fields.filter((field) => field in value).map((field) => [field, value[field]]));
 const plain = (value) => JSON.parse(JSON.stringify(value ?? null));
+/** Whether two values hold the same data. */
+const same = (a, b) => canonicalize(plain(a)) === canonicalize(plain(b));
+
+/** The conf fields that hold one value: a draft and the store each change them as a whole. */
+const CONF_SCALARS = Object.freeze(CONF_FIELDS.filter((field) => field !== 'entityDefaults'));
+
+/**
+ * The conf an instance draft proposes over the conf stored now. The draft holds its changes over its
+ * `base`: the references keep the draft order, lose each one the store dropped since the base, and
+ * gain each one the store added since. A scalar the draft changed keeps the draft value, any other
+ * takes the stored one; a scalar both changed to different values is a conflict. A draft of a new
+ * instance has no base: its conf is the draft.
+ * @param {Object|null} base - The conf the draft started from.
+ * @param {Object} draft - The conf of the draft.
+ * @param {Object} stored - The conf stored now.
+ * @returns {{conf:Object, conflicts:Array<{field:string, base:*, draft:*, stored:*}>}}
+ * @memberof CyberiaPopulationWorkingGraph
+ */
+export function mergeConf(base, draft, stored) {
+  if (!base) return { conf: draft, conflicts: [] };
+  const held = new Set(base.entityDefaults);
+  const kept = new Set(stored.entityDefaults);
+  const drafted = new Set(draft.entityDefaults);
+  const conf = {
+    entityDefaults: [
+      ...draft.entityDefaults.filter((ref) => !held.has(ref) || kept.has(ref)),
+      ...stored.entityDefaults.filter((ref) => !held.has(ref) && !drafted.has(ref)),
+    ],
+  };
+  const conflicts = [];
+  for (const field of CONF_SCALARS) {
+    const mine = !same(draft[field], base[field]);
+    if (mine && !same(stored[field], base[field]) && !same(draft[field], stored[field]))
+      conflicts.push({ field, base: base[field], draft: draft[field], stored: stored[field] });
+    conf[field] = mine ? draft[field] : stored[field];
+  }
+  return { conf, conflicts };
+}
+
+/**
+ * Whether an instance draft changes a field of the instance document: a draft of a new instance does.
+ * A draft that changes only the conf writes no instance field and reads no instance revision.
+ * @param {{base:Object|null, document:Object}} entry - An instance draft.
+ * @returns {boolean}
+ * @memberof CyberiaPopulationWorkingGraph
+ */
+export const documentChanged = (entry) => !entry.base || !same(entry.document, entry.base.document);
+
+/**
+ * The conf scalars an instance draft changes from its base, each `{ field, value }`: every scalar of a
+ * draft of a new instance.
+ * @param {{base:Object|null, conf:Object}} entry - An instance draft.
+ * @returns {Array<{field:string, value:*}>}
+ * @memberof CyberiaPopulationWorkingGraph
+ */
+export const changedScalars = (entry) =>
+  CONF_SCALARS.filter((field) => !entry.base || !same(entry.conf[field], entry.base.conf[field])).map((field) => ({
+    field,
+    value: entry.conf[field],
+  }));
 
 /** The fields of an instance a draft proposes, as its model holds them: the form drafts and bases compare in. */
 const instanceFields = (models, instance) => {
@@ -128,7 +191,9 @@ const persistedInstance = (models, instance, conf) => ({
 
 /**
  * The instances of the working graph of a population: `persisted` holds the canonical instances with
- * the conf fields a draft proposes, and `instances` the same with the instance drafts over them.
+ * the conf fields a draft proposes, and `instances` the same with the instance drafts over them. A
+ * draft holds its conf merged over the stored conf ({@link mergeConf}) with the conflicts it finds; a
+ * draft that changes no instance field holds the stored document and starts from its revision.
  * @param {Object} models - {@link populationModels}.
  * @param {Object} population - A lean population.
  * @returns {Promise<{persisted: Map<string,Object>, instances: Map<string,Object>}>}
@@ -146,19 +211,35 @@ export async function workingInstances(models, population) {
     instances.map((instance) => [instance.code, persistedInstance(models, instance, confOf.get(instance.code))]),
   );
   const working = new Map(persisted);
-  for (const entry of population.instanceDrafts ?? [])
+  for (const entry of population.instanceDrafts ?? []) {
+    const stored = persisted.get(entry.code);
+    const changed = documentChanged(entry);
+    const { conf, conflicts } = mergeConf(entry.base?.conf ?? null, entry.conf, stored?.conf ?? entry.base?.conf);
     working.set(entry.code, {
-      ...entry.document,
+      ...(changed || !stored ? entry.document : stored),
       code: entry.code,
-      revision: persisted.get(entry.code)?.revision ?? null,
-      conf: entry.conf,
+      revision: stored?.revision ?? null,
+      conf,
+      confConflicts: conflicts,
       variants: entry.variants ?? [],
       state: entry.baseRevision === null ? 'new' : 'draft',
-      baseRevision: entry.baseRevision,
+      baseRevision: changed || !stored ? entry.baseRevision : stored.revision,
       draftRevision: entry.revision,
     });
+  }
   return { persisted, instances: working };
 }
+
+/**
+ * The conf an instance draft writes over the stored conf document now ({@link mergeConf}).
+ * @param {Object} models - {@link populationModels}.
+ * @param {Object} entry - An instance draft.
+ * @param {Object|null} storedConf - The stored conf document of the instance.
+ * @returns {{conf:Object, conflicts:Object[]}}
+ * @memberof CyberiaPopulationWorkingGraph
+ */
+export const draftConf = (models, entry, storedConf) =>
+  mergeConf(entry.base?.conf ?? null, entry.conf, confFields(models, entry.code, storedConf ?? {}));
 
 /**
  * The working graph of a population: `persisted` holds the canonical maps, instances and universes,
@@ -288,12 +369,38 @@ function portalProblems(graph, instance) {
 }
 
 /**
+ * The stored rows the instance drafts stop referencing that no conf references then: each would run in
+ * every world. A row the moderator chose to run in every world (`global`) is not one.
+ */
+async function scopeProblems(models, graph) {
+  const referenced = (instances) => new Set([...instances.values()].flatMap(({ conf }) => conf.entityDefaults));
+  const kept = referenced(graph.instances);
+  const chosenGlobal = new Set(graph.defaults.filter(({ global }) => global).map(({ rowId }) => rowId));
+  const lost = [...referenced(graph.persisted.instances)].filter((ref) => !kept.has(ref) && !chosenGlobal.has(ref));
+  if (lost.length === 0) return [];
+  const rows = new Map(
+    (await models.CyberiaEntityTypeDefault.find({ _id: { $in: lost } }, { entityType: 1, liveItemIds: 1 }).lean()).map(
+      (row) => [String(row._id), row],
+    ),
+  );
+  return lost.map((ref) => {
+    const codes = [...graph.persisted.instances.values()]
+      .filter(({ conf }) => conf.entityDefaults.includes(ref))
+      .map(({ code }) => code);
+    const row = rows.get(ref);
+    const build = row ? ` (${row.entityType} · ${row.liveItemIds.join(' + ') || 'no live item'})` : '';
+    return `Entity-type default ${ref}${build}: the draft of instance ${codes.join(', ')} drops its last instance reference, so every world would run it. Keep the reference in the Instance Studio, or choose in the defaults workspace that every world runs it`;
+  });
+}
+
+/**
  * Everything that stops the working graph, and what it only warns about, by the rules the canonical
- * writes apply: each draft starts from the revision its document is at; the maps of each instance
- * have one owner and do not overlap; the portals of each changed instance start on a portal entity
- * and name maps of the instance; each universe holds valid members of one wallet, and no instance
- * joins two universes; each entity-type default an instance references exists. A defect the
- * persisted documents hold already is not the population's.
+ * writes apply: each draft that changes its document starts from the revision the document is at; no
+ * conf scalar changed both in the draft and in the store; the maps of each instance have one owner and
+ * do not overlap; the portals of each changed instance start on a portal entity and name maps of the
+ * instance; each universe holds valid members of one wallet, and no instance joins two universes; each
+ * entity-type default an instance references exists, and no stored row loses its last reference. A
+ * defect the persisted documents hold already is not the population's.
  * @param {Object} models - {@link populationModels}.
  * @param {Object} graph - {@link workingGraph}.
  * @param {Object} options - The API context of the host: its economies.
@@ -321,6 +428,11 @@ export async function graphProblems(models, graph, options) {
           `${kind} ${document.code} moved to revision ${stored.revision}; the draft starts from revision ${document.baseRevision}: reopen it in the ${editor}`,
         );
     }
+  for (const { code, confConflicts = [] } of graph.instances.values())
+    for (const { field, base, draft, stored } of confConflicts)
+      errors.push(
+        `Instance ${code}: the draft sets ${field} to ${draft}, and the stored conf moved it from ${base} to ${stored} after the draft: rebase the draft in the Instance Studio`,
+      );
 
   const baseline = new Set(
     registryDefects([...graph.persisted.maps.values()], [...graph.persisted.instances.values()]),
@@ -376,14 +488,7 @@ export async function graphProblems(models, graph, options) {
     );
   }
 
-  const referenced = (instances) => new Set([...instances.values()].flatMap(({ conf }) => conf.entityDefaults));
-  const kept = referenced(graph.instances);
-  const chosenGlobal = new Set(graph.defaults.filter(({ global }) => global).map(({ rowId }) => rowId));
-  for (const ref of referenced(graph.persisted.instances))
-    if (!kept.has(ref) && !chosenGlobal.has(ref))
-      errors.push(
-        `Entity-type default ${ref} loses its last instance reference and would run in every world: drop the variant that replaces it`,
-      );
+  errors.push(...(await scopeProblems(models, graph)));
 
   const CyberiaEconomy = servedModel('CyberiaEconomy', options);
   const economies = Object.fromEntries(
@@ -440,14 +545,16 @@ export async function graphProblems(models, graph, options) {
 
 /**
  * What the portals of one instance would connect in the working graph: the topology of its maps as
- * the population drafts them, with the portals an editor holds.
+ * the population drafts them, with the portals and the spawn an editor holds, walked from the spawn.
  * @param {Object} graph - {@link workingGraph}.
- * @param {{mapCodes:string[], portals:Object[]}} instance
+ * @param {{mapCodes:string[], portals:Object[], playerSpawn?:Object}} instance
  * @returns {Object} The answer of `portalTopology`.
  * @memberof CyberiaPopulationWorkingGraph
  */
-export const graphTopology = (graph, { mapCodes, portals }) =>
-  portalTopology(mapCodes, [...graph.maps.values()], portals);
+export const graphTopology = (graph, { mapCodes, portals, playerSpawn = {} }) =>
+  portalTopology(mapCodes, [...graph.maps.values()], portals, {
+    entries: worldEntry({ cyberiaMapCodes: mapCodes, playerSpawn }, graph.maps).maps,
+  });
 
 /**
  * The portals the Portal Connector proposes for `mapCodes` in the working graph: a ring through the
@@ -725,7 +832,9 @@ function baseRevisionOf(current, stored, body, kind) {
 /**
  * Saves the draft of an instance in a population, `{ document, conf, baseRevision, revision }`: the
  * fields the Instance Studio edits and the conf fields it edits, checked as a canonical write checks
- * them. The canonical instance does not change: the publication of the population writes it.
+ * them. The conf starts from the draft merged over the stored conf ({@link mergeConf}); a conf scalar
+ * both changed needs a value in the save. The canonical instance does not change: the publication of
+ * the population writes it.
  * @param {Object} params
  * @param {Object} params.models - {@link populationModels}.
  * @param {string} params.id - Population id.
@@ -746,10 +855,26 @@ export async function saveInstanceDraft({ models, id, code, body, actor, options
     models.CyberiaInstance.findOne({ code }).lean(),
     models.CyberiaInstanceConf.findOne({ instanceCode: code }).lean(),
   ]);
-  const baseRevision = baseRevisionOf(current, stored, body, `Instance ${code}`);
-  const base = current ? current.base : stored && instanceBase(models, stored, storedConf);
+  const storedBase = stored && instanceBase(models, stored, storedConf);
+  const keepsDocument = current && documentChanged(current);
+  const baseRevision = keepsDocument
+    ? current.baseRevision
+    : current
+      ? (stored?.revision ?? null)
+      : baseRevisionOf(null, stored, body, `Instance ${code}`);
+  const base = keepsDocument
+    ? current.base && { ...current.base, conf: storedBase?.conf ?? current.base.conf }
+    : storedBase;
   const document = { ...(base?.document ?? {}), ...objectOf(body.document, 'An instance document') };
-  const conf = { ...(current?.conf ?? base?.conf ?? {}), ...objectOf(body.conf ?? {}, 'An instance conf') };
+  const sent = objectOf(body.conf ?? {}, 'An instance conf');
+  const merged = current && draftConf(models, current, storedConf);
+  const open = (merged?.conflicts ?? []).filter(({ field }) => !(field in sent));
+  if (open.length > 0)
+    throw requestError(
+      `Instance ${code}: ${open.map(({ field }) => field).join(', ')} changed in the draft and in the stored conf: rebase the draft, or set it in this save`,
+      409,
+    );
+  const conf = { ...(merged?.conf ?? base?.conf ?? {}), ...sent };
   const variants = current?.variants ?? [];
   const unknown = (conf.entityDefaults ?? []).find(
     (ref) => variantKeyOf(ref) && !variants.some(({ key }) => key === variantKeyOf(ref)),
@@ -816,9 +941,6 @@ export async function saveUniverseDraft({ models, id, code, body, actor, options
   return universeDraftView(await populationGraph(models, id, options), code);
 }
 
-/** Whether two values hold the same data. */
-const same = (a, b) => canonicalize(plain(a)) === canonicalize(plain(b));
-
 /**
  * Whether an instance draft proposes no change: it holds the document and conf of the stored instance it
  * starts from, and no variant. Such a draft publishes nothing, so a write that leaves it drops it.
@@ -844,13 +966,13 @@ const instanceBase = (models, stored, conf) => {
  * is a conflict, unless `prefer` is `draft`, which keeps the draft value.
  * @returns {{merged:Object, conflicts:string[]}}
  */
-function mergeFields(base, draft, stored, prefer, prefix = '') {
+function mergeFields(base, draft, stored, prefer) {
   const merged = {};
   const conflicts = [];
   for (const field of new Set([...Object.keys(draft), ...Object.keys(stored)])) {
     const mine = !same(draft[field], base[field]);
     if (mine && !same(stored[field], base[field]) && !same(draft[field], stored[field]) && prefer !== 'draft')
-      conflicts.push(`${prefix}${field}`);
+      conflicts.push(field);
     merged[field] = mine ? draft[field] : stored[field];
   }
   return { merged, conflicts };
@@ -859,8 +981,9 @@ function mergeFields(base, draft, stored, prefer, prefix = '') {
 /**
  * Moves the draft of a stored instance or universe onto the revision the stored document is at now: each
  * field the draft changed keeps its draft value and every other field takes the stored one, so a change
- * another editor saved meanwhile stays. A field both changed to different values is a conflict: nothing
- * moves until the moderator keeps the draft values with `{ prefer: 'draft' }`, or discards the draft.
+ * another editor saved meanwhile stays; the conf merges as {@link mergeConf} does. A field both changed
+ * to different values is a conflict: nothing moves until the moderator keeps the draft values with
+ * `{ prefer: 'draft' }`, or discards the draft.
  * @param {Object} params
  * @param {Object} params.models - {@link populationModels}.
  * @param {string} params.id - Population id.
@@ -905,9 +1028,12 @@ export async function rebaseDocumentDraft({ models, id, kind, code, body = {}, a
       await models.CyberiaInstanceConf.findOne({ instanceCode: code }).lean(),
     );
     const document = mergeFields(current.base.document, current.document, theirs.document, body.prefer);
-    const conf = mergeFields(current.base.conf, current.conf, theirs.conf, body.prefer, 'conf.');
-    conflicts = [...document.conflicts, ...conf.conflicts];
-    Object.assign(next, { document: document.merged, conf: conf.merged, base: theirs });
+    const conf = mergeConf(current.base.conf, current.conf, theirs.conf);
+    conflicts = [
+      ...document.conflicts,
+      ...(body.prefer === 'draft' ? [] : conf.conflicts.map(({ field }) => `conf.${field}`)),
+    ];
+    Object.assign(next, { document: document.merged, conf: conf.conf, base: theirs });
   }
   if (conflicts.length > 0)
     throw requestError(
@@ -946,19 +1072,23 @@ export async function discardDocumentDraft({ models, id, kind, code, options }) 
 
 /**
  * The next entry of the draft of an instance in the working graph: its current draft, or a first draft
- * of the stored instance, with the fields `change` gives from the instance as the graph holds it.
+ * of the stored instance, with the fields `change` gives from the instance as the graph holds it. The
+ * graph holds the conf merged over the stored conf, so the entry starts its conf from the stored conf;
+ * a draft that changed no instance field starts its document from the stored instance too.
  * @returns {{revision:number, next:Object}} The draft revision the write names, and the entry.
  */
 export function nextInstanceDraft(population, graph, code, change, actor) {
   const instance = instanceDraftView(graph, code);
   const current = (population.instanceDrafts ?? []).find((entry) => entry.code === code);
   const stored = graph.persisted.instances.get(code);
+  const storedBase = stored && { document: pick(stored, INSTANCE_FIELDS), conf: stored.conf };
+  const keepsDocument = current && documentChanged(current);
   return {
     revision: current?.revision ?? 0,
     next: {
       code,
-      baseRevision: current ? current.baseRevision : instance.revision,
-      base: current ? current.base : { document: pick(stored, INSTANCE_FIELDS), conf: stored.conf },
+      baseRevision: keepsDocument ? current.baseRevision : (stored?.revision ?? null),
+      base: keepsDocument ? current.base && { ...current.base, conf: stored.conf } : storedBase,
       revision: (current?.revision ?? 0) + 1,
       document: instance.document,
       conf: instance.conf,

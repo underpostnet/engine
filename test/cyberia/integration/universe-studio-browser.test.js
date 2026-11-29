@@ -83,6 +83,18 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
     },
   });
   let draftBase = 2;
+  const sagaSaves = [];
+  const sagaReads = [];
+  // The universe demo as the world topology candidate of saga workflow wf-1 holds it: the live name and
+  // description, and the members and links the candidate edits.
+  const sagaDraft = {
+    ...draftOf(1),
+    document: { ...topology, _id: undefined, revision: undefined },
+    revision: 1,
+    draftRevision: 2,
+    topologyRevision: 6,
+  };
+  delete sagaDraft.populationRevision;
   beforeAll(async () => {
     const result = await build({
       stdin: {
@@ -138,6 +150,13 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
           '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#463428"/></svg>',
         );
       }
+      if (path.includes('/cyberia-saga-workflow/wf-1/topology/world-preview/')) {
+        pictures.push({ url: req.url, authorized: req.headers.authorization === 'Bearer studio-test' });
+        res.setHeader('Content-Type', 'image/svg+xml');
+        return res.end(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#283446"/></svg>',
+        );
+      }
       if (path === '/missing-preview.png') {
         res.setHeader('Content-Type', 'image/svg+xml');
         return res.end(
@@ -174,6 +193,15 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
         return send(draftOf(3));
       }
       if (path.endsWith('/cyberia-procedural-population/pop-1/universes/demo')) return send(draftOf(draftBase));
+      const saga = '/cyberia-saga-workflow/wf-1/topology';
+      if (path.endsWith(`${saga}/universes/demo`)) {
+        if (req.method === 'PUT') sagaSaves.push(await body());
+        return send(sagaDraft);
+      }
+      if (path.includes(`${saga}/instances/`)) {
+        sagaReads.push(path.split('/').at(-1));
+        return send({ code: path.split('/').at(-1), state: 'persisted', preview: 'persisted' });
+      }
       if (path.endsWith('/cyberia-procedural-population/pop-1/instances/lake'))
         return send({ code: 'lake', state: 'persisted', preview: 'persisted' });
       if (path.endsWith('/cyberia-procedural-population/pop-1')) return send({ _id: 'pop-1', revision: 5 });
@@ -388,7 +416,7 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
   it('opens for the Procedural Engine with its world as a member, and saves to the Procedural Draft, not the stored universes', async () => {
     await page.goto(`${base}/?population=pop-1&instanceCode=lake`);
     await page.waitForSelector('.graph-layout-node[data-code="lake"]');
-    const banner = await page.locator('.universe-engine-population').innerText();
+    const banner = await page.locator('.universe-engine-draft').innerText();
     expect(banner).toContain('Procedural Engine · Universe');
     expect(banner).toContain('New universe · not saved · Unsaved changes');
     expect(banner).toContain('World lake is among its members.');
@@ -433,7 +461,7 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
       path: '/cyberia-procedural-engine',
       query: { population: 'pop-1', workflow: 'map', step: 'context' },
     });
-    expect(await page.locator('.universe-engine-population').isHidden()).toBe(true);
+    expect(await page.locator('.universe-engine-draft').isHidden()).toBe(true);
     await page.goto(`${base}/?universeCode=demo`);
     await page.waitForSelector('.graph-layout-node');
     expect(errors).toEqual([]);
@@ -442,7 +470,7 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
   it('shows a stale universe draft with its draft previews, and a rebase that asks before it keeps the draft values', async () => {
     await page.goto(`${base}/?population=pop-1&universeCode=demo`);
     await page.waitForSelector('.graph-layout-node[data-code="coast"]');
-    const banner = page.locator('.universe-engine-population');
+    const banner = page.locator('.universe-engine-draft');
     await expect.poll(() => banner.innerText()).toContain('the stored universe moved to revision 3');
     expect(await page.locator('.universe-engine-input-code').isDisabled()).toBe(true);
     await expect
@@ -462,6 +490,73 @@ describe.skipIf(!driver || !browserBinary)('Universe Studio in a browser', () =>
     expect(rebases).toEqual([{}, { prefer: 'draft' }]);
     expect(await page.evaluate(() => window.confirms)).toEqual(['universe-engine-rebase-confirm']);
     expect(await banner.getByRole('button', { name: /Rebase/ }).count()).toBe(0);
+    await page.goto(`${base}/?universeCode=demo`);
+    await page.waitForSelector('.graph-layout-node');
+    expect(errors).toEqual([]);
+  });
+
+  it('edits a universe of the saga topology candidate: only its members and links, saved to the candidate, then back to the topology review', async () => {
+    pictures.length = 0;
+    await page.goto(`${base}/?saga=wf-1&universeCode=demo`);
+    await page.waitForSelector('.graph-layout-node[data-code="coast"]');
+    const banner = page.locator('.universe-engine-draft');
+    await expect.poll(() => banner.innerText()).toContain('Saga topology review · Universe');
+    expect(await banner.innerText()).toContain('Saved to topology candidate · starts from revision 1');
+    expect(await banner.innerText()).toContain(
+      'The topology review edits the members, cells and links of this universe',
+    );
+    expect(await page.locator('.universe-engine-crud [data-crud="save"]').innerText()).toContain(
+      'Save to topology candidate',
+    );
+    expect(await page.locator('.universe-engine-input-code').isDisabled()).toBe(true);
+    expect(await page.locator('.universe-engine-input-name').isDisabled()).toBe(true);
+    expect(await page.locator('.universe-engine-input-name').inputValue()).toBe('Cyberia');
+    expect(await page.locator('.universe-engine-input-description').isDisabled()).toBe(true);
+    await expect
+      .poll(() => pictures.map(({ url }) => url))
+      .toEqual(
+        expect.arrayContaining([
+          '/api/v1/cyberia-saga-workflow/wf-1/topology/world-preview/coast?revision=6',
+          '/api/v1/cyberia-saga-workflow/wf-1/topology/world-preview/forest?revision=6',
+        ]),
+      );
+    expect(pictures.every(({ authorized }) => authorized)).toBe(true);
+
+    await page.getByRole('tab', { name: 'Graph', exact: true }).click();
+    await page.locator('.universe-engine-add-code').fill('lake');
+    await page.locator('.universe-engine-add').click();
+    await page.waitForSelector('.graph-layout-node[data-code="lake"]');
+    await expect.poll(() => sagaReads).toContain('lake');
+    await expect.poll(() => banner.innerText()).toContain('Unsaved changes');
+    await page.evaluate(() => {
+      window.opened = [];
+      const entry = Object.assign(document.createElement('button'), { className: 'main-btn-cyberia-saga-engine' });
+      entry.onclick = () =>
+        window.opened.push({
+          path: location.pathname,
+          query: Object.fromEntries(new URLSearchParams(location.search)),
+        });
+      document.body.append(entry);
+    });
+    await page.locator('.universe-engine-crud [data-crud="save"]').click();
+    await page.waitForFunction(() => window.opened.length === 1);
+    expect(sagaSaves).toEqual([
+      {
+        document: {
+          name: 'Cyberia',
+          description: 'Connected worlds',
+          instances: [...topology.instances, { instanceCode: 'lake', x: expect.any(Number), y: expect.any(Number) }],
+          links: topology.links,
+        },
+        revision: 2,
+      },
+    ]);
+    expect(saved).toEqual([]);
+    expect(await page.evaluate(() => window.opened[0])).toEqual({
+      path: '/cyberia-saga-engine',
+      query: { workflow: 'wf-1', tab: 'topology-review' },
+    });
+    expect(await banner.isHidden()).toBe(true);
     await page.goto(`${base}/?universeCode=demo`);
     await page.waitForSelector('.graph-layout-node');
     expect(errors).toEqual([]);
