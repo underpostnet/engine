@@ -129,7 +129,10 @@ describe('event rehearsal of an event', () => {
     const result = await event().e2e(EVENT_ID, { namespace: 'ns' });
     expect(result.ok).to.equal(false);
     expect(result.steps.map(({ subject: label }) => label)).to.deep.equal(['a', 'b']);
-    expect(subject.mock.calls[0][0].context).to.deep.include({ eventId: EVENT_ID, namespace: 'ns' });
+    expect(subject.mock.calls[0][0].context).to.deep.include({
+      eventId: EVENT_ID,
+      namespace: Underpost.namespace.of('observability', { options: {} }),
+    });
   });
 
   it('refuses an event with no subject to rehearse', async () => {
