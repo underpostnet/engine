@@ -73,6 +73,19 @@ describeProducts('product catalogs and the test projects', () => {
       expect(dropped, `${name}: add /${directory} to the templatePaths of its product`).to.be.empty;
     }
   });
+
+  it('keeps in the shared test support only what a platform suite uses', () => {
+    // Every repository ships `test/support`: a helper that only product suites use lives in a product test directory.
+    const productFile = (file) =>
+      catalogs.some(({ templatePaths }) => templatePaths.some((path) => `/${file}`.startsWith(`${path}/`)));
+    const platformSuites = fs
+      .globSync('test/**/*.test.js')
+      .filter((file) => !productFile(file))
+      .map((file) => fs.readFileSync(file, 'utf8'))
+      .join('\n');
+    const productOnly = fs.readdirSync('test/support').filter((name) => !platformSuites.includes(`support/${name}`));
+    expect(productOnly, 'move each to test/<domain>/support/').to.deep.equal([]);
+  });
 });
 
 describeProducts('product contexts', () => {

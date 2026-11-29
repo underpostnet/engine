@@ -17,7 +17,7 @@ import {
 } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { STAT_TYPES } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { mongodBinary } from '../../support/mongod.js';
-import { paletteFixture } from '../../support/procedural-content.js';
+import { paletteFixture } from '../support/procedural-content.js';
 import {
   cids,
   createRequest,
@@ -28,7 +28,7 @@ import {
   startEngine,
   stopEngine,
   updateRequest,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 const JOBS = '/cyberia-procedural-job';
 const PROFILES = '/cyberia-procedural-profile';

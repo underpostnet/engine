@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { findBinary } from '../../support/binary.js';
-import { writeProceduralArtifact } from '../../support/procedural-content.js';
+import { writeProceduralArtifact } from '../support/procedural-content.js';
 import { DEFAULT_PROFILES } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
 import { paletteDefaults, proceduralConfig } from '../../../src/projects/cyberia/procedural/spec.js';
 

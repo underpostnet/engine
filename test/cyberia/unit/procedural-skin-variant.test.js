@@ -26,8 +26,8 @@ import {
   SKIN_DEFAULT_PROFILE as profile,
   validateProfile,
 } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
-import { BASELINE_SKIN, SKIN_TEMPLATE, paletteFixture } from '../../support/procedural-content.js';
-import { bareSkin, skinSource } from '../../support/procedural-skin.js';
+import { BASELINE_SKIN, SKIN_TEMPLATE, paletteFixture } from '../support/procedural-content.js';
+import { bareSkin, skinSource } from '../support/procedural-skin.js';
 
 const ART = {
   brief: null,

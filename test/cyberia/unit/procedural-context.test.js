@@ -8,8 +8,8 @@ import {
   SKIN_TEMPLATE,
   VIOLET_STRATA,
   writeProceduralArtifact,
-} from '../../support/procedural-content.js';
-import { bareSkin, skinSource } from '../../support/procedural-skin.js';
+} from '../support/procedural-content.js';
+import { bareSkin, skinSource } from '../support/procedural-skin.js';
 
 vi.stubEnv('CYBERIA_CONTENT_ROOT', writeProceduralArtifact());
 

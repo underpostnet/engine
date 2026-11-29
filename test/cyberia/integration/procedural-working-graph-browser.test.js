@@ -11,7 +11,7 @@ import { findBinary } from '../../support/binary.js';
 import { mongodBinary } from '../../support/mongod.js';
 import { resolveEntityDefaultBuild } from '../../../src/api/cyberia-server-defaults/cyberia-server-defaults.js';
 import { CyberiaEntityTypeDefaultService } from '../../../src/api/cyberia-entity-type-default/cyberia-entity-type-default.service.js';
-import { MODERATOR, host, publishItem, startEngine, stopEngine } from '../../support/procedural-engine.js';
+import { MODERATOR, host, publishItem, startEngine, stopEngine } from '../support/procedural-engine.js';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { sourceFromDirectionFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { PROCEDURAL_APIS } from '../../../src/projects/cyberia/procedural/engine.js';

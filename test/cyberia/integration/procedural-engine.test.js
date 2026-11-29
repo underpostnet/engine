@@ -43,7 +43,7 @@ import {
   SKIN_TEMPLATE,
   VIOLET_STRATA,
   paletteFixture,
-} from '../../support/procedural-content.js';
+} from '../support/procedural-content.js';
 import {
   actionsOf,
   auditOf,
@@ -62,7 +62,7 @@ import {
   startEngine,
   stopEngine,
   updateRequest,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 const template = resolveTemplate(SKIN_TEMPLATE);
 

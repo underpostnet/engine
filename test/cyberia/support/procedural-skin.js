@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * @module test/support/procedural-skin
+ * @module test/cyberia/support/procedural-skin
  * @description A source skin for the Procedural Engine suites: the cells of the regions of a
  * Genesis Template, each region in a color of its own, inside a ring of outline. A change to any
  * region or to the contour shows.
  */
 
-import { dilate, maskOfCells } from '../../src/projects/cyberia/procedural/core/morphology.js';
-import { regionsOf } from '../../src/projects/cyberia/procedural/templates.js';
-import { sourceFromDirectionFrames } from '../../src/client/components/objectlayer-studio/RenderSource.js';
+import { dilate, maskOfCells } from '../../../src/projects/cyberia/procedural/core/morphology.js';
+import { regionsOf } from '../../../src/projects/cyberia/procedural/templates.js';
+import { sourceFromDirectionFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 
 /** The color of each region of the source skin. */
 export const SKIN_COLORS = Object.freeze({

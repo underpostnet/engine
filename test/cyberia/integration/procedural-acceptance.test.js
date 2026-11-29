@@ -19,7 +19,7 @@ import {
   startEngine,
   stopEngine,
   updateRequest,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 // The two workflows of the Procedural Engine, end to end: automation makes candidates, a human
 // finishes one in the Object Layer Studio, the saved revision is a new CID that returns to review,

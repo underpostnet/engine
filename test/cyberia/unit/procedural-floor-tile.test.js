@@ -27,7 +27,7 @@ import {
   toWire,
 } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { FLOOR_DEFAULT_PROFILE as profile } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
-import { BASELINE_FLOOR, FLOOR_TEMPLATE, VIOLET_STRATA } from '../../support/procedural-content.js';
+import { BASELINE_FLOOR, FLOOR_TEMPLATE, VIOLET_STRATA } from '../support/procedural-content.js';
 
 const template = resolveTemplate(FLOOR_TEMPLATE);
 const { width, height } = template.canvas;

@@ -14,7 +14,7 @@ import { seededRandom } from '../../../src/client/components/objectlayer-studio/
 import { toOklab, toOklch } from '../../../src/projects/cyberia/procedural/core/oklab.js';
 import { resolveTemplate } from '../../../src/projects/cyberia/procedural/templates.js';
 import { hexToRgba } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
-import { SKIN_TEMPLATE, VIOLET_STRATA, paletteFixture } from '../../support/procedural-content.js';
+import { SKIN_TEMPLATE, VIOLET_STRATA, paletteFixture } from '../support/procedural-content.js';
 
 const lightness = (hex) => toOklab(hexToRgba(hex))[0];
 const chroma = (hex) => toOklch(hexToRgba(hex))[1];

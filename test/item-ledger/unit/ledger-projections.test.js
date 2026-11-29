@@ -12,7 +12,9 @@ import {
 import { ItemLedgerBalanceSchema } from '../../../src/api/item-ledger-balance/item-ledger-balance.model.js';
 import { ItemLedgerTransferSchema } from '../../../src/api/item-ledger-transfer/item-ledger-transfer.model.js';
 
-const vectors = JSON.parse(readFileSync(new URL('../../support/object-layer-identity-vectors.json', import.meta.url)));
+const vectors = JSON.parse(
+  readFileSync(new URL('../../object-layer/support/object-layer-identity-vectors.json', import.meta.url)),
+);
 const profile = { id: 'cyberia', version: 2 };
 const hatchetA = objectLayerIdentity({ profile, data: { item: { id: 'hatchet', type: 'weapon' }, stats: { effect: 5 } } });
 const hatchetB = objectLayerIdentity({ profile, data: { item: { id: 'hatchet', type: 'weapon' }, stats: { effect: 8 } } });

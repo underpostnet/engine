@@ -18,7 +18,7 @@ import { commitStates } from '../../../src/projects/cyberia/player/player-state.
 import { listMarket, settleEnded, settleListing } from '../../../src/projects/cyberia/player/market.js';
 import { worldMarkets } from '../../../src/projects/cyberia/economy/market-profile.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
-import { emptyState, playerSessions, stack } from '../../support/player-sessions.js';
+import { emptyState, playerSessions, stack } from '../support/player-sessions.js';
 
 vi.mock('../../../src/db/valkey/valkey.js', async () =>
   (await import('../../support/valkey-memory.js')).memoryValkeyModule(),

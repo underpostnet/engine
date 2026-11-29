@@ -46,7 +46,7 @@ import { WORLD_DROP_RECORD_DAYS } from '../../../src/api/cyberia-world-drop/cybe
 import { reportServer } from '../../../src/api/cyberia-server-registry/cyberia-server-registry.service.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { memoryValkey } from '../../support/valkey-memory.js';
-import { emptyState, playerSessions, stack } from '../../support/player-sessions.js';
+import { emptyState, playerSessions, stack } from '../support/player-sessions.js';
 
 vi.mock('../../../src/db/valkey/valkey.js', async () =>
   (await import('../../support/valkey-memory.js')).memoryValkeyModule(),

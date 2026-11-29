@@ -18,13 +18,17 @@ describe('test impact', () => {
 
   it('selects every consumer of a shared protocol, not only its owner', () => {
     // Three domains read the canonical Object Layer, and the contract suites check it from outside.
-    expect(impactedDomains(['src/api/object-layer/object-layer.identity.js'])).to.deep.equal([
-      'object-layer',
-      'item-ledger',
-      'cyberia',
-      'cryptokoyn',
-      'ecosystem',
-    ]);
+    for (const path of [
+      'src/api/object-layer/object-layer.identity.js',
+      'test/object-layer/support/object-layer-identity-vectors.json',
+    ])
+      expect(impactedDomains([path]), path).to.deep.equal([
+        'object-layer',
+        'item-ledger',
+        'cyberia',
+        'cryptokoyn',
+        'ecosystem',
+      ]);
   });
 
   it('selects the Object Layer render suites and their Cyberia consumer for the atlas API', () => {

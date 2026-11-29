@@ -418,8 +418,11 @@ async function closeChainDb(connection) {
 /** The product repository of the ObjectLayerToken contract and its Hardhat workspace. */
 const HARDHAT_SOURCE = 'cyberia-hardhat';
 
-/** The identity vectors the contract suite checks: the engine owns them, the workspace holds a copy at this path. */
-const IDENTITY_VECTORS = 'test/support/object-layer-identity-vectors.json';
+/** The identity vectors the contract suite checks: the engine owns `source`, the workspace holds a copy at `copy`. */
+const IDENTITY_VECTORS = Object.freeze({
+  source: 'test/object-layer/support/object-layer-identity-vectors.json',
+  copy: 'test/support/object-layer-identity-vectors.json',
+});
 
 /**
  * The Hardhat workspace: the cyberia-hardhat checkout, or an error.
@@ -7509,7 +7512,7 @@ node bin test cyberia --grep 'Cyberia load'`);
     [HARDHAT_SOURCE]: {
       build: () => {
         const root = hardhatRoot();
-        fs.copySync(IDENTITY_VECTORS, nodePath.join(root, IDENTITY_VECTORS));
+        fs.copySync(IDENTITY_VECTORS.source, nodePath.join(root, IDENTITY_VECTORS.copy));
         fs.copyFileSync(
           './src/client/public/docs/item-ledger/reference/object-layer-token-contract.md',
           nodePath.join(root, 'README.md'),

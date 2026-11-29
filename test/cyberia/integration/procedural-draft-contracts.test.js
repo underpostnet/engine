@@ -49,7 +49,7 @@ import {
 import { sourceFromDirectionFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { MongooseDB } from '../../../src/db/mongo/mongoose-db.js';
 import { mongodBinary } from '../../support/mongod.js';
-import { MODERATOR, host, publishItem, rejection, startEngine, stopEngine } from '../../support/procedural-engine.js';
+import { MODERATOR, host, publishItem, rejection, startEngine, stopEngine } from '../support/procedural-engine.js';
 
 const GRID = { gridX: 8, gridY: 8, cellWidth: 16, cellHeight: 16 };
 const DAY_MS = 24 * 60 * 60 * 1000;

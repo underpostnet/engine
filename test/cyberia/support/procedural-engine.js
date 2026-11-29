@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * @module test/support/procedural-engine
+ * @module test/cyberia/support/procedural-engine
  * @description A Procedural Engine on a real MongoDB for the integration suites: one host that is
  * its own Object Layer authority with the maps, instances, instance confs and entity-type defaults a
  * map population reads, the shipped profiles, the procedural content of `procedural-content.js` with the foundation
@@ -10,27 +10,27 @@
  * failed write.
  */
 
-import { DataBaseProviderService } from '../../src/db/database-provider.js';
+import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import {
   bindItem,
   catalogModels,
   publishItemDefinition,
-} from '../../src/projects/cyberia/catalog/object-layer-catalog.js';
-import { ObjectLayerEngine } from '../../src/projects/cyberia/object-layer/object-layer.js';
-import { PROCEDURAL_APIS, proceduralModels } from '../../src/projects/cyberia/procedural/engine.js';
-import { createJob } from '../../src/projects/cyberia/procedural/jobs/job.js';
-import { RANDOM_PALETTE } from '../../src/projects/cyberia/procedural/spec.js';
-import { ensureDefaultProfiles } from '../../src/projects/cyberia/procedural/profiles/registry.js';
-import { drainQueue } from '../../src/projects/cyberia/procedural/jobs/worker.js';
-import { resolveTemplate } from '../../src/projects/cyberia/procedural/templates.js';
-import { paletteRoles } from '../../src/projects/cyberia/procedural/palettes/resolver.js';
-import { CyberiaObjectLayerProfile } from '../../src/client/components/cyberia/ObjectLayerProfileCyberia.js';
+} from '../../../src/projects/cyberia/catalog/object-layer-catalog.js';
+import { ObjectLayerEngine } from '../../../src/projects/cyberia/object-layer/object-layer.js';
+import { PROCEDURAL_APIS, proceduralModels } from '../../../src/projects/cyberia/procedural/engine.js';
+import { createJob } from '../../../src/projects/cyberia/procedural/jobs/job.js';
+import { RANDOM_PALETTE } from '../../../src/projects/cyberia/procedural/spec.js';
+import { ensureDefaultProfiles } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
+import { drainQueue } from '../../../src/projects/cyberia/procedural/jobs/worker.js';
+import { resolveTemplate } from '../../../src/projects/cyberia/procedural/templates.js';
+import { paletteRoles } from '../../../src/projects/cyberia/procedural/palettes/resolver.js';
+import { CyberiaObjectLayerProfile } from '../../../src/client/components/cyberia/ObjectLayerProfileCyberia.js';
 import {
   framesByDirection,
   sourceFromDirectionFrames,
   toWire,
-} from '../../src/client/components/objectlayer-studio/RenderSource.js';
-import { startMongod } from './mongod.js';
+} from '../../../src/client/components/objectlayer-studio/RenderSource.js';
+import { startMongod } from '../../support/mongod.js';
 import { SKIN_TEMPLATE, VIOLET_STRATA, paletteFixture, writeProceduralArtifact } from './procedural-content.js';
 import { skinSource } from './procedural-skin.js';
 

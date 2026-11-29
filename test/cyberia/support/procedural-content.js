@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * @module test/support/procedural-content
+ * @module test/cyberia/support/procedural-content
  * @description The procedural content the Procedural Engine suites run on: the humanoid, terrain and
  * vortex Genesis Templates, four skin, one floor and one portal Palette Template, the baseline items,
  * the Violet Strata biome, and a content artifact that holds them with the foundation definition
@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTENT_FAMILIES, CONTENT_SCHEMA_VERSION } from '../../src/projects/cyberia/content/content-artifact.js';
+import { CONTENT_FAMILIES, CONTENT_SCHEMA_VERSION } from '../../../src/projects/cyberia/content/content-artifact.js';
 
 /** The front region map of the humanoid: hair, head, skin, torso and two legs. */
 const HUMANOID_FRONT = Object.freeze([
