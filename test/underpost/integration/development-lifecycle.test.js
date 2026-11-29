@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { publishPullRequest } from '../../../src/server/github/development-lifecycle.js';
+import { PULL_REQUEST_TEMPLATE, publishPullRequest } from '../../../src/server/github/development-lifecycle.js';
 import { commitMessageFactory } from '../../../src/server/release/commit-message.js';
 import {
   changeMessage,
@@ -14,6 +14,7 @@ import {
 } from '../../../src/server/release/change-summary.js';
 import UnderpostRun from '../../../src/cli/run.js';
 import { shellHarness } from '../../support/shell-harness.js';
+import { unslicedTree } from '../../support/tree.js';
 
 // The Underpost env store: the tests decide what it holds, so no workstation value leaks in.
 const store = vi.hoisted(() => ({ values: {} }));
@@ -25,7 +26,6 @@ vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => 
 const TOKEN = 'ghp_lifecyclefixturefixturefixture01';
 const REPOSITORY = 'underpostnet/engine';
 const ORIGIN = `https://github.com/${REPOSITORY}.git`;
-const TEMPLATE = fs.readFileSync('.github/pull_request_template.md', 'utf8');
 const ISSUE_TITLE = 'feat(cyberia): add spatial entity indexing';
 
 /**
@@ -140,7 +140,8 @@ const githubFake = ({ remote }) => {
   return { state, requests, writes };
 };
 
-describe('the pull request mode of the development lifecycle', () => {
+// The pull request template belongs to the engine repository, which takes the pull requests.
+describe.skipIf(!unslicedTree)('the pull request mode of the development lifecycle', () => {
   let base;
   let remote;
   let work;
@@ -197,7 +198,7 @@ describe('the pull request mode of the development lifecycle', () => {
     git(base, 'init', '-q', '--bare', '-b', 'master', remote);
     const seed = checkout('seed');
     git(seed, 'symbolic-ref', 'HEAD', 'refs/heads/master');
-    fs.outputFileSync(path.join(seed, '.github/pull_request_template.md'), TEMPLATE);
+    fs.copySync(PULL_REQUEST_TEMPLATE, path.join(seed, PULL_REQUEST_TEMPLATE));
     fs.outputFileSync(path.join(seed, '.gitignore'), 'engine-private/\n');
     fs.outputJsonSync(path.join(seed, 'package.json'), { name: 'underpost-engine' });
     git(seed, 'add', '.');

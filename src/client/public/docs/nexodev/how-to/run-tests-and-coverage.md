@@ -26,7 +26,9 @@ test/
     audit/                           whole-tree platform invariants
     e2e/                             public routes in a real browser
       scenarios/                     event rehearsals (`node bin event`, never collected)
-  object-layer/unit/                 canonical identity, lifecycle, render, purge
+  object-layer/                      canonical identity, lifecycle, render, purge
+    unit/
+    support/                         the cross-language identity vectors
   item-ledger/                       registration, indexing, ownership, provenance
     unit/
     integration/                     against a live EVM
@@ -34,11 +36,12 @@ test/
     unit/
     integration/                     content releases on a real MongoDB, the product CLI
     e2e/                             WebSocket load against a running server
+    support/                         procedural content, engine and skin fixtures, saga content, player sessions
   cryptokoyn/unit/                   wallet identity, signatures, account record
   ecosystem/                         the relationships between domains
     contract/                        API contract, cross-domain reads, docs and structured data
     integration/                     what one domain publishes and another serves
-  support/                           shared helpers: mongod, binaries, shell harness
+  support/                           platform helpers: mongod, binaries, shell harness
 
 cyberia-hardhat/test/                Solidity contracts (delegated, see below)
 ```
@@ -47,6 +50,11 @@ A domain only carries the levels it needs. MongoDB and the blockchain are
 integration boundaries, not domains: a Cyberia content release on a replica set
 is `cyberia/integration`, and ItemLedger against a chain is
 `item-ledger/integration`.
+
+`test/support/` holds only what a platform suite uses: every repository ships it. A
+helper that only one domain uses lives in `test/<domain>/support/`, so it ships only
+with that domain. The catalog unit test fails on a helper in `test/support/` that no
+platform suite uses.
 
 `test/underpost/e2e/scenarios/` holds the rehearsals `node bin event <id> --e2e-test`
 loads. They break real hosts, so no project collects them; `EVENT_E2E.scenarioDirectory`
@@ -457,19 +465,28 @@ A client declares its whole documentation surface in `conf.client.json`, under
     { "id": "cyberia", "label": "Cyberia coverage", "suite": "cyberia" },
     { "id": "hardhat", "label": "Hardhat coverage", "path": "./cyberia-hardhat" }
   ],
-  "references": ["./src/client/public/docs"]
+  "references": ["./src/client/public/docs/cyberia"],
+  "integrations": {
+    "object-layer": "https://objectlayer.org/",
+    "item-ledger": "https://itemledger.com/"
+  }
 }
 ```
 
 - `typedoc` overrides the engine default `typedoc.json`, the only TypeDoc file
   the engine keeps. A product declares its own options here.
-- `references` names the documentation tree, `src/client/public/docs`. The build
-  reads it to any depth. A document's path is its identity,
-  `<domain>/<category>/<slug>`: the build publishes it at
+- `references` names the domain directories the client publishes, each one
+  `src/client/public/docs/<domain>`. `node bin/build <deploy-id>` copies only these
+  into the deploy repository. The build reads them to any depth. A document's
+  path is its identity, `<domain>/<category>/<slug>`: the build publishes it at
   `/docs/<domain>/<category>/<slug>.md` and writes the navigation to
   `/docs/manifest.json`. The navigation names the domains the client's `/docs` view
   navigates: `DOCS_VIEWS` of `src/server/build/docs.js` declares them per client,
   and every domain has exactly one view.
+- `integrations` names the application root of each domain the client links to
+  but does not publish. A link into that domain opens in that application's
+  `/docs` view. `test/ecosystem/integration/domain-landing.test.js` fails on a link
+  that no published domain and no integration serves.
 - `canonical` marks the one client whose merged options `node bin/build <deploy-id>`
   writes to the product repository root as `typedoc.json`.
 - `coverage` declares the HTML reports the client publishes.

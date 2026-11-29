@@ -65,7 +65,7 @@ import { sourceFromDirectionFrames, toWire } from '../../../src/client/component
 import { ObjectLayerEngine } from '../../../src/projects/cyberia/object-layer/object-layer.js';
 import { catalogModels } from '../../../src/projects/cyberia/catalog/object-layer-catalog.js';
 import { mongodBinary } from '../../support/mongod.js';
-import { ASH_WASTES, VIOLET_STRATA } from '../../support/procedural-content.js';
+import { ASH_WASTES, VIOLET_STRATA } from '../support/procedural-content.js';
 import {
   boundCid,
   cids,
@@ -81,7 +81,7 @@ import {
   rejection,
   startEngine,
   stopEngine,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 const GRID = { gridX: 32, gridY: 32, cellWidth: 16, cellHeight: 16 };
 

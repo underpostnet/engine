@@ -47,7 +47,7 @@ import {
   rejection,
   startEngine,
   stopEngine,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 const GRID = { gridX: 8, gridY: 8, cellWidth: 16, cellHeight: 16 };
 const entity = (entityType, objectLayerItemIds, x, y) => ({

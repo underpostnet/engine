@@ -6,9 +6,10 @@
  *
  * - `typedoc` — options layered over the engine default {@link DEFAULT_TYPEDOC_CONFIG_PATH}.
  *   The default is the only TypeDoc file the engine keeps; a product overrides it here.
- * - `references` — documentation directories the client publishes. A directory is read to any
+ * - `references` — the domain directories the client publishes. A directory is read to any
  *   depth, and only `.md` files are read. Under the documentation root, the path of a document
- *   is its identity: `<domain>/<category>/<slug>`.
+ *   is its identity: `<domain>/<category>/<slug>`. A deploy repository carries only these.
+ * - `integrations` — the application root of each domain the client links to but does not publish.
  * - `coverage` — the reports the client publishes (see {@link module:src/server/build/coverage.js}).
  * - `canonical` — marks the one client whose options a product template writes to its root.
  *
@@ -172,6 +173,13 @@ const DOCS_VIEWS = Object.freeze({
   cryptokoyn: Object.freeze(['cryptokoyn']),
   nexodev: Object.freeze(['nexodev']),
 });
+
+/**
+ * @constant DOCS_DOMAINS
+ * @description Every domain of the documentation tree: each one is navigated by exactly one view.
+ * @memberof UnderpostDocs
+ */
+const DOCS_DOMAINS = Object.freeze(Object.values(DOCS_VIEWS).flat());
 
 /** Order categories appear in, ahead of any not named here. */
 const CATEGORY_ORDER = Object.keys(DOCS_CATEGORIES);
@@ -343,7 +351,8 @@ const linksOf = (body) => [...body.matchAll(/\]\(<?([^)>]+)>?\)/g)].map((match) 
  * @method docsProblemsFactory
  * @description Everything wrong with a set of documents: a document without one title, an unknown
  * category, a duplicate identity, a filename a URL cannot carry, a domain that declares itself
- * more than once or not at all, and any internal link that resolves to nothing.
+ * more than once or not at all, and any internal link that resolves to nothing. A link into a
+ * {@link DOCS_DOMAINS} domain the set does not carry resolves on the application that publishes it.
  * @param {DocsDocument[]} [documents] - Documents, as {@link docsDocumentsFactory} returns them.
  * @returns {Array<{document: string, problem: string}>} One entry per problem, in document order.
  * @memberof UnderpostDocs
@@ -361,6 +370,11 @@ const docsProblemsFactory = (documents = []) => {
     ]),
   );
   const declarations = new Map();
+  const carried = new Set(placed.map((document) => document.domain));
+  const elsewhere = (identity) => {
+    const [domain] = identity.split('/');
+    return !carried.has(domain) && DOCS_DOMAINS.includes(domain);
+  };
 
   for (const document of documents) {
     if (!document.domain) {
@@ -395,6 +409,7 @@ const docsProblemsFactory = (documents = []) => {
         }, [])
         .join('/')
         .replace(/\.md$/i, '');
+      if (elsewhere(resolved)) continue;
       if (!byIdentity.has(resolved)) {
         report(document, `links to "${target}", which resolves to no document`);
         continue;
@@ -433,6 +448,7 @@ const canonicalDocsClient = (confClient = {}) => {
 
 export {
   DOCS_CATEGORIES,
+  DOCS_DOMAINS,
   DOCS_ROOT,
   DOCS_VIEWS,
   anchorsOf,

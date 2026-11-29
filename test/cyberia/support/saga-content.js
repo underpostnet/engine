@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * @module test/support/saga-content
+ * @module test/cyberia/support/saga-content
  * @description A cyberia-content source checkout for the Saga Engine suites: one saga package and a
  * `bin/cyberia-content.js` that answers `saga step` and `saga check` with the contract of the real
  * CLI, without Gemini and without content rules. The prompt of a request steers a step:

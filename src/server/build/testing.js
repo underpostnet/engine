@@ -445,9 +445,6 @@ const TEST_PROJECTS = [
       'src/projects/cyberia/procedural/spec.js',
       'src/projects/cyberia/runtime/runtime-indexes.js',
       'src/projects/cyberia/saga/*.js',
-      'test/support/mongod.js',
-      'test/support/player-sessions.js',
-      'test/support/valkey-memory.js',
     ],
     // Every content-release test does real database round trips: a release build copies ten collections.
     vitest: { hookTimeout: 60000, testTimeout: 30000 },
@@ -1396,17 +1393,18 @@ const TEST_IMPACT = [
     match: ['src/server/build/testing.js', 'src/cli/test.js', 'test/support/', '.github/workflows/'],
     domains: ALL_DOMAINS,
   },
-  // A test only proves its own domain.
-  ...Object.keys(TEST_DOMAINS).map((domain) => ({ match: [`test/${domain}/`], domains: [domain] })),
-  // The canonical protocol: three domains read it, and the contract suites check it from outside.
+  // The canonical protocol and its identity vectors: three domains and the contract suites read them.
   {
     match: [
       'src/api/object-layer/',
       'src/client/components/objectlayer-studio/',
       'src/server/domain/object-layer-resolver.js',
+      'test/object-layer/support/',
     ],
     domains: ['object-layer', 'item-ledger', 'cyberia', 'cryptokoyn', 'ecosystem'],
   },
+  // A test only proves its own domain.
+  ...Object.keys(TEST_DOMAINS).map((domain) => ({ match: [`test/${domain}/`], domains: [domain] })),
   { match: ['src/api/item-ledger'], domains: ['item-ledger'] },
   // The render routes every Object Layer host serves; the Cyberia Studio extends them.
   { match: ['src/api/atlas-sprite-sheet/'], domains: ['object-layer', 'cyberia', 'ecosystem'] },

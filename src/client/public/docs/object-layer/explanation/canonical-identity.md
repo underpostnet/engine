@@ -82,7 +82,7 @@ CID is refused and the definition stays `published: false`; `published` is stora
 content, so it never enters the identity. There is no `sha256:` placeholder anywhere: a
 definition is either published under its real CID or marked unpublished.
 
-`test/support/object-layer-identity-vectors.json` holds vectors computed by an independent
+`test/object-layer/support/object-layer-identity-vectors.json` holds vectors computed by an independent
 implementation. Its `derivation` states every step, so an implementation in another language
 reproduces the bytes, the digest, the CID and the token id without Node.js. The JavaScript module
 and the Solidity contract are checked against the vectors. The Go server and the C client carry

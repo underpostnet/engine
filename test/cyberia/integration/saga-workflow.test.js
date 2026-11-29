@@ -26,7 +26,7 @@ import {
   startGeneration,
 } from '../../../src/projects/cyberia/saga/saga-generation.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
-import { STUB_STEPS, stubPackage, writeSagaContent } from '../../support/saga-content.js';
+import { STUB_STEPS, stubPackage, writeSagaContent } from '../support/saga-content.js';
 
 // Saga workflows on a real MongoDB, with the real child-process bridge over a stub cyberia-content
 // CLI: durable generations under a lease, resumable failed stages, cancellation, append-only

@@ -24,7 +24,7 @@ import {
 } from '../../../src/api/object-layer-render-frames/object-layer-render-frames.model.js';
 import { sourceFromIndexedFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 
-const vectors = JSON.parse(readFileSync(new URL('../../support/object-layer-identity-vectors.json', import.meta.url)));
+const vectors = JSON.parse(readFileSync(new URL('../support/object-layer-identity-vectors.json', import.meta.url)));
 const profile = { id: 'cyberia', version: 2 };
 const hatchet = (stats = { effect: 5 }, extra = {}) => ({
   profile,

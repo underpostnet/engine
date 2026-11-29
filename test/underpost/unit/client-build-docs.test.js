@@ -479,4 +479,33 @@ describe('docs references build', () => {
     await publish();
     expect(fs.readFileSync(`${DESTINATION}demo/how-to/use.md`, 'utf8')).to.equal('# Use, revised\n');
   });
+
+  it('drops a domain the conf no longer publishes, and keeps the routes other tasks own', async () => {
+    fs.outputFileSync(`${DESTINATION}cyberia/overview/index.md`, '# Dropped\n');
+    fs.outputFileSync(`${DESTINATION}coverage/engine/index.html`, '<html></html>');
+    fs.outputFileSync(`${DESTINATION}engine/1.0.0/index.html`, '<html></html>');
+    await publish();
+    expect(fs.readdirSync(DESTINATION).sort()).to.deep.equal(['coverage', 'demo', 'engine', 'manifest.json']);
+  });
+
+  it('opens a link into a domain it does not publish on the application that publishes it', async () => {
+    fs.outputFileSync(
+      `${SOURCE}/how-to/link.md`,
+      '# Link\n\n[own](../overview/index.md) [other](../../other/overview/index.md#scope) [unknown](../../elsewhere/how-to/x.md)\n',
+    );
+    await buildDocsReferences({
+      docs: {
+        references: [SOURCE],
+        integrations: { other: 'https://other.example', demo: 'https://ignored.example/' },
+      },
+      docsDestination: DESTINATION,
+      proxyPath: '/app/',
+      client: '',
+    });
+    expect(fs.readFileSync(`${DESTINATION}demo/how-to/link.md`, 'utf8')).to.equal(
+      '# Link\n\n[own](/app/docs?cid=guide&doc=demo/overview/index) ' +
+        '[other](https://other.example/docs?cid=guide&doc=other/overview/index#scope) ' +
+        '[unknown](/app/docs?cid=guide&doc=elsewhere/how-to/x)\n',
+    );
+  });
 });

@@ -4,6 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import {
   DOCS_CATEGORIES,
+  DOCS_DOMAINS,
   DOCS_ROOT,
   DOCS_VIEWS,
   anchorsOf,
@@ -11,10 +12,13 @@ import {
   docsNavigationFactory,
   docsProblemsFactory,
 } from '../../../src/server/build/docs.js';
+import { unslicedTree } from '../../support/tree.js';
 
 // The documentation quality gate: the tree is the information architecture, so a document that
 // does not fit it, or a link that resolves to nothing, fails here rather than in a browser.
 const documents = () => docsDocumentsFactory({ references: [DOCS_ROOT] });
+// A deploy repository carries only the domains its clients publish.
+const carried = () => [...new Set(documents().map((document) => document.domain))];
 
 /** The domains the ecosystem documents, and the categories each one is allowed. */
 const DOMAINS = {
@@ -35,14 +39,16 @@ describe.skipIf(!fs.existsSync(DOCS_ROOT))('documentation architecture', () => {
     expect(problems, report).to.have.lengthOf(0);
   });
 
-  it('documents every ecosystem domain, each in its own directory', () => {
-    const domains = new Set(documents().map((document) => document.domain));
-    expect([...domains].sort()).to.deep.equal(Object.keys(DOMAINS).sort());
+  it.skipIf(!unslicedTree)('documents every ecosystem domain, each in its own directory', () => {
+    expect(carried().sort()).to.deep.equal(Object.keys(DOMAINS).sort());
+  });
+
+  it('documents only ecosystem domains', () => {
+    for (const domain of carried()) expect(DOMAINS, domain).to.have.property(domain);
   });
 
   it('navigates every domain from exactly one documentation view, which its application opens', () => {
-    const viewed = Object.values(DOCS_VIEWS).flat();
-    expect([...viewed].sort()).to.deep.equal(Object.keys(DOMAINS).sort());
+    expect([...DOCS_DOMAINS].sort()).to.deep.equal(Object.keys(DOMAINS).sort());
     for (const client of Object.keys(DOCS_VIEWS)) {
       const shell = `./src/client/components/${client}`;
       if (!fs.existsSync(shell)) continue; // A sliced tree carries only its own clients.
@@ -61,20 +67,21 @@ describe.skipIf(!fs.existsSync(DOCS_ROOT))('documentation architecture', () => {
   it('gives every product domain an overview, and the engineering domain its own categories', () => {
     const byDomain = {};
     for (const document of documents()) (byDomain[document.domain] ??= []).push(document);
-    for (const domain of Object.keys(DOMAINS)) {
+    for (const domain of carried()) {
       if (domain === 'ecosystem') continue;
       expect(
         byDomain[domain].some((document) => document.category === 'overview' && document.slug === 'index'),
         `${domain} has an overview`,
       ).to.equal(true);
     }
+    if (!byDomain.underpost) return;
     const underpost = new Set(byDomain.underpost.map((document) => document.category));
     for (const category of ['engineering-journal', 'lab-notes', 'adr']) expect(underpost).to.include(category);
   });
 
   it('states the identity and maturity of every domain exactly once', () => {
     const navigation = docsNavigationFactory(documents());
-    expect(navigation.domains.map((domain) => domain.id)).to.have.lengthOf(Object.keys(DOMAINS).length);
+    expect(navigation.domains.map((domain) => domain.id)).to.have.members(carried());
     for (const domain of navigation.domains) {
       expect(domain.identity, `${domain.id} identity`).to.be.a('string').that.is.not.empty;
       expect(domain.index, `${domain.id} index`).to.be.a('string').that.is.not.empty;
@@ -113,7 +120,7 @@ describe.skipIf(!fs.existsSync(DOCS_ROOT))('documentation architecture', () => {
       .map((entry) => entry.name);
     expect(stray, 'documentation lives under one root').to.deep.equal([]);
 
-    for (const domain of Object.keys(DOMAINS))
+    for (const domain of carried())
       for (const entry of fs.readdirSync(`${DOCS_ROOT}/${domain}`, { withFileTypes: true }))
         if (entry.isDirectory())
           expect(
@@ -144,6 +151,16 @@ describe('documentation validator', () => {
   it('reports a link to a document that does not exist', () => {
     write('alpha/reference/api.md', '# API\n\n[gone](../how-to/gone.md)\n');
     expect(problems()).to.deep.equal(['links to "../how-to/gone.md", which resolves to no document']);
+  });
+
+  it('leaves a link into a domain the tree does not carry to the application that publishes it', () => {
+    write('alpha/reference/api.md', '# API\n\n[Cyberia](../../cyberia/overview/index.md#scope)\n');
+    expect(problems()).to.deep.equal([]);
+  });
+
+  it('reports a link into a domain no application publishes', () => {
+    write('alpha/reference/api.md', '# API\n\n[gone](../../nowhere/overview/index.md)\n');
+    expect(problems()).to.deep.equal(['links to "../../nowhere/overview/index.md", which resolves to no document']);
   });
 
   it('reports an anchor the target does not carry', () => {

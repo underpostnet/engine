@@ -20,8 +20,8 @@ import { prepareSpriteBatch } from '../../../src/projects/cyberia/procedural/gen
 import { protectedCells, regionsOf, resolveTemplate } from '../../../src/projects/cyberia/procedural/templates.js';
 import { hexToRgba } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { SKIN_DEFAULT_PROFILE as profile } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
-import { SKIN_TEMPLATE } from '../../support/procedural-content.js';
-import { bareSkin, skinSource } from '../../support/procedural-skin.js';
+import { SKIN_TEMPLATE } from '../support/procedural-content.js';
+import { bareSkin, skinSource } from '../support/procedural-skin.js';
 
 const genesis = resolveTemplate(SKIN_TEMPLATE);
 const PALETTE = { pool: [], roles: {} };

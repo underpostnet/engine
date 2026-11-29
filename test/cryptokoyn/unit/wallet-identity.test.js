@@ -666,7 +666,7 @@ describe('key safety', () => {
 
 describe('identity independence', () => {
   const vectors = JSON.parse(
-    readFileSync(new URL('../../support/object-layer-identity-vectors.json', import.meta.url)),
+    readFileSync(new URL('../../object-layer/support/object-layer-identity-vectors.json', import.meta.url)),
   );
 
   it('derives content identity without any account', () => {

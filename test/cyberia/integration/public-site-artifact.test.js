@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
-import { writeProceduralArtifact } from '../../support/procedural-content.js';
+import { writeProceduralArtifact } from '../support/procedural-content.js';
 
 // The public website build against a real content artifact on disk: the published worlds of the
 // artifact reach the landing HTML, and a missing, altered or unlocked artifact stops the build.

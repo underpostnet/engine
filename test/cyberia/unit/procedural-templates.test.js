@@ -11,7 +11,7 @@ import {
 import { analyzeFrame } from '../../../src/projects/cyberia/procedural/core/frame-analysis.js';
 import { SKIN_DEFAULT_PROFILE } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
 import { sourceFromDirectionFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
-import { FLOOR_TEMPLATE, SKIN_TEMPLATE } from '../../support/procedural-content.js';
+import { FLOOR_TEMPLATE, SKIN_TEMPLATE } from '../support/procedural-content.js';
 
 const TONES = { shadow: '#101010', base: '#808080', highlight: '#f0f0f0' };
 const tiny = (overrides = {}) => ({

@@ -39,7 +39,7 @@ import {
   startEngine,
   stopEngine,
   updateRequest,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 describe.skipIf(!mongodBinary)('human review and promotion on a real MongoDB', () => {
   beforeAll(() => startEngine(), 60000);

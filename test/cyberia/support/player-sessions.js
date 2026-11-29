@@ -3,12 +3,12 @@
  * sessions of a host, and the stacks and the empty state a commit carries. Load the player models
  * of the host first; mock Valkey with `valkey-memory.js` for guests.
  *
- * @module test/support/player-sessions.js
+ * @module test/cyberia/support/player-sessions.js
  */
-import { DataBaseProviderService } from '../../src/db/database-provider.js';
-import { GuestService } from '../../src/api/user/guest.service.js';
-import { createGameTicket } from '../../src/api/cyberia-game-ticket/cyberia-game-ticket.service.js';
-import { acquireSession, consumeLaunch } from '../../src/projects/cyberia/player/player-session.js';
+import { DataBaseProviderService } from '../../../src/db/database-provider.js';
+import { GuestService } from '../../../src/api/user/guest.service.js';
+import { createGameTicket } from '../../../src/api/cyberia-game-ticket/cyberia-game-ticket.service.js';
+import { acquireSession, consumeLaunch } from '../../../src/projects/cyberia/player/player-session.js';
 
 /**
  * The player factories of one host.

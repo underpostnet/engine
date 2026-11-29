@@ -18,7 +18,7 @@ import {
   rejection,
   startEngine,
   stopEngine,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 
 // The runtime binding on a real MongoDB: the catalog alone moves an item to a definition. A save
 // publishes a new revision and binds nothing; a bind names the definition the moderator saw, so a

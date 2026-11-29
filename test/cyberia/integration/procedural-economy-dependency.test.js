@@ -24,7 +24,7 @@ import {
 } from '../../../src/projects/cyberia/procedural/population/working-graph.js';
 import { mongodBinary } from '../../support/mongod.js';
 import { sourceFromDirectionFrames } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
-import { MODERATOR, host, publishItem, rejection, startEngine, stopEngine } from '../../support/procedural-engine.js';
+import { MODERATOR, host, publishItem, rejection, startEngine, stopEngine } from '../support/procedural-engine.js';
 
 const WORKSPACE = 'cyberia-procedural-workspace';
 const RELEASE = 'cyberia-procedural-release';

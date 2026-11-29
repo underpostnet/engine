@@ -37,7 +37,7 @@ The token id is the canonical digest itself, the digest the Object Layer CID car
 label, owner, contract, chain or textual encoding takes part. `objectLayerTokenId(cid)`
 computes it off-chain from the CID's digest; `ObjectLayerToken.computeTokenId(bytes32)` is the
 same cast on-chain; `objectLayerCidOfTokenId(tokenId)` and `getObjectLayerCid(tokenId)` give
-the CID back. `test/support/object-layer-identity-vectors.json` holds the cross-language
+the CID back. `test/object-layer/support/object-layer-identity-vectors.json` holds the cross-language
 vectors both sides are tested against.
 
 Token id `0` is CryptoKoyn (CKY), the fungible currency. It is outside the Object Layer

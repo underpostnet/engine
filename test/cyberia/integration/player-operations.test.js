@@ -26,7 +26,7 @@ import {
 import { CYBERIA_RUNTIME_APIS } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 import { STAT_DEFAULTS } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
-import { playerSessions, stack } from '../../support/player-sessions.js';
+import { playerSessions, stack } from '../support/player-sessions.js';
 
 vi.mock('../../../src/db/valkey/valkey.js', async () =>
   (await import('../../support/valkey-memory.js')).memoryValkeyModule(),

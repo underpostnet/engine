@@ -81,8 +81,8 @@ This guarantees:
 - The `tokenId` is not the CID: `getObjectLayerCid(tokenId)` computes the CID (CIDv1, raw,
   sha2-256, base32) from the digest.
 - `test/support/object-layer-identity-vectors.json` pins the derivation across Solidity and JavaScript.
-  The engine owns the file; `cyberia release build cyberia-hardhat` copies it to the same path in
-  the checkout.
+  The engine owns the file at `test/object-layer/support/object-layer-identity-vectors.json`;
+  `cyberia release build cyberia-hardhat` copies it to this path in the checkout.
 
 ### Key State Variables
 

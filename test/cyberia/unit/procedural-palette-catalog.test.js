@@ -19,7 +19,7 @@ import {
   PORTAL_TEMPLATE,
   SKIN_TEMPLATE,
   writeProceduralArtifact,
-} from '../../support/procedural-content.js';
+} from '../support/procedural-content.js';
 
 vi.stubEnv('CYBERIA_CONTENT_ROOT', writeProceduralArtifact());
 

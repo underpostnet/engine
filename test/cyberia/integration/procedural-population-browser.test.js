@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { findBinary } from '../../support/binary.js';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { mongodBinary } from '../../support/mongod.js';
-import { VIOLET_STRATA } from '../../support/procedural-content.js';
+import { VIOLET_STRATA } from '../support/procedural-content.js';
 import {
   MODERATOR,
   definitionOf,
@@ -16,7 +16,7 @@ import {
   publishItem,
   startEngine,
   stopEngine,
-} from '../../support/procedural-engine.js';
+} from '../support/procedural-engine.js';
 import { sourceFromDirectionFrames, toWire } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { PROCEDURAL_APIS } from '../../../src/projects/cyberia/procedural/engine.js';
 import { stopProceduralWorkers } from '../../../src/projects/cyberia/procedural/jobs/worker.js';

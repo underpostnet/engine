@@ -11,7 +11,9 @@ import { ZERO_ADDRESS } from '../../../src/api/item-ledger-transfer/item-ledger-
 // Without them the tier is skipped: the gate is an external node.
 const RPC_URL = process.env.CHAIN_RPC_URL || '';
 const PRIVATE_KEY = process.env.CHAIN_PRIVATE_KEY || '';
-const vectors = JSON.parse(readFileSync(new URL('../../support/object-layer-identity-vectors.json', import.meta.url)));
+const vectors = JSON.parse(
+  readFileSync(new URL('../../object-layer/support/object-layer-identity-vectors.json', import.meta.url)),
+);
 const ARTIFACT = new URL('../../../cyberia-hardhat/artifacts/contracts/ObjectLayerToken.sol/ObjectLayerToken.json', import.meta.url);
 
 const [HATCHET_A, HATCHET_B, GOLD_ORE] = vectors.definitions;

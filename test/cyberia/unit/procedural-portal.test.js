@@ -16,7 +16,7 @@ import {
 } from '../../../src/projects/cyberia/procedural/templates.js';
 import { framesByDirection, rgbaToHex } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 import { PORTAL_DEFAULT_PROFILE as profile } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
-import { BASELINE_PORTAL, PORTAL_TEMPLATE, paletteFixture } from '../../support/procedural-content.js';
+import { BASELINE_PORTAL, PORTAL_TEMPLATE, paletteFixture } from '../support/procedural-content.js';
 
 const template = resolveTemplate(PORTAL_TEMPLATE);
 const { data } = BASELINE_PORTAL.payload;
