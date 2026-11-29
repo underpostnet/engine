@@ -465,19 +465,28 @@ A client declares its whole documentation surface in `conf.client.json`, under
     { "id": "cyberia", "label": "Cyberia coverage", "suite": "cyberia" },
     { "id": "hardhat", "label": "Hardhat coverage", "path": "./cyberia-hardhat" }
   ],
-  "references": ["./src/client/public/docs"]
+  "references": ["./src/client/public/docs/cyberia"],
+  "integrations": {
+    "object-layer": "https://objectlayer.org/",
+    "item-ledger": "https://itemledger.com/"
+  }
 }
 ```
 
 - `typedoc` overrides the engine default `typedoc.json`, the only TypeDoc file
   the engine keeps. A product declares its own options here.
-- `references` names the documentation tree, `src/client/public/docs`. The build
-  reads it to any depth. A document's path is its identity,
-  `<domain>/<category>/<slug>`: the build publishes it at
+- `references` names the domain directories the client publishes, each one
+  `src/client/public/docs/<domain>`. `node bin/build <deploy-id>` copies only these
+  into the deploy repository. The build reads them to any depth. A document's
+  path is its identity, `<domain>/<category>/<slug>`: the build publishes it at
   `/docs/<domain>/<category>/<slug>.md` and writes the navigation to
   `/docs/manifest.json`. The navigation names the domains the client's `/docs` view
   navigates: `DOCS_VIEWS` of `src/server/build/docs.js` declares them per client,
   and every domain has exactly one view.
+- `integrations` names the application root of each domain the client links to
+  but does not publish. A link into that domain opens in that application's
+  `/docs` view. `test/ecosystem/integration/domain-landing.test.js` fails on a link
+  that no published domain and no integration serves.
 - `canonical` marks the one client whose merged options `node bin/build <deploy-id>`
   writes to the product repository root as `typedoc.json`.
 - `coverage` declares the HTML reports the client publishes.

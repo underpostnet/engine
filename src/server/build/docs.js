@@ -6,9 +6,10 @@
  *
  * - `typedoc` — options layered over the engine default {@link DEFAULT_TYPEDOC_CONFIG_PATH}.
  *   The default is the only TypeDoc file the engine keeps; a product overrides it here.
- * - `references` — documentation directories the client publishes. A directory is read to any
+ * - `references` — the domain directories the client publishes. A directory is read to any
  *   depth, and only `.md` files are read. Under the documentation root, the path of a document
- *   is its identity: `<domain>/<category>/<slug>`.
+ *   is its identity: `<domain>/<category>/<slug>`. A deploy repository carries only these.
+ * - `integrations` — the application root of each domain the client links to but does not publish.
  * - `coverage` — the reports the client publishes (see {@link module:src/server/build/coverage.js}).
  * - `canonical` — marks the one client whose options a product template writes to its root.
  *

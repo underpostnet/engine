@@ -42,6 +42,7 @@ import {
 } from '../server/build/coverage.js';
 import {
   DEFAULT_TYPEDOC_CONFIG_PATH,
+  DOCS_DOMAINS,
   DOCS_VIEWS,
   TYPEDOC_DIRECTORY,
   TYPEDOC_PREVIEW,
@@ -366,15 +367,17 @@ const buildCoverage = async ({ docs, docsDestination }) => {
 /**
  * The docs-view link a source document link resolves to. An authored link is relative to the
  * document that holds it, which is how it resolves in an editor and in the generated reference
- * site; published, the same target opens in the documentation view.
+ * site; published, the same target opens in the documentation view. A target in a domain the
+ * client does not publish opens in the documentation view of the application that publishes it.
  * @function documentLinkFactory
  * @memberof clientBuildDocs
  * @param {import('../server/build/docs.js').DocsDocument} document - The document holding the link
  * @param {string} target - The link target, as authored
  * @param {string} proxyPath - The instance's proxy path
+ * @param {Object<string,string>} [origins] - Application root of each domain the client does not publish
  * @returns {string|null} The rewritten link, or null when the target is not an authored document
  */
-const documentLinkFactory = (document, target, proxyPath) => {
+const documentLinkFactory = (document, target, proxyPath, origins = {}) => {
   if (!document.domain || /^[a-z]+:|^\/\//i.test(target) || target.startsWith('#')) return null;
   const [path, fragment = ''] = target.split('#');
   if (!path.toLowerCase().endsWith('.md')) return null;
@@ -382,15 +385,16 @@ const documentLinkFactory = (document, target, proxyPath) => {
     .normalize(`${document.domain}/${document.category}/${path}`)
     .replace(/\.md$/i, '')
     .replace(/\\/g, '/');
-  return documentationHref(proxyPath, resolved, fragment);
+  return documentationHref(origins[resolved.split('/')[0]] ?? proxyPath, resolved, fragment);
 };
 
 /**
  * Publishes the documents a client declares, and the navigation they make.
  *
  * A document is published at the path its identity gives it, `/docs/<domain>/<category>/<slug>.md`,
- * with its front matter removed and its links rewritten to the documentation view. The navigation
- * is written beside them as `/docs/manifest.json`, so the view derives its structure from the
+ * with its front matter removed and its links rewritten to the documentation view. A link into a
+ * domain the client does not publish opens on the application `docs.integrations` names for it.
+ * The navigation is written beside them as `/docs/manifest.json`, so the view derives its structure from the
  * documentation tree rather than from links inside the prose. Its `view` names the domains the
  * client's documentation view navigates ({@link DOCS_VIEWS}); empty means every domain.
  * @function buildDocsReferences
@@ -406,23 +410,30 @@ const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', cli
   const logger = loggerFactory(import.meta);
   const documents = docsDocumentsFactory(docs);
   if (documents.length === 0) return { documents: 0, navigation: { domains: [], view: [] } };
+  const published = new Set(documents.map((document) => document.domain));
+  const origins = Object.fromEntries(
+    Object.entries(docs?.integrations ?? {})
+      .filter(([domain]) => !published.has(domain))
+      .map(([domain, root]) => [domain, root.replace(/\/*$/, '/')]),
+  );
 
   // Every document is read before one is replaced: a document that cannot be read changes nothing.
   const folders = new Map();
   for (const document of documents) {
     const { body } = frontMatterOf(fs.readFileSync(document.path, 'utf8'));
-    const published = body.replace(/\]\(<?([^)>]+)>?\)/g, (match, target) => {
-      const link = documentLinkFactory(document, target, proxyPath);
+    const rewritten = body.replace(/\]\(<?([^)>]+)>?\)/g, (match, target) => {
+      const link = documentLinkFactory(document, target, proxyPath, origins);
       return link ? `](${link})` : match;
     });
     const [, folder, ...path] = document.url.split('/');
-    folders.set(folder, [...(folders.get(folder) ?? []), { path: path.join('/'), body: published.trimStart() }]);
+    folders.set(folder, [...(folders.get(folder) ?? []), { path: path.join('/'), body: rewritten.trimStart() }]);
   }
   // The route holds exactly the declared documents: one dropped from the conf leaves with it.
   for (const [folder, files] of folders)
     await publishBuilt(`${docsDestination}${folder}`, (staging) => {
       for (const { path, body } of files) fs.outputFileSync(`${staging}/${path}`, body, 'utf8');
     });
+  for (const domain of DOCS_DOMAINS) if (!folders.has(domain)) fs.removeSync(`${docsDestination}${domain}`);
 
   const navigation = { ...docsNavigationFactory(documents), view: [...(DOCS_VIEWS[client] ?? [])] };
   fs.outputFileSync(`${docsDestination}manifest.json.tmp`, JSON.stringify(navigation, null, 2), 'utf8');
