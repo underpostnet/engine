@@ -356,6 +356,7 @@ const CandidateSchema = new Schema(
     // What a list shows of the package, which never changes.
     sagaCode: { type: String, default: '' },
     name: { type: String, default: '' },
+    color: { type: String, default: '' },
     definitions: { type: Number, default: 0 },
     generation: { type: Number, default: null },
     parent: { type: Number, default: null },

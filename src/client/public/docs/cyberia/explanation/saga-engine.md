@@ -150,7 +150,11 @@ The Procedural Auto Run and the World Topology Auto Run make every deterministic
 moderator approves a whole candidate, never a portal, a link or a layout cell.
 
 The header of a workflow shows the seven phases, each a link to its view, the current one, and the
-next action. Five work areas hold the phases: **Metadata** (the metadata review with the optional AI
+next action. It shows the saga badge in the `color` of the package identity, or in a hue of the code
+when the package names none. While the package takes changes, the badge color control of the header
+saves a new revision with only that color changed; an edit of `saga.color` in the package editor does
+the same. Each badge of the Studio repaints when a revision changes the color, and a generation
+keeps the color of the revision it starts from. Five work areas hold the phases: **Metadata** (the metadata review with the optional AI
 run, the narrative, the package and the world drafts), **Procedural** (the Procedural Auto Run and its
 review), **World Topology** (the topology run and its review), **Final Review** (the summary and its
 approval, the completeness report, the relationships and the providers) and **Publication** (the

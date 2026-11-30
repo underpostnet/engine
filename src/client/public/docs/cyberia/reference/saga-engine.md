@@ -109,6 +109,7 @@ The answer is `{ data, total, page, limit, releases, capabilities }`. A row is:
 
 | Field       | Holds                                                                                  |
 | ----------- | -------------------------------------------------------------------------------------- |
+| `color`     | The badge color of the saga, `#rrggbb`, or empty for a hue of its code                 |
 | `lifecycle` | `seedAvailable`, `domainImported`, `workflowExists` and `workflowActive`, each apart   |
 | `source`    | `present` and the file time                                                            |
 | `artifact`  | `present`                                                                              |
@@ -123,6 +124,12 @@ The answer is `{ data, total, page, limit, releases, capabilities }`. A row is:
 
 In the API a row shows the workflow of the signed-in moderator; `cyberia content saga list` shows the
 newest workflow of any moderator. `releases` are the newest 20 releases of the ledger.
+
+`GET /api/v1/cyberia-saga/colors` answers `{ [code]: '#rrggbb' }` for each saga that has a badge color:
+the `saga.color` of the newest revision of its newest workflow, else of its stored record, its artifact
+record or its source package. The first of them that holds the saga decides, so a revision with no
+color gives the badge the hue of its code again. A row of the catalog takes the same color. The route
+is public and writes nothing.
 `capabilities` says whether the host has a content source and an artifact.
 
 ## Workflow record

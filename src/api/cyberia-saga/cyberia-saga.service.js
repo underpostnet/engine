@@ -4,13 +4,15 @@ import { DataQuery } from '../../server/storage/data-query.js';
 import { loadSagaAssociations } from '../../projects/cyberia/saga/saga-associations.js';
 import { syncSaga } from '../../projects/cyberia/saga/saga-sync.js';
 import { artifactSemantic, buildReport } from '../../projects/cyberia/saga/saga-report.js';
-import { sagaCatalog } from '../../projects/cyberia/saga/saga-catalog.js';
+import { sagaCatalog, sagaColors } from '../../projects/cyberia/saga/saga-catalog.js';
 
 const logger = loggerFactory(import.meta);
 
 class CyberiaSagaService {
   /** GET /sources - the sagas of each item, map, quest, action and dialogue code. Read-only. */
   static sources = async (req, res, options) => await loadSagaAssociations(options);
+  /** GET /colors - the badge color of each saga that has one. Read-only. */
+  static colors = async (req, res, options) => await sagaColors(options);
   /**
    * GET /sync/:code previews the synchronization of a saga; POST /sync/:code applies it with the
    * provider `selections` the moderator chose and the `reviewed` revisions of the preview.

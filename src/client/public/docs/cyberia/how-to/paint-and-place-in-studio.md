@@ -177,6 +177,7 @@ truth.
 | `GET /object-layer/context/:id`  | The foundation context of the item a cid, id or label names |
 | `GET /cyberia-map/context/:code` | The map context against its stored entities and portals     |
 | `GET /cyberia-saga/sources`      | The sagas of each item, map, quest, action and dialogue     |
+| `GET /cyberia-saga/colors`       | The badge color of each saga that has one                   |
 
 All are read-only. `src/projects/cyberia/content/foundation-context.js` builds them from the context index
 of the content artifact ([Content artifact](../explanation/content-artifact.md#document-families)).

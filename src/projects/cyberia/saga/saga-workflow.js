@@ -449,6 +449,7 @@ export const candidateOf = (pkg, fields, drafts = []) => ({
   digest: candidateDigest(pkg, drafts),
   sagaCode: codeOf(pkg),
   name: typeof pkg?.saga?.name === 'string' ? pkg.saga.name : '',
+  color: typeof pkg?.saga?.color === 'string' ? pkg.saga.color : '',
   definitions: Array.isArray(pkg?.definitions) ? pkg.definitions.length : 0,
 });
 
@@ -700,6 +701,7 @@ const summaryOf = (workflow) => {
     _id: workflow._id,
     sagaCode: workflow.sagaCode,
     name: workflow.context?.saga?.name || '',
+    color: latest?.color ?? '',
     stage: stageOf(workflow),
     candidates: workflow.candidates.length,
     latest: latest
@@ -942,6 +944,18 @@ export const requestOf = (context, narrative = {}) =>
           : value !== '' && value !== null && value !== undefined,
     ),
   );
+
+/**
+ * The narrative context a generation reads: the context of the workflow, with the badge color of its
+ * newest revision in the saga identity, so a new package keeps the color a moderator set.
+ * @param {{context?:Object, candidates?:Object[]}} workflow
+ * @returns {Object}
+ * @memberof CyberiaSagaWorkflow
+ */
+export const generationContext = ({ context = {}, candidates = [] }) => {
+  const color = candidates.at(-1)?.color;
+  return color ? { ...context, saga: { ...context.saga, color } } : context;
+};
 
 /**
  * Checks a generator request against the options of the content source.

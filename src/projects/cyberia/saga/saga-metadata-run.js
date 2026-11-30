@@ -70,6 +70,7 @@ import {
   diffCandidate,
   effectiveRequest,
   findingPaths,
+  generationContext,
   historyEntry,
   jsonDiff,
   narrativeOf,
@@ -736,7 +737,7 @@ export const metadataRun = Object.freeze({
       );
     return {
       basis: { revision: newest.revision, digest: newest.digest, newest: newest.revision },
-      config: await effectiveRequest(requestOf(workflow.context ?? {}, narrative)),
+      config: await effectiveRequest(requestOf(generationContext(workflow), narrative)),
     };
   },
   replans: true,

@@ -25,7 +25,7 @@ import {
   removeWorkflow,
   resetWorkflow,
 } from '../../../src/projects/cyberia/saga/saga-workflow-lifecycle.js';
-import { sagaCatalog } from '../../../src/projects/cyberia/saga/saga-catalog.js';
+import { sagaCatalog, sagaColors } from '../../../src/projects/cyberia/saga/saga-catalog.js';
 import { startSagaWorker } from '../../../src/projects/cyberia/saga/saga-worker.js';
 import {
   acceptProposal,
@@ -530,6 +530,20 @@ describe.skipIf(!mongodBinary)('saga workflows on a real MongoDB', () => {
       workflowActive: true,
     });
     expect((await catalogRow()).workflow).toMatchObject({ revision: 1 });
+  });
+
+  it('shows a saga in the badge color of its newest revision, and in the hue of its code when it names none', async () => {
+    const { _id } = await fromSeed();
+    expect(await sagaColors(options)).toEqual({});
+    const painted = stubPackage();
+    painted.saga.color = '#1a2b3c';
+    expect((await saveCandidate({ models, id: _id, body: { package: painted, parent: 1 }, actor })).color).toBe(
+      '#1a2b3c',
+    );
+    expect(await sagaColors(options)).toEqual({ frontier: '#1a2b3c' });
+    expect((await sagaCatalog(options, {}, { owner: actor })).data[0].color).toBe('#1a2b3c');
+    await saveCandidate({ models, id: _id, body: { package: stubPackage(), parent: 2 }, actor });
+    expect(await sagaColors(options)).toEqual({});
   });
 
   it('creates a saga from a seed once, however many creations run at once', async () => {

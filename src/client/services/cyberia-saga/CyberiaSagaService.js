@@ -27,6 +27,13 @@ class CyberiaSagaService {
           return reject(error);
         }),
     );
+  /** The badge color of each saga that has one: `{ [code]: '#rrggbb' }`. */
+  static getColors = () =>
+    fetch(getApiBaseUrl({ id: 'colors', endpoint }), {
+      method: 'GET',
+      headers: headersFactory(),
+      credentials: 'include',
+    }).then(readResponse);
   /**
    * Previews the synchronization of a saga, or applies it with `apply`, the provider `selections` the
    * moderator chose and the `reviewed` revisions of the preview.
