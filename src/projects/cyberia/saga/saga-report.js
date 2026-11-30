@@ -516,7 +516,12 @@ async function itemRows(
     });
     renders.set(itemId, render);
     if (render.state === 'active') {
-      add({ ...base, status: sourceStatus(source, code) === 'shared' ? 'shared' : 'ready', message: render.reason });
+      add({
+        ...base,
+        gate: 'visual',
+        status: sourceStatus(source, code) === 'shared' ? 'shared' : 'ready',
+        message: render.reason,
+      });
       continue;
     }
     const population = work.populations.get(itemId);
