@@ -490,7 +490,7 @@ describe.skipIf(!mongodBinary)('the typed drafts of a map population', () => {
     expect((await problemsOf(id)).errors).toEqual([]);
     await discardDefaultDraft({ models: all(), id, key: madeGlobal.key });
     expect((await problemsOf(id)).errors).toContain(
-      `Entity-type default ${solo} loses its last instance reference and would run in every world: drop the variant that replaces it`,
+      `Entity-type default ${solo} (bot · imp-skin): the draft of instance other drops its last instance reference, so every world would run it. Keep the reference in the Instance Studio, or choose in the defaults workspace that every world runs it`,
     );
     await discardDocumentDraft({ models: all(), id, kind: 'instance', code: 'other', options: host });
 

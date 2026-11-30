@@ -42,7 +42,7 @@ import {
   exportSourceDir,
   treeDigest,
 } from '../../../src/projects/cyberia/content/content-artifact.js';
-import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
+import { releaseInstanceCodes } from '../../../src/projects/cyberia/content/release-content.js';
 import { parseShareHandle } from '../../../src/projects/cyberia/content/content-lifecycle-share.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { installSandbox, mongoSandboxSession } from '../../support/sandbox.js';
@@ -472,15 +472,16 @@ describe.skipIf(!mongodBinary)('a content lifecycle on a real database', () => {
           fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(path.join(dir, 'hatchet.json'), JSON.stringify({ cid }));
         };
-        bind(DEFAULT_INSTANCE_CODE, 'cid-a');
-        bind('test', 'cid-b');
+        const [served, other] = releaseInstanceCodes();
+        bind(served, 'cid-a');
+        bind(other, 'cid-b');
         bind('fallback', 'cid-x');
         git(content, 'add', '.');
         git(content, 'commit', '-qm', 'worlds');
         await expect(STAGE_VERIFIERS['source-review']()).rejects.toThrow(
-          blocked(`hatchet: ${DEFAULT_INSTANCE_CODE} cid-a, test cid-b`),
+          blocked(`hatchet: ${served} cid-a, ${other} cid-b`),
         );
-        bind('test', 'cid-a');
+        bind(other, 'cid-a');
         git(content, 'commit', '-qam', 'one definition');
         expect(await STAGE_VERIFIERS['source-review']()).toMatchObject({
           evidence: { contentRevision: git(content, 'rev-parse', 'HEAD') },

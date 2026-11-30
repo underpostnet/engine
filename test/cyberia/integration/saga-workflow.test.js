@@ -224,11 +224,15 @@ describe.skipIf(!mongodBinary)('saga workflows on a real MongoDB', () => {
       sentAt: expect.any(Date),
       respondedAt: expect.any(Date),
       added: [],
+      removed: [],
       changed: [],
       failedAt: null,
       attempts: 1,
       usage: { inputTokens: 1000, outputTokens: 250, cacheReadTokens: 0, cacheWriteTokens: 0 },
       cost: { usd: 0.0045, pricing: 'stub' },
+      provider: 'stub',
+      model: 'stub-model',
+      stopReason: 'end_turn',
     });
     expect((await readGeneration(models, _id, 1)).state.call).toBeUndefined();
     expect(view.candidates.map(({ revision, kind, generation: made }) => [revision, kind, made])).toEqual([
@@ -298,6 +302,7 @@ describe.skipIf(!mongodBinary)('saga workflows on a real MongoDB', () => {
     expect(first.request).toEqual({ ...STUB_DEFAULTS, ...request, tone: 'tragic' });
     expect(second.request).toEqual({ ...STUB_DEFAULTS, ...request });
     expect((await readWorkflow(models, _id)).context).not.toHaveProperty('tone');
+    await drain();
     await expect(
       startGeneration({ models, id: _id, actor, body: { narrative: { model: 'x' } } }),
     ).rejects.toMatchObject({ status: 400 });
@@ -718,22 +723,25 @@ describe.skipIf(!mongodBinary)('saga workflows on a real MongoDB', () => {
     ]);
   });
 
-  it('removes only the workflow of its moderator, and a worker that still runs for it writes nothing', async () => {
+  it('removes only the workflow of its moderator, and refuses while a generation of it works', async () => {
     const { _id } = await startNew('A relay keeper');
     await startGeneration({ models, id: _id, actor });
     await expect(removeWorkflow({ models, id: _id, actor: 'moderator-2' })).rejects.toMatchObject({ status: 404 });
     const claimed = await claimGeneration({ models, holder: 'worker-a' });
+    let refusal;
     const outcome = await runGeneration({
       models,
       ...claimed,
       holder: 'worker-a',
       heartbeatMs: 60000,
       runStep: async (state) => {
-        expect(await removeWorkflow({ models, id: _id, actor })).toEqual({ _id, sagaCode: 'ash-relay' });
-        return { ...state, steps: STUB_STEPS, done: STUB_STEPS, package: shell('ash-relay'), findings: [] };
+        refusal = await removeWorkflow({ models, id: _id, actor }).catch((error) => error);
+        return { ...state, steps: STUB_STEPS, done: STUB_STEPS, package: stubPackage('ash-relay'), findings: [] };
       },
     });
-    expect(outcome).toBe('lost');
+    expect(refusal).toMatchObject({ status: 409 });
+    expect(outcome).toBe('completed');
+    expect(await removeWorkflow({ models, id: _id, actor })).toEqual({ _id, sagaCode: 'ash-relay' });
     expect(await models.CyberiaSagaWorkflow.countDocuments({})).toBe(0);
     expect(fs.existsSync(sagaFile('frontier'))).toBe(true);
   });
@@ -782,7 +790,7 @@ describe.skipIf(!mongodBinary)('saga workflows on a real MongoDB', () => {
     const generation = (attempt, minutes, status, made) => ({
       attempt,
       status,
-      request: {},
+      request: { prompt: 'A relay keeper' },
       state: { done: [] },
       steps: [],
       candidate: made,

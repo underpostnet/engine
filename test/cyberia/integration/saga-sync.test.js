@@ -147,7 +147,7 @@ describe.skipIf(!mongodBinary)('saga synchronization on a real MongoDB', () => {
         skills: [{ skillId: 'orb-shot', logicEventId: 'projectile', summonedEntityItemId: 'orb' }],
       },
     ]);
-    for (const itemId of ['pistol', 'bullet', 'wand']) await bindItemOf(itemId);
+    for (const itemId of ['merchant', 'pistol', 'bullet', 'wand']) await bindItemOf(itemId);
   });
 
   it('checks every link of the saga and writes nothing', async () => {

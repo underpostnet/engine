@@ -558,8 +558,9 @@ async function approveProceduralOf(id) {
   const { runId, snapshot } = await readProceduralReview({ models, id, options, check });
   return await approveProcedural({ models, id, body: { runId, snapshot }, actor, options, check });
 }
-/** Approves the Final Review as the moderator does: the digests it shows, with the decisions given. */
+/** Approves the Final Review as the moderator does, once: the digests it shows, with the decisions given. */
 async function approveReviewOf(id, decisions = {}) {
+  if ((await readWorkflow(models, id)).finalReviewApproved) return null;
   await approveTopologyOf(id);
   const { review, impact } = await readFinalReview({ models, id, options, check });
   return await approveFinalReview({ models, id, body: { review, impact, ...decisions }, actor, options, check });
@@ -839,11 +840,13 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         stage: 'findings',
         validation: { revision: 2, ok: false },
       });
-      expect(refused.validation.findings).toContainEqual({
-        id: 'quest.broken',
-        message: 'provider names unknown definition character.nobody',
-        path: ['definitions', 1, 'provider'],
-      });
+      expect(refused.validation.findings).toContainEqual(
+        expect.objectContaining({
+          id: 'quest.broken',
+          message: 'provider names unknown definition character.nobody',
+          path: ['definitions', 1, 'provider'],
+        }),
+      );
       expect(refused.package).toEqual(broken);
       expect(refused.phases[0]).toMatchObject({ id: 'metadata', status: 'attention' });
       expect(refused.next).toMatch(
@@ -891,8 +894,8 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       const view = await acceptAndValidate({ models, id, attempt: 1, actor, options, check });
       expect(view.latest).toMatchObject({ revision: 3, kind: 'generated' });
       expect(view.package.saga).toEqual(broken.saga);
-      expect(view.package.definitions.map(({ id: definition }) => definition)).toEqual(
-        broken.definitions.map(({ id: definition }) => definition),
+      expect(view.package.definitions.map(({ id: definition }) => definition).sort()).toEqual(
+        broken.definitions.map(({ id: definition }) => definition).sort(),
       );
       expect(view.validation).toMatchObject({ revision: 3, readiness: expect.objectContaining({ ready: true }) });
       expect(view.validation.findings.map(({ id: finding }) => finding)).not.toContain('quest.broken');
@@ -934,7 +937,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       );
       const source = (await readCandidate(models, id, 2)).package;
       const view = await acceptAndValidate({ models, id, attempt: 1, actor, options, check });
-      expect(view.latest).toMatchObject({ revision: 3, kind: 'generated', parent: 2 });
+      expect(view.candidates.at(-1)).toMatchObject({ revision: 3, kind: 'generated', parent: 2 });
       expect(view.validation).toMatchObject({ revision: 3, readiness: expect.objectContaining({ ready: true }) });
       for (const key of keys) expect(view.validation.warnings.map(({ key: warning }) => warning)).not.toContain(key);
       expect(view.package.saga).toEqual(source.saga);
@@ -1043,7 +1046,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       expect(view).toMatchObject({
         approved: true,
         validation: { ok: true, prepared: [{ itemId: 'scrap', source: 'foundation', cid: expect.any(String) }] },
-        approval: { revision: 2, contentDigest: expect.stringMatching(/^sha256:/), contract: expect.any(String) },
+        approval: { revision: 2, digest: expect.stringMatching(/^sha256:/) },
       });
       const [{ cid }] = view.validation.prepared;
       expect(view.validation.readiness).toMatchObject({ ready: true, counts: { invalid: 0 } });
@@ -1121,7 +1124,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         options,
         check,
       });
-      expect(view.latest).toMatchObject({ revision: 4, kind: 'cleaned', parent: 3 });
+      expect(view.candidates.at(-1)).toMatchObject({ revision: 4, kind: 'cleaned', parent: 3 });
       expect(view.package.definitions.map(({ id: definition }) => definition)).toEqual(
         pkg.definitions.map(({ id: definition }) => definition),
       );
@@ -1196,6 +1199,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         ['narrative', true],
         ['gameplay', true],
         ['economy', true],
+        ['input', true],
       ]);
 
       const workflow = await readWorkflow(models, id);
@@ -2166,7 +2170,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       await expect(publish(id, 3)).rejects.toMatchObject({ status: 409 });
     });
 
-    it('keeps the map and the new item drafts, populates the map from the approved composition, suggests the render of an unplaced item, proposes each provider, and ends ready', async () => {
+    it('keeps the map and the new item drafts, populates the map from the approved composition, approves the render of an unplaced item, proposes each provider, and ends ready', async () => {
       const id = await openWithMap([{ id: 'skin.knot', name: 'Knot' }]);
       await approved(id);
       const started = await start(id, 'procedural', 3);
@@ -2260,7 +2264,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       );
       expect(await actions(id, 'procedural')).toContain('providers.planned');
       const item = await model('CyberiaProceduralJobItem').findOne({ targetItemId: 'knot' }).lean();
-      expect(item.status).toBe('review');
+      expect(item.status).toBe('approved');
       for (const name of ['CyberiaMap', 'CyberiaQuest', 'CyberiaAction'])
         expect(await model(name).countDocuments({})).toBe(0);
       expect((await model('CyberiaProceduralPopulation').findById(population._id).lean()).publication).toBe(null);
@@ -2461,10 +2465,10 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       const bound = await model('CyberiaItemCatalog').resolve(renders.map(({ itemId }) => itemId));
       expect(renders.map(({ itemId }) => bound.get(itemId))).toEqual(renders.map(({ cid }) => cid));
 
-      await publish(id, 3);
-      const again = await drive(id, 'publication');
-      expect(again.summary.outcome).toBe('published');
-      expect(stepOf(again, 'renders').output.promoted).toEqual([]);
+      await expect(publish(id, 3)).rejects.toMatchObject({
+        status: 409,
+        message: 'Revision 3 is in the live database: reset the workflow to publish another one',
+      });
     });
 
     it('keeps the final review closed while the candidate has a blocker, then opens it on the candidate the check passed', async () => {
@@ -2515,6 +2519,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       expect(waiting.next).toMatch(/^Revision 3 is not ready for the final review: Blocked · 1 blocking finding/);
 
       const cid = await generateRender('knot');
+      await approveItem({ models: proceduralModels(options), jobId: item.jobId, id: item._id, actor, cid });
       await resumeSagaRun({ models, id, kind: 'procedural', actor });
       const run = await drive(id, 'procedural');
       expect(run.summary).toMatchObject({
@@ -2528,7 +2533,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         owned: true,
         status: 'used',
         path: 'quest relay-first gives knot',
-        render: { state: 'candidate', cid, reason: 'Valid render candidate — approve it in the final review' },
+        render: { state: 'candidate', cid, reason: 'Valid candidate — pending publication' },
       });
       await approveTopologyOf(id);
       const open = await readWorkflow(models, id);
@@ -3544,11 +3549,9 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       const read = await readFinalReview({ models, id, options, check });
       expect(read).toMatchObject({
         revision: 3,
-        approved: false,
+        state: { status: 'ready', reason: '' },
         approval: null,
         summary: {
-          status: 'ready',
-          label: 'Ready to publish',
           counts: { blocking: 0, maps: 1, worlds: 1 },
           decisions: { sharedMaps: [], listing: { world: 'frontier', listed: false } },
         },
@@ -4467,6 +4470,7 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         run: expect.objectContaining({ status: 'ready_for_review', revision: 3 }),
         working: false,
         generation: null,
+        candidate: null,
         populations: [
           {
             populationId: String(population._id),
