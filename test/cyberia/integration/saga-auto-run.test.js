@@ -1372,25 +1372,44 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
         'No change: the package equals revision 2',
       );
       expect((await readWorkflow(models, id)).phases[0]).toMatchObject({ id: 'metadata', status: 'ready' });
-    });
-
-    it('rejects a generated package that fails the content rules, and never sends the same request again', async () => {
-      const id = await openWithMap();
-      await steerPremise(models, id, 'invalid');
       await start(id, 'metadata', 2);
-      const run = await drive(id);
-      expect(stepOf(run, 'generate').output.generations.map(({ outcome }) => outcome)).toEqual(['invalid']);
-      expect(run.summary).toMatchObject({ outcome: 'no_progress' });
-      expect(run.summary.decisions.map(({ message }) => message)).toEqual([
+      expect((await drive(id)).summary.decisions.map(({ message }) => message)).toEqual([
         expect.stringMatching(/^Generation 1 already asked the same of revision 2 in the same world/),
       ]);
-      expect(run.summary.usage.unproductiveUsd).toBe(run.summary.usage.costUsd);
-      const { candidates, generations } = await readWorkflow(models, id);
-      expect(candidates).toHaveLength(2);
-      expect(generations).toHaveLength(1);
-      await start(id, 'metadata', 2);
-      expect((await drive(id)).summary.outcome).toBe('no_progress');
       expect((await readWorkflow(models, id)).generations).toHaveLength(1);
+    });
+
+    it('sends a request again while its packages fail the content rules, and a retry generates the empty saga', async () => {
+      const view = await openWorkflow({
+        models,
+        body: { sagaCode: 'relay-watch', context: { prompt: 'invalid' } },
+        actor,
+      });
+      await start(view._id, 'metadata', 1);
+      const run = await drive(view._id);
+      expect(stepOf(run, 'generate').output.generations.map(({ outcome }) => outcome)).toEqual([
+        'invalid',
+        'invalid',
+        'invalid',
+      ]);
+      expect(run.summary).toMatchObject({ outcome: 'blocked' });
+      expect(run.summary.decisions.map(({ message }) => message)).toEqual([
+        expect.stringMatching(
+          /^Generation 3 made a package that fails the content rules, and the run spent its 3 generations/,
+        ),
+      ]);
+      expect(run.summary.usage.unproductiveUsd).toBe(run.summary.usage.costUsd);
+      expect((await readWorkflow(models, view._id)).candidates).toHaveLength(1);
+      await steerPremise(models, view._id, 'A relay keeper');
+      await start(view._id, 'metadata', 1);
+      const retried = await drive(view._id);
+      expect(stepOf(retried, 'generate').output.generations[0]).toMatchObject({
+        attempt: 4,
+        base: 1,
+        requirements: null,
+        outcome: 'candidate',
+        candidate: 2,
+      });
     });
 
     it('repairs the definition a content rule names, records the change, then completes and ends ready', async () => {

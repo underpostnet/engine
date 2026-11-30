@@ -62,7 +62,7 @@ import {
 import { externalReferences, usageEvidence } from './saga-external-usage.js';
 import { prepareInput, proceduralInput } from './saga-procedural-input.js';
 import { REPAIR_FIELDS, candidateReport, reportModels, semanticReport, worldDocuments } from './saga-report.js';
-import { validationBasis } from './saga-dependencies.js';
+import { requestBasis, validationBasis } from './saga-dependencies.js';
 import {
   appendCandidate,
   assertOpen,
@@ -462,8 +462,9 @@ async function composeStep(context) {
  * `no_progress`), or when {@link MAX_GENERATIONS} are spent. A generation that fails on transient
  * errors resumes at most {@link MAX_RETRIES} times; then, or when the generator refuses the request,
  * the run fails: a failed request never makes a revision. A generation whose package fails the content
- * rules, or whose base a moderator replaced, counts against the budget. A candidate it ends on plans
- * the run again from it.
+ * rules, or whose base a moderator replaced, counts against the budget, and its request may run again.
+ * A request a completed generation answered never runs again. A candidate it ends on plans the run
+ * again from it.
  */
 async function generateStep(context) {
   const { models, workflow, run, step, now } = context;
@@ -593,8 +594,8 @@ async function generateStep(context) {
       { action: 'generation.waiting', reason: 'Another generation of the workflow runs: the run waits for it' },
     ]);
   const world = repairs.length > 0 ? await worldOf(context, semantic) : null;
-  const key = requestKey({ digest: basis.digest, requirements, repairs, world, basis: validationBasis() });
-  const asked = generations.find((generation) => generation.requestKey === key);
+  const key = requestKey({ digest: basis.digest, requirements, repairs, world, basis: requestBasis() });
+  const asked = generations.find((generation) => generation.requestKey === key && generation.status === 'completed');
   if (asked)
     return finish(
       [
@@ -860,7 +861,7 @@ export async function startRepair({ models, id, actor, body = {}, options, check
     requirements: null,
     repairs: findings,
     world,
-    basis: validationBasis(),
+    basis: requestBasis(),
   });
   const repeated = workflow.generations.findLast(
     (generation) => generation.requestKey === key && ['no-op', 'failed'].includes(generation.outcome?.status),
@@ -868,7 +869,7 @@ export async function startRepair({ models, id, actor, body = {}, options, check
   if (repeated)
     throw httpError(
       409,
-      `Repair ${repeated.attempt} asked the same of revision ${revision}, with the same findings, world, content and runtime contract, and resolved none of them: correct them in Semantic package or in the editor of their owner, or give an instruction with Rework with AI`,
+      `Repair ${repeated.attempt} asked the same of revision ${revision}, with the same findings, world, content, generator and runtime contract, and resolved none of them: correct them in Semantic package or in the editor of their owner, or give an instruction with Rework with AI`,
     );
   const { saga, reuse, sagas } = workflow.context ?? {};
   const request = { ...requestOf({ saga, reuse, sagas }), repair: findings, ...(world && { world }) };

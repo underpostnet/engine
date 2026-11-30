@@ -772,9 +772,11 @@ metadata audit → schema migration → composition repair → generation and re
   never changes. Each LLM call is an event of the run: when it is sent and when it is answered, with
   its stage, purpose, targets, try, time and estimated cost. The step ends when no gap remains, or
   after three generations. It also ends with **No progress** when a generation changes nothing, when
-  it leads back to a gap an earlier generation met, or when the run would send the same request again:
-  the same revision, gaps and world. A package that fails the content rules counts against that
-  budget and never becomes a revision. A provider failure that outlasts its retries fails the run.
+  it leads back to a gap an earlier generation met, or when the run would send a request again that a
+  completed generation answered: the same revision, gaps and world. Each generation repairs the
+  content findings its own stages made before it ends. A package that still fails the content rules
+  counts against that budget and never becomes a revision; the run sends its request again, and so
+  does a later run. A provider failure that outlasts its retries fails the run.
   The run counts the tokens and the estimated cost of its requests, apart from the cost of
   generations that changed nothing. At 5 USD it starts no more generations and asks a moderator.
 - **Content rules.** A revision with findings no repair could close holds the run for a moderator:

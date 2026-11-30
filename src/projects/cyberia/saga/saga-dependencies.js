@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import canonicalize from 'canonicalize';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { optionalContentArtifact } from '../content/content-artifact.js';
+import { contentCheckoutRevision, optionalContentArtifact } from '../content/content-artifact.js';
 import { runtimeContractDigest } from './content-cli.js';
 import { SAGA_RUN_ACTOR } from './saga-auto-run-planner.js';
 import { placementsDigest } from './saga-report.js';
@@ -56,6 +56,14 @@ export const validationBasis = () => ({
   contentDigest: optionalContentArtifact()?.manifest.contentDigest ?? '',
   contract: runtimeContractDigest(),
 });
+
+/**
+ * What answers an AI request: the validation basis and the generator, the commit of the content
+ * checkout. A new generator answers a request again.
+ * @returns {{contentDigest:string, contract:string, generator:string}}
+ * @memberof CyberiaSagaDependencies
+ */
+export const requestBasis = () => ({ ...validationBasis(), generator: contentCheckoutRevision() });
 
 /** One dependency: its document and the version the live state holds, null for no document. */
 const entryOf = (kind, code, version) => ({ key: `${kind}:${code}`, kind, code, version });
