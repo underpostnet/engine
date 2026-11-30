@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import fs from 'fs-extra';
 
 // The command, not its effect: running npm here would rewrite this checkout.
 const commands = [];
@@ -14,13 +15,18 @@ describe('catalog dependency install', () => {
     commands.length = 0;
   });
 
-  it('installs the pins and keeps the dev dependencies a production environment would prune', async () => {
-    const catalog = { packageDependencies: { 'maxrects-packer': '^2.7.3', pngjs: '^7.0.0' } };
+  it('writes each pin to the manifest as the catalog declares it, then installs with the dev dependencies', async () => {
+    // npm refuses an `overrides` entry that differs from the direct dependency spec.
+    const catalog = { packageDependencies: { 'maxrects-packer': '^2.7.3', sharp: '^0.35.5' } };
     expect(await installDeployDependencies('dd-product', catalog)).to.deep.equal([
       'maxrects-packer@^2.7.3',
-      'pngjs@^7.0.0',
+      'sharp@^0.35.5',
     ]);
-    expect(commands).to.deep.equal(['npm install --include=dev maxrects-packer@^2.7.3 pngjs@^7.0.0']);
+    const dependencies = { ...fs.readJsonSync('./package.json').dependencies, ...catalog.packageDependencies };
+    expect(commands).to.deep.equal([
+      `npm pkg set --json 'dependencies=${JSON.stringify(dependencies)}'`,
+      'npm install --include=dev',
+    ]);
   });
 
   it('runs no install for a catalog without pins', async () => {
