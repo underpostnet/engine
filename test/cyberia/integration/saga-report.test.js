@@ -400,6 +400,19 @@ describe.skipIf(!mongodBinary)('the completeness report of two sagas in one worl
     expect(gate(result, 'integration')).toBe('blocked');
   });
 
+  it('names the action of the saga whose recipe takes an ingredient no source gives, for Repair with AI', async () => {
+    const semantic = structuredClone(SEMANTIC);
+    const recipe = { outputItems: [{ itemId: 'pistol', qty: 1 }], ingredients: [{ itemId: 'scrap', qty: 2 }] };
+    semantic.compiled.families.actions = [{ ...STALL, craftRecipes: [recipe] }];
+    semantic.context.sources['action.drift-stall'] = 'frontier';
+    expect(rowOf(await buildReport({ options, semantic }), 'coverage:ingredient:drift-stall:0:scrap')).toMatchObject({
+      definition: 'action.drift-stall',
+      level: 'error',
+      ownerDomain: 'saga-package',
+      repairableByMetadata: true,
+    });
+  });
+
   it('reads the talk mapping of the candidate, and a stored action that lacks it as pending publication', async () => {
     const semantic = structuredClone(SEMANTIC);
     semantic.compiled.families.actions = [{ ...STALL, questDialogueCodes: [] }];

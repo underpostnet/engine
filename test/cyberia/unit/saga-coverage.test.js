@@ -219,8 +219,8 @@ describe('the gameplay coverage of a saga', () => {
       ['knot', 'unplaced-source'],
       ['vial', 'unplaced-source'],
     ]);
-    expect(coverage.items.ingredients).toEqual([
-      { actionCode: 'grove', index: 0, itemId: 'knot', problem: 'unplaced-source' },
+    expect(coverage.items.takes).toEqual([
+      { actionCode: 'grove', use: 'ingredient', index: 0, itemId: 'knot', problem: 'unplaced-source' },
     ]);
     expect(coverage.requirements.obtain).toEqual(['vegetation.violet-growth-knot', 'resource.sap-vial']);
   });
@@ -288,9 +288,9 @@ describe('the gameplay coverage of a saga', () => {
       labels: { blade: 'weapon.blade', ingot: 'resource.ingot' },
     });
     expect(coverage.objectives.entries[0].problem).toBe('craft-loop');
-    expect(coverage.items.ingredients).toEqual([
-      { actionCode: 'forge', index: 0, itemId: 'ingot', problem: 'craft-loop' },
-      { actionCode: 'forge', index: 1, itemId: 'blade', problem: 'craft-loop' },
+    expect(coverage.items.takes).toEqual([
+      { actionCode: 'forge', use: 'ingredient', index: 0, itemId: 'ingot', problem: 'craft-loop' },
+      { actionCode: 'forge', use: 'ingredient', index: 1, itemId: 'blade', problem: 'craft-loop' },
     ]);
     expect(coverage.requirements.obtain).toEqual(['weapon.blade', 'resource.ingot']);
   });
@@ -305,7 +305,32 @@ describe('the gameplay coverage of a saga', () => {
         }),
       ],
     });
-    expect(coverage.items).toEqual({ unobtainable: [], ingredients: [] });
+    expect(coverage.items).toEqual({ unobtainable: [], takes: [] });
+  });
+
+  it('needs a source for each item an offer takes: a barter price, a buyback, a burn and a market listing', () => {
+    const coverage = coverageOf({
+      actions: [
+        action('bazaar', {
+          shopItems: [
+            { itemId: 'ore', priceItemId: 'coin', priceQty: 1 },
+            { itemId: 'lamp', priceItemId: 'shell', priceQty: 2 },
+            { itemId: 'rope', priceItemId: 'ore', priceQty: 1 },
+          ],
+          buybackItems: ['ore', 'relic'],
+          burnItems: ['husk'],
+          market: { marketCode: 'exchange', selection: 'items', itemIds: ['gem'], listingModes: ['fixed'] },
+        }),
+      ],
+      labels: { shell: 'resource.shell', relic: 'resource.relic', husk: 'resource.husk', gem: 'resource.gem' },
+    });
+    expect(coverage.items.takes).toEqual([
+      { actionCode: 'bazaar', use: 'price', index: 1, itemId: 'shell', problem: 'no-source' },
+      { actionCode: 'bazaar', use: 'buyback', itemId: 'relic', problem: 'no-source' },
+      { actionCode: 'bazaar', use: 'burn', itemId: 'husk', problem: 'no-source' },
+      { actionCode: 'bazaar', use: 'market', itemId: 'gem', problem: 'no-source' },
+    ]);
+    expect(coverage.requirements.obtain).toEqual(['resource.shell', 'resource.relic', 'resource.husk', 'resource.gem']);
   });
 
   it('finds a kill target no bot wears, one only immortal bots wear, and one no map places', () => {
@@ -417,7 +442,7 @@ describe('the gameplay coverage of a saga', () => {
     const coverage = sagaCoverage({ compiled, context: {}, world: covered, entities: [bot('merchant')] });
     expect(coverage.capabilities.covered).toEqual(expect.arrayContaining(['craft', 'storage']));
     expect(coverage.requirements.capabilities).not.toContain('craft');
-    expect(coverage.items.ingredients.map(({ itemId }) => itemId)).toEqual(['ectoplasm']);
+    expect(coverage.items.takes.map(({ itemId }) => itemId)).toEqual(['ectoplasm']);
   });
 
   it('reads the entities each map of a saga and each of its places composes', () => {

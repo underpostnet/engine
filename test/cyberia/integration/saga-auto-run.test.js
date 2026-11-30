@@ -1313,6 +1313,24 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
           requirements: { objectives: [], capabilities: [], obtain: ['resource.scrap'] },
           repairs: [
             {
+              target: 'action.added-burn',
+              problem:
+                'scrap: The burn of added-burn takes scrap: Only an entity or a terminal no map places gives the target',
+              findingId: expect.stringMatching(/^[0-9a-f]{16}$/),
+            },
+            {
+              target: 'action.added-buyback',
+              problem:
+                'scrap: The buyback of added-buyback takes scrap: Only an entity or a terminal no map places gives the target',
+              findingId: expect.stringMatching(/^[0-9a-f]{16}$/),
+            },
+            {
+              target: 'action.added-craft',
+              problem:
+                'scrap: Recipe 1 of added-craft takes scrap: Only an entity or a terminal no map places gives the target',
+              findingId: expect.stringMatching(/^[0-9a-f]{16}$/),
+            },
+            {
               target: 'quest.added-collect',
               problem: 'added-collect: collect scrap: Only an entity or a terminal no map places gives the target',
               findingId: expect.stringMatching(/^[0-9a-f]{16}$/),
@@ -1322,7 +1340,8 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       ]);
       expect(run.summary).toMatchObject({
         outcome: 'no_progress',
-        label: 'No progress · the saga still needs a source for resource.scrap; repairs of quest.added-collect',
+        label:
+          'No progress · the saga still needs a source for resource.scrap; repairs of action.added-burn, action.added-buyback, action.added-craft, quest.added-collect',
       });
       const workflow = await readWorkflow(models, view._id);
       expect(workflow.generations[0].request).toMatchObject(narrative);

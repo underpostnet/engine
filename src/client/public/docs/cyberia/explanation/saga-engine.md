@@ -405,7 +405,13 @@ obtainable only at a root a player reaches: a drop of an entity a map of the sag
 recipe of an action whose provider a map places, the reward of a quest the quest graph reaches, or a
 source other stored content gives. A recipe makes its output once each ingredient is obtainable; a
 recipe loop gives nothing. A source that only an unplaced entity or terminal gives blocks the gameplay
-gate, as no source does.
+gate, as no source does. Each item an offer takes from a player needs a source too: a recipe
+ingredient, a barter price (the wallet pays a coin price), and each item an action buys back, burns or
+lists on its market, so every offer of the saga works. The row of such an item names the saga action
+that takes it: the run completes a source for it, and Repair with AI corrects that action. A repair
+places a node or a character of the foundation or of another saga that gives the item before it
+defines a new source, and a new definition that repeats the item label of another source is that
+definition.
 
 A row that a moderator leaves out on purpose keeps the reason and stops blocking its gate.
 

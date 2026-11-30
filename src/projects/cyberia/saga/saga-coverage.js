@@ -26,6 +26,7 @@ import {
   CARRIED_ITEM_TYPES,
   ENTITY_TYPE_TO_ITEM_TYPES,
   QUEST_STEPS_TYPES,
+  WALLET_ITEM_ID,
   actionCapabilities,
   isImmortalBehavior,
   questTalkDialogueCode,
@@ -111,10 +112,28 @@ const recipesOf = (actions) =>
   );
 
 /**
+ * What an offer of an action takes from a player, by use: the ingredients of each recipe, the barter
+ * price of each shop line (the wallet pays a coin price), and the items it buys back, burns and lists
+ * on its market.
+ */
+const TAKES = Object.freeze({
+  ingredient: ({ craftRecipes = [] }) =>
+    craftRecipes.flatMap(({ ingredients = [] }, index) => ingredients.map(({ itemId }) => ({ itemId, index }))),
+  price: ({ shopItems = [] }) =>
+    shopItems
+      .map(({ priceItemId }, index) => ({ itemId: priceItemId, index }))
+      .filter(({ itemId }) => itemId !== WALLET_ITEM_ID),
+  buyback: ({ buybackItems = [] }) => buybackItems.map((itemId) => ({ itemId })),
+  burn: ({ burnItems = [] }) => burnItems.map((itemId) => ({ itemId })),
+  market: ({ market }) => (market?.selection === 'items' ? (market.itemIds ?? []) : []).map((itemId) => ({ itemId })),
+});
+
+/**
  * The gameplay a saga package compiles to, with what the host stores that the package cannot hold: the
  * stored version of each of its quests and actions, the bots that wear each kill target, the maps of
- * the saga world that place them, and the items other stored content gives on a map of that world: a
- * drop of an entity the map places, a shop or a recipe of another action, or a reward of another quest.
+ * the saga world that place them, and the items a collect objective or an offer ({@link TAKES}) needs
+ * that other stored content gives on a map of that world: a drop of an entity the map places, a shop or
+ * a recipe of another action, or a reward of another quest.
  * The saga world holds the maps and places of the saga and the maps its stored instance holds. A
  * source no map of that world places gives a player of the world nothing.
  * @param {Object} models - The models of the report.
@@ -145,7 +164,7 @@ export async function coverageWorld(models, compiled) {
   const wanted = [
     ...new Set([
       ...targets('collect'),
-      ...recipesOf(actions).flatMap(({ recipe }) => (recipe.ingredients ?? []).map(({ itemId }) => itemId)),
+      ...actions.flatMap((action) => Object.values(TAKES).flatMap((of) => of(action).map(({ itemId }) => itemId))),
     ]),
   ];
   const kill = targets('kill');
@@ -406,16 +425,19 @@ export function sagaCoverage({
   }));
   const used = new Set(objectives.map(({ type }) => type));
 
-  const ingredients = recipes.flatMap(({ actionCode, index, recipe }) =>
-    (recipe.ingredients ?? [])
-      .map(({ itemId }) => ({ actionCode, index, itemId, problem: sourceProblem(itemId) }))
-      .filter(({ problem }) => problem),
-  );
+  // A price, a buyback, a burn or a listing of what a player never holds is for the content rules.
+  const takes = actions
+    .flatMap((action) =>
+      Object.entries(TAKES).flatMap(([use, of]) =>
+        of(action).map((entry) => ({ actionCode: action.code, use, ...entry, problem: sourceProblem(entry.itemId) })),
+      ),
+    )
+    .filter(({ use, problem }) => problem && (use === 'ingredient' || problem !== 'not-carried'));
   const sourced = ({ problem }) => problem && problem !== 'not-carried';
   const unobtainable = [
     ...new Set([
       ...objectives.filter((entry) => entry.type === 'collect' && sourced(entry)).map(({ itemId }) => itemId),
-      ...ingredients.filter(sourced).map(({ itemId }) => itemId),
+      ...takes.filter(sourced).map(({ itemId }) => itemId),
     ]),
   ];
   const providers = [
@@ -451,7 +473,7 @@ export function sagaCoverage({
       roots,
       unreachable: quests.map(({ code }) => code).filter((code) => !reached.has(code)),
     },
-    items: { unobtainable, ingredients },
+    items: { unobtainable, takes },
     providers,
     requirements: {
       objectives: missingObjectives,
