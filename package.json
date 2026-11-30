@@ -101,7 +101,7 @@
     "jszip": "^3.10.2",
     "mariadb": "^3.5.5",
     "marked": "^18.2.1",
-    "mongoose": "^9.12.1",
+    "mongoose": "^9.13.1",
     "morgan": "^1.12.1",
     "nodemailer": "^10.6.0",
     "peer": "^1.0.2",
