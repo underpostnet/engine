@@ -244,7 +244,7 @@ async function planNewest({ models, id, options, check = checkSagaPackage }) {
   });
   const changes = plan.counts.before !== plan.counts.after;
   const findings = changes ? (await check(plan.package)).findings : [];
-  return { workflow, newest, plan, findings, proposal: changes ? sha256(plan.package) : '' };
+  return { workflow, newest, plan, findings, complete, proposal: changes ? sha256(plan.package) : '' };
 }
 
 /**
@@ -264,12 +264,13 @@ async function planNewest({ models, id, options, check = checkSagaPackage }) {
  * @memberof CyberiaSagaCleanup
  */
 export async function cleanupPreview({ models, id, options, check }) {
-  const { newest, plan, findings, proposal } = await planNewest({ models, id, options, check });
+  const { newest, plan, findings, complete, proposal } = await planNewest({ models, id, options, check });
   const { package: cleaned, ...preview } = plan;
   return {
     revision: newest.revision,
     digest: newest.digest,
     proposal,
+    complete,
     ...preview,
     check: { ok: findings.length === 0, findings },
   };
