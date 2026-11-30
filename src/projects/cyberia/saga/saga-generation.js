@@ -30,6 +30,7 @@ import {
   candidateDigest,
   checkDrafts,
   checkRequest,
+  generationContext,
   historyEntry,
   narrativeOf,
   proposalOf,
@@ -139,6 +140,7 @@ export async function startGeneration({ models, id, body = {}, actor, world = nu
     context: 1,
     'candidates.revision': 1,
     'candidates.digest': 1,
+    'candidates.color': 1,
     'generations.attempt': 1,
     'generations.status': 1,
     'proceduralRun.basis': 1,
@@ -170,7 +172,7 @@ export async function startGeneration({ models, id, body = {}, actor, world = nu
       : prepared
         ? prepared.request
         : {
-            ...requestOf(workflow.context ?? {}, narrativeOf(body.narrative)),
+            ...requestOf(generationContext(workflow), narrativeOf(body.narrative)),
             ...(rework && { rework: rework.instruction, ...(rework.source && { source: rework.source }) }),
             ...(rework && world && { world }),
           },

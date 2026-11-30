@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../../../src/client/services/cyberia-saga/CyberiaSagaService.js', () => ({ CyberiaSagaService: {} }));
+vi.mock('../../../src/client/services/cyberia-saga/CyberiaSagaService.js', () => ({
+  CyberiaSagaService: { getColors: async () => ({ status: 'success', data: {} }) },
+}));
 
 const { itemContextPanel, mapContextPanel } =
   await import('../../../src/client/components/cyberia/FoundationContextCyberia.js');
+const { setSagaColors } = await import('../../../src/client/components/cyberia/SagaCyberia.js');
 
 const PALETTE = { base: ['#44aa44'], shadow: ['#226622'] };
 const MEADOW = { id: 'biome.meadow', name: 'Meadow', group: 'biome', roles: PALETTE };
@@ -125,10 +128,28 @@ describe('the foundation context panel of an item', () => {
   it('marks an item with a badge for each saga it belongs to, in the color of the saga', () => {
     const badges = itemContextPanel({ ...item, sagas: ['ash-and-iron', 'the-last-signal'] }).badges;
     expect(badges.map(({ label }) => label)).toEqual(['ash-and-iron', 'the-last-signal']);
-    expect(badges[1]).toMatchObject({ title: 'Belongs to the saga the-last-signal' });
-    expect(badges[1].color).toMatch(/^hsl\(\d+, 60%, 40%\)$/);
+    expect(badges[1]).toMatchObject({
+      title: 'Belongs to the saga the-last-signal',
+      dataset: { saga: 'the-last-signal' },
+    });
+    expect(badges[1].color).toMatch(/^#[0-9a-f]{6}$/);
     expect(itemContextPanel({ ...item, sagas: ['the-last-signal'] }).badges[0].color).toBe(badges[1].color);
     expect(badges[0].color).not.toBe(badges[1].color);
+  });
+
+  it('takes the badge color a package names, and repaints each shown badge of that saga', () => {
+    const hue = itemContextPanel({ ...item, sagas: ['the-last-signal'] }).badges[0].color;
+    const shown = { style: { background: hue } };
+    vi.stubGlobal('CSS', { escape: (value) => value });
+    vi.stubGlobal('document', {
+      querySelectorAll: (selector) => (selector === '[data-saga="the-last-signal"]' ? [shown] : []),
+    });
+    setSagaColors({ 'the-last-signal': '#1a2b3c' });
+    expect(shown.style.background).toBe('#1a2b3c');
+    expect(itemContextPanel({ ...item, sagas: ['the-last-signal'] }).badges[0].color).toBe('#1a2b3c');
+    setSagaColors({ 'the-last-signal': '' });
+    expect(shown.style.background).toBe(hue);
+    vi.unstubAllGlobals();
   });
 
   it('leaves out every section the context has nothing for', () => {

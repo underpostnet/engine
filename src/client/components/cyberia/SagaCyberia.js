@@ -1,5 +1,5 @@
 /**
- * The saga marks of the Cyberia Studio: one color per saga code, the badge that names a saga, the
+ * The saga marks of the Cyberia Studio: one color per saga, the badge that names a saga, the
  * card and context panel badges, and the table column of the sagas each row belongs to (see
  * `src/projects/cyberia/saga/saga-associations.js`).
  *
@@ -8,21 +8,57 @@
 import { CyberiaSagaService } from '../../services/cyberia-saga/CyberiaSagaService.js';
 import { SAGA_FILTER_KEY } from './SharedDefaultsCyberia.js';
 
-/** The color of a saga: a hue its code fixes, the same wherever the saga shows. */
-export const sagaColor = (code) => {
+/** The badge color each saga package names, by saga code. */
+const colors = new Map();
+let loading = null;
+
+/** The color of a saga whose package names none: a hue its code fixes, as `#rrggbb`. */
+const codeHue = (code) => {
   let hue = 0;
   for (const char of code) hue = (hue * 31 + char.codePointAt(0)) % 360;
-  return `hsl(${hue}, 60%, 40%)`;
+  const channel = (n) => {
+    const k = (n + hue / 30) % 12;
+    return Math.round((0.4 - 0.24 * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${channel(0)}${channel(8)}${channel(4)}`;
 };
+
+/** The color of a saga, the same wherever it shows: the badge color of its package, else its code hue. */
+export const sagaColor = (code) => colors.get(code) || codeHue(code);
+
+/**
+ * Takes badge colors, `{ [code]: '#rrggbb' }`, and repaints each shown badge of a saga whose color changed;
+ * an empty color gives the saga the hue of its code again.
+ * @param {Object<string,string>} entries
+ */
+export const setSagaColors = (entries) => {
+  for (const [code, color = ''] of Object.entries(entries)) {
+    if ((colors.get(code) ?? '') === color) continue;
+    if (color) colors.set(code, color);
+    else colors.delete(code);
+    for (const node of document.querySelectorAll(`[data-saga="${CSS.escape(code)}"]`))
+      node.style.background = sagaColor(code);
+  }
+};
+
+/** Reads the badge colors of the host once; the badges shown meanwhile repaint when they land. */
+const loadSagaColors = () =>
+  (loading ??= CyberiaSagaService.getColors()
+    .then(({ status, data }) => status === 'success' && setSagaColors(data))
+    .catch(() => {}));
 
 const sagaTitle = (code) => `Belongs to the saga ${code}`;
 
 /** A badge that names a saga in its color; the theme styles `.saga-badge`. */
 export const sagaBadge = (code) => {
+  loadSagaColors();
   const badge = document.createElement('span');
   badge.className = 'saga-badge';
   badge.textContent = code;
   badge.title = sagaTitle(code);
+  badge.dataset.saga = code;
   badge.style.background = sagaColor(code);
   return badge;
 };
@@ -34,8 +70,15 @@ export const sagaBadgeList = (codes = []) =>
     : html`<div class="saga-badge-list">${codes.map((code) => sagaBadge(code).outerHTML).join('')}</div>`;
 
 /** The context panel badges of the sagas a target belongs to. */
-export const sagaBadges = (codes) =>
-  codes.map((code) => ({ label: code, title: sagaTitle(code), color: sagaColor(code) }));
+export const sagaBadges = (codes) => {
+  loadSagaColors();
+  return codes.map((code) => ({
+    label: code,
+    title: sagaTitle(code),
+    color: sagaColor(code),
+    dataset: { saga: code },
+  }));
+};
 
 /**
  * A table column of the sagas each row belongs to; empty for a row no saga holds. Its filter takes

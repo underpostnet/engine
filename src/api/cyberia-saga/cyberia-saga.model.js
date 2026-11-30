@@ -12,6 +12,9 @@ const CyberiaSagaSchema = new Schema(
     // Optional description of the saga, its setting, or narrative theme.
     description: { type: String, default: '' },
 
+    // The #rrggbb color of its Studio badge, from the package; empty for the hue of its code.
+    color: { type: String, default: '' },
+
     // Ids of the foundation and of other sagas that its definitions name.
     references: { type: [String], default: [] },
 

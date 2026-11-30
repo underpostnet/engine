@@ -144,7 +144,7 @@ describe.skipIf(!mongodBinary)('the working graph of a map population', () => {
       },
       { code: 'cave', name: 'Cave', ...GRID, worldX: 100, worldY: 0, entities: [entity('portal', [], 1, 1)] },
       { code: 'peak', name: 'Peak', ...GRID, worldX: 200, worldY: 0 },
-      { code: 'dune', name: 'Dune', ...GRID, worldX: 300, worldY: 0 },
+      { code: 'dune', name: 'Dune', ...GRID, worldX: 300, worldY: 0, entities: [entity('floor', ['moss'], 0, 0)] },
     ]);
     shared = await CyberiaEntityTypeDefault.create({
       entityType: 'bot',
@@ -615,17 +615,22 @@ describe.skipIf(!mongodBinary)('the working graph of a map population', () => {
       actor: MODERATOR,
     });
     const id = second._id;
+    // New artwork: an asset the catalog runs already publishes nothing, so the publish below would not run.
+    const redrawn = definitionOf('moss', 'floor');
     await authorTarget({
       models: all(),
       id,
       itemId: 'moss',
-      body: { data: definitionOf('moss', 'floor'), objectLayerRenderFramesData: toWire(tile) },
+      body: {
+        data: { ...redrawn, item: { ...redrawn.item, description: 'the moss, redrawn' } },
+        objectLayerRenderFramesData: toWire(tile),
+      },
       actor: MODERATOR,
       options: host,
     });
     await draftInstance(id, 'other', { description: 'proposed' });
     const { revision } = await all().CyberiaProceduralPopulation.findById(id, { revision: 1 }).lean();
-    await requestPublication({ models: all(), id, actor: MODERATOR, revision });
+    await requestPublication({ models: all(), id, actor: MODERATOR, revision, acknowledged: ['moss'] });
     // Another editor saves the instance while the artwork publishes: after the preflight, before the commit.
     const publish = async (params) => {
       await all().CyberiaInstance.updateOne({ code: 'other' }, { $set: { revision: 5 } });

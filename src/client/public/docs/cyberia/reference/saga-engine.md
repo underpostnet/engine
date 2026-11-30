@@ -109,6 +109,7 @@ The answer is `{ data, total, page, limit, releases, capabilities }`. A row is:
 
 | Field       | Holds                                                                                  |
 | ----------- | -------------------------------------------------------------------------------------- |
+| `color`     | The badge color of the saga, `#rrggbb`, or empty for a hue of its code                 |
 | `lifecycle` | `seedAvailable`, `domainImported`, `workflowExists` and `workflowActive`, each apart   |
 | `source`    | `present` and the file time                                                            |
 | `artifact`  | `present`                                                                              |
@@ -123,6 +124,12 @@ The answer is `{ data, total, page, limit, releases, capabilities }`. A row is:
 
 In the API a row shows the workflow of the signed-in moderator; `cyberia content saga list` shows the
 newest workflow of any moderator. `releases` are the newest 20 releases of the ledger.
+
+`GET /api/v1/cyberia-saga/colors` answers `{ [code]: '#rrggbb' }` for each saga that has a badge color:
+the `saga.color` of the newest revision of its newest workflow, else of its stored record, its artifact
+record or its source package. The first of them that holds the saga decides, so a revision with no
+color gives the badge the hue of its code again. A row of the catalog takes the same color. The route
+is public and writes nothing.
 `capabilities` says whether the host has a content source and an artifact.
 
 ## Workflow record
@@ -283,7 +290,7 @@ and the identity stay. A finding of an unused definition that a world runs holds
 `{ source, text, document }`: the entity default or the map placement of an instance snapshot that
 names it (`usageEvidence`). The answer names each finding it cannot correct in `unresolved`, as
 `{ definition, reason }`. The generation keeps the key of its request (`requestKey`: the revision digest,
-the findings, the world and the foundation digest). It ends `proposed` like a rework, with its
+the findings, the world, the content artifact, the runtime contract and the generator commit). It ends `proposed` like a rework, with its
 `outcome`. 409 for a revision with no finding a repair corrects and nothing to migrate or compose: the
 message names the owner of each blocking finding, `not-repairable-in-this-stage`, or
 `needs-domain-context` when this host lacks a context a finding needs. 409 too for a request whose key
@@ -616,9 +623,10 @@ composition of its map, as `{ entity, count: 1 }`, with the `composition.repaire
 each generation the run started with its `base`, the `requirements` and `repairs` it asked for, its
 `outcome` (`candidate`, `invalid`, `stale`) and its `candidate`. `output.waiting` holds the LLM call
 in flight, with `heartbeatAt`, while the step runs; `output.stalled` is true when a generation changed
-nothing, led back to the gap of an earlier generation, or would repeat a request. A request key, the
-SHA-256 of the revision digest, requirements, repairs and world, names each request: the run never
-sends one key twice. `output.usage` holds the `calls`, the `requests`, the token counts, `costUsd`,
+nothing, led back to the gap of an earlier generation, or would repeat a request a completed generation
+answered. A request key, the SHA-256 of the revision digest, requirements, repairs, world, content
+artifact, runtime contract and generator commit, names each request: no run sends the key of a `completed` generation again. The request of a generation that
+ended `invalid` or `stale` runs again. `output.usage` holds the `calls`, the `requests`, the token counts, `costUsd`,
 `unproductiveUsd` (generations that changed nothing), `pricing`, `unmeasured`, `unpriced` and the cost
 of each `stages` ([Activity](#activity)). At
 5 USD the step starts no generation and asks a moderator. A generation that ended `refused`, or failed three

@@ -4,7 +4,7 @@
  * model; this mounts it. Text goes in as text, never as markup.
  *
  * A panel model is `{ title, subtitle, badges, sections, raw }`; `raw` is optional. A badge is
- * `{ label, title, color }`. A section is `{ id, title, open, items }`; an item is `{ text }`,
+ * `{ label, title, color, dataset? }`, `dataset` the data attributes of its node. A section is `{ id, title, open, items }`; an item is `{ text }`,
  * `{ label, value }`, `{ label, chips: [{ label, title }] }` or `{ label, swatches: [{ color, title }] }`.
  * A click on a swatch copies its color as the editor's hex field takes it.
  *
@@ -101,6 +101,7 @@ export function mountContextPanel(container, panel, empty = '') {
       const node = element('span', 'ol-context-badge', badge.label);
       node.title = badge.title;
       node.style.background = badge.color;
+      Object.assign(node.dataset, badge.dataset);
       badges.append(node);
     }
     head.append(badges);

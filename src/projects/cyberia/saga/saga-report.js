@@ -516,7 +516,12 @@ async function itemRows(
     });
     renders.set(itemId, render);
     if (render.state === 'active') {
-      add({ ...base, status: sourceStatus(source, code) === 'shared' ? 'shared' : 'ready', message: render.reason });
+      add({
+        ...base,
+        gate: 'visual',
+        status: sourceStatus(source, code) === 'shared' ? 'shared' : 'ready',
+        message: render.reason,
+      });
       continue;
     }
     const population = work.populations.get(itemId);
@@ -1273,12 +1278,21 @@ const CAPABILITY_ROWS = Object.freeze({
   invalid: { status: 'invalid-capability', level: 'warning', remedy: 'decide', label: 'Invalid' },
 });
 
+/** How the row of each use of an item an offer takes names that offer, and the field that takes it. */
+const TAKE_ROWS = Object.freeze({
+  ingredient: (index) => ({ offer: `Recipe ${index + 1}`, field: `craftRecipes[${index}].ingredients` }),
+  price: (index) => ({ offer: `Shop line ${index + 1}`, field: `shopItems[${index}].priceItemId` }),
+  buyback: () => ({ offer: 'The buyback', field: 'buybackItems' }),
+  burn: () => ({ offer: 'The burn', field: 'burnItems' }),
+  market: () => ({ offer: 'The market', field: 'market.itemIds' }),
+});
+
 /**
  * The coverage rows of a saga: which objective types its package uses, how it uses each capability of
  * the runtime, that the runtime runs each capability the host offers, where its quest graph starts,
- * the ingredients no source gives, and the providers no map of the saga composes.
+ * each item an offer takes that no source gives, and the providers no map of the saga composes.
  */
-function coverageRows({ add }, { coverage }) {
+function coverageRows({ add }, { coverage, context, code: sagaCode }) {
   const { objectives, capabilities, quests, items, providers } = coverage;
   const base = { category: 'coverage', link: { view: 'metadata-run' } };
   const coverageRow = (key, subject, { covered, missing }, noun) =>
@@ -1341,19 +1355,22 @@ function coverageRows({ add }, { coverage }) {
       message: 'No chain of prerequisites from a first quest reaches it',
       link: { view: 'action-engine', questCode: code },
     });
-  for (const { actionCode, index, itemId, problem } of items.ingredients)
+  for (const { actionCode, use, index, itemId, problem } of items.takes) {
+    const { offer, field } = TAKE_ROWS[use](index);
     add({
       ...base,
-      key: `coverage:ingredient:${actionCode}:${index}:${itemId}`,
+      key: ['coverage', use, actionCode, index, itemId].filter((part) => part !== undefined).join(':'),
       gate: 'gameplay',
       subject: itemId,
+      ...(context.sources?.[`action.${actionCode}`] === sagaCode && { definition: `action.${actionCode}` }),
       status: 'missing-relationship',
       level: 'error',
       remedy: problem === 'craft-loop' ? 'decide' : 'generate',
-      field: `craftRecipes[${index}].ingredients`,
-      message: `Recipe ${index + 1} of ${actionCode} takes ${itemId}: ${OBJECTIVE_PROBLEMS[problem]}`,
+      field,
+      message: `${offer} of ${actionCode} takes ${itemId}: ${OBJECTIVE_PROBLEMS[problem]}`,
       link: { view: 'action-engine', actionCode },
     });
+  }
   for (const { kind, code, skin } of providers.filter(({ composed }) => !composed))
     add({
       ...base,

@@ -150,7 +150,11 @@ The Procedural Auto Run and the World Topology Auto Run make every deterministic
 moderator approves a whole candidate, never a portal, a link or a layout cell.
 
 The header of a workflow shows the seven phases, each a link to its view, the current one, and the
-next action. Five work areas hold the phases: **Metadata** (the metadata review with the optional AI
+next action. It shows the saga badge in the `color` of the package identity, or in a hue of the code
+when the package names none. While the package takes changes, the badge color control of the header
+saves a new revision with only that color changed; an edit of `saga.color` in the package editor does
+the same. Each badge of the Studio repaints when a revision changes the color, and a generation
+keeps the color of the revision it starts from. Five work areas hold the phases: **Metadata** (the metadata review with the optional AI
 run, the narrative, the package and the world drafts), **Procedural** (the Procedural Auto Run and its
 review), **World Topology** (the topology run and its review), **Final Review** (the summary and its
 approval, the completeness report, the relationships and the providers) and **Publication** (the
@@ -405,7 +409,13 @@ obtainable only at a root a player reaches: a drop of an entity a map of the sag
 recipe of an action whose provider a map places, the reward of a quest the quest graph reaches, or a
 source other stored content gives. A recipe makes its output once each ingredient is obtainable; a
 recipe loop gives nothing. A source that only an unplaced entity or terminal gives blocks the gameplay
-gate, as no source does.
+gate, as no source does. Each item an offer takes from a player needs a source too: a recipe
+ingredient, a barter price (the wallet pays a coin price), and each item an action buys back, burns or
+lists on its market, so every offer of the saga works. The row of such an item names the saga action
+that takes it: the run completes a source for it, and Repair with AI corrects that action. A repair
+places a node or a character of the foundation or of another saga that gives the item before it
+defines a new source, and a new definition that repeats the item label of another source is that
+definition.
 
 A row that a moderator leaves out on purpose keeps the reason and stops blocking its gate.
 
@@ -766,9 +776,11 @@ metadata audit → schema migration → composition repair → generation and re
   never changes. Each LLM call is an event of the run: when it is sent and when it is answered, with
   its stage, purpose, targets, try, time and estimated cost. The step ends when no gap remains, or
   after three generations. It also ends with **No progress** when a generation changes nothing, when
-  it leads back to a gap an earlier generation met, or when the run would send the same request again:
-  the same revision, gaps and world. A package that fails the content rules counts against that
-  budget and never becomes a revision. A provider failure that outlasts its retries fails the run.
+  it leads back to a gap an earlier generation met, or when the run would send a request again that a
+  completed generation answered: the same revision, gaps and world. Each generation repairs the
+  content findings its own stages made before it ends. A package that still fails the content rules
+  counts against that budget and never becomes a revision; the run sends its request again, and so
+  does a later run. A provider failure that outlasts its retries fails the run.
   The run counts the tokens and the estimated cost of its requests, apart from the cost of
   generations that changed nothing. At 5 USD it starts no more generations and asks a moderator.
 - **Content rules.** A revision with findings no repair could close holds the run for a moderator:

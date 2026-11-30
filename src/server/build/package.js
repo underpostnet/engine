@@ -502,19 +502,24 @@ const deployDependencySpecsFactory = (catalog = {}) =>
 /**
  * Installs a deploy's catalog dependencies into the current checkout, at their pinned versions.
  *
+ * The manifest takes each pin as the catalog writes it, as {@link buildDeployPackageJson} does:
+ * npm refuses a direct dependency whose spec differs from its `overrides` entry.
  * @param {string} deployId - Deploy id whose catalog dependencies are installed.
  * @param {object} [catalog] - Pre-loaded catalog; loaded from the deploy id otherwise.
  * @returns {Promise<string[]>} The dependencies installed, as `name@version`.
  * @memberof PackageBuilder
  */
 const installDeployDependencies = async (deployId, catalog) => {
-  const specs = deployDependencySpecsFactory(catalog ?? (await loadDeployCatalog(deployId)));
+  const deployCatalog = catalog ?? (await loadDeployCatalog(deployId));
+  const specs = deployDependencySpecsFactory(deployCatalog);
   if (specs.length === 0) {
     logger.warn('Deploy declares no catalog dependencies', { deployId });
     return specs;
   }
+  const dependencies = { ...readManifest('./package.json').dependencies, ...deployCatalog.packageDependencies };
+  shellExec(`npm pkg set --json ${shellArgumentFactory(`dependencies=${JSON.stringify(dependencies)}`)}`);
   // `--include=dev` keeps the checkout's dev dependencies when the CLI environment sets NODE_ENV=production.
-  shellExec(`npm install --include=dev ${specs.join(' ')}`);
+  shellExec('npm install --include=dev');
   return specs;
 };
 

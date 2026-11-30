@@ -128,14 +128,13 @@ describe.skipIf(!mongodBinary)(
       expect(ITEMS.map(([itemId]) => problems.get(itemId)?.problem)).toEqual(ITEMS.map(() => 'unrendered'));
     });
 
-    it('takes the three primitive fallbacks as candidates a moderator approves, never as missing renders', async () => {
+    it('takes the three primitive fallbacks as fallback renders the publication binds, never as missing renders', async () => {
       const result = await states(runOf());
       for (const [itemId] of FALLBACK_ITEMS)
         expect(result[itemId], itemId).toEqual({
           state: 'fallback',
           reason: 'Valid fallback render — a quality warning: the publication binds it',
           cid: candidates[itemId],
-          approval: true,
           from: { jobId: '' },
         });
     });
@@ -148,7 +147,6 @@ describe.skipIf(!mongodBinary)(
             state: 'candidate',
             reason: 'Valid candidate — pending publication',
             cid: candidates[itemId],
-            approval: false,
             from: { populationId: String(populations[mapCode]), mapCode, draftRevision: 1 },
           });
     });

@@ -44,7 +44,7 @@ import { ProceduralEngineCyberia } from './ProceduralEngineCyberia.js';
 import { SagaActivity } from './SagaActivityCyberia.js';
 import { SagaAutoRun } from './SagaAutoRunCyberia.js';
 import { SagaFinalReviewCyberia } from './SagaFinalReviewCyberia.js';
-import { sagaBadge } from './SagaCyberia.js';
+import { sagaBadge, sagaColor, setSagaColors } from './SagaCyberia.js';
 import { SagaGraph } from './SagaGraphCyberia.js';
 import { SagaPackage } from './SagaPackageCyberia.js';
 import { SagaProceduralReviewCyberia } from './SagaProceduralReviewCyberia.js';
@@ -401,6 +401,19 @@ class SagaEngineCyberia {
       gap: 6px;
       align-items: center;
     }
+    .saga-engine-color {
+      width: 32px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid currentColor;
+      border-radius: 8px;
+      background: none;
+      cursor: pointer;
+    }
+    .saga-engine-color:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
     .saga-engine-details > summary {
       cursor: pointer;
       font-weight: bold;
@@ -750,6 +763,7 @@ class SagaEngineCyberia {
           return null;
         }
         SagaEngineCyberia.catalog = result.data;
+        setSagaColors(Object.fromEntries(result.data.data.map(({ code, color }) => [code, color])));
         return result.data;
       },
       render: (rows) => SagaEngineCyberia.paintCatalog(rows),
@@ -1002,14 +1016,33 @@ class SagaEngineCyberia {
   }
 
   static paintTitle() {
-    const { workflow, sagaCode } = SagaEngineCyberia;
+    const { workflow, sagaCode, canMutate } = SagaEngineCyberia;
     const [label, icon] = STAGES[workflow?.stage] ?? ['', ''];
+    const colorable = canMutate && workflow?.capabilities?.sources && workflow.package && !workflow.locks?.metadata;
     htmls(
       '.saga-engine-title',
       workflow
         ? html`<div class="saga-engine-chips">
             <strong>${escapeHtml(workflow.package?.saga?.name || workflow.sagaCode || 'New saga')}</strong>
             ${workflow.sagaCode ? sagaBadge(workflow.sagaCode).outerHTML : ''}
+            ${
+              colorable
+                ? html`<input
+                      type="color"
+                      class="saga-engine-color"
+                      value="${sagaColor(workflow.sagaCode)}"
+                      title="Badge color: a change is a new revision"
+                      aria-label="Badge color of saga ${escapeHtml(workflow.sagaCode)}"
+                    />
+                    ${
+                      workflow.color
+                        ? html`<button type="button" class="studio-form-button saga-engine-color-clear">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Hue of the code
+                          </button>`
+                        : ''
+                    }`
+                : ''
+            }
             <span class="studio-form-chip"><i class="${icon}" aria-hidden="true"></i> ${escapeHtml(label)}</span>
             ${workflow.latest ? html`<span class="studio-form-chip">Revision ${workflow.latest.revision} · ${escapeHtml(workflow.latest.kind)}</span>` : ''}
             ${workflow.capabilities?.sources ? '' : html`<span class="studio-form-chip studio-form-bad">No content source: read only</span>`}
@@ -1021,6 +1054,35 @@ class SagaEngineCyberia {
             </div>`
           : html`<strong>Saga Engine</strong>`,
     );
+    const color = s('.saga-engine-color');
+    if (color) color.onchange = () => SagaEngineCyberia.saveColor(color.value);
+    const clear = s('.saga-engine-color-clear');
+    if (clear) clear.onclick = () => SagaEngineCyberia.saveColor('');
+  }
+
+  /**
+   * Saves the badge color of the saga as a new revision of its package: `#rrggbb`, or '' for the hue of
+   * its code. Unsaved changes of the package editor stay its own: they are saved or reset first.
+   * @param {string} color
+   */
+  static async saveColor(color) {
+    const { workflow } = SagaEngineCyberia;
+    if (SagaPackage.dirty()) {
+      notify('Save or reset the changes in Semantic package first: the badge color is a new revision', 'warning');
+      return SagaEngineCyberia.paintTitle();
+    }
+    const saga = { ...workflow.package.saga, color };
+    if (!color) delete saga.color;
+    const result = await CyberiaSagaWorkflowService.saveCandidate({
+      id: workflow._id,
+      body: { package: { ...workflow.package, saga }, parent: workflow.latest.revision },
+    }).catch((error) => ({ message: error.message }));
+    if (result?.status !== 'success') {
+      notify(result?.message ?? 'The badge color was not saved', 'error');
+      return SagaEngineCyberia.paintTitle();
+    }
+    notify(`Badge color saved as revision ${result.data.latest.revision}`, 'success');
+    await SagaEngineCyberia.changed(result.data);
   }
 
   /** The filter bar of the catalog: text, source, build, workspace, workflow, release and world. */
@@ -1879,6 +1941,7 @@ class SagaEngineCyberia {
   static async changed(view) {
     const before = SagaEngineCyberia.workflow;
     SagaEngineCyberia.workflow = view;
+    setSagaColors({ [view.sagaCode]: view.color });
     SagaEngineCyberia.version++;
     const differs = (read) => JSON.stringify(read(before)) !== JSON.stringify(read(view));
     const statuses = (workflow) => Object.keys(RUNS).map((kind) => workflow?.[`${kind}Run`]?.status);

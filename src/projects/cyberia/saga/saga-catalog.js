@@ -47,6 +47,34 @@ const sourceSagas = () =>
       .map(([code, { pkg, modifiedAt }]) => [code, { pkg: pkg ?? {}, modifiedAt }]),
   );
 
+/**
+ * The badge color of each saga that has one, `#rrggbb` by saga code: the newest revision of its newest
+ * workflow, else its stored record, its artifact record or its source package. The first of them that
+ * holds the saga decides: one that names no color leaves the badge in the hue of the code.
+ * @param {import('../../../api/types.js').ApiRouterContext} options
+ * @returns {Promise<Object<string,string>>}
+ * @memberof CyberiaSagaCatalog
+ */
+export async function sagaColors(options) {
+  const [records, workflows] = await Promise.all([
+    DataBaseProviderService.getModel('CyberiaSaga', options).find({}, { code: 1, color: 1 }).lean(),
+    workflowModels(options)
+      .CyberiaSagaWorkflow.find({}, { sagaCode: 1, 'candidates.color': 1 })
+      .sort({ updatedAt: 1 })
+      .lean(),
+  ]);
+  const artifact = optionalContentArtifact();
+  // A later entry of a saga replaces an earlier one.
+  const colors = new Map([
+    ...[...sourceSagas()].map(([code, { pkg }]) => [code, pkg.saga?.color]),
+    ...(artifact?.manifest.sagas ?? []).map((code) => [code, artifact.sagaRecord(code).color]),
+    ...records.map(({ code, color }) => [code, color]),
+    ...workflows.map(({ sagaCode, candidates }) => [sagaCode, candidates.at(-1)?.color]),
+  ]);
+  const ignored = ignoredSagas();
+  return Object.fromEntries([...colors].filter(([code, color]) => color && !ignored.has(code)));
+}
+
 /** The dialogue groups the compiler gives a saga: one per item label it defines, one per quest talk. */
 const dialogueCount = (context, code) =>
   Object.values(context.labels).filter((id) => context.sources[id] === code).length +
@@ -93,7 +121,7 @@ export function catalogQuery(query = {}) {
  *   of any moderator without one.
  * @returns {Promise<{data:Object[], total:number, page:number, limit:number, releases:Object[],
  *   capabilities:{sources:boolean, artifact:boolean}}>} Each row holds `code`, `name`, `description`,
- *   `lifecycle`, `source`, `artifact`, `workspace`, `release`, `workflow`, `counts`, `shared`,
+ *   `color` ({@link sagaColors}), `lifecycle`, `source`, `artifact`, `workspace`, `release`, `workflow`, `counts`, `shared`,
  *   `instances`, `placement` and `updatedAt`. `lifecycle` keeps the four states of a saga apart:
  *   `seedAvailable` (the content source holds its package), `domainImported` (the workspace stores its
  *   record), `workflowExists` (the moderator has a workflow) and `workflowActive` (that workflow holds a
@@ -123,6 +151,7 @@ export async function sagaCatalog(options, query = {}, { owner } = {}) {
   const workflowOf = new Map();
   for (const workflow of workflows) if (!workflowOf.has(workflow.sagaCode)) workflowOf.set(workflow.sagaCode, workflow);
   const releaseCodes = filters.release ? await releaseSagaCodes(options, filters.release) : null;
+  const colors = await sagaColors(options);
   const world = filters.instance
     ? await model('CyberiaInstance').findOne({ code: filters.instance }, { cyberiaMapCodes: 1 }).lean()
     : null;
@@ -213,6 +242,7 @@ export async function sagaCatalog(options, query = {}, { owner } = {}) {
       code,
       name: nameOf(code),
       description: record?.description ?? source?.pkg.saga?.description ?? '',
+      color: colors[code] ?? '',
       lifecycle: {
         seedAvailable: Boolean(source),
         domainImported: stored.has(code),

@@ -215,11 +215,12 @@ export const withCompositionRepairs = (pkg, repairs) => ({
 });
 
 /**
- * The key of a generation request: the revision it starts from, what it asks for, the world it reads
- * and the content and runtime contract it validates against (`basis`). The same key twice is the same
- * request: a run never sends it again, and a repair that changed nothing never runs it again.
+ * The key of a generation request: the revision it starts from, what it asks for, the world it reads,
+ * and the content, runtime contract and generator that answer it (`basis`). The same key twice is the same
+ * request: a run never sends a request a completed generation answered, and a repair that changed
+ * nothing never runs it again.
  * @param {{digest:string, requirements:Object|null, repairs:Object[], world:Object|null,
- *   basis:{contentDigest:string, contract:string}}} request
+ *   basis:{contentDigest:string, contract:string, generator:string}}} request
  * @returns {string}
  * @memberof CyberiaSagaAutoRunPlanner
  */
