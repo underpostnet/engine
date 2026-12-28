@@ -9,7 +9,7 @@
     "./src/grpc",
     "./src/mailer",
     "./src/runtime",
-    "./src/client-builder",
+    "./packages/pwa-builder/src",
     "./src/projects/underpost"
   ],
   "entryPointStrategy": "expand",

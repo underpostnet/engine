@@ -1,4 +1,7 @@
 /node_modules
+packages/*/node_modules
+# The CLI depends on each workspace package by its folder: the tarball ships their sources, not their tests.
+packages/*/test
 /public
 /engine-private
 /conf
