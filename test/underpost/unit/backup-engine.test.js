@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import fs from 'fs-extra';
 import { objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
 import {
@@ -23,6 +23,9 @@ import {
 } from '../../../packages/underpost-runtime/src/backup.js';
 import { BackUp, publishBackupMetrics } from '../../../packages/underpost-cli/src/server/storage/backup.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const keyMaterial = backupKeyMaterial(crypto.randomBytes(32).toString('hex'));
 const bytesOf = (size, seed = 1) => Buffer.from(Array.from({ length: size }, (_, index) => (index * seed) % 251));
@@ -185,6 +188,102 @@ describe('a backup in the object store', () => {
   });
 });
 
+describe('the restore drill of a backup', () => {
+  const PRODUCTION = /mongodb-service|27017|--drop|--username|MONGO_/;
+  let sent;
+  let pod;
+  let start;
+  beforeEach(() => {
+    sent = [];
+    pod = { name: 'underpost-db-drill-dd-test', namespace: 'data', remove: vi.fn() };
+    start = vi.spyOn(Underpost.kubectl, 'startClientPod').mockResolvedValue(pod);
+    vi.spyOn(Underpost.kubectl, 'exec').mockImplementation((request) => {
+      sent.push(request);
+      return JSON.stringify({ namespaces: { 'app.users': { documents: 2, indexes: 1, valid: true } } });
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const drill = async (exited) => {
+    vi.spyOn(Underpost.kubectl, 'execStream').mockImplementation((request) => {
+      sent.push(request);
+      const stdin = new Writable({ write: (chunk, encoding, done) => done() });
+      return { stdin, exited: exited(), child: { kill: () => {} } };
+    });
+    const inventory = { namespaces: { 'app.users': { kind: 'collection', documents: 2, indexes: 1 } } };
+    const manifest = await backup(
+      [
+        {
+          name: 'mongodb-app',
+          kind: 'mongodb',
+          open: async () => source(Buffer.from('archive')),
+          tap: () => ({ write: () => {}, end: async () => inventory }),
+        },
+      ],
+      { source: { mongodb: { clientImage: 'mongo@sha256:abc' } } },
+    );
+    return Underpost.db.restoreDrill({ deployId: 'dd-test', namespace: 'data', store, manifest, keyMaterial });
+  };
+
+  it('restores into the scratch mongod of its own pod, with no credential and no address of production', async () => {
+    expect(await drill(async () => {})).toMatchObject({ ok: true, namespaces: 1, defects: [] });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0][0]).toMatchObject({ name: pod.name, namespace: 'data' });
+    expect(start.mock.calls[0][0]).not.toHaveProperty('secretEnv');
+    expect(sent.map(({ command }) => command.match(/mongod |mongorestore|mongosh/)?.[0])).toEqual([
+      'mongod ',
+      'mongorestore',
+      'mongosh',
+    ]);
+    for (const { podName, command } of sent) {
+      expect(podName).toBe(pod.name);
+      expect(command).toMatch(/127\.0\.0\.1/);
+      expect(command).not.toMatch(PRODUCTION);
+    }
+    expect(pod.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes its pod when the restore fails', async () => {
+    await expect(drill(() => Promise.reject(new Error('mongorestore failed')))).rejects.toThrow('mongorestore failed');
+    expect(pod.remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the backup list', () => {
+  it('gives the result of the last verification, and the newest good backup as the restore point', async () => {
+    vi.stubEnv('UNDERPOST_OBJECT_STORE', `file:${root}`);
+    // The results of the verifications of each backup, oldest first; a backup with no manifest failed.
+    const history = [[true], [false, true], [true, false], [], null];
+    const ids = history.map((_, day) => backupIdFactory(new Date(Date.UTC(2026, 0, day + 1))));
+    for (const [day, results] of history.entries()) {
+      const prefix = `underpost/backups/dd-test/dr/${ids[day]}/`;
+      await store.put(`${prefix}${results ? 'manifest' : 'failure'}.json`, Buffer.from('{}'));
+      for (const [second, ok] of (results ?? []).entries())
+        await store.put(`${prefix}verifications/2026010${second + 1}T000000000Z.json`, Buffer.from(`{"ok":${ok}}`));
+    }
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await Underpost.db.callback('dd-test', { list: true, field: 'id,state,verification' });
+    expect(printed.mock.calls.at(-1)[0].split('\n')).toEqual([
+      `${ids[4]}\tfailed\t-`,
+      `${ids[3]}\tavailable\t-`,
+      `${ids[2]}\tavailable\tfailed`,
+      `${ids[1]}\tavailable\tpassed`,
+      `${ids[0]}\tavailable\tpassed`,
+    ]);
+    await Underpost.db.callback('dd-test', { list: true, restorePoint: true, field: 'id' });
+    expect(printed.mock.calls.at(-1)[0]).toBe(ids[1]);
+    printed.mockRestore();
+    // A release group records a backup that passed its last verification only.
+    expect((await Underpost.db.restorePointOf('dd-test', ids[0]))?.verification).toBe('passed');
+    for (const id of [ids[2], ids[3], ids[4], 'rel-x'])
+      expect(await Underpost.db.restorePointOf('dd-test', id)).toBe(null);
+    expect(await Underpost.db.restorePointOf('dd-other', ids[1])).toBe(null);
+    await expect(Underpost.db.callback('dd-test', { list: true, field: 'name' })).rejects.toThrow('the fields are');
+    await expect(Underpost.db.callback('', { list: true })).rejects.toThrow('or give --all');
+    vi.unstubAllEnvs();
+  });
+});
+
 describe('retention', () => {
   const writeAt = async (iso, status = 'available') => {
     const backupId = backupIdFactory(new Date(iso));
@@ -266,6 +365,7 @@ describe('scheduled backup job', () => {
     root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-backup-job-'));
     process.chdir(root);
     vi.spyOn(Underpost.host, 'read').mockReturnValue({});
+    vi.spyOn(Underpost.ssh, 'fleetTarget').mockReturnValue({ node: 'control-a', host: '192.0.2.10', port: 22 });
   });
 
   afterEach(() => {
@@ -274,31 +374,49 @@ describe('scheduled backup job', () => {
     fs.removeSync(root);
   });
 
-  it('exports each deployment over SSH on the host, and keeps going after one fails', async () => {
-    const runner = vi.spyOn(Underpost.ssh, 'sshRemoteRunner').mockImplementation(async (command) => {
-      if (command.includes('dd-b')) throw new Error('unreachable');
+  const argvOf = (runner) => runner.mock.calls.map(([request]) => request.args.argv.join(' '));
+
+  it('sends each deployment export to the executor of the host, keeps going after one fails, then fails', async () => {
+    const runner = vi.spyOn(Underpost.ssh, 'runRequest').mockImplementation(async ({ args }) => {
+      if (args.argv.includes('dd-a')) throw new Error('unreachable');
     });
-    await BackUp.callback('dd-a, dd-b,', { kind: true });
-    expect(runner.mock.calls.map(([command]) => command)).toEqual([
-      'node bin db dd-a --export --prune --kind',
-      'node bin db dd-b --export --prune --kind',
-    ]);
-    expect(runner.mock.calls[0][1]).toEqual({ remote: true, useSudo: true, cd: '/home/dd/engine' });
+    await expect(BackUp.callback('dd-a, dd-b,', { kind: true })).rejects.toThrow('[backup] dd-a failed: unreachable');
+    expect(argvOf(runner)).toEqual(['db dd-a --export --prune --kind', 'db dd-b --export --prune --kind']);
+    // The control node of the node documents, never an ambient DEFAULT_SSH_HOST.
+    expect(Underpost.ssh.fleetTarget).toHaveBeenCalledWith('control');
+    expect(runner.mock.calls[0][0]).toMatchObject({ action: 'cli', remote: true, host: '192.0.2.10', port: 22 });
   });
 
-  it('names the cluster context it was given, and runs nothing without a routed deployment', async () => {
-    const runner = vi.spyOn(Underpost.ssh, 'sshRemoteRunner').mockResolvedValue(undefined);
+  it('targets the one control node of the node documents, and refuses none or several', () => {
+    Underpost.ssh.fleetTarget.mockRestore();
+    const hub = '203.0.113.10';
+    const peer = (id, managementHost) => ({ id, address: '10.0.0.2', managementHost, publicKey: `${id}Key=` });
+    const write = (path, value) => fs.outputJsonSync(nodePath.join(root, 'engine-private/deploy', path), value);
+    const topology = (peers) =>
+      write('conf.wireguard.json', {
+        [hub]: { interfaceName: 'wg0', listenPort: 51820, address: '10.0.0.1/24', publicKey: 'hubKey=', peers },
+      });
+    expect(() => Underpost.ssh.fleetTarget('control')).toThrow('the node documents name no control node');
+    topology([peer('control-a', '198.51.100.2'), peer('control-b', '198.51.100.3')]);
+    write('nodes/hub-node.json', { role: 'hub', hubHost: hub });
+    write('nodes/control-a.json', { role: 'control', hubHost: hub, peerId: 'control-a' });
+    expect(Underpost.ssh.fleetTarget('control')).toEqual({ node: 'control-a', host: '198.51.100.2', port: 22 });
+    write('nodes/control-b.json', { role: 'control', hubHost: hub, peerId: 'control-b' });
+    expect(() => Underpost.ssh.fleetTarget('control')).toThrow('the node documents name 2 control nodes');
+  });
+
+  it('names the cluster context it was given, and refuses an id that is no deployment', async () => {
+    const runner = vi.spyOn(Underpost.ssh, 'runRequest').mockResolvedValue(undefined);
     await BackUp.callback('dd-a', { k3s: true });
     await BackUp.callback('dd-a', { kubeadm: true });
     await BackUp.callback('dd-a');
-    expect(runner.mock.calls.map(([command]) => command)).toEqual([
-      'node bin db dd-a --export --prune --k3s',
-      'node bin db dd-a --export --prune --kubeadm',
-      'node bin db dd-a --export --prune',
+    expect(argvOf(runner)).toEqual([
+      'db dd-a --export --prune --k3s',
+      'db dd-a --export --prune --kubeadm',
+      'db dd-a --export --prune',
     ]);
     runner.mockClear();
-    // This fixture tree routes no deployment.
-    await BackUp.callback('dd');
+    await expect(BackUp.callback('dd')).rejects.toThrow('"dd" is no deploy id');
     expect(runner).not.toHaveBeenCalled();
   });
 });

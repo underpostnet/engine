@@ -23,7 +23,7 @@ import {
 import Underpost from '../../index.js';
 import { loadCronDeployEnv } from '../ops/cron.js';
 import { UNDERPOST_MONITORING } from '../ops/monitoring.js';
-import { readDeployRoutes } from '../network/router.js';
+import { selectDeployIds } from '../network/router.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -88,15 +88,15 @@ export function publishBackupMetrics({
 }
 
 /**
- * The scheduled backup job: one `node bin db <deploy-id> --export --prune` per deployment, on the
- * host node. The CronJob container has no cluster access, so the command runs over SSH. The host
- * reads the object store credentials and the backup key from its own configuration: no credential
- * travels in the command.
+ * The scheduled backup job: one `db <deploy-id> --export --prune` request per deployment, to the executor of the
+ * host node, signed with the key of the backup binding the pod projects. The CronJob container has no cluster access.
+ * The host reads the object store credentials and the backup key from its own configuration: no credential travels in
+ * the request.
  * @memberof UnderpostBackup
  */
 class BackUp {
   /**
-   * @param {string} deployList - Comma-separated deployment ids; `dd` or empty selects every routed one.
+   * @param {string} deployList - Comma-separated deployment ids.
    * @param {Object} [options]
    * @param {boolean} [options.k3s] - Use the k3s cluster context.
    * @param {boolean} [options.kind] - Use the kind cluster context.
@@ -106,23 +106,23 @@ class BackUp {
    */
   static callback = async function (deployList, options = {}) {
     loadCronDeployEnv();
-    if (!deployList || deployList === 'dd') deployList = readDeployRoutes().join(',');
-
     logger.info('init backups callback', deployList);
     await logger.setUpInfo();
 
-    const clusterFlag = options.k3s ? ' --k3s' : options.kind ? ' --kind' : options.kubeadm ? ' --kubeadm' : '';
+    const clusterFlag = options.k3s ? ['--k3s'] : options.kind ? ['--kind'] : options.kubeadm ? ['--kubeadm'] : [];
+    // The `service:backup` executor is on the control node, at the address its host key is pinned at.
+    const { host, port } = Underpost.ssh.fleetTarget('control');
     const failures = [];
 
-    for (const _deployId of deployList.split(',')) {
-      const deployId = _deployId.trim();
-      if (!deployId) continue;
+    for (const deployId of selectDeployIds({ deployList })) {
       try {
         logger.info('Executing database backup via SSH for', deployId);
-        await Underpost.ssh.sshRemoteRunner(`node bin db ${deployId} --export --prune${clusterFlag}`, {
+        await Underpost.ssh.runRequest({
+          action: 'cli',
+          args: { argv: ['db', deployId, '--export', '--prune', ...clusterFlag] },
           remote: true,
-          useSudo: true,
-          cd: '/home/dd/engine',
+          host,
+          port,
         });
       } catch (err) {
         failures.push({ deployId, error: err.message });
@@ -130,9 +130,15 @@ class BackUp {
       }
     }
 
-    // One deployment failing must not stop the others; this summary is the outcome of the run.
-    if (failures.length > 0) logger.error('Backup completed with failures', { count: failures.length, failures });
-    else logger.info('Backup completed for all deploy-ids', { deployList });
+    // One deployment failing does not stop the others; any failure fails the run, so the Job reports it.
+    if (failures.length > 0) {
+      logger.error('Backup completed with failures', { count: failures.length, failures });
+      throw Object.assign(
+        new Error(`[backup] ${failures.map(({ deployId }) => deployId).join(', ')} failed: ${failures[0].error}`),
+        { expected: true },
+      );
+    }
+    logger.info('Backup completed for all deploy-ids', { deployList });
   };
 }
 

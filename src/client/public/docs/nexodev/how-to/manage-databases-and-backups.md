@@ -90,36 +90,39 @@ records the key id, never the key.
 underpost db <deploy-list> [options]
 ```
 
-`<deploy-list>` is a comma-separated list of deployment IDs. `dd` selects every routed deployment.
+`<deploy-list>` is a comma-separated list of deployment IDs. `--all` in its place is every one of `dd.routes`. An id
+outside `dd.routes` and `engine-private/conf` is refused.
 One deployment that fails does not stop the others; the run fails when any did.
 
-| Option                         | Description                                                                                                                                                   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--export`                     | Back up every database of each deployment to the object store                                                                                                 |
-| `--import`                     | Restore a backup of each deployment (the newest available one by default)                                                                                     |
-| `--backup <backup-id>`         | The backup `--import` or `--verify` reads                                                                                                                     |
-| `--list`                       | List the backups of each deployment                                                                                                                           |
-| `--verify`                     | Read every part of a backup and check its checksums, seal and archive inventory                                                                               |
-| `--restore-test`               | With `--verify`, restore into an isolated `mongod` and compare with the manifest                                                                              |
-| `--prune`                      | Remove the backups retention no longer keeps                                                                                                                  |
-| `--keep <n>`                   | With `--prune`, available backups to keep, newest first                                                                                                       |
-| `--dry-run`                    | With `--prune`, report and remove nothing                                                                                                                     |
-| `--collections <collections>`  | Export or restore only these collections of the host databases                                                                                                |
-| `--out-path <out-path>`        | Write or read plain archives in this local directory instead of the object store                                                                              |
-| `--drop`                       | Drop each collection before restoring it                                                                                                                      |
-| `--preserveUUID`               | Preserve collection UUIDs on restore (requires `--drop`)                                                                                                      |
-| `--primary-pod`                | Read dumps from the MongoDB primary instead of a secondary                                                                                                    |
-| `--stats`                      | Display collection/table names with document/row counts                                                                                                       |
-| `--pod-name <pod-name>`        | Comma-separated pod names or patterns (`mariadb-*`)                                                                                                           |
-| `--all-pods`                   | With `--stats`, read every matching pod                                                                                                                       |
-| `--hosts <hosts>`              | Comma-separated database hosts to include                                                                                                                     |
-| `--paths <paths>`              | Comma-separated paths to include                                                                                                                              |
-| `--namespace <namespace>`      | Legacy namespace of the databases and workloads; `--namespace-mongodb` and `--namespace-mariadb` override one ([placement](place-resources-in-namespaces.md)) |
-| `--clean-fs-collection`        | Remove File documents no model references                                                                                                                     |
-| `--clean-fs-dry-run`           | With `--clean-fs-collection`, report only                                                                                                                     |
-| `--migrate-stable-slugs`       | Give every Document its public `stableSlug`; idempotent                                                                                                       |
-| `--dev`                        | Development CLI context                                                                                                                                       |
-| `--kubeadm`, `--kind`, `--k3s` | Cluster context                                                                                                                                               |
+| Option                                 | Description                                                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--export`                             | Back up every database of each deployment to the object store                                                                                                 |
+| `--import`                             | Restore a backup of each deployment (the newest available one by default)                                                                                     |
+| `--backup <backup-id>`                 | The backup `--import` or `--verify` reads                                                                                                                     |
+| `--list`                               | List the backups of each deployment                                                                                                                           |
+| `--restore-point`                      | With `--list`, only the newest available backup that passed its last verification                                                                             |
+| `--field <names>`, `--table`, `--json` | With `--list`, the raw values of the named fields, a bordered table, or one JSON document                                                                     |
+| `--verify`                             | Read every part of a backup and check its checksums, seal and archive inventory                                                                               |
+| `--restore-test`                       | With `--verify`, restore into an isolated `mongod` and compare with the manifest                                                                              |
+| `--prune`                              | Remove the backups retention no longer keeps                                                                                                                  |
+| `--keep <n>`                           | With `--prune`, available backups to keep, newest first                                                                                                       |
+| `--dry-run`                            | With `--prune`, report and remove nothing                                                                                                                     |
+| `--collections <collections>`          | Export or restore only these collections of the host databases                                                                                                |
+| `--out-path <out-path>`                | Write or read plain archives in this local directory instead of the object store                                                                              |
+| `--drop`                               | Drop each collection before restoring it                                                                                                                      |
+| `--preserveUUID`                       | Preserve collection UUIDs on restore (requires `--drop`)                                                                                                      |
+| `--primary-pod`                        | Read dumps from the MongoDB primary instead of a secondary                                                                                                    |
+| `--stats`                              | Display collection/table names with document/row counts                                                                                                       |
+| `--pod-name <pod-name>`                | Comma-separated pod names or patterns (`mariadb-*`)                                                                                                           |
+| `--all-pods`                           | With `--stats`, read every matching pod                                                                                                                       |
+| `--hosts <hosts>`                      | Comma-separated database hosts to include                                                                                                                     |
+| `--paths <paths>`                      | Comma-separated paths to include                                                                                                                              |
+| `--namespace <namespace>`              | Legacy namespace of the databases and workloads; `--namespace-mongodb` and `--namespace-mariadb` override one ([placement](place-resources-in-namespaces.md)) |
+| `--clean-fs-collection`                | Remove File documents no model references                                                                                                                     |
+| `--clean-fs-dry-run`                   | With `--clean-fs-collection`, report only                                                                                                                     |
+| `--migrate-stable-slugs`               | Give every Document its public `stableSlug`; idempotent                                                                                                       |
+| `--dev`                                | Development CLI context                                                                                                                                       |
+| `--kubeadm`, `--kind`, `--k3s`         | Cluster context                                                                                                                                               |
 
 ---
 
@@ -213,18 +216,47 @@ each stream, and parses each MongoDB archive to compare its inventory with the m
 4. The restore duration is recorded.
 5. The pod and its scratch data are removed.
 
-A drill never restores over production. The report is stored beside the manifest
-(`verifications/<checked-at>.json`); the manifest stays as it was written.
+A drill never restores over production: its pod holds no credential, and its tools reach `127.0.0.1` only. The report
+is stored beside the manifest (`verifications/<checked-at>.json`); the manifest stays as it was written.
+
+## What each command changes
+
+| Command                               | Production data                         | Backup store                              |
+| ------------------------------------- | --------------------------------------- | ----------------------------------------- |
+| `--export`                            | read, with no lock that stops a write   | a new backup; no other backup changes     |
+| `--verify`, `--verify --restore-test` | not read, not changed                   | a verification report beside the manifest |
+| `--list`, `--list --restore-point`    | not read, not changed                   | nothing                                   |
+| `--prune`                             | not read, not changed                   | the backups past retention are removed    |
+| `--import`, `--import --drop`         | **changed**: it asks for a confirmation | nothing                                   |
+
+An export adds read load: it reads each document once, from a secondary when the replica set has one. Each collection
+is read at its own time, so a backup is no single moment of the whole database.
+
+A backup restores nothing by itself. A release group records one as evidence, and several releases can name the same
+one. `--import --drop` returns each collection to the time of the backup: each later write is lost.
 
 ## Backup contents
 
 ```bash
 underpost db dd-cyberia --list
+underpost db dd-cyberia --list --restore-point --field id
 underpost db dd-cyberia --inspect --backup 20261111T010009Z-0a2e8d --hosts services.cyberiaonline.com
 ```
 
-`--list` prints each backup, newest first: its status, its id (the UTC second it started), its
-stored size, and `verified` when a verification record exists.
+`--list` prints each backup, newest first, as plain text with these columns:
+
+| Column, field                  | Value                                                                 |
+| ------------------------------ | --------------------------------------------------------------------- |
+| `DEPLOY-ID`, `deployId`        | The deployment                                                        |
+| `BACKUP-ID`, `id`              | The UTC second the backup started                                     |
+| `STATE`, `state`               | `available`, `failed` or `incomplete`                                 |
+| `SIZE`, `size`                 | The stored size; in bytes with `--field` and `--json`                 |
+| `VERIFICATION`, `verification` | The result of the last verification: `passed`, `failed`, or `-`: none |
+
+`--restore-point` keeps one backup of each deployment: the newest available one that passed its last verification.
+With `--field id` the output is the backup id alone, for a shell variable. No such backup gives no output, and
+`No match.` on stderr. `--field`, `--table` and `--json` work as in
+[the image list](manage-container-images.md#read-the-list-from-a-script).
 
 `--inspect` reads one manifest, never the data: the newest available backup, or the one `--backup`
 names. It prints when the backup started, how long it took, its size and expiry, its source, its
@@ -253,6 +285,9 @@ Retention keeps the newest `UNDERPOST_BACKUP_KEEP` available backups. An older a
 once it is older than `UNDERPOST_BACKUP_MAX_AGE_DAYS`. A failed or abandoned backup goes once it is
 older than `UNDERPOST_BACKUP_GRACE_HOURS`; a younger incomplete one may still be writing. A prune
 removes the manifest first, so an interrupted prune leaves an incomplete backup the next prune removes.
+
+`--prune` alone uses this rule of the host (`db.retain`, a `write` operation). `--keep <n>` can keep fewer backups, so it is
+the destructive operation `db.prune`: see [Freshness](../reference/identity-and-authorization.md#freshness).
 
 ## Local archives
 
@@ -465,8 +500,8 @@ A backup is overdue when
 
 ## Scheduled backups
 
-The `backup` cron job runs `node bin db <deploy-id> --export --prune` for every routed deployment on
-the host node, over SSH. The host reads the object store credentials and the backup key from its
+The `backup` cron job runs `node bin db <deploy-id> --export --prune` for every routed deployment with a
+database, on the control node, over SSH. This includes a deployment in a further cluster. The host reads the object store credentials and the backup key from its
 own configuration: no credential travels in the command. See
 [Manage cron jobs](./manage-cron-jobs.md).
 
