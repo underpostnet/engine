@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from 'vitest';
-import NginxService from '../../../packages/underpost-cli/src/server/network/nginx.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 // Ports run from PORT+1 in declaration order: portal 4001, docs 4002 and its peer 4003, www 4004.
@@ -10,8 +9,8 @@ const CONF_SERVER = {
 };
 const BASE_PORTS = { development: 4000, production: 3000 };
 const CONF_INSTANCES = [
-  { runtime: 'cyberia-server', redirect: 'https://www.portal.test', servicePaths: ['/api'] },
-  { runtime: 'cyberia-client' },
+  { runtime: 'cyberia-server', host: 'server.test', fromDebugPort: 8083 },
+  { runtime: 'cyberia-client', host: 'play.test', fromDebugPort: 8082 },
 ];
 
 vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
@@ -28,7 +27,7 @@ vi.mock(import('@underpostnet/runtime/http'), async (importOriginal) => {
   };
 });
 
-const { composeStacks, cyberiaComposeStack, gatewayHostAliases } =
+const { composeStacks, cyberiaComposeStack, stackAddresses } =
   await import('../../../src/projects/cyberia/compose-stack.js');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 const { deployHostPortsFactory } = await import('@underpostnet/runtime/http');
@@ -37,14 +36,8 @@ const [MAIN, WORLD] = RELEASE_CONTENT.instances;
 const SLUG = WORLD.path.slice(1);
 
 const generate = (env = 'development') => {
-  const nginx = new NginxService();
-  const compose = cyberiaComposeStack({ deployId: 'dd-fixture', env, nginx });
-  return { compose, services: compose.services, nginx: nginx.render() };
-};
-
-const locationOf = (conf, match) => {
-  const start = conf.indexOf(`location ${match} {`);
-  return start < 0 ? '' : conf.slice(start, conf.indexOf('\n    }', start));
+  const compose = cyberiaComposeStack({ deployId: 'dd-fixture', env });
+  return { compose, services: compose.services };
 };
 
 describe('the dd-cyberia compose stack', () => {
@@ -52,7 +45,7 @@ describe('the dd-cyberia compose stack', () => {
     expect(composeStacks.cyberia).toBe(cyberiaComposeStack);
   });
 
-  it('runs one game server and one game client per release instance', () => {
+  it('runs one game server per release instance', () => {
     const { services } = generate();
     const server = services[`cyberia-server-${SLUG}`];
     expect(services['cyberia-server-runtime'].environment).toMatchObject({
@@ -62,25 +55,24 @@ describe('the dd-cyberia compose stack', () => {
     expect(server.environment).toMatchObject({
       INSTANCE_CODE: WORLD.instanceCode,
       CYBERIA_BASE_PATH: WORLD.path,
-      CYBERIA_PUBLIC_URL: `\${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}${WORLD.path}`,
+      CYBERIA_PUBLIC_URL: `http://localhost:8093${WORLD.path}`,
+      CYBERIA_DATA_SERVER_URL: 'http://engine-cyberia-runtime:4001',
     });
-    expect(services[`cyberia-client-${SLUG}`].environment).not.toHaveProperty('CYBERIA_INSTANCE_CODE');
+    expect(server.ports).toEqual(['127.0.0.1:8093:8081']);
+    expect(services['cyberia-server-runtime'].ports).toEqual(['127.0.0.1:8083:8081']);
     expect(server.container_name).toBe(`dd-fixture-server-${SLUG}`);
     expect(server.healthcheck.test[1]).toContain(`:8081${WORLD.path}/api/v1/health/ready`);
   });
 
-  it('starts each client after its own server, and every server after the content import and the universe seed', () => {
+  it('starts every server after the content import and the universe seed', () => {
     const { services } = generate();
     const completed = { condition: 'service_completed_successfully' };
-    expect(services[`cyberia-client-${SLUG}`].depends_on).toEqual({
-      [`cyberia-server-${SLUG}`]: { condition: 'service_healthy' },
-    });
     for (const server of ['cyberia-server-runtime', `cyberia-server-${SLUG}`])
       expect(services[server].depends_on['engine-cyberia-universe']).toEqual(completed);
     // A development bootstrap, no release: the ordered artifact import into the workspace, then the universe.
     const steps = {
       'engine-cyberia-content': [
-        ['content', 'workspace', 'import'],
+        ['content', 'workspace', 'import', '--docker-stack'],
         { 'engine-cyberia-runtime': { condition: 'service_healthy' } },
       ],
       'engine-cyberia-universe': [['run-workflow', 'seed-universe'], { 'engine-cyberia-content': completed }],
@@ -100,7 +92,7 @@ describe('the dd-cyberia compose stack', () => {
   it('publishes every engine port as one block and probes the data-plane host', () => {
     const { services } = generate();
     const engine = services['engine-cyberia-runtime'];
-    expect(engine.ports[0]).toBe('4001-4004:4001-4004');
+    expect(engine.ports[0]).toBe('127.0.0.1:4001-4004:4001-4004');
     expect(engine.expose).toEqual(['4001-4004', '50051']);
     expect(engine.healthcheck.test[1]).toContain('/dev/tcp/127.0.0.1/4001');
   });
@@ -108,61 +100,49 @@ describe('the dd-cyberia compose stack', () => {
   it('starts the engine ports at the base port of the deploy env of the stack', () => {
     const { services } = generate('production');
     expect(deployHostPortsFactory).toHaveBeenLastCalledWith('dd-fixture', 'production');
-    expect(services['engine-cyberia-runtime'].ports[0]).toBe('3001-3004:3001-3004');
+    expect(services['engine-cyberia-runtime'].ports[0]).toBe('127.0.0.1:3001-3004:3001-3004');
   });
 
-  it('routes every domain to its own engine port and an unknown host to the data plane', () => {
-    const { nginx } = generate();
-    const map = nginx.slice(nginx.indexOf('map $host $engine_upstream {'));
-    const routed = Object.fromEntries(
-      [...map.slice(0, map.indexOf('}')).matchAll(/^\s+(\S+)\s+engine-cyberia-runtime:(\d+);$/gm)].map(
-        ([, host, port]) => [host, Number(port)],
-      ),
-    );
-    expect(routed).toEqual({ default: 4001, 'portal.test': 4001, 'docs.test': 4002, 'www.portal.test': 4004 });
-    expect(nginx).toContain('server_name portal.test docs.test www.portal.test;');
-    expect(nginx).toContain('resolver 127.0.0.11');
-  });
-
-  it('serves each world on the client and server gateways by its path', () => {
-    const { nginx } = generate();
-    for (const match of ['/api/', '/assets/'])
-      expect(locationOf(nginx, match), match).toContain('engine-cyberia-runtime:4001;');
-    expect(locationOf(nginx, '= /ws')).toContain('cyberia-server-runtime:8081;');
-    expect(locationOf(nginx, `= ${WORLD.path}/ws`)).toContain(`cyberia-server-${SLUG}:8081;`);
-    expect(locationOf(nginx, `= ${WORLD.path}`)).toContain(`return 301 ${WORLD.path}/;`);
-    const serverGateway = nginx.slice(nginx.indexOf('server_name cyberia-server'));
-    expect(locationOf(serverGateway, `^~ ${WORLD.path}/`)).toContain(`cyberia-server-${SLUG}:8081;`);
-    expect(locationOf(serverGateway, '/')).toContain('cyberia-server-runtime:8081;');
-    expect(nginx).toContain('listen 8081 default_server;');
-  });
-
-  it('redirects each plain request of the server gateway to the website, except the service paths', () => {
-    const { nginx } = generate();
-    const serverGateway = nginx.slice(nginx.indexOf('server_name cyberia-server'));
-    const redirect = 'if ($connection_upgrade = close) { return 301 http://www.portal.test/; }';
-    for (const match of ['/', `^~ ${WORLD.path}/`]) expect(locationOf(serverGateway, match), match).toContain(redirect);
-    expect(locationOf(serverGateway, `= ${WORLD.path}`)).toContain('return 301 http://www.portal.test/;');
-    for (const [match, server] of [
-      ['^~ /api/', 'cyberia-server-runtime'],
-      [`^~ ${WORLD.path}/api/`, `cyberia-server-${SLUG}`],
-    ]) {
-      expect(locationOf(serverGateway, match), match).toContain(`${server}:8081;`);
-      expect(locationOf(serverGateway, match), match).not.toContain('return');
-    }
-  });
-
-  it('resolves every gateway name and domain to the proxy', () => {
+  it('serves every world from one client, which reads the data plane and each server on localhost', () => {
     const { services } = generate();
-    expect(services.proxy.networks['dd-fixture-internal'].aliases).toEqual(gatewayHostAliases('dd-fixture'));
-    expect(gatewayHostAliases('dd-fixture')).toEqual([
-      'cyberia-client',
-      'cyberia-server',
-      'engine-cyberia',
-      'portal.test',
-      'docs.test',
-      'www.portal.test',
-    ]);
+    const clients = Object.keys(services).filter((name) => name.startsWith('cyberia-client'));
+    expect(clients).toEqual(['cyberia-client']);
+    const client = services['cyberia-client'];
+    expect(client.ports).toEqual(['127.0.0.1:8082:8081']);
+    expect(client.environment.CYBERIA_DATA_SERVER_URL).toBe('http://localhost:4001');
+    expect(JSON.parse(client.environment.CYBERIA_WORLDS)).toEqual({
+      [MAIN.path]: 'ws://localhost:8083',
+      [WORLD.path]: 'ws://localhost:8093',
+    });
+    expect(client).not.toHaveProperty('depends_on');
+  });
+
+  it.each(['development', 'production'])('uses no gateway, alias or public interface in %s', (env) => {
+    const { compose, services } = generate(env);
+    expect(services).not.toHaveProperty('proxy');
+    expect(JSON.stringify(compose)).not.toMatch(/nginx|extra_hosts|"hostname"|"aliases"|\.test\b/);
+    const published = Object.values(services).flatMap(({ ports = [] }) => ports);
+    for (const port of published) expect(port).toMatch(/^127\.0\.0\.1:/);
+    // Compose interpolates `${NAME:-port}`: the default is the port this host opens.
+    const hostPorts = published.map((port) => port.replace(/\$\{\w+:-(\d+)\}/g, '$1').split(':')[1]);
+    expect(new Set(hostPorts).size).toBe(hostPorts.length);
+    expect(hostPorts).not.toEqual(expect.arrayContaining(['80']));
+  });
+
+  it('names every address as localhost and a port', () => {
+    expect(stackAddresses('dd-fixture')).toEqual({
+      hosts: {
+        'portal.test': 'http://localhost:4001',
+        'docs.test': 'http://localhost:4002',
+        'www.portal.test': 'http://localhost:4004',
+      },
+      dataPlane: 'portal.test',
+      client: 'http://localhost:8082',
+      worlds: [
+        { ...MAIN, server: 'http://localhost:8083' },
+        { ...WORLD, server: `http://localhost:8093${WORLD.path}` },
+      ].map(({ path, instanceCode, server }) => ({ path, instanceCode, server })),
+    });
   });
 
   it('defaults to the dev images in development and to the release images in production', () => {
@@ -171,7 +151,7 @@ describe('the dd-cyberia compose stack', () => {
       `\${ENGINE_CYBERIA_IMAGE:-underpost/engine-cyberia-dev}:\${ENGINE_CYBERIA_TAG:-${Underpost.version}}`,
     );
     const prod = generate('production').services;
-    expect(prod['cyberia-client-runtime'].image).toBe(
+    expect(prod['cyberia-client'].image).toBe(
       `\${CYBERIA_CLIENT_IMAGE:-underpost/cyberia-client}:\${CYBERIA_CLIENT_TAG:-${Underpost.version}}`,
     );
     expect(prod['engine-cyberia-runtime'].environment.NODE_ENV).toBe('${NODE_ENV:-production}');

@@ -20,7 +20,7 @@ services:
     expose:
       - '27017'
     ports:
-      - ${MONGO_HOST_PORT:-27017}:27017
+      - 127.0.0.1:${MONGO_HOST_PORT:-27017}:27017
     healthcheck:
       test:
         - CMD-SHELL
@@ -52,7 +52,7 @@ services:
     expose:
       - '6379'
     ports:
-      - ${VALKEY_NODEPORT:-32079}:6379
+      - 127.0.0.1:${VALKEY_NODEPORT:-32079}:6379
     healthcheck:
       test:
         - CMD
@@ -78,8 +78,8 @@ services:
       - '8080'
       - '4001'
     ports:
-      - ${IPFS_API_PORT:-5001}:5001
-      - ${IPFS_GATEWAY_PORT:-8080}:8080
+      - 127.0.0.1:${IPFS_API_PORT:-5001}:5001
+      - 127.0.0.1:${IPFS_GATEWAY_PORT:-8080}:8080
     healthcheck:
       test:
         - CMD-SHELL
@@ -109,7 +109,7 @@ services:
       - '9094'
       - '9096'
     ports:
-      - ${IPFS_CLUSTER_API_PORT:-9094}:9094
+      - 127.0.0.1:${IPFS_CLUSTER_API_PORT:-9094}:9094
     healthcheck:
       test:
         - CMD-SHELL
@@ -140,8 +140,8 @@ services:
       - 4001-4016
       - '50051'
     ports:
-      - 4001-4016:4001-4016
-      - ${ENGINE_CYBERIA_GRPC_PORT:-50051}:50051
+      - 127.0.0.1:4001-4016:4001-4016
+      - 127.0.0.1:${ENGINE_CYBERIA_GRPC_PORT:-50051}:50051
     healthcheck:
       test:
         - CMD-SHELL
@@ -170,6 +170,7 @@ services:
       - content
       - workspace
       - import
+      - --docker-stack
     env_file:
       - ./compose.env
     environment:
@@ -217,9 +218,9 @@ services:
     environment:
       INSTANCE_CODE: amethyst-strata-expansion
       CYBERIA_BASE_PATH: /
-      CYBERIA_PUBLIC_URL: ${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}
+      CYBERIA_PUBLIC_URL: http://localhost:8083
       CYBERIA_SERVER_API_KEY: ${CYBERIA_SERVER_API_KEY:-}
-      CYBERIA_DATA_SERVER_URL: ${CYBERIA_DATA_SERVER_URL:-http://engine-cyberia}
+      CYBERIA_DATA_SERVER_URL: http://engine-cyberia-runtime:4004
       CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-engine-cyberia-runtime:50051}
       ENGINE_GRPC_RELOAD_INTERVAL_SEC: ${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}
       APP_ENV: ${CYBERIA_SERVER_APP_ENV:-development}
@@ -236,8 +237,8 @@ services:
       CYBERIA_MAX_STRIKES: ${CYBERIA_MAX_STRIKES:-}
     networks:
       - dd-cyberia-internal
-    expose:
-      - '8081'
+    ports:
+      - 127.0.0.1:8083:8081
     healthcheck:
       test:
         - CMD-SHELL
@@ -247,8 +248,6 @@ services:
       retries: 5
       start_period: 30s
     depends_on:
-      proxy:
-        condition: service_healthy
       engine-cyberia-universe:
         condition: service_completed_successfully
     restart: unless-stopped
@@ -258,9 +257,9 @@ services:
     environment:
       INSTANCE_CODE: beneath-leviathan
       CYBERIA_BASE_PATH: /beneath-leviathan
-      CYBERIA_PUBLIC_URL: ${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}/beneath-leviathan
+      CYBERIA_PUBLIC_URL: http://localhost:8093/beneath-leviathan
       CYBERIA_SERVER_API_KEY: ${CYBERIA_SERVER_API_KEY:-}
-      CYBERIA_DATA_SERVER_URL: ${CYBERIA_DATA_SERVER_URL:-http://engine-cyberia}
+      CYBERIA_DATA_SERVER_URL: http://engine-cyberia-runtime:4004
       CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-engine-cyberia-runtime:50051}
       ENGINE_GRPC_RELOAD_INTERVAL_SEC: ${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}
       APP_ENV: ${CYBERIA_SERVER_APP_ENV:-development}
@@ -277,8 +276,8 @@ services:
       CYBERIA_MAX_STRIKES: ${CYBERIA_MAX_STRIKES:-}
     networks:
       - dd-cyberia-internal
-    expose:
-      - '8081'
+    ports:
+      - 127.0.0.1:8093:8081
     healthcheck:
       test:
         - CMD-SHELL
@@ -288,23 +287,20 @@ services:
       retries: 5
       start_period: 30s
     depends_on:
-      proxy:
-        condition: service_healthy
       engine-cyberia-universe:
         condition: service_completed_successfully
     restart: unless-stopped
-  cyberia-client-runtime:
+  cyberia-client:
     image: ${CYBERIA_CLIENT_IMAGE:-underpost/cyberia-client-dev}:${CYBERIA_CLIENT_TAG:-v4.5.0}
     container_name: dd-cyberia-client
     environment:
       CYBERIA_PORT: '8081'
-      CYBERIA_BASE_PATH: /
-      CYBERIA_WS_ORIGIN: ${CYBERIA_WS_ORIGIN:-ws://localhost:8081}
-      CYBERIA_DATA_SERVER_URL: ${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}
+      CYBERIA_WORLDS: '{"/":"ws://localhost:8083","/beneath-leviathan":"ws://localhost:8093"}'
+      CYBERIA_DATA_SERVER_URL: http://localhost:4004
     networks:
       - dd-cyberia-internal
-    expose:
-      - '8081'
+    ports:
+      - 127.0.0.1:8082:8081
     healthcheck:
       test:
         - CMD-SHELL
@@ -313,71 +309,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-    depends_on:
-      cyberia-server-runtime:
-        condition: service_healthy
-    restart: unless-stopped
-  cyberia-client-beneath-leviathan:
-    image: ${CYBERIA_CLIENT_IMAGE:-underpost/cyberia-client-dev}:${CYBERIA_CLIENT_TAG:-v4.5.0}
-    container_name: dd-cyberia-client-beneath-leviathan
-    environment:
-      CYBERIA_PORT: '8081'
-      CYBERIA_BASE_PATH: /beneath-leviathan
-      CYBERIA_WS_ORIGIN: ${CYBERIA_WS_ORIGIN:-ws://localhost:8081}
-      CYBERIA_DATA_SERVER_URL: ${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}
-    networks:
-      - dd-cyberia-internal
-    expose:
-      - '8081'
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - curl -fsS http://127.0.0.1:8081/beneath-leviathan/ >/dev/null || exit 1
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
-    depends_on:
-      cyberia-server-beneath-leviathan:
-        condition: service_healthy
-    restart: unless-stopped
-  proxy:
-    image: ${PROXY_IMAGE:-nginx:stable-alpine}
-    container_name: dd-cyberia-proxy
-    volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
-    networks:
-      dd-cyberia-internal:
-        aliases:
-          - cyberia-client
-          - cyberia-server
-          - engine-cyberia
-          - underpost.net
-          - www.underpost.net
-          - studio.cyberiaonline.com
-          - www.cyberiaonline.com
-          - cyberiaonline.com
-          - cryptokoyn.net
-          - www.cryptokoyn.net
-          - itemledger.com
-          - www.itemledger.com
-          - objectlayer.org
-          - www.objectlayer.org
-    ports:
-      - ${PROXY_HTTP_PORT:-80}:80
-      - ${CYBERIA_SERVER_PORT:-8081}:8081
-      - ${CYBERIA_CLIENT_PORT:-8082}:80
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - wget -q -O /dev/null http://127.0.0.1/healthz && wget -q -O /dev/null http://127.0.0.1:8081/healthz
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    depends_on:
-      engine-cyberia-runtime:
-        condition: service_healthy
     restart: unless-stopped
 networks:
   dd-cyberia-internal:
