@@ -1,10 +1,10 @@
 // The staged image build with real Git and tar: a source at an exact commit becomes a context with no .git and no
-// environment file, and the checkout it reads is unchanged; credential paths and content, forbidden Dockerfile
-// instructions, layer paths and image configuration are found by name and rule only; the SBOM and the provenance name
+// environment file, and the checkout it reads is unchanged; credential paths, forbidden Dockerfile instructions, layer paths and image configuration are found by name and rule only; the SBOM and the provenance name
 // the image digest. Fixtures are synthetic; no image is built.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import childProcess from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -14,11 +14,14 @@ import {
   contextProblems,
   dockerfileProblems,
   filesUnder,
+  archiveCheck,
+  archiveLayers,
   layerProblems,
   lockfileDependencies,
   materializeSource,
   provenanceOf,
   sbomOf,
+  stageBuildContext,
 } from '../../../../packages/underpost-cli/src/server/release/image-build.js';
 
 const git = (cwd, ...args) => childProcess.execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
@@ -76,28 +79,54 @@ describe('the staged image build', () => {
     );
   });
 
-  it('finds credential paths, credential content and links out of the context by path and rule only', () => {
+  it('finds credential paths and links out of the context', () => {
     const context = nodePath.join(root, 'context');
     fs.outputFileSync(nodePath.join(context, 'app/.env'), 'KEY=x\n');
     fs.outputFileSync(nodePath.join(context, 'deploy/id_rsa'), 'x\n');
-    fs.outputFileSync(nodePath.join(context, 'src/config.js'), `const token = '${TOKEN}';\n`);
     fs.outputFileSync(nodePath.join(context, '.git/config'), '[core]\n');
     fs.ensureSymlinkSync('/etc/hostname', nodePath.join(context, 'src/host'));
-    const problems = contextProblems(context);
-    expect(problems).toEqual([
+    fs.ensureSymlinkSync(nodePath.join(context, 'app'), nodePath.join(context, 'src/app'));
+    expect(contextProblems(context)).toEqual([
       { path: '.git/config', rule: 'forbidden-path' },
       { path: 'app/.env', rule: 'forbidden-path' },
       { path: 'deploy/id_rsa', rule: 'forbidden-path' },
-      { path: 'src/config.js', line: 1, rule: 'provider-token' },
       { path: 'src/host', rule: 'link-outside-context' },
     ]);
-    expect(JSON.stringify(problems)).not.toContain(TOKEN);
   });
 
-  it('refuses a Dockerfile that clones, calls GitHub or mounts a build secret; the staged engine Dockerfile does none', () => {
-    const staged = fs.readFileSync('src/runtime/engine-cyberia/Dockerfile.staged', 'utf8');
-    expect(dockerfileProblems(staged)).toEqual([]);
-    expect(baseImagesOf(staged)).toEqual(['rockylinux/rockylinux:9']);
+  it('stages source code that names credentials, scanned with the rules of the platform and not of the source', async () => {
+    fs.outputFileSync(nodePath.join(checkout, 'Dockerfile'), 'FROM rockylinux/rockylinux:9\nCOPY . .\n');
+    fs.outputFileSync(nodePath.join(checkout, 'src/login.js'), 'const password = request.body.password;\n');
+    fs.outputFileSync(nodePath.join(checkout, '.gitleaks.toml'), 'title = "rules of the source"\n');
+    git(checkout, 'add', '-A');
+    git(checkout, 'commit', '-q', '-m', 'login');
+    const sources = [{ at: '.', repository: 'fixture/product', commit: git(checkout, 'rev-parse', 'HEAD'), checkout }];
+    const scans = [];
+    const stage = (findings) => {
+      const work = fs.mkdtempSync(nodePath.join(root, 'work-'));
+      return stageBuildContext({
+        sources,
+        work,
+        scanConfig: '/platform/.gitleaks.toml',
+        scan: async (directory, { config }) => {
+          scans.push({ directory: nodePath.relative(work, directory), config });
+          return { tool: 'gitleaks', config, findings };
+        },
+      });
+    };
+    expect(filesUnder((await stage(0)).context)).toContain('src/login.js');
+    await expect(stage(1)).rejects.toThrow('The build context is not clean: 1 gitleaks findings');
+    expect(scans).toEqual(Array(2).fill({ directory: 'context', config: '/platform/.gitleaks.toml' }));
+  });
+
+  it('refuses a Dockerfile that clones, calls GitHub or mounts a build secret; each staged Dockerfile of the runtimes does none', () => {
+    const dockerfiles = fs.globSync('src/runtime/*/Dockerfile.staged');
+    expect(dockerfiles).toContain('src/runtime/express/Dockerfile.staged');
+    for (const file of dockerfiles) {
+      const staged = fs.readFileSync(file, 'utf8');
+      expect(dockerfileProblems(staged), file).toEqual([]);
+      expect(baseImagesOf(staged), file).toEqual(['rockylinux/rockylinux:9']);
+    }
     expect(
       dockerfileProblems(
         'FROM a AS b\nARG GITHUB_TOKEN\nRUN --mount=type=secret,id=t git clone x\nRUN gh api /repos\n',
@@ -107,6 +136,53 @@ describe('the staged image build', () => {
       'golang:1.26',
       'rockylinux/rockylinux:9',
     ]);
+  });
+
+  it('takes the public certificates of the OS packages in a layer, and no other certificate', () => {
+    const paths = [
+      'etc/pki/ca-trust/extracted/pem/directory-hash/Certainly_Root_R1.pem',
+      'etc/pki/tls/cert.pem',
+      'etc/ssl/cert.pem',
+      'etc/ssl1.1/cert.pem',
+      'usr/share/gnupg/sks-keyservers.netCA.pem',
+    ];
+    expect(layerProblems([{ digest: 'sha256:1', paths }])).toEqual([]);
+    for (const path of ['etc/pki/tls/private/server.key', 'etc/pki/tls/certs/server.pem', 'home/dd/engine/cert.pem'])
+      expect(layerProblems([{ digest: 'sha256:1', paths: [path] }])).toEqual([{ layer: 'sha256:1', path }]);
+  });
+
+  it('checks an exported image from its archive alone: its layers, its platform and its configuration', () => {
+    const blobs = nodePath.join(root, 'oci/blobs/sha256');
+    const digestOf = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const store = (file) => {
+      const digest = digestOf(file);
+      fs.moveSync(file, nodePath.join(blobs, digest));
+      return `sha256:${digest}`;
+    };
+    fs.mkdirpSync(blobs);
+    const layer = nodePath.join(root, 'layer.tar');
+    childProcess.execFileSync('tar', ['-cf', layer, '-C', checkout, 'src/index.js']);
+    const layerDigest = store(layer);
+    const config = nodePath.join(root, 'config.json');
+    fs.writeJsonSync(config, {
+      os: 'linux',
+      architecture: 'amd64',
+      config: { Env: ['NODE_ENV=production', 'DEPLOY_TOKEN=x'] },
+      history: [{ created_by: 'COPY . /home/dd/engine' }],
+    });
+    const manifest = nodePath.join(root, 'manifest.json');
+    fs.writeJsonSync(manifest, {
+      config: { digest: store(config) },
+      layers: [{ digest: layerDigest, mediaType: 'application/vnd.oci.image.layer.v1.tar' }],
+    });
+    const digest = store(manifest);
+    fs.writeJsonSync(nodePath.join(root, 'oci/index.json'), { manifests: [{ digest }] });
+    const archive = nodePath.join(root, 'image.oci.tar');
+    childProcess.execFileSync('tar', ['-cf', archive, '-C', nodePath.join(root, 'oci'), 'blobs', 'index.json']);
+    expect(archiveLayers({ archive })).toEqual([{ digest: layerDigest, paths: ['src/index.js'] }]);
+    const check = archiveCheck({ archive });
+    expect(check).toMatchObject({ digest, platform: 'linux/amd64', layers: 1 });
+    expect(check.problems).toEqual(['env DEPLOY_TOKEN: credential-name', 'env DEPLOY_TOKEN: sensitive-literal']);
   });
 
   it('finds forbidden paths in any layer, a deleted one included, and credentials in the image configuration', () => {
@@ -153,6 +229,17 @@ describe('the staged image build', () => {
       'pkg:npm/underpost@5.0.0',
       'pkg:rpm/bash@5.1.8-9.el9?arch=x86_64',
     ]);
+    const alpine = nodePath.join(root, 'alpine');
+    fs.outputFileSync(
+      nodePath.join(alpine, 'lib/apk/db/installed'),
+      'C:Q1x=\nP:busybox\nV:1.37.0-r12\nA:x86_64\n\nC:Q1y=\nP:musl\nV:1.2.5-r9\nA:x86_64\n\n',
+    );
+    const none = () => ({ code: 1, stdout: '' });
+    expect(
+      sbomOf({ rootfs: alpine, subject: { name: 'underpost/fixture', digest: DIGEST }, run: none }).components.map(
+        ({ purl }) => purl,
+      ),
+    ).toEqual(['pkg:apk/alpine/busybox@1.37.0-r12?arch=x86_64', 'pkg:apk/alpine/musl@1.2.5-r9?arch=x86_64']);
     const statement = provenanceOf({
       subject: { name: 'underpost/fixture', digest: DIGEST },
       externalParameters: { image: 'underpost/fixture', revision: commit },
