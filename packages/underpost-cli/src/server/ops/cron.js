@@ -67,6 +67,8 @@ const textfileVolumeName = 'underpost-node-exporter-textfile';
 const sshSecretMountPath = '/etc/underpost/secrets/ssh';
 const sshVolumeName = 'underpost-ssh-key';
 const DEFAULT_CRON_ID = 'dd-cron';
+/** The new pods a Job starts after its first pod fails. */
+const JOB_RETRIES = 2;
 
 /** The environment a generated pod runs. Rendered into the manifest, where it wins over the
  * projected Secret, so the resolved value and the running value cannot drift. */
@@ -227,6 +229,7 @@ spec:
         app: ${sanitizedName}
         managed-by: underpost
     spec:
+      backoffLimit: ${JOB_RETRIES}
       template:
         metadata:
           labels:
@@ -291,7 +294,8 @@ ${workloadVolumesYaml(12)}${
   }          # The jobs reach the host through its executor, never the API server.
           serviceAccountName: ${sanitizedName}
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # A failed pod stays with its logs until its Job goes.
+          restartPolicy: Never
 `;
 };
 
@@ -476,6 +480,10 @@ const engineMirrorContentsFactory = () => [
   '--include=/packages/*/bin/**',
   '--include=/packages/*/src/',
   '--include=/packages/*/src/**',
+  // The schemas that check each node document: the backup job resolves its host from these documents.
+  '--include=/packages/*/baremetal/',
+  '--include=/packages/*/baremetal/schemas/',
+  '--include=/packages/*/baremetal/schemas/**',
   // The deploy configuration the job bodies resolve, named file-shape by file-shape rather than
   // globbed: `conf/<id>` also holds per-deploy key pairs and `deploy/` holds the fleet's own, and
   // an allowlist is only worth having if it stops at the files that are actually read.
@@ -908,6 +916,12 @@ class UnderpostCron {
         // The node directory the pods write metrics into, labeled for container access.
         prepareCronHostStorage();
 
+        // Without a route table the list is a fallback, and it proves no deployment retired.
+        if (targetJobs.includes('backup') && readDeployRoutes().length > 0)
+          Underpost.backup.pruneBackupMetrics({
+            deployIds: parseList(Underpost.cron.getRelatedDeployIdList('backup')),
+          });
+
         // The configuration the job bodies read from the environment. Optional by design: the
         // `envFrom` reference is `optional: true`, so a cluster with none of the values in its
         // environment still schedules — a job that needs a key reports its own failure instead
@@ -964,7 +978,7 @@ class UnderpostCron {
 
     /**
      * Resolve the deploy-id list associated with a given job.
-     * A backup job takes each deploy of dd.routes that configures a database; the others take dd.cron.
+     * A backup job takes each deploy of its cluster that configures a database; the others take dd.cron.
      *
      * @param {string} jobId - Job identifier (e.g., 'dns', 'backup')
      * @returns {string} Comma-separated deploy IDs
@@ -972,7 +986,7 @@ class UnderpostCron {
      */
     getRelatedDeployIdList(jobId) {
       if (jobId === 'backup') {
-        const routes = readDeployRoutes();
+        const routes = Underpost.namespace.deployments();
         // A deploy with no server configuration stays in the list, so its backup fails and is seen.
         const backed = routes.filter(
           (deployId) =>

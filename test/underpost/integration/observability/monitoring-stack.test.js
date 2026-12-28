@@ -20,6 +20,7 @@ import {
   blackboxConfFactory,
   envoyDashboardFactory,
   eventsDashboardFactory,
+  expressDashboardFactory,
   grafanaAdminSecretFactory,
   grafanaDeploymentFactory,
   grafanaDeploymentPatchFactory,
@@ -35,6 +36,7 @@ import {
   serviceDnsFactory,
   staleSeriesMatchersFactory,
   staticDashboardFactory,
+  unscrapedDeploymentsFactory,
   webhookSecretFactory,
 } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
 import { INTERNAL_METRICS_PATH, INTERNAL_PORT_NAME } from '@underpostnet/runtime/status';
@@ -631,12 +633,15 @@ describe('grafana dashboards', () => {
   const DASHBOARDS = [
     envoyDashboardFactory(),
     eventsDashboardFactory(),
+    expressDashboardFactory(),
     staticDashboardFactory(),
     nodeMetricsDashboardFactory(),
   ];
 
-  it('names each metric, so no panel mixes the series of two jobs', () => {
-    for (const dashboard of DASHBOARDS) expect(dashboard).to.not.include('__name__');
+  it('names each metric or its job, so no panel mixes the series of two jobs', () => {
+    for (const { targets = [] } of DASHBOARDS.flatMap((dashboard) => JSON.parse(dashboard).panels))
+      for (const { expr } of targets)
+        if (expr.includes('__name__')) expect(expr).to.match(/\{__name__="\$\w+",job="[\w-]+"/);
   });
 
   it('covers traffic, errors, latency and requests in progress of the static sites, without the internal server', () => {
@@ -663,8 +668,99 @@ describe('grafana dashboards', () => {
       const parsed = JSON.parse(dashboard);
       expect(parsed.uid).to.be.a('string');
       expect(parsed.panels.length).to.be.greaterThan(0);
-      for (const panel of parsed.panels) expect(panel.datasource.uid).to.equal('underpost-prometheus');
+      const drawn = parsed.panels.filter(({ type }) => type !== 'row');
+      for (const panel of drawn) expect(panel.datasource.uid).to.equal('underpost-prometheus');
+      const ids = parsed.panels.map(({ id }) => id);
+      expect(new Set(ids).size, parsed.uid).to.equal(ids.length);
     }
+  });
+});
+
+describe('expressDashboardFactory', () => {
+  const { panels, templating } = JSON.parse(expressDashboardFactory());
+  const expressions = panels.flatMap(({ targets = [] }) => targets.map(({ expr }) => expr));
+  const variable = (name) => templating.list.find((entry) => entry.name === name);
+  // The names a hidden variable lists: Prometheus anchors each expression at both ends.
+  const listed = (name, metrics) => {
+    const [, names, excluded] = /__name__=~"([^"]+)",__name__!~"([^"]+)"/.exec(variable(name).query.query);
+    return metrics.filter(
+      (metric) => new RegExp(`^(?:${names})$`).test(metric) && !new RegExp(`^(?:${excluded})$`).test(metric),
+    );
+  };
+
+  it('reads only the Express job, for the selected deployments', () => {
+    for (const expr of expressions) expect(expr).to.include('job="underpost-express",deploy_id=~"$deploy_id"');
+  });
+
+  it('draws each metric family of the platform', () => {
+    for (const metric of [
+      'underpost_http_requests_total',
+      'underpost_cache_operations_total',
+      'underpost_cache_load_seconds_bucket',
+      'underpost_cache_write_seconds_bucket',
+      'underpost_guest_sessions_total',
+      'process_cpu_seconds_total',
+      'process_resident_memory_bytes',
+      'nodejs_eventloop_lag_p99_seconds',
+      'nodejs_gc_duration_seconds_sum',
+    ])
+      expect(
+        expressions.some((expr) => expr.includes(`${metric}{`)),
+        metric,
+      ).to.equal(true);
+  });
+
+  it('repeats one panel for each metric a product registers, and lists each metric one time', () => {
+    const metrics = [
+      'up',
+      'scrape_duration_seconds',
+      'process_open_fds',
+      'nodejs_active_handles_total',
+      'underpost_http_requests_total',
+      'underpost_cache_load_seconds_bucket',
+      'underpost_cache_load_seconds_sum',
+      'shop_orders_total',
+      'shop_order_seconds_bucket',
+      'shop_order_seconds_sum',
+      'shop_order_seconds_count',
+      'shop_last_order_timestamp_seconds',
+      'shop_open_carts',
+    ];
+    const kinds = {
+      counter: ['shop_orders_total'],
+      histogram: ['shop_order_seconds_bucket'],
+      timestamp: ['shop_last_order_timestamp_seconds'],
+      gauge: ['shop_open_carts'],
+    };
+    for (const [kind, expected] of Object.entries(kinds)) {
+      expect(listed(kind, metrics), kind).to.deep.equal(expected);
+      expect(variable(kind).hide, kind).to.equal(2);
+      expect(
+        panels.filter(({ repeat }) => repeat === kind),
+        kind,
+      ).to.have.length(1);
+    }
+  });
+
+  it('names no product', () => {
+    expect(expressDashboardFactory()).to.not.include('cyberia');
+  });
+});
+
+describe('unscrapedDeploymentsFactory', () => {
+  const pod = (deployId, ports) => ({
+    metadata: { labels: { 'deploy-id': deployId } },
+    spec: { containers: [{ ...(ports ? { ports } : {}) }] },
+  });
+
+  it('names one time each deployment whose pods declare no internal port', () => {
+    const pods = [
+      pod('dd-old-production', [{ containerPort: 4001 }]),
+      pod('dd-old-production'),
+      pod('dd-new-production', [{ containerPort: 4001 }, { name: INTERNAL_PORT_NAME, containerPort: 9500 }]),
+    ];
+    expect(unscrapedDeploymentsFactory(pods)).to.deep.equal(['dd-old-production']);
+    expect(unscrapedDeploymentsFactory([])).to.deep.equal([]);
   });
 });
 
@@ -681,12 +777,6 @@ describe('eventsDashboardFactory', () => {
     'Target availability · range',
   ]);
   const subjectPanels = booleanPanels.filter((entry) => !rollupTitles.has(entry.title));
-
-  it('reads the requests of the Express job by deployment, host and path', () => {
-    expect(panel('Express HTTP requests').targets[0].expr).to.equal(
-      'sum by (deploy_id, host, path) (rate(underpost_http_requests_total{job="underpost-express"}[5m]))',
-    );
-  });
 
   it('colours the certificate and backup cards at the thresholds of their events', () => {
     const steps = (events, title) =>

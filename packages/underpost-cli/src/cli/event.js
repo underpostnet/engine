@@ -58,6 +58,7 @@ import { headRevision } from '@underpostnet/runtime/git';
 import { routedDeployIds } from '../server/network/router.js';
 import { FORWARD_PROXY, forwardProxyConfigFactory } from '../server/network/forward-proxy.js';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
+import { hostNodeOf, readTopologyConf } from '../server/hypervisor/topology.js';
 import { NAMESPACE_RESOURCES } from './namespace.js';
 import {
   EDGE_TOPOLOGY_PATH,
@@ -66,7 +67,9 @@ import {
   localPeerFactory,
   nodeInService,
   readEdgeContext,
+  readNodeConfig,
   readNodeConfigs,
+  readNodeIdentity,
   readTopology,
   servingNodeOf,
 } from './wireguard.js';
@@ -748,6 +751,7 @@ class UnderpostEvent {
      * A peer whose role is not a fleet member, such as a workstation, is not a
      * spoke: the fleet never probes, syncs or repairs it. A peer the hub config
      * does not hold, such as a planned node with no key, is not a spoke either.
+     * A VM of the declared topology has no node document: its hypervisor converges it, and it is no spoke.
      * A node in commissioning is a spoke only for a caller that names it.
      * @param {{commissioning?: boolean}} [options] - `commissioning`: keep the spokes of nodes in commissioning.
      * @returns {Array<object>} Spokes with a resolvable tunnel address.
@@ -757,7 +761,9 @@ class UnderpostEvent {
       const state = readEdgeContext();
       const nodes = readNodeConfigs().filter((node) => node.hubHost === state.hubHost);
       const addresses = hostAddressesFactory();
+      const { machines } = readTopologyConf();
       const spokes = hubConfPeersFactory(state.peers)
+        .filter(({ id }) => !Object.hasOwn(machines, id))
         .map((peer) => {
           const node = servingNodeOf(nodes.filter((entry) => entry.peerId === peer.id));
           return {
@@ -920,16 +926,24 @@ class UnderpostEvent {
      * @method kubernetesNodeTarget
      * @description How this machine reaches a Kubernetes node: through the peer of the record of
      * `deploy/nodes` that names it as `kubernetesNodeName` ({@link UnderpostEvent.spokeTarget}), or here
-     * when no record names it and it is this host.
+     * when no record names it and it is this host. A VM has no account: its target is its hypervisor.
      * @param {string} node - A Kubernetes node name.
-     * @returns {object} The resolved target; `via` is `local` for this machine.
-     * @throws {Error} When no single record names the node, or its record has no peer.
+     * @param {{vms?: boolean}} [options] - `vms`: the caller acts on a VM through its hypervisor.
+     * @returns {object} The resolved target; `via` is `local` for this machine, and `vm` names a VM.
+     * @throws {Error} When no single record names the node, its record has no peer, or it is a VM and `vms` is off.
      * @memberof UnderpostEvent
      */
-    kubernetesNodeTarget(node) {
+    kubernetesNodeTarget(node, { vms = false } = {}) {
+      const here = { role: 'node', spokeId: '', address: '', user: '', host: '', port: 0, keyPath: '', via: 'local' };
+      const host = hostNodeOf(node);
+      if (host !== node) {
+        if (!vms) throw new Error(`[event] '${node}' is a VM of ${host} and has no account: this operation needs one`);
+        const target =
+          host === readNodeIdentity().nodeName ? here : Underpost.event.spokeTarget(readNodeConfig(host).peerId);
+        return { ...target, vm: node };
+      }
       const records = readNodeConfigs().filter(({ kubernetesNodeName }) => kubernetesNodeName === node);
-      if (!records.length && node === os.hostname())
-        return { role: 'node', spokeId: '', address: '', user: '', host: '', port: 0, keyPath: '', via: 'local' };
+      if (!records.length && node === os.hostname()) return here;
       if (records.length !== 1)
         throw new Error(
           records.length
@@ -1765,8 +1779,8 @@ class UnderpostEvent {
 
     /**
      * @method assertDispatchReady
-     * @description The gate every publication passes: detection is refused
-     * unless the fault can be repaired *and* reported.
+     * @description Refuses detection unless this account can repair the fault
+     * *and* report it.
      *
      * A rule with no repair route repeats an outage; a rule with no
      * notification route repairs it silently, so a recurring fault is never
@@ -2544,6 +2558,22 @@ class UnderpostEvent {
       if (!fs.existsSync(EVENT_SERVICE.unitPath)) return undefined;
       if (!roleHasCapability(readEdgeContext().role, 'event-service')) return undefined;
       return Underpost.event.service();
+    },
+
+    /**
+     * @method publicationReady
+     * @description The gate every publication of a rule passes. The dispatcher repairs and reports, so on its host it
+     * is reconciled, which checks every event as its account. On another host this account passes
+     * {@link UnderpostEvent.assertDispatchReady}.
+     * @param {Array<object>} definitions - The definitions to publish.
+     * @returns {object|undefined} The state of the reconciled unit; undefined on another host.
+     * @throws {Error} When an event has no repair, schedule or notification route.
+     * @memberof UnderpostEvent
+     */
+    publicationReady(definitions) {
+      const service = Underpost.event.serviceReconcile();
+      if (!service) Underpost.event.assertDispatchReady(definitions);
+      return service;
     },
 
     /**

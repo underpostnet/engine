@@ -299,6 +299,13 @@ describe('CronJob manifest', () => {
     expect(render({ cmd: 'npm ci' })).to.include('npm ci &&');
   });
 
+  it('keeps each failed pod with its logs, and bounds the retries', () => {
+    const { spec } = loadAll(render()).find(({ kind }) => kind === 'CronJob');
+    expect(spec.jobTemplate.spec.backoffLimit).to.equal(2);
+    expect(spec.jobTemplate.spec.template.spec.restartPolicy).to.equal('Never');
+    expect(spec.failedJobsHistoryLimit).to.equal(1);
+  });
+
   it('publishes suspended when asked', () => {
     expect(render({ suspend: true })).to.include('suspend: true');
     expect(render()).to.include('suspend: false');
@@ -515,12 +522,13 @@ describe('cron CLI', () => {
   describe('manifest generation and apply', () => {
     const CONF_DIR = './engine-private/conf/dd-cron';
 
-    const generate = async (options = {}) => {
+    const generate = async ({ routes, ...options } = {}) => {
       const fixture = fileSystemFixture({
         [CRON_ID_PATH]: 'dd-cron',
         [`${CONF_DIR}/conf.cron.json`]: JSON.stringify(CONF_CRON),
+        ...(routes ? { [ROUTES_PATH]: routes } : {}),
       });
-      await UnderpostCron.API.callback('dd-cron', options.jobList ?? '', {
+      await UnderpostCron.API.callback(routes ? '' : 'dd-cron', options.jobList ?? '', {
         generateK8sCronjobs: true,
         ...options,
       });
@@ -568,6 +576,20 @@ describe('cron CLI', () => {
       ]);
       expect(harness.ran('kubectl apply -f ./manifests/cronjobs/dd-cron/dd-cron-dns.yaml')).to.equal(true);
       expect(pull.mock.calls[0][0]).to.include({ dockerhubImage: 'underpost', kubeadm: true });
+    });
+
+    it('keeps only the backup metrics of the deployments its backup job runs', async () => {
+      const prune = vi.spyOn(Underpost.backup, 'pruneBackupMetrics').mockReturnValue([]);
+      await generate({ apply: true, kubeadm: true, routes: 'dd-core,dd-cyberia' });
+      expect(prune.mock.calls).to.deep.equal([[{ deployIds: ['dd-core', 'dd-cyberia'] }]]);
+    });
+
+    it('removes no backup metric without --apply, without the backup job or without a route table', async () => {
+      const prune = vi.spyOn(Underpost.backup, 'pruneBackupMetrics').mockReturnValue([]);
+      await generate({ routes: 'dd-core' });
+      await generate({ apply: true, kubeadm: true, routes: 'dd-core', jobList: 'dns' });
+      await generate({ apply: true, kubeadm: true });
+      expect(prune.mock.calls.length).to.equal(0);
     });
 
     it('leaves image loading alone when a custom image is pinned', async () => {

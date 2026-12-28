@@ -18,6 +18,7 @@ import { shellHarness } from '../../../support/shell-harness.js';
 
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
+const HYPERVISOR_CONF_PATH = './engine-private/deploy/conf.hypervisor.json';
 const HUB_HOST = '203.0.113.10';
 const KEY_PATH = './keys/fixture';
 const EVENT_UNIT_PATH = '/etc/systemd/system/underpost-event.service';
@@ -78,6 +79,7 @@ const eventFixture = ({ files = FILES, hostname = 'hub-node' } = {}) => {
     if (table.has(key)) return table.get(key);
     throw Object.assign(new Error(`ENOENT: ${key}`), { code: 'ENOENT' });
   });
+  vi.spyOn(fs, 'readJsonSync').mockImplementation((filePath) => JSON.parse(fs.readFileSync(filePath)));
   vi.spyOn(fs, 'writeFileSync').mockImplementation((filePath, value) => written.set(`${filePath}`, `${value}`));
   vi.spyOn(fs, 'readdirSync').mockImplementation((dir) =>
     keys()
@@ -189,6 +191,20 @@ describe('event subject registries', () => {
     ]);
     expect(() => UnderpostEvent.API.spokeTarget('ws-dev')).to.throw("spoke 'ws-dev' is not in");
     expect(Underpost.wireguard.syncTargets({}).map((target) => target.nodeName)).to.not.include('dev-laptop');
+  });
+
+  it('keeps a VM of the declared topology out of the fleet, also when the hub has its key', () => {
+    const peers = [...TOPOLOGY[HUB_HOST].peers, { id: 'vm-a', address: '10.0.0.8', publicKey: 'vmPublicKeyFixture=' }];
+    const files = { ...FILES, [EDGE_TOPOLOGY_PATH]: JSON.stringify({ [HUB_HOST]: { ...TOPOLOGY[HUB_HOST], peers } }) };
+    eventFixture({
+      files: { ...files, [HYPERVISOR_CONF_PATH]: JSON.stringify({ machines: { 'vm-a': { hypervisor: 'hv-0' } } }) },
+    });
+    expect(UnderpostEvent.API.spokes().map((spoke) => spoke.id)).to.deep.equal(['control-a', 'worker-b']);
+    expect(Underpost.wireguard.syncTargets({}).map((target) => target.nodeName)).to.deep.equal([
+      'hub-node',
+      'control-node',
+      'worker-node',
+    ]);
   });
 
   it('keeps a planned peer with no key out of the spokes until the hub admits it', () => {
@@ -1468,6 +1484,18 @@ describe('dispatcher service reconciliation', () => {
     eventFixture({ files: { ...FILES, [EVENT_UNIT_PATH]: '' }, hostname: 'control-node' });
     expect(UnderpostEvent.API.serviceReconcile()).to.deep.equal({ active: 'active', changed: true });
     expect(service.mock.calls.length).to.equal(1);
+  });
+
+  it('gates a publication as the dispatcher on its host, and as this account on another one', () => {
+    const definitions = [{ id: 'wireguard-spoke-down' }];
+    const gate = vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue(definitions);
+    const reconcile = vi.spyOn(UnderpostEvent.API, 'serviceReconcile').mockReturnValue({ active: 'active' });
+    expect(UnderpostEvent.API.publicationReady(definitions)).to.deep.equal({ active: 'active' });
+    expect(gate.mock.calls.length).to.equal(0);
+
+    reconcile.mockReturnValue(undefined);
+    expect(UnderpostEvent.API.publicationReady(definitions)).to.equal(undefined);
+    expect(gate.mock.calls).to.deep.equal([[definitions]]);
   });
 
   it('withdraws the unit and the firewall rule it opened', () => {

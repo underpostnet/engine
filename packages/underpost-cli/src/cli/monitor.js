@@ -7,12 +7,7 @@
 import { etcHostFactory } from '@underpostnet/runtime/http';
 import { clusterTypeFactory, generateSecurePassword } from '../server/runtime/conf.js';
 import { loadReplicas, loadConfServerJson } from '@underpostnet/runtime/config';
-import {
-  deployRangePortFactory,
-  pathPortAssignmentFactory,
-  routedDeployIds,
-  selectDeployIds,
-} from '../server/network/router.js';
+import { deployRangePortFactory, pathPortAssignmentFactory, selectDeployIds } from '../server/network/router.js';
 import { cronDeployIdResolve, loadCronDeployEnv, processDeployEnvResolve } from '../server/ops/cron.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import {
@@ -42,6 +37,7 @@ import {
   scrapeDeployListFactory,
   servedRuntimesFactory,
   staleSeriesMatchersFactory,
+  unscrapedDeploymentsFactory,
   webhookSecretFactory,
 } from '../server/ops/monitoring.js';
 import { EVENT_CONF_PATH, eventNotificationDeclared } from '../server/ops/event-notification.js';
@@ -54,7 +50,7 @@ import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { headRevision } from '@underpostnet/runtime/git';
 import { shellExec } from '../server/runtime/process.js';
 import { cli } from '../server/build/execution.js';
-import { deployEnvFactory } from '../server/runtime/environment.js';
+import { deployEnvFactory, resourceRootFactory } from '../server/runtime/environment.js';
 import { domainContextFactory } from './domains.js';
 import Underpost from '../index.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -72,6 +68,9 @@ const SANDBOX_FAILURE_LIMIT = 6;
 const METRICS_SERVER_VERSION = 'v0.8.1';
 
 const grafanaAdminSyncState = new WeakMap();
+
+/** A workload manifest of this package. */
+const manifestPath = (path) => `${resourceRootFactory()}/manifests/${path}`;
 
 /**
  * @class UnderpostMonitor
@@ -180,7 +179,8 @@ class UnderpostMonitor {
         return context;
       }
       if (options.pruneSeries) return await Underpost.monitor.pruneStaleSeries(options);
-      const deployIds = selectDeployIds({ deployList: deployId, all: options.all });
+      const routes = Underpost.namespace.deployments({ options });
+      const deployIds = selectDeployIds({ deployList: deployId, all: options.all, routes });
       if (deployIds.length > 1) {
         for (const id of deployIds)
           Underpost.monitor.callback(
@@ -390,7 +390,7 @@ class UnderpostMonitor {
       return scrapeDeployListFactory({
         deployId: deployId ? selectDeployIds({ deployList: deployId }).join(',') : '',
         cronDeployId: cronDeployIdResolve(),
-        routerDeployIds: routedDeployIds(),
+        routerDeployIds: Underpost.namespace.deployments(),
       });
     },
 
@@ -431,7 +431,7 @@ class UnderpostMonitor {
           workloads.push({ runtime, deployId, namespace: workloadNamespace });
       }
 
-      const events = Underpost.event.assertDispatchReady(Underpost.event.definitions(options.events || ''));
+      const events = Underpost.event.definitions(options.events || '');
       const probes = events.flatMap((event) => event.probes);
       const extraTargets = `${options.extraTargets || ''}`
         .split(',')
@@ -608,12 +608,24 @@ EOF
       };
     },
 
-    /** Converges the admin account stored in Grafana's PVC onto the Secret. */
-    async reconcileGrafanaAdmin({ namespace = 'default', desired, previousLogin = '' } = {}) {
+    /**
+     * Converges the admin account stored in Grafana's PVC onto the Secret.
+     *
+     * Grafana locks a login for 5 minutes after 5 refused passwords, and a reset does not clear the lock. So each
+     * login is tried one time, and a refusal resets the password at once.
+     */
+    async reconcileGrafanaAdmin({ namespace = 'default', desired, previousLogin = '', subPath = false } = {}) {
       const { grafana } = UNDERPOST_MONITORING;
       const localPort = await Underpost.monitor.findFreePort();
+      const request = (method, path, options = {}) =>
+        axios.request({
+          method,
+          url: `http://127.0.0.1:${localPort}${subPath ? grafana.subPath : ''}/api${path}`,
+          timeout: 5000,
+          maxRedirects: 0,
+          ...options,
+        });
       let portForward;
-      let authenticationDiagnostics = {};
       try {
         logger.info('Reconciling Grafana administrator', {
           namespace,
@@ -627,36 +639,30 @@ EOF
           { async: true, silent: true, disableLog: true, silentOnError: true },
         );
 
-        const paths = ['', grafana.subPath];
-        const logins = [...new Set([desired.username, previousLogin].filter(Boolean))];
-        const authenticate = async () => {
-          const diagnostics = {};
-          for (let attempt = 0; attempt < 20; attempt++) {
-            for (const prefix of paths) {
-              for (const username of logins) {
-                try {
-                  const response = await axios.get(`http://127.0.0.1:${localPort}${prefix}/api/user`, {
-                    auth: { username, password: desired.password },
-                    timeout: 2500,
-                  });
-                  if (response.data?.id) return { prefix, username, user: response.data };
-                } catch (error) {
-                  diagnostics[`${prefix || '/'}:${username}`] =
-                    error.response?.status || error.code || 'request-failed';
-                }
-              }
-            }
-            await delay(350);
+        let unanswered = 'no answer';
+        for (let attempt = 0; attempt < 40 && unanswered; attempt++) {
+          if (attempt) await delay(350);
+          unanswered = await request('get', '/health').then(
+            () => '',
+            (error) => error.response?.status || error.code || 'request failed',
+          );
+        }
+        if (unanswered) throw new Error(`[grafana] the API does not answer its health check (${unanswered})`);
+
+        const signIn = async () => {
+          for (const username of new Set([desired.username, previousLogin].filter(Boolean))) {
+            const { status, data } = await request('get', '/user', {
+              auth: { username, password: desired.password },
+              validateStatus: (code) => code === 200 || code === 401,
+            });
+            if (status === 200) return { username, user: data };
           }
-          authenticationDiagnostics = diagnostics;
           return null;
         };
 
-        let session = await authenticate();
+        let session = await signIn();
         if (!session) {
-          logger.warn('Grafana API authentication failed; resetting admin user ID 1 from the mounted Secret', {
-            attempts: authenticationDiagnostics,
-          });
+          logger.info('Grafana refuses the password of the Secret; resetting admin user ID 1 to it');
           shellExec(
             `kubectl exec deployment/${grafana.name} -n ${namespace} -- sh -c ` +
               `'printf "%s" "$GF_SECURITY_ADMIN_PASSWORD" | grafana cli ` +
@@ -666,16 +672,13 @@ EOF
               `admin reset-admin-password --password-from-stdin'`,
             { silent: true, disableLog: true },
           );
-          logger.info('Grafana CLI password reset completed', { userId: 1 });
-          session = await authenticate();
+          session = await signIn();
         }
-        if (!session) {
-          logger.error('Grafana administrator authentication still fails after the CLI reset', {
-            attempts: authenticationDiagnostics,
-            hint: 'verify auth.basic is enabled and inspect the Grafana pod logs',
-          });
-          throw new Error('[grafana] unable to authenticate the persisted administrator account');
-        }
+        if (!session)
+          throw new Error(
+            '[grafana] the administrator is refused after a password reset. After 5 failed logins Grafana locks a ' +
+              'login for 5 minutes: wait, then run the command again',
+          );
 
         const auth = { username: session.username, password: desired.password };
         const profile = {
@@ -684,21 +687,17 @@ EOF
           email: desired.email || session.user.email || '',
           theme: session.user.theme || '',
         };
-        if (session.user.login !== profile.login || session.user.email !== profile.email)
-          await axios.put(`http://127.0.0.1:${localPort}${session.prefix}/api/users/${session.user.id}`, profile, {
-            auth,
-            timeout: 5000,
-          });
+        const profileUpdated = session.user.login !== profile.login || session.user.email !== profile.email;
+        if (profileUpdated) await request('put', `/users/${session.user.id}`, { auth, data: profile });
         if (!session.user.isGrafanaAdmin)
-          await axios.put(
-            `http://127.0.0.1:${localPort}${session.prefix}/api/admin/users/${session.user.id}/permissions`,
-            { isGrafanaAdmin: true },
-            { auth: { username: desired.username, password: desired.password }, timeout: 5000 },
-          );
+          await request('put', `/admin/users/${session.user.id}/permissions`, {
+            auth: { username: desired.username, password: desired.password },
+            data: { isGrafanaAdmin: true },
+          });
         logger.info('Grafana administrator reconciled', {
           userId: session.user.id,
           login: desired.username,
-          profileUpdated: session.user.login !== profile.login || session.user.email !== profile.email,
+          profileUpdated,
           permissionUpdated: !session.user.isGrafanaAdmin,
         });
         shellExec(
@@ -776,8 +775,8 @@ EOF
      * scrape config, the alert rules and the Alertmanager route can never be
      * generated by two implementations that disagree.
      *
-     * With events, it also reconciles an installed dispatcher on the control node,
-     * verifies it, and has it mail the sync report.
+     * With events, it first passes the gate of {@link UnderpostEvent.publicationReady}. After the reload it
+     * verifies the dispatcher, and has it mail the sync report.
      * @param {object} [options] - See `observabilityContextFactory`.
      * @param {boolean} [options.deferSyncNotice] - Leave the sync report to the caller.
      * @returns {Promise<object>} The applied context.
@@ -786,6 +785,7 @@ EOF
     async syncObservability(options = {}) {
       const context = Underpost.monitor.observabilityContextFactory(options);
       const { namespace, env, workloads, extraTargets, probes, events, webhookUrl, token } = context;
+      const dispatcher = events.length > 0 ? Underpost.event.publicationReady(events) : undefined;
       const grafanaAdmin = Underpost.monitor.syncGrafanaAdminSecret({ ...options, namespace });
 
       const stamp = (conf) =>
@@ -870,14 +870,14 @@ ${JSON.stringify(patch)}
 EOF
 `);
         Underpost.monitor.waitForObservabilityDeployment({ name: UNDERPOST_MONITORING.grafana.name, namespace });
-        await Underpost.monitor.reconcileGrafanaAdmin({ namespace, ...grafanaAdmin });
+        await Underpost.monitor.reconcileGrafanaAdmin({ namespace, subPath: exposure.subPath, ...grafanaAdmin });
       } else if (options.deferGrafanaAdmin) grafanaAdminSyncState.set(context, grafanaAdmin);
 
       if (events.length > 0) {
-        const service = Underpost.event.serviceReconcile();
         const webhook = await Underpost.monitor.verifyEventWebhook({ webhookUrl, token });
-        context.dispatcher = dispatcherReportFactory(service, webhook);
+        context.dispatcher = dispatcherReportFactory(dispatcher, webhook);
       }
+      Underpost.monitor.warnUnscrapedDeployments({ workloads, env });
 
       logger.info('Observability configuration synced', {
         namespace,
@@ -890,6 +890,32 @@ EOF
       });
       if (!options.deferSyncNotice) await Underpost.monitor.notifyObservabilitySync({ context });
       return context;
+    },
+
+    /**
+     * @method warnUnscrapedDeployments
+     * @description Names each scraped deployment whose running pods declare no internal port: the dashboards show no
+     * data of it until its next release.
+     * @param {{workloads: Array<{deployId: string, namespace: string}>, env: string}} context
+     * @returns {string[]} The deployments.
+     * @memberof UnderpostMonitor
+     */
+    warnUnscrapedDeployments({ workloads, env }) {
+      const unscraped = [...new Set(workloads.map(({ namespace }) => namespace))].flatMap((namespace) => {
+        const ids = workloads.filter((workload) => workload.namespace === namespace).map(({ deployId }) => deployId);
+        const pods = shellExec(
+          `kubectl get pods -n ${namespace} -l 'deploy-id in (${[...new Set(ids)].map((id) => `${id}-${env}`).join(',')})' ` +
+            '--field-selector=status.phase=Running -o json',
+          { stdout: true, silent: true, silentOnError: true, disableLog: true },
+        );
+        return unscrapedDeploymentsFactory(pods ? JSON.parse(pods).items : []);
+      });
+      if (unscraped.length > 0)
+        logger.warn('Prometheus reads no metric of these deployments: their pods declare no internal port', {
+          deployments: unscraped,
+          fix: 'release each deployment with the current runtime',
+        });
+      return unscraped;
     },
 
     /**
@@ -1204,7 +1230,6 @@ EOF
      */
     async deployObservability(options = {}) {
       const namespace = Underpost.namespace.of('observability', { options });
-      const manifestsRoot = Underpost.monitor.observabilityManifestsRoot();
       const { grafana } = UNDERPOST_MONITORING;
       const components = [
         UNDERPOST_MONITORING.prometheus.name,
@@ -1231,12 +1256,12 @@ EOF
 
       for (const manifest of ['prometheus', 'alertmanager', 'blackbox-exporter'])
         Underpost.kubectl.applyScheduled({
-          path: `${manifestsRoot}/${manifest}/deployment.yaml`,
+          path: manifestPath(`${manifest}/deployment.yaml`),
           namespace,
           scheduling,
         });
 
-      Underpost.monitor.applyGrafanaResources({ manifestsRoot, namespace });
+      Underpost.monitor.applyGrafanaResources({ namespace });
       const exposure = Underpost.monitor.exposeGrafana({
         ...options,
         namespace,
@@ -1244,7 +1269,6 @@ EOF
         patchDeployment: false,
       });
       Underpost.monitor.applyGrafanaDeployment({
-        manifestsRoot,
         namespace,
         scheduling,
         exposure,
@@ -1253,7 +1277,7 @@ EOF
 
       for (const name of [...components, grafana.name])
         Underpost.monitor.waitForObservabilityDeployment({ name, namespace });
-      await Underpost.monitor.reconcileGrafanaAdmin({ namespace, ...grafanaAdmin });
+      await Underpost.monitor.reconcileGrafanaAdmin({ namespace, subPath: exposure.subPath, ...grafanaAdmin });
       grafanaAdminSyncState.delete(context);
 
       logger.info('Observability stack deployed', {
@@ -1334,18 +1358,15 @@ EOF
     },
 
     /** Applies Grafana with placement and URL settings in its initial pod template. */
-    applyGrafanaDeployment({
-      manifestsRoot,
-      namespace = 'default',
-      scheduling = {},
-      exposure,
-      adminSecretVersion = '',
-    }) {
-      const source = shellExec(`kubectl create --dry-run=client -f ${manifestsRoot}/grafana/deployment.yaml -o json`, {
-        stdout: true,
-        silent: true,
-        disableLog: true,
-      });
+    applyGrafanaDeployment({ namespace = 'default', scheduling = {}, exposure, adminSecretVersion = '' }) {
+      const source = shellExec(
+        `kubectl create --dry-run=client -f ${manifestPath('grafana/deployment.yaml')} -o json`,
+        {
+          stdout: true,
+          silent: true,
+          disableLog: true,
+        },
+      );
       const deployment = grafanaDeploymentFactory({
         deployment: JSON.parse(source),
         exposure,
@@ -1363,9 +1384,9 @@ EOF
     },
 
     /** Applies Grafana's storage and internal Service. */
-    applyGrafanaResources({ manifestsRoot, namespace = 'default' }) {
+    applyGrafanaResources({ namespace = 'default' }) {
       for (const resource of ['storage-class.yaml', 'pvc.yaml', 'service.yaml'])
-        shellExec(`kubectl apply -f ${manifestsRoot}/grafana/${resource} -n ${namespace}`);
+        shellExec(`kubectl apply -f ${manifestPath(`grafana/${resource}`)} -n ${namespace}`);
     },
 
     /** Waits for a stack Deployment and prints actionable diagnostics on failure. */
@@ -1397,25 +1418,6 @@ EOF
       if (!scheduling.affinity) return false;
       for (const name of names) Underpost.cluster.placeWorkload({ kind: 'deployment', name, namespace, scheduling });
       return true;
-    },
-
-    /**
-     * @method observabilityManifestsRoot
-     * @description Directory the stack's workload manifests are applied from.
-     *
-     * Always the engine checkout, never the globally installed package: these
-     * manifests ship with the repository and the deploy is run from it, so
-     * resolving them out of `node_modules/underpost` applies whatever an older
-     * global install happens to carry — or fails outright when it carries
-     * nothing.
-     * @returns {string} Manifests directory.
-     * @throws {Error} When the directory is not present in the working directory.
-     * @memberof UnderpostMonitor
-     */
-    observabilityManifestsRoot() {
-      const root = './manifests';
-      if (!fs.existsSync(root)) throw new Error(`[observability] ${root} not found; run this from the engine checkout`);
-      return root;
     },
 
     /**
@@ -1456,10 +1458,9 @@ EOF
       const scheduling = options.scheduling ?? Underpost.monitor.observabilityScheduling(options);
       const nodeName = Underpost.namespace.soleNode(scheduling.nodes, 'Grafana');
       const reset = options.patchDeployment !== false && Underpost.monitor.resetGrafanaForNode({ namespace, nodeName });
-      const manifestsRoot = reset ? Underpost.monitor.observabilityManifestsRoot() : '';
       if (reset) {
         Underpost.cluster.ensureLocalPathProvisioner();
-        Underpost.monitor.applyGrafanaResources({ manifestsRoot, namespace });
+        Underpost.monitor.applyGrafanaResources({ namespace });
       }
 
       const nodeIp = options.nodePort ? Underpost.monitor.nodeInternalIp(nodeName) : '';
@@ -1484,7 +1485,7 @@ EOF
 
       const exposure = grafanaExposureFactory({ host, nodeIp, nodePort: grafana.nodePort });
       if (options.patchDeployment !== false) {
-        if (reset) Underpost.monitor.applyGrafanaDeployment({ manifestsRoot, namespace, scheduling, exposure });
+        if (reset) Underpost.monitor.applyGrafanaDeployment({ namespace, scheduling, exposure });
         else {
           const patch = JSON.stringify(grafanaDeploymentPatchFactory({ exposure, scheduling }));
           shellExec(`kubectl patch deployment ${grafana.name} -n ${namespace} -p '${patch}'`);
@@ -2208,7 +2209,10 @@ EOF
             continue;
           }
           const status = read.status;
-          if (status === RUNTIME_STATUS.ERROR) throw new Error(`Pod ${pod.NAME} reported runtime status=error`);
+          if (status === RUNTIME_STATUS.ERROR)
+            throw new Error(
+              `Pod ${pod.NAME} reported runtime status=error${Underpost.monitor.podLogTail(pod.NAME, namespace)}`,
+            );
           // Regression (advanced → empty/build) means a pod restarted. Under the
           // kubernetes gate the runtime never advances past `initializing`, so
           // only treat a drop to empty/build as a regression there.

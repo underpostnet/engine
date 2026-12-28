@@ -163,8 +163,12 @@ The Blackbox pod sets `net.ipv4.ping_group_range`, so the icmp prober opens an u
 ## Deploying the stack
 
 ```bash
-# Full install / converge (idempotent)
-node bin monitor --observability
+# Full install / converge (idempotent), from the sync source, on the control node
+node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+  --cmd 'monitor --all production --observability --node-port'
+
+# The same on a cluster of this machine
+node bin monitor --all development --observability
 
 # Same thing through the cluster command
 node bin cluster --prom
@@ -177,16 +181,19 @@ node bin monitor --observability --node-name kind-worker
 node bin monitor --observability --k3s
 
 # Only refresh configuration and reload the running components in place
-node bin monitor --sync-prom
+node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+  --cmd 'monitor --all production --sync-prom'
 
 # Scope the scrape targets to specific deploys
-node bin monitor dd-cyberia --observability
-node bin monitor dd-core,dd-cyberia --sync-prom
+node bin monitor dd-cyberia production --observability
+node bin monitor dd-core,dd-cyberia production --sync-prom
 ```
+
+`--all` selects every deploy of `dd.routes`. The word after it is the environment. Without the environment, the command uses `development`, which has other ports and other credentials.
 
 `--grafana` and `--prom` converge the same one stack — the alert rules and probes are useless without Alertmanager and the Blackbox Exporter, so all four are deployed together.
 
-Workload manifests are always read from `./manifests` in the engine checkout, never from the globally installed package: they ship with the repository, and resolving them out of `node_modules/underpost` applies whatever an older global install happens to carry — or fails outright when it carries nothing.
+The manifests of the workloads are in `packages/underpost-cli/manifests`, and the CLI reads the ones of its own package. `node bin` in the engine checkout thus applies the manifests of that checkout.
 
 Configuration is applied before the workloads, because a pod admitted ahead of the ConfigMap it mounts stays pending until kubelet re-resolves the volume. Grafana's node selector and browser origin are added to the Deployment before it is first applied, so a `WaitForFirstConsumer` PVC cannot bind on one node before `--node-name` moves the pod to another. A reload waits for the new file to actually reach the pod (kubelet projects a ConfigMap on its own schedule, up to a minute), then sends `SIGHUP`. The Prometheus TSDB is an `emptyDir`, so reloading in place rather than restarting is what keeps the samples collected so far.
 
@@ -232,7 +239,7 @@ cd engine-private && git add deploy/scopes/host.env.production && git commit -m 
 
 # Restart the receiver on the new token, then project it and verify delivery
 node bin event --service
-node bin monitor --sync-prom
+node bin monitor --all production --sync-prom
 ```
 
 `event --service` refuses to install when the token is not in the host configuration. The unit pins `NODE_ENV`, so it loads the same file as the command that installed it. The unit also carries a short digest of the token. A rotated token changes the unit, so `--service` restarts it.
@@ -271,19 +278,18 @@ node bin wireguard --build-conf --hub-host 64.176.25.136 \
   --public-key '<worker-wireguard-public-key>' \
   --management-host 192.168.1.191
 
-node bin event --list       # every repair must resolve; each failure now includes its reason
-node bin event --service    # refuses installation while any repair is unresolved
+node bin event --service    # refuses installation while any repair is unresolved, with the reason of each one
 
-node bin monitor --observability --kubeadm --node-name localhost.localdomain --node-port
+node bin monitor --all production --observability --node-port
 ```
 
 This host's document must be `role: control`, reference `peerId: homelab-a`, and select hub `64.176.25.136`. The static hub key is joined directly against the account bindings of the policy; a tunnel address is never used as an SSH remediation target.
 
-The VPS sshd port must not equal the topology's `sshForwardPort`. In this topology, public port `2222` forwards to `10.0.0.2:22`, so registering `root@64.176.25.136:2222` would target the spoke instead of the VPS. `event --list` rejects that collision before monitoring is provisioned.
+The VPS sshd port must not equal the topology's `sshForwardPort`. In this topology, public port `2222` forwards to `10.0.0.2:22`, so registering `root@64.176.25.136:2222` would target the spoke instead of the VPS. The gate rejects that collision before monitoring is provisioned.
 
 The generated systemd unit uses the same Node installation and working directory as the provisioning command, so it resolves the same engine checkout — and therefore the same node document and topology — as the interactive CLI.
 
-`--list` is the gate. The expected paths are:
+`event --service` is the gate. It checks every event as the dispatcher account, because that account has the linked keys. `event --list` prints the repairs of the account that runs it: `root` of a fleet node has no linked key, so there it shows them as unresolved. The expected paths are:
 
 ```text
 repair hub                                      via root@64.176.25.136:<vps-sshd-port>
@@ -295,17 +301,17 @@ repair homelab-a-hp-envy-iso-ram-rocky9         via admin@192.168.1.191:22
 
 ```bash
 # The four workloads
-kubectl get pods -n default -l 'app in (prometheus,alertmanager,blackbox-exporter,grafana)'
+kubectl get pods -n underpost-observability -l 'app in (prometheus,alertmanager,blackbox-exporter,grafana)'
 
 # The generated probes and rules, as applied
-kubectl get configmap prometheus-config -o jsonpath='{.data.prometheus\.yml}' | grep -A6 blackbox-icmp
-kubectl get configmap prometheus-rules  -o jsonpath='{.data.underpost-events\.yml}'
+kubectl get configmap prometheus-config -n underpost-observability -o jsonpath='{.data.prometheus\.yml}' | grep -A6 blackbox-icmp
+kubectl get configmap prometheus-rules -n underpost-observability -o jsonpath='{.data.underpost-events\.yml}'
 
 # The route Alertmanager will deliver to — should be the control-plane InternalIP
-kubectl get configmap alertmanager-config -o jsonpath='{.data.alertmanager\.yml}' | grep url:
+kubectl get configmap alertmanager-config -n underpost-observability -o jsonpath='{.data.alertmanager\.yml}' | grep url:
 
 # Both events are present, one rule each
-kubectl get configmap prometheus-rules -o jsonpath='{.data.underpost-events\.yml}' | grep 'alert:'
+kubectl get configmap prometheus-rules -n underpost-observability -o jsonpath='{.data.underpost-events\.yml}' | grep 'alert:'
 ```
 
 Then on the **control plane**, rehearse both remediations without touching anything:
@@ -320,31 +326,28 @@ node bin event wireguard-spoke-down  --dry-run --no-notify
 Adding a deploy to `dd.routes`, registering a spoke with `--peer-add`, or changing a host in `conf.server.json` all change what should be probed. Re-render and reload in place — no pod restart, no lost history:
 
 ```bash
-node bin monitor --sync-prom              # on the cluster: re-render every event
+node bin monitor --all production --sync-prom  # on the cluster: re-render every event
 node bin event wireguard-spoke-down --deploy   # or just one of them
 ```
 
-The dispatcher reads the selected host identity, tracked node collection, topology and SSH registry at dispatch time. After changing topology or node membership, run `monitor --sync-prom`.
+The dispatcher reads the selected host identity, tracked node collection, topology and SSH registry at dispatch time. After changing topology or node membership, run `monitor --all production --sync-prom`.
 
-The dispatcher keeps the code it started with. On the control node, `monitor --observability` and `monitor --sync-prom` reconcile an installed dispatcher with `event --service`, which restarts it when the engine revision, the port or the webhook token changed. From any other host they only warn when the dispatcher runs another revision than the checkout. Each sync ends with a [sync report](#sync-report) that the dispatcher mails.
+The dispatcher keeps the code it started with. On the control node, `monitor --observability` and `monitor --sync-prom` first reconcile an installed dispatcher with `event --service`. That step is the gate: when it refuses, the command stops before it changes the cluster. It restarts the dispatcher when the engine revision, the port or the webhook token changed. On any other host the calling account must pass the gate itself, and the command only warns when the dispatcher runs another revision than the checkout. Each sync ends with a [sync report](#sync-report) that the dispatcher mails.
 
-After a change to the stack or the event code, on the control node:
+After a change to the stack or the event code, bring every node to the new revision with `wireguard --sync` ([Roll out a network change](roll-out-a-network-change.md)). Then converge the stack from the sync source:
 
 ```bash
-node bin sync . <engine repository>
-node bin sync ./engine-private <engine-private repository>   # when conf.event.json, dd.routes or topology changed
-node bin monitor --all production --observability --kubeadm --node-name localhost.localdomain --node-port
+node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+  --cmd 'monitor --all production --observability --node-port'
 ```
-
-`wireguard --sync` updates every other node and skips the host it runs from. Run it when the change touches code that runs on the hub or the workers, such as remediation commands.
 
 ### 5. Pruning retired targets
 
 A reload stops scraping a removed domain, deploy or peer, but Prometheus keeps its series until retention ends. Grafana then still lists the retired subject in its pickers and timelines. Prune the series after the re-render:
 
 ```bash
-node bin monitor --prune-series --dry-run      # list the retired series; delete nothing
-node bin monitor --sync-prom --prune-series    # re-render from dd.routes and conf.server.json, then delete
+node bin monitor --all production --prune-series --dry-run    # list the retired series; delete nothing
+node bin monitor --all production --sync-prom --prune-series  # re-render from dd.routes and conf.server.json, then delete
 ```
 
 The active Prometheus targets decide what stays. A job that is no longer rendered loses all its series. A job that remains loses only the instances it no longer scrapes. The command refuses to delete anything while:
@@ -370,7 +373,7 @@ The delete uses the Prometheus admin API. The Prometheus manifest enables it wit
 
 **No public address serves `/metrics`.** The pod declares its internal port with the name `internal`. That port also answers the probes of the kubelet. No Service and no HTTPRoute publishes it. A pod can run more than one Express process: each one gives its metrics to the owner of the port, which joins them. Each series carries the `deploy_id` of its process.
 
-A pod that does not declare the port `internal` is not a target. Release a deploy before you expect its metrics.
+A pod that does not declare the port `internal` is not a target, and its dashboards show no data. `monitor --sync-prom` names each deployment with such a pod. Release the deployment to get its metrics.
 
 Envoy is **discovered**, not named: Envoy Gateway provisions its own Deployment per GatewayClass with a generated name, so a static target would break on every GatewayClass change. Pod discovery is why the Prometheus ServiceAccount carries a `ClusterRole`; the `ClusterRoleBinding` is generated rather than committed because it names its ServiceAccount's namespace in the document body, where `kubectl -n` does not reach.
 
@@ -464,7 +467,7 @@ node bin event wireguard-spoke-down --deploy
 # Run a remediation by hand
 node bin event wireguard-server-down
 node bin event wireguard-spoke-down --spoke homelab-a
-node bin event wireguard-spoke-down --nodes hp-envy-iso-ram-rocky9,localhost.localdomain
+node bin event wireguard-spoke-down --nodes hp-envy-iso-ram-rocky9,lenovo-thinksystem-st45v3
 node bin event wireguard-server-down --nodes vultr
 node bin event wireguard-spoke-down --dry-run     # rehearse every registered spoke
 node bin event wireguard-spoke-down --no-notify
@@ -563,7 +566,7 @@ The report names the likely cause and prints the journal tail:
 If local port `9090` is already occupied by Cockpit, use a different local side for Prometheus inspection:
 
 ```bash
-kubectl port-forward svc/prometheus -n default 19090:9090
+kubectl port-forward svc/prometheus -n underpost-observability 19090:9090
 curl -fsS http://127.0.0.1:19090/api/v1/alerts
 ```
 
@@ -739,7 +742,7 @@ node bin event public-ingress-down    --e2e-test                 # block the edg
 node bin event wireguard-server-down --e2e-test                 # every registered hub
 node bin event wireguard-server-down --e2e-test --nodes vultr   # that hub alone
 node bin event wireguard-spoke-down  --e2e-test                 # every peer of this node's hub
-node bin event wireguard-spoke-down  --e2e-test --nodes hp-envy-iso-ram-rocky9,localhost.localdomain
+node bin event wireguard-spoke-down  --e2e-test --nodes hp-envy-iso-ram-rocky9,lenovo-thinksystem-st45v3
 ```
 
 **Every subject the event covers is rehearsed**, one at a time, each restored before the next is touched — the same set `--list` prints, so a rehearsal cannot cover less than what is deployed. `--nodes` narrows that to a comma-separated list of node documents (`deploy/nodes/<node-name>.json`, the same names `kubectl get nodes` reports); `--spoke` narrows the spoke event by topology peer id instead. A name that exists but carries the wrong role is refused — `--nodes vultr` on the spoke event names a hub, not a peer. Both selectors resolve in one place, so a hand-run repair and a rehearsal always mean the same thing by them.
@@ -842,13 +845,13 @@ node bin event my-event --e2e-test   # when a scenario exists
 
 ## Grafana dashboards
 
-Four dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
+Five dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
 
 **Underpost · Envoy Gateway** — data plane uptime, allocated memory, active downstream connections, request rate, 5xx rate, and downstream throughput.
 
 Downstream 5xx is read as `envoy_http_downstream_rq_xx{envoy_response_code_class="5"}`. Envoy exposes response classes as one labelled family, not as a `..._rq_5xx` series, so selecting the label is what actually yields the 5xx rate.
 
-**Underpost · Events and Probes** — probe and target availability, probe duration by event, Express request rate by deploy, host and path, HTTP status of each public URL, days left on each certificate, and the last backup of each deploy.
+**Underpost · Events and Probes** — probe and target availability, probe duration by event, HTTP status of each public URL, days left on each certificate, and the last backup of each deploy.
 
 `probe_success` and `up` only ever hold 0 or 1, so no panel here draws them on a numeric axis: dozens of targets that are almost always up collapse onto a single line at 1 with a legend nothing can be found in. The dashboard is laid out the way an outage is read instead.
 
@@ -864,6 +867,18 @@ The timelines reduce each step with `min_over_time(...[$__rate_interval])`. Prom
 
 Both availability domains are narrowed by the dashboard's own `Event` and `Job` variables, which read their values from `label_values(probe_success, underpost_event)` and `label_values(up, job)` — a new event or scrape job appears in the picker without a dashboard change.
 
+**Underpost · Express** — the Express processes, narrowed by `Deployment` and `Host`.
+
+| Row                     | Panels                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------- |
+| **state**               | Pods, uptime, requests, share of server errors                                                    |
+| **HTTP**                | Requests by site and by method, responses by status code, server errors by site                   |
+| **Cache and sessions**  | Hit share, operations by result, p95 of the load and write times, guest sessions by event         |
+| **Node.js process**     | CPU, memory, event loop lag, garbage collection, open files and active resources                  |
+| **Application metrics** | One panel for each other metric of the process: a rate, a p95, the time since a moment or a value |
+
+The last row needs no change when a product adds a metric. Its suffix selects the panel: `_total` is a counter, `_seconds` of a histogram is a duration, and `_timestamp_seconds` is a gauge that holds a Unix time. Each other name is a gauge. Register a metric with the correct suffix.
+
 **Underpost · Static Sites** — the static server: request rate, status classes, p50, p95 and p99 latency, requests in progress, and uptime. Caddy has no path label, and it counts an unknown method as `OTHER`, so requests of bots add no series. Open connections are on the Envoy dashboard.
 
 **Underpost · Node Metrics** — CPU and memory percentage per node, RX/TX throughput on `wg0` and whatever a host calls its own NIC, root filesystem usage with disk I/O rates, and the hub's monthly bandwidth against its quota over time. Every panel groups by `instance`, which is the same address the node events resolve a target from, so a spike names a machine an operator can reach, and every legend carries the `underpost_role` — `hub`, `control` or `worker` — that Prometheus relabels on from the node registry.
@@ -878,7 +893,7 @@ To open them in a browser, see [Reaching Grafana from a browser](#reaching-grafa
 
 ## Grafana administrator credentials
 
-The cron deploy environment supplies the credential source:
+The host configuration of the environment holds the login. For production, that is `engine-private/deploy/scopes/host.env.production`:
 
 ```dotenv
 GF_SECURITY_ADMIN_USER=<admin-login>
@@ -886,35 +901,32 @@ GF_SECURITY_ADMIN_PASSWORD=<admin-password>
 GF_SECURITY_ADMIN_EMAIL=<admin-email>
 ```
 
-Provisioning creates `secret/grafana-admin` with `admin-user` and `admin-password`. The generated Deployment reads both through `secretKeyRef`; the password is never rendered into a Deployment or ConfigMap, and secret-bearing apply commands are not logged. `GF_SECURITY_ADMIN_EMAIL` is not injected as a Grafana environment setting. When present, the convergence step updates the existing administrator profile through Grafana's user API after Grafana is ready.
+A sync writes the login and the password to `secret/grafana-admin` in the namespace of the stack, and the Deployment reads them through `secretKeyRef`. No password goes into a Deployment, a ConfigMap or a log. The email goes to the profile of the administrator.
 
-For an encrypted source of truth, onboard the two credential values from the cron environment into SOPS/Age once:
+`conf.cluster.json` can declare another source for an environment, in its `secrets` section: see [Manage secrets with SOPS](manage-secrets-with-sops.md).
+
+### Change the password
+
+1. Set `GF_SECURITY_ADMIN_PASSWORD` in the file. Commit and push `engine-private`.
+2. Bring the nodes to that commit with `wireguard --sync`.
+3. Apply the login:
 
 ```bash
-node bin secret --setup grafana-admin --namespace default
+node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+  --cmd 'monitor --all production --sync-prom'
 ```
 
-After changing the cron values, either replace the encrypted manifest and converge, or use the cron environment directly when no encrypted manifest exists:
+Until step 3 completes, Grafana accepts the previous password only.
+
+The command writes the Secret and waits for the rollout of Grafana. Grafana keeps its accounts in its volume, so the command then signs in with the new password. If Grafana refuses it, the command resets the password with the Grafana CLI and signs in again. It keeps the volume, the dashboards and the other workloads. A run with the same values changes nothing.
+
+Grafana locks a login for 5 minutes after 5 failed attempts, and a reset does not remove the lock. If the command reports the lock, wait 5 minutes and run it again.
+
+Verify the references without the values:
 
 ```bash
-# SOPS-backed credential rotation
-node bin secret --setup grafana-admin --namespace default --force
-node bin monitor --sync-prom --kubeadm --namespace default
-
-# Full stack convergence also performs the same credential sync
-node bin monitor --observability --kubeadm \
-  --node-name localhost.localdomain --node-port
-```
-
-`--sync-prom` applies the Secret, changes only Grafana's pod-template Secret version, waits for its `Recreate` rollout, then converges the administrator login, email, password, and server-admin permission stored in the existing PVC. Repeating it with unchanged values is idempotent and does not recreate the PVC, Service, dashboards, or the other monitoring workloads.
-
-Reconciliation logs only its source, Secret resource version, login candidates, HTTP status codes, and completed stages. It never logs either password. If an existing PVC rejects the requested password, the Grafana CLI reset uses the container's configured home, config, and data paths before the user API is retried.
-
-Verify references and lifecycle without printing the Secret data:
-
-```bash
-kubectl get secret grafana-admin -n default -o name
-kubectl get deployment grafana -n default \
+kubectl get secret grafana-admin -n underpost-observability -o name
+kubectl get deployment grafana -n underpost-observability \
   -o jsonpath='{range .spec.template.spec.containers[?(@.name=="grafana")].env[*]}{.name}{" -> "}{.valueFrom.secretKeyRef.name}{"/"}{.valueFrom.secretKeyRef.key}{"\n"}{end}'
 ```
 
@@ -929,7 +941,7 @@ Browser access is a separate, explicit decision, and there are two — either or
 ### LAN: NodePort
 
 ```bash
-node bin monitor --observability --node-port
+node bin monitor --all production --observability --node-port
 # or, without redeploying the stack:
 node bin monitor --expose-grafana --node-port
 ```
@@ -946,7 +958,7 @@ No DNS and no certificate. Good for an operator on the same network; not somethi
 ### Public: sub-path on an existing host
 
 ```bash
-node bin monitor --observability --grafana-host www.nexodev.org
+node bin monitor --all production --observability --grafana-host www.nexodev.org
 # or, without redeploying the stack:
 node bin monitor --expose-grafana --grafana-host www.nexodev.org
 ```
@@ -974,7 +986,7 @@ Grafana builds every asset link, redirect and OAuth callback from `root_url`. Th
 The last row is the `kubectl port-forward` case, which stays available regardless:
 
 ```bash
-kubectl port-forward svc/grafana 3000:3000 -n default
+kubectl port-forward svc/grafana 3000:3000 -n underpost-observability
 ```
 
 Re-running with different flags converges Grafana onto the new answer, and dropping `--grafana-host` removes the route.
@@ -1023,24 +1035,25 @@ The same flag is available on `cluster` (where it replaced `--node-selector`) an
 The deploy command now fails if any component misses its rollout deadline and prints the pod description; it does not report “stack deployed” after a timeout. Start recovery by pulling the fix and converging the stack again:
 
 ```bash
-node bin monitor --observability --kubeadm --node-name localhost.localdomain --node-port
+node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+  --cmd 'monitor --all production --observability --node-port'
 ```
 
-If `grafana-pvc` belongs to another node, this command intentionally deletes its data and recreates Grafana on `localhost.localdomain`. It ensures the local-path controller is ready and applies placement before Kubernetes creates the replacement pod.
+The placement of `conf.cluster.json` selects the node. If `grafana-pvc` belongs to another node, this command intentionally deletes its data and recreates Grafana on the selected node. It ensures the local-path controller is ready and applies placement before Kubernetes creates the replacement pod.
 
 Confirm the new placement and volume:
 
 ```bash
-kubectl get pods -n default -l 'app in (prometheus,alertmanager,blackbox-exporter,grafana)' -o wide
-kubectl get pvc grafana-pvc -n default -o wide
+kubectl get pods -n underpost-observability -l 'app in (prometheus,alertmanager,blackbox-exporter,grafana)' -o wide
+kubectl get pvc grafana-pvc -n underpost-observability -o wide
 ```
 
 For any other `Pending` reason, read the scheduler event attached to the pod:
 
 ```bash
-kubectl get pods -n default -l app=grafana -o wide
-kubectl describe pods -n default -l app=grafana
-kubectl get pvc grafana-pvc -n default
+kubectl get pods -n underpost-observability -l app=grafana -o wide
+kubectl describe pods -n underpost-observability -l app=grafana
+kubectl get pvc grafana-pvc -n underpost-observability
 kubectl get deployment -A | grep local-path-provisioner
 ```
 
