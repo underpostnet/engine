@@ -92,7 +92,8 @@ const managedBlock = (keys) =>
 /**
  * The script that applies the plan of one account to its `authorized_keys` and its managed sudoers file, and checks
  * the result. It runs as root or as the account; only root changes a sudoers file. The `authorized_keys` file keeps
- * the account as owner, mode 600, in a mode 700 directory. A missing account is made only for an active binding.
+ * the account as owner, mode 600, in a mode 700 directory. A missing account is made only for an active binding, and a
+ * revoked one needs none.
  * @param {{user: string, principalId: string, keys: object[], removed: string[], sudoRule?: string, dryRun?: boolean, file?: string,
  *   sudoers?: string}} params - `sudoRule`: the rule of {@link accessPlan}; `file`: the `authorized_keys` path, the
  *   account's `~/.ssh/authorized_keys` when empty; `sudoers`: the managed sudoers path.
@@ -120,8 +121,14 @@ if [ -z "$file" ]; then
       exit 0
     fi
     ${accountCommandOf({ principalId, user })}
+    chown "$user:" "$(getent passwd "$user" | cut -d: -f6)"
   fi
   home=$(getent passwd "$user" | cut -d: -f6)
+  if [ -z "$home" ] && [ ${keys.length ? 1 : 0} = 0 ]; then
+    [ ${dryRun ? 1 : 0} = 1 ] || rm -f "$sudoers"
+    echo "${REPORT} ${dryRun ? 'plan' : 'ok'} managed=0 removed=0 changed=0 sudo=0"
+    exit 0
+  fi
   [ -n "$home" ] || { echo "${REPORT} error account $user does not exist"; exit 3; }
   file="$home/.ssh/authorized_keys"
 fi
@@ -233,14 +240,19 @@ const ROOT_LOGIN_DROP_IN = '/etc/ssh/sshd_config.d/00-underpost-root.conf';
 /** The text of {@link ROOT_LOGIN_DROP_IN}: root takes keys with a forced command only. */
 const ROOT_LOGIN_POLICY = 'PermitRootLogin forced-commands-only\n';
 
+/** The line of {@link ROOT_LOGIN_DROP_IN} for the console accounts: they log in at the machine only. */
+const consoleLoginPolicy = (accounts) => (accounts.length ? `DenyUsers ${accounts.join(' ')}\n` : '');
+
 /**
  * The script that writes {@link ROOT_LOGIN_DROP_IN} and reloads sshd. A drop-in that `sshd -t` refuses is taken back.
  * It prints `root-policy changed=<0|1>` or `error <reason>`. The script of the root account reads the effective value.
- * @param {{dryRun?: boolean, file?: string, config?: string}} [params] - `config`: the main sshd configuration.
+ * @param {{consoleAccounts?: string[], dryRun?: boolean, file?: string, config?: string}} [params] - `consoleAccounts`:
+ *   the accounts that sshd refuses; `config`: the main sshd configuration.
  * @returns {string} A POSIX shell script for `sh -s`.
  * @memberof AuthSshAccess
  */
 const rootLoginScript = ({
+  consoleAccounts = [],
   dryRun = false,
   file = ROOT_LOGIN_DROP_IN,
   config = '/etc/ssh/sshd_config',
@@ -249,7 +261,7 @@ file=${shellArgumentFactory(file)}
 config=${shellArgumentFactory(config)}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-printf '%s' ${shellArgumentFactory(ROOT_LOGIN_POLICY)} > "$work/policy"
+printf '%s' ${shellArgumentFactory(ROOT_LOGIN_POLICY + consoleLoginPolicy(consoleAccounts))} > "$work/policy"
 grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf' "$config" ||
   { echo "${REPORT} error $config includes no /etc/ssh/sshd_config.d/*.conf"; exit 3; }
 changed=0

@@ -19,6 +19,9 @@ const refusal = (message) => Object.assign(new Error(`[auth] ${message}`), { exp
 /** The most output a request keeps for its result. */
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
 
+/** The `ssh` options that end a connection whose node does not answer for two minutes. */
+const SSH_KEEP_ALIVE = Object.freeze(['-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=8']);
+
 /**
  * The `ssh` arguments of a connection: the key only, no prompt, the host key checked against `knownHosts`.
  * @param {{host: string, port: number, user: string, keyPath: string, knownHosts: string, keepAlive?: boolean}}
@@ -40,7 +43,7 @@ const requestSshArguments = ({ host, port, user, keyPath, knownHosts, keepAlive 
   `UserKnownHostsFile=${knownHosts}`,
   '-o',
   'LogLevel=ERROR',
-  ...(keepAlive ? ['-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=8'] : []),
+  ...(keepAlive ? SSH_KEEP_ALIVE : []),
   '-T',
   '-p',
   `${port}`,
@@ -50,11 +53,21 @@ const requestSshArguments = ({ host, port, user, keyPath, knownHosts, keepAlive 
 
 /**
  * Sends one line to the executor of a node. `stream` receives its output as it arrives: `true` copies it here, a
- * function `(name, text)` writes it, and `(name, text, true)` ends it. `file` takes the bytes of stdout instead.
+ * function `(name, text)` writes it, and `(name, text, true)` ends it. `file` takes the bytes of stdout instead. `sent`
+ * receives the count of each chunk of the body that leaves. `signal` ends the request.
  */
-const exchange = ({ connection, line, body = '', stream = false, file = '', spawn = childProcess.spawn }) =>
+const exchange = ({
+  connection,
+  line,
+  body = '',
+  stream = false,
+  file = '',
+  sent,
+  signal,
+  spawn = childProcess.spawn,
+}) =>
   new Promise((resolve, reject) => {
-    const child = spawn('ssh', requestSshArguments(connection), { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('ssh', requestSshArguments(connection), { stdio: ['pipe', 'pipe', 'pipe'], signal });
     const output = { stdout: '', stderr: '' };
     const write = typeof stream === 'function' ? stream : stream ? (name, text) => process[name].write(text) : null;
     const saved = file ? fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }) : null;
@@ -81,6 +94,7 @@ const exchange = ({ connection, line, body = '', stream = false, file = '', spaw
       if (index === files.length) return child.stdin.end();
       fs.createReadStream(files[index])
         .on('error', reject)
+        .on('data', (chunk) => sent?.(chunk.length))
         .on('end', () => next(index + 1))
         .pipe(child.stdin, { end: false });
     };
@@ -146,10 +160,12 @@ const signAssertion = ({ assertion, keyPath }) => {
  * Sends one signed request to the executor of a node and waits for its end.
  * @param {{connection: object, action: string, args?: object, body?: string|string[],
  *   operations?: (status: object) => Promise<Array<{operation: string, scope: object}>>, stream?: boolean|Function,
- *   output?: string, expect?: (status: object) => void, spawn?: Function, now?: Date}} params - `body`: the files
+ *   output?: string, sent?: (bytes: number) => void, signal?: AbortSignal, expect?: (status: object) => void,
+ *   spawn?: Function, now?: Date}} params - `body`: the files
  *   streamed after the request line, in order (`image-import`, `release-build`, `deployment-set`); `operations`: the
  *   operations of a `cli` request, which the sender resolves for the node the status names; `output`: a new file that
- *   takes the bytes of stdout (`release-build` fetch); `expect` refuses a status before anything is signed.
+ *   takes the bytes of stdout (`release-build` fetch); `sent` counts the bytes of the body that leave; `signal` ends the
+ *   request; `expect` refuses a status before anything is signed.
  * @returns {Promise<{ok: boolean, code: number, stdout: string, stderr: string, status: object, requestId: string}>}
  * @memberof AuthRequestClient
  */
@@ -161,6 +177,8 @@ const sendRequest = async ({
   operations,
   stream = false,
   output = '',
+  sent,
+  signal,
   expect,
   spawn,
   now,
@@ -189,9 +207,11 @@ const sendRequest = async ({
     body,
     stream,
     file: output,
+    sent,
+    signal,
     spawn,
   });
   return { ok: result.code === 0, ...result, status, requestId: assertion.requestId };
 };
 
-export { keyFingerprint, requestSshArguments, requestStatus, sendRequest, signAssertion };
+export { SSH_KEEP_ALIVE, keyFingerprint, requestSshArguments, requestStatus, sendRequest, signAssertion };

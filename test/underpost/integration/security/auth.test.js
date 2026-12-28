@@ -41,6 +41,7 @@ const { readAuthPolicy, readTrustAnchor, writeSignedPolicy } =
   await import('../../../../packages/underpost-cli/src/server/auth/auth-store.js');
 const { authPaths, signedPolicyFiles } =
   await import('../../../../packages/underpost-cli/src/server/auth/auth-paths.js');
+const { hostAccountsOf } = await import('../../../../packages/underpost-cli/src/server/auth/policy.js');
 const { catalogDigest } = await import('../../../../packages/underpost-cli/src/server/auth/operation-registry.js');
 const {
   authContext,
@@ -53,6 +54,8 @@ const {
 } = await import('../../../../packages/underpost-cli/src/cli/auth.js');
 const { authorizationOf } = await import('../../../../packages/underpost-cli/src/cli/private-release.js');
 const { runExecutor } = await import('../../../../packages/underpost-cli/src/cli/executor.js');
+const { CORE_INSTALL_SCRIPT, INSTALL_MARK } =
+  await import('../../../../packages/underpost-cli/src/server/release/core-environment.js');
 const { signAssertion } = await import('../../../../packages/underpost-cli/src/server/auth/request-client.js');
 const { requestAssertion } = await import('../../../../packages/underpost-cli/src/server/auth/request-assertion.js');
 const { EXECUTOR_ACTIONS, argumentDigestOf, releaseDeployArgv } =
@@ -210,6 +213,46 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
     expect(() => cron()).toThrow(/not the machine the authority recorded/);
     const journal = fs.readFileSync(authPaths().decisions, 'utf8').trim().split('\n').map(JSON.parse);
     expect(journal.filter(({ decision }) => decision === 'deny')).toHaveLength(4);
+  });
+
+  it('adds and retires a person account on one node or on each one, and the last declaration wins', () => {
+    bootstrap();
+    const bound = { node: 'worker-01', user: 'maas' };
+    Underpost.auth.usersAdd('user:alice', { ...bound, sshKey: keys.alice.pub });
+    Underpost.auth.usersAdd('user:alice', { ...bound, user: 'alice' });
+    const { accountsAdd: add, accountsRetire: retire } = Underpost.auth;
+    const declared = () => readAuthPolicy().policy.hostAccounts;
+    const one = { node: 'worker-01' };
+
+    expect(() => retire('maas', one)).toThrow(/maas@worker-01 is an account of user:alice: end it first with .*revoke/);
+    expect(() => retire('maas')).toThrow(/maas@worker-01 is an account of user:alice/);
+    for (const node of ['worker-10', 'ws-01'])
+      expect(() => add('maas', { node })).toThrow(/is no node of the policy, or it is the authority/);
+    expect(() => add('root')).toThrow(/host account root is no user name of a person/);
+
+    Underpost.auth.usersRevoke('user:alice', { ...bound, reason: 'left' });
+    expect(retire('maas', { ...one, dryRun: true })).toMatchObject({ dryRun: true, next: [] });
+    expect(declared()).toBeUndefined();
+    expect(retire('maas', one).next[1]).toMatch(/wireguard --sync --config-only --nodes worker-01 as the authority/);
+    expect(declared()).toEqual({
+      console: [],
+      retired: [],
+      nodes: { 'worker-01': { console: [], retired: ['maas'] } },
+    });
+    const { revision } = readAuthPolicy().policy;
+    expect(retire('maas', one)).toMatchObject({ changed: null, revision });
+
+    add('admin');
+    retire('maas');
+    expect(declared()).toEqual({ console: ['admin'], retired: ['maas'] });
+    add('maas', one);
+    expect(declared().nodes).toEqual({ 'worker-01': { console: ['maas'], retired: [] } });
+    retire('maas', one);
+    expect(declared()).toEqual({ console: ['admin'], retired: ['maas'] });
+
+    Underpost.auth.usersAdd('user:alice', bound);
+    expect(hostAccountsOf(readAuthPolicy().policy, 'worker-01').retired).toEqual([]);
+    expect(hostAccountsOf(readAuthPolicy().policy, 'worker-02').retired).toEqual(['maas']);
   });
 
   it('enrolls an account with one key, logs it in, keeps it in its scope and ends it on rotation and revocation', () => {
@@ -494,11 +537,13 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
     const env = () => ({ SUDO_UID: `${state.uid}` });
     const spawned = [];
 
-    /** What the npm of the executor does in the directory it runs in; nothing by default. */
+    /** What the package install of the executor does in the staged root; nothing by default. */
     const installs = { run: null };
+    /** The error of the next program the executor starts; none by default. */
+    let programError;
 
     /** Records the program the executor starts for a request, and the delegation it runs under. */
-    const start = async ({ command, args, cwd: directory, env: childEnv }) => {
+    const start = async ({ command, args, cwd: directory, env: childEnv, input }) => {
       const requestId = childEnv.UNDERPOST_AUTH_REQUEST;
       const confirmation = childEnv[CONFIRMATION_ENV] ? fs.readJsonSync(childEnv[CONFIRMATION_ENV]) : null;
       spawned.push({
@@ -506,16 +551,18 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
         args,
         requestId,
         confirmation,
+        input,
         delegation: requestId ? readDelegation({ paths: authPaths(), requestId }) : null,
       });
-      if (command === 'npm') await installs.run?.(directory);
+      if (programError) throw programError;
+      if (command === 'bash') await installs.run?.(directory);
     };
 
     let receiveBundles;
-    const execute = async (input) => {
+    const execute = async (input, body = []) => {
       output.stdout = '';
       output.stderr = '';
-      return runExecutor({ input: `${input}\n`, engineRoot: engine, env: env(), write, start, receiveBundles });
+      return runExecutor({ input: `${input}\n`, body, engineRoot: engine, env: env(), write, start, receiveBundles });
     };
 
     const status = async () => {
@@ -524,7 +571,14 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
     };
 
     /** Signs and sends one request; `change` alters the assertion after it is built, before it is signed. */
-    const send = async ({ action, args, operations, change = (assertion) => assertion, key = keys.fleet.file }) => {
+    const send = async ({
+      action,
+      args,
+      operations,
+      body,
+      change = (assertion) => assertion,
+      key = keys.fleet.file,
+    }) => {
       const current = await status();
       const assertion = change(
         requestAssertion({
@@ -535,7 +589,7 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
         }),
       );
       const line = JSON.stringify({ action, args, assertion, signature: signAssertion({ assertion, keyPath: key }) });
-      return { code: await execute(line), line, assertion };
+      return { code: await execute(line, body), line, assertion };
     };
 
     const cronApply = { argv: ['cron', '--setup-start', '--apply'] };
@@ -543,6 +597,7 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
 
     beforeEach(() => {
       spawned.length = 0;
+      programError = undefined;
       receiveBundles = undefined;
       fs.outputFileSync('engine-private/deploy/dd.cron', 'dd-cron\n');
       bootstrap();
@@ -591,7 +646,6 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
 
     describe('the Core environment of a deployment set', () => {
       const git = (cwd, ...args) => runCommandSync('git', args, { cwd, disableLog: true }).stdout.trim();
-      const HIDDEN_LOCK = 'node_modules/.package-lock.json';
       const REPOSITORIES = { engine: '.', enginePrivate: 'engine-private' };
       let npm;
       let lockfile;
@@ -666,9 +720,9 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
 
       beforeEach(() => {
         lockfile = 'one';
-        npm = async (root) => fs.outputFileSync(nodePath.join(root, HIDDEN_LOCK), `core ${root}`);
+        npm = async (root) => fs.outputFileSync(nodePath.join(root, INSTALL_MARK), `core ${root}`);
         installs.run = (root) => npm(root);
-        fs.outputFileSync(HIDDEN_LOCK, 'active');
+        fs.outputFileSync(INSTALL_MARK, 'active');
         fs.outputFileSync('node_modules/product/index.js', 'left by a product install');
       });
       afterEach(() => {
@@ -677,17 +731,22 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
 
       it('installs the Core lockfile beside the active environment, checks it there, then activates the pair', async () => {
         const { before, target, send: sync } = await pair();
+        let staged;
         npm = async (root) => {
+          staged = root;
           expect(heads()).toEqual(before);
-          expect(fs.readFileSync(HIDDEN_LOCK, 'utf8')).toBe('active');
+          expect(fs.readFileSync(INSTALL_MARK, 'utf8')).toBe('active');
           expect(root).not.toBe(engine);
-          fs.outputFileSync(nodePath.join(root, HIDDEN_LOCK), 'core');
+          fs.outputFileSync(nodePath.join(root, INSTALL_MARK), 'core');
         };
         const { code } = await sync();
         expect(code, output.stderr).toBe(0);
-        expect(programs()).toEqual(['npm ci --no-audit --no-fund', 'node bin auth reconcile']);
+        expect(programs()).toEqual([
+          `bash ${nodePath.join(engine, CORE_INSTALL_SCRIPT)} ${engine} ${staged}`,
+          'node bin auth reconcile',
+        ]);
         expect(heads()).toEqual({ engine: target.engine.commit, enginePrivate: target.enginePrivate.commit });
-        expect(fs.readFileSync(HIDDEN_LOCK, 'utf8')).toBe('core');
+        expect(fs.readFileSync(INSTALL_MARK, 'utf8')).toBe('core');
         expect(fs.existsSync('node_modules/product')).toBe(false);
         expect(fs.existsSync('.git/underpost-core-environment')).toBe(false);
         const record = fs.readJsonSync(authPaths().deploymentSet);
@@ -718,7 +777,7 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
           expect((await sync()).code).toBe(1);
           expect(output.stderr).toMatch(reason);
           expect(heads()).toEqual(before);
-          expect(fs.readFileSync(HIDDEN_LOCK, 'utf8')).toBe('active');
+          expect(fs.readFileSync(INSTALL_MARK, 'utf8')).toBe('active');
           expect(fs.existsSync('node_modules/product/index.js')).toBe(true);
           expect(fs.existsSync('.git/underpost-core-environment')).toBe(false);
           expect(fs.existsSync(authPaths().deploymentSet)).toBe(false);
@@ -735,6 +794,15 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
         binding: { principalId: 'service:fleet-sync', fingerprint: keys.fleet.fingerprint, privilege: 'executor' },
         policy: { state: 'verified', revision: 2 },
       });
+    });
+
+    it('ends the text of a failed command with what the command wrote', async () => {
+      const reason = 'Error: --project cannot be used with the query command';
+      programError = Object.assign(new Error('shellExec failed (exit=1)'), { stderr: `${reason}\n` });
+      const { code } = await send({ action: 'cli', args: cronApply, operations: cronOperations });
+      expect(code).toBe(1);
+      expect(output.stderr).toContain('[executor] Error: shellExec failed (exit=1)');
+      expect(output.stderr.trimEnd().endsWith(reason)).toBe(true);
     });
 
     it('runs one CLI request once, as the binding, and ends its delegation with it', async () => {
@@ -757,6 +825,23 @@ describe.skipIf(!state.uid)('the authorization policy on a host', () => {
         expect.objectContaining({ outcome: 'completed' }),
       ]);
       expect(JSON.stringify(journal)).not.toContain('--setup-start');
+    });
+
+    it('gives a CLI request its body on stdin, and refuses another body than the signed one', async () => {
+      const text = 'admin:$6$salt$hash\n';
+      const args = {
+        argv: ['auth', 'accounts', 'password', '--console-account', '-'],
+        stdinSha256: crypto.createHash('sha256').update(text).digest('hex'),
+      };
+      const operations = [{ operation: 'host.accounts.password', scope: { nodeIds: ['worker-01'] } }];
+      const { code } = await send({ action: 'cli', args, operations, body: [Buffer.from(text)] });
+      expect(code, output.stderr).toBe(0);
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]).toMatchObject({ args: ['bin', ...args.argv], input: text });
+      expect(fs.readFileSync(authPaths().decisions, 'utf8')).not.toContain('$6$');
+      expect((await send({ action: 'cli', args, operations, body: [Buffer.from('other')] })).code).not.toBe(0);
+      expect(output.stderr).toMatch(/not the stdin of the request/);
+      expect(spawned).toHaveLength(1);
     });
 
     it('gives the CLI processes of a request the binding, inside the request scope only', async () => {
