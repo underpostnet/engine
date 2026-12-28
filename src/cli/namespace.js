@@ -24,7 +24,7 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
-import { MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '../db/mongo/mongoose-db.js';
+import { MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '../db/mongo/mongo-topology.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
 import { cronEnvSecretName, cronSshSecretName } from '../server/ops/cron.js';

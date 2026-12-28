@@ -14,6 +14,13 @@ source "$LIB_DIR/config.sh"
 host_config_path() {
     local root path
 
+    # An explicit root names the store, as UNDERPOST_CONFIG_DIR does for the CLI.
+    if [ -n "${UNDERPOST_CONFIG_DIR:-}" ]; then
+        path="$UNDERPOST_CONFIG_DIR/.env"
+        [ -f "$path" ] && printf '%s' "$path"
+        return 0
+    fi
+
     root="$(npm root -g 2>/dev/null)" || root=''
     path="$root/underpost/.env"
     if [ -n "$root" ] && [ -f "$path" ]; then
@@ -25,7 +32,14 @@ host_config_path() {
     # host without passwordless sudo declines instead of prompting.
     root="$(sudo -n -- /bin/bash -lc 'npm root -g' 2>/dev/null)" || root=''
     path="$root/underpost/.env"
-    [ -n "$root" ] && [ -f "$path" ] && printf '%s' "$path"
+    if [ -n "$root" ] && [ -f "$path" ]; then
+        printf '%s' "$path"
+        return 0
+    fi
+
+    # A host without a global installation keeps the store in the user configuration root.
+    path="${XDG_CONFIG_HOME:-$HOME/.config}/underpost/.env"
+    [ -f "$path" ] && printf '%s' "$path"
 
     return 0
 }

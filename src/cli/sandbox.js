@@ -12,12 +12,11 @@
  */
 import crypto from 'node:crypto';
 import fs from 'fs-extra';
-import mongoose from 'mongoose';
 import net from 'node:net';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { MongoBootstrap } from '../db/mongo/mongo-bootstrap.js';
-import { MONGODB_DEFAULT_PORT, MONGODB_STATEFULSET_NAME } from '../db/mongo/mongoose-db.js';
+import { MONGODB_DEFAULT_PORT, MONGODB_STATEFULSET_NAME } from '../db/mongo/mongo-topology.js';
 import { roleHasCapability } from '../server/network/node-capability.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import { etcHostFactory } from '../server/runtime/conf.js';
@@ -108,6 +107,7 @@ const field = (text, key) => {
  */
 const PROBES = Object.freeze({
   async mongodb({ address, localPort }) {
+    const { default: mongoose } = await import('mongoose');
     const client = new mongoose.mongo.MongoClient(`mongodb://${address}:${localPort}/?directConnection=true`, {
       serverSelectionTimeoutMS: PROBE_TIMEOUT_MS,
       connectTimeoutMS: PROBE_TIMEOUT_MS,

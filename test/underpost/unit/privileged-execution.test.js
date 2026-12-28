@@ -353,6 +353,34 @@ describe('the checks of a recursive host file operation', () => {
     expect(fs.statSync(nodePath.join(root, 'wp-content', 'index.php')).mode & 0o777).toBe(0o644);
   });
 
+  it('shares a tree with the group of its owner, and keeps a private file private', () => {
+    vi.spyOn(fs, 'lchownSync').mockImplementation(() => {});
+    const root = nodePath.join(scratch, 'engine');
+    const file = (path, mode) => {
+      fs.outputFileSync(nodePath.join(root, path), '');
+      fs.chmodSync(nodePath.join(root, path), mode);
+    };
+    file('bin/index.js', 0o755);
+    file('README.md', 0o644);
+    file('engine-private/deploy/id_rsa', 0o600);
+    file('legacy.sh', 0o2777);
+    chownHostPath(root, { owner: { uid: 2, gid: 2 }, share: true, reason: 'x' });
+    const modeOf = (path) => fs.statSync(nodePath.join(root, path)).mode & 0o7777;
+    expect(modeOf('engine-private/deploy')).toBe(0o2775);
+    expect(modeOf('bin/index.js')).toBe(0o775);
+    expect(modeOf('README.md')).toBe(0o664);
+    expect(modeOf('engine-private/deploy/id_rsa')).toBe(0o600);
+    expect(modeOf('legacy.sh')).toBe(0o775);
+  });
+
+  it('shares a tree through sudo with the same rules', () => {
+    harness.restore();
+    harness = shellHarness();
+    chownHostPath(nodePath.join(scratch, 'engine'), { owner: { uid: 2, gid: 2 }, share: true, reason: 'x' });
+    expect(harness.calls[0]).toContain('-xdev -type d -exec chmod 2775 {} +');
+    expect(harness.calls[0]).toContain('-xdev -type f -perm /077 -exec chmod g+rw,o-w,g-s {} +');
+  });
+
   it('moves a tree, and refuses a target that exists', () => {
     fs.outputFileSync(nodePath.join(scratch, 'wordpress', 'index.php'), 'wp');
     moveHostPath(nodePath.join(scratch, 'wordpress'), nodePath.join(scratch, 'site'), { reason: 'x' });

@@ -5,7 +5,7 @@
  */
 
 import { clusterTypeFactory, resolveReplicaCount } from '../server/runtime/conf.js';
-import { deployEnvFactory, getNpmRootPath, HOST_VOLUME_ROOT } from '../server/runtime/environment.js';
+import { deployEnvFactory, HOST_VOLUME_ROOT, resourceRootFactory } from '../server/runtime/environment.js';
 import { HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import {
@@ -47,7 +47,7 @@ import {
   underpostIngressHostMapFactory,
   underpostIngressManifestsFactory,
 } from '../server/network/underpost-ingress.js';
-import { MONGODB_DEFAULT_REPLICA_COUNT } from '../db/mongo/mongoose-db.js';
+import { MONGODB_DEFAULT_REPLICA_COUNT } from '../db/mongo/mongo-topology.js';
 import { MongoBootstrap } from '../db/mongo/mongo-bootstrap.js';
 import { MongoExpress } from '../db/mongo/mongo-express.js';
 import os from 'os';
@@ -273,8 +273,7 @@ class UnderpostCluster {
         nodeName: '',
       },
     ) {
-      const npmRoot = getNpmRootPath();
-      const underpostRoot = options.dev ? '.' : `${npmRoot}/underpost`;
+      const underpostRoot = resourceRootFactory(options.dev);
 
       if (options.initHost)
         return Underpost.cluster.initHost({ underpostRoot, runtime: clusterTypeFactory(options, '') });
@@ -349,7 +348,7 @@ class UnderpostCluster {
       // stay minimal and avoid the Docker/containerd/kubelet setup it does not need.
       if (!alreadyCluster) {
         // A control plane binds its node address into certificates and leases; it must not depend on a DHCP lease.
-        if ((options.k3s || options.kubeadm) && !options.dev) await Underpost.dns.ensureStaticIpv4();
+        if ((options.k3s || options.kubeadm) && !options.dev) await Underpost.ip.ensureStaticIpv4();
         if (options.k3s) {
           // K3s is self-contained (bundles containerd, kubelet, CNI, CoreDNS).
           // Apply ONLY minimal host config — see configMinimalK3s.

@@ -27,8 +27,8 @@
 import fs from 'fs-extra';
 
 import { domainContextFactory } from './domains.js';
-import { dotenvStoreFactory } from './dotenv-store.js';
-import { getUnderpostRootPath, isOciRuntime } from '../server/runtime/environment.js';
+import { containerStateStore as store } from '../server/runtime/container-state.js';
+import { isOciRuntime } from '../server/runtime/environment.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import {
   CONTAINER_STATUS_KEY,
@@ -42,11 +42,6 @@ import {
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
-
-const store = dotenvStoreFactory({
-  path: () => `${getUnderpostRootPath()}/.state`,
-  label: 'container state',
-});
 
 /**
  * The workload this invocation observes: `<deployId>[-<instanceId>]-<env>`, the same name every

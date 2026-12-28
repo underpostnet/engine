@@ -10,7 +10,7 @@
  * This module is that meter. It reads the instance's consumption from the Vultr
  * API, compares it against the plan's quota, and — once a configured fraction of
  * it is gone — reaches the VPS over SSH and drops its egress with
- * {@link module:src/server/network/dns.js}'s `blockAllEgress`.
+ * {@link module:src/server/network/firewall.js}'s `blockAllEgress`.
  *
  * That last step is deliberately blunt: it takes every hostname behind the hub
  * offline. It is the cheaper failure. An overage accrues silently and without a
