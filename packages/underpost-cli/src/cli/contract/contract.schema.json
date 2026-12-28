@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The document `underpost contract --json` prints",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "cli", "contract", "capabilities", "commands"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "cli": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": { "name": { "const": "underpost" }, "version": { "type": "string" } }
+    },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "major"],
+      "properties": { "name": { "const": "underpost-cli" }, "major": { "type": "integer", "minimum": 1 } }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["description", "readOnly", "idempotent", "requires", "timeoutMs", "input", "output"],
+        "properties": {
+          "description": { "type": "string" },
+          "readOnly": { "type": "boolean" },
+          "idempotent": { "type": "boolean" },
+          "requires": { "type": "object", "additionalProperties": { "type": "string" } },
+          "timeoutMs": { "type": "integer", "minimum": 1 },
+          "input": { "type": "object" },
+          "output": { "type": "object" }
+        }
+      }
+    },
+    "commands": { "type": "array", "items": { "type": "string" } }
+  }
+}

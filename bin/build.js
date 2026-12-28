@@ -2,37 +2,37 @@
 
 import { Command, Option } from 'commander';
 import fs from 'fs-extra';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { getCapVariableName } from '../src/client/components/core/CommonJs.js';
 import {
-  clientPublicTreesFactory,
   getPathsSSR,
-  syncPrivateConf,
+  publishWorkloadConfig,
   deploySourceRepoPath,
   syncDeployIdSources,
   syncDeployIdSourcesBack,
   buildTemplate,
   templateGitignoreFactory,
-  updatePrivateEngineTestRepo,
-} from '../src/server/runtime/conf.js';
-import { resolveDeployList } from '../src/server/network/router.js';
-import { loadDeployCatalog } from '@underpost/runtime/catalog';
-import { SOURCE_CHANNELS } from '../src/server/release/source-release.js';
+  updatePrivateEngineSourceRepo,
+} from 'underpost/server/runtime/conf';
+import { resolveDeployList } from 'underpost/server/network/router';
+import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
+import { clientPublicTreesFactory } from '@underpostnet/runtime/routes';
+import { SOURCE_CHANNELS, STAGED_CLI_PACKAGE } from '@underpostnet/runtime/release';
+import { runGit } from '@underpostnet/runtime/git';
 import {
-  STAGED_CLI_PACKAGE,
   buildProductPackageJson,
   installDeployDependencies,
   productPackageOptionsFactory,
-} from '../src/server/build/package.js';
+} from 'underpost/server/build/package';
 import {
   COVERAGE_BUNDLE_DIRECTORY,
   bundleCoverageReports,
   coverageReportCommand,
   deployCoverageReports,
-} from '../src/server/build/coverage.js';
-import { canonicalDocsClient, docsReferencesFactory, typedocOptionsFactory } from '../src/server/build/docs.js';
-import { shellExec } from '../src/server/runtime/process.js';
-import Underpost from '../src/index.js';
+} from 'underpost/server/build/coverage';
+import { canonicalDocsClient, docsReferencesFactory, typedocOptionsFactory } from 'underpost/server/build/docs';
+import { shellExec } from 'underpost/server/runtime/process';
+import Underpost from 'underpost';
 
 // The host environment this entrypoint publishes with, read through the domain that owns it
 // rather than from a path: the durable source is one file per scope, and naming the pre-split
@@ -53,7 +53,7 @@ const basePath = '../pwa-microservices-template';
  * @param {string} options.channel - Source channel of the source repo: `public` or `private`.
  */
 const buildDeployTemplate = async (confName, { force = false, channel }) => {
-  const repoName = Underpost.repo.engineRepoFactory(confName);
+  const repoName = Underpost.repo.engineSourceRepoFactory(confName);
   const sourceRepoName = Underpost.repo.engineSourceRepoFactory(confName, channel);
   const catalog = await loadDeployCatalog(confName);
   const { sourcePaths } = catalog;
@@ -307,7 +307,10 @@ program
   .description('Assemble deploy id public templates and sync their private configuration repos.')
   .argument('<conf-name>', 'Deploy id, comma-separated list, or the "dd" meta id (fans out via dd.routes).')
   .argument('[env]', 'Environment label (informational; kept for CI invocation compatibility).')
-  .option('--conf', 'Sync each deploy id private configuration repo and exit (no template assembly).')
+  .option(
+    '--conf',
+    'Publish the runtime configuration of each deploy id to its private configuration repository and exit: an explicit Git write. The repository becomes the allowlisted projection of engine-private HEAD; a credential refuses it.',
+  )
   .option(
     '--no-template-rebuild',
     'Skip the from-scratch base template reconstruction before assembly (assemble onto the existing template).',
@@ -321,14 +324,23 @@ program
     'Run no test suite: bundle the reports the run directories already hold, and none where they hold none.',
   )
   .option(
-    '--update-private',
-    'After assembling each deploy id, publish it to its private test source repo (underpostnet/engine-test-<id>), which the sync deploys run. Implies --coverage unless --no-coverage: the published source carries the reports of its own run.',
+    '--source-sync',
+    'After assembling each deploy id, replace the branch tip of its existing private source repo (underpostnet/engine-<id>-private) with the projection: a Git write to that repository only, never a repository creation or rename. Refuses --channel public: CI writes public sources from merged pull requests. Implies --coverage unless --no-coverage.',
     false,
+  )
+  .option(
+    '--dry-run',
+    'With --source-sync or --conf: stage and scan each projection, then print its receipt (remote head, added, modified and removed paths). Push nothing.',
+    false,
+  )
+  .option(
+    '--expect-head <commit>',
+    'With --source-sync or --conf and one deploy id: publish only while the remote branch holds this commit, the remote head of the reviewed dry run; `empty` for a first publication to a branch that does not exist.',
   )
   .addOption(
     new Option(
       '--channel <channel>',
-      'Source channel of each deploy id source repo beside the engine: public (../engine-<id>) or private (../engine-test-<id>).',
+      'Source channel of each deploy id source repo beside the engine: public (../engine-<id>) or private (../engine-<id>-private).',
     )
       .choices(SOURCE_CHANNELS)
       .default('private'),
@@ -344,14 +356,28 @@ program
     false,
   )
   .action(async (confName, env, options) => {
+    if (options.sourceSync && options.channel !== 'private')
+      throw new Error('--source-sync writes the private channel only: give --channel private');
+    if (options.sourceSync) {
+      const dirty = runGit(['status', '--porcelain=v1', '--untracked-files=all'], { cwd: process.cwd() })
+        .stdout.split('\n')
+        .filter(Boolean);
+      if (dirty.length) {
+        for (const line of dirty) logger.error(`uncommitted: ${line}`);
+        throw new Error(
+          `--source-sync publishes committed source only: commit the ${dirty.length} paths on a local branch`,
+        );
+      }
+    }
     const deployList = resolveDeployList(confName);
+    if (options.expectHead !== undefined && deployList.length !== 1)
+      throw new Error('--expect-head names the remote head of one deploy id');
+    const publication = { dryRun: options.dryRun, expectHead: options.expectHead };
     logger.info('Build repository', { confName, basePath, deployList, conf: !!options.conf, channel: options.channel });
 
     if (options.conf) {
-      for (const deployId of deployList) {
-        const { privateConfPaths } = await loadDeployCatalog(deployId);
-        syncPrivateConf(deployId, privateConfPaths);
-      }
+      for (const deployId of deployList)
+        console.log(JSON.stringify(await publishWorkloadConfig(deployId, publication)));
       return;
     }
 
@@ -379,7 +405,7 @@ program
     // Tests run here, in the build stage, and once per declared suite: the artifact carries
     // each report so no container ever has to produce its own. A source a deploy runs carries
     // the reports of its own run unless --no-coverage; a plain template assembly runs no tests.
-    if (options.coverage ?? options.updatePrivate) await runDeployCoverage(deployList);
+    if (!options.dryRun && (options.coverage ?? options.sourceSync)) await runDeployCoverage(deployList);
 
     for (const deployId of deployList) {
       // Reconstruct the base template from 0 before each deploy id so neither a previous
@@ -388,9 +414,7 @@ program
       if (options.templateRebuild) await buildTemplate({ toPath: basePath });
       await buildDeployTemplate(deployId, { force: options.force, channel: options.channel });
       bundleDeployCoverage(deployId);
-      // Publish the just-assembled tree to the deploy id's private test repo so a
-      // pod started with `--private-test-repo` clones this work-in-progress source.
-      if (options.updatePrivate) await updatePrivateEngineTestRepo(deployId);
+      if (options.sourceSync) console.log(JSON.stringify(await updatePrivateEngineSourceRepo(deployId, publication)));
     }
   });
 

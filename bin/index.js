@@ -1,13 +1,3 @@
 #! /usr/bin/env node
-
-import { program } from '../src/cli/index.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-
-const logger = loggerFactory(import.meta);
-
-try {
-  await program.parseAsync();
-} catch (error) {
-  logger.error(error);
-  process.exit(1);
-}
+// The engine checkout links this file as `underpost` (`npm link`): it runs the CLI of the Core workspace.
+import '../packages/underpost-cli/bin/index.js';
