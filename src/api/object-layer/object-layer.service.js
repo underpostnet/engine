@@ -19,7 +19,7 @@ import { ObjectLayerDto, isObjectLayerCid } from './object-layer.model.js';
 import { objectLayerIdentity } from './object-layer.identity.js';
 import { isObjectLayerAuthority, objectLayerCache, publishDefinition } from './object-layer.publication.js';
 import { purgeObjectLayers } from './object-layer.purge.js';
-import { resolveRegisteredCids } from '../../runtime/express/domain/object-layer-resolver.js';
+import { resolveRegisteredCids } from './object-layer.resolver.js';
 import { isProfileRef } from '../../client/components/objectlayer-studio/ObjectLayerProtocol.js';
 import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CacheService } from '../../runtime/express/storage/cache.js';

@@ -20,7 +20,7 @@ import { loggerFactory } from '@underpostnet/runtime/logging';
 import { CacheService } from '../../runtime/express/storage/cache.js';
 import { AtlasSpriteSheetStore } from '../atlas-sprite-sheet/atlas-sprite-sheet.store.js';
 import { IpfsClient } from '../ipfs/ipfs.client.js';
-import { resolveRegisteredCids } from '../../runtime/express/domain/object-layer-resolver.js';
+import { resolveRegisteredCids } from './object-layer.resolver.js';
 import { objectLayerCache } from './object-layer.publication.js';
 import { removeObjectLayerBundle } from './object-layer.ipfs.js';
 

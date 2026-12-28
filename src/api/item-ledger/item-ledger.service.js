@@ -6,7 +6,7 @@
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { DataQuery } from '../../runtime/express/storage/data-query.js';
-import { resolveObjectLayer, resolveTokenSupply } from '../../runtime/express/domain/object-layer-resolver.js';
+import { resolveObjectLayer, resolveTokenSupply } from '../object-layer/object-layer.resolver.js';
 import { ItemLedgerDto, objectLayerTokenId } from './item-ledger.model.js';
 
 class ItemLedgerService {

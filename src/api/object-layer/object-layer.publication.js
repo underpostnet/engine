@@ -12,7 +12,7 @@
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { consumesOf } from '../../runtime/express/domain/consumed-api.js';
 import { domainOrigin } from '../../runtime/express/domain/domain-client.js';
-import { publishObjectLayer } from '../../runtime/express/domain/object-layer-resolver.js';
+import { publishObjectLayer } from './object-layer.resolver.js';
 import { canonicalObjectLayerBytes, objectLayerIdentity } from './object-layer.identity.js';
 import { objectLayerMfsPaths, storeResource } from './object-layer.ipfs.js';
 import { CACHE_POLICY, CacheService } from '../../runtime/express/storage/cache.js';
