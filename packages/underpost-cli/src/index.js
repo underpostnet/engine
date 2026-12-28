@@ -293,7 +293,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get sandbox() {
-    return UnderpostSandbox.API;
+    return guardedApi('sandbox', UnderpostSandbox.API);
   }
   /**
    * Monitor cli API
