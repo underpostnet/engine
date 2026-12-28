@@ -9,6 +9,7 @@
 
 export default {
   schemaVersion: 1,
+  displayName: 'LAMPP',
   runtime: 'lampp',
   entryPoints: ['src/projects/lampp/runtime/server.js'],
   runtimes: { lampp: 'runtime/lampp.js', wp: 'runtime/wp.js' },
@@ -129,6 +130,24 @@ export default {
   },
   buildTargets: ['runtime-image'],
   nodeVersion: '24.x',
+  capabilities: {
+    datastores: ['mariadb'],
+    // The production image: the staged workload with XAMPP, WP-CLI and the pinned WordPress artifacts.
+    build: {
+      strategy: 'project-hook',
+      image: 'underpost/lampp-workload',
+      dockerfile: 'src/projects/lampp/image/Dockerfile.staged',
+      sources: [],
+    },
+    // PHP answers slower than the default route timeout; a rollout of this workload sets up no cron job. A
+    // development or test pod starts from the WordPress runtime image and builds its source at start.
+    rollout: {
+      baselineReplicas: 1,
+      timeoutResponse: '10000ms',
+      cronJobs: 'none',
+      sourceRuntimeImage: 'underpost/wp:v4.5.0',
+    },
+  },
   // The base template drops what this product owns.
   templatePaths: ['/src/projects/lampp', '/test/lampp', '/.github/workflows/lampp-image.ci.yml'],
 };

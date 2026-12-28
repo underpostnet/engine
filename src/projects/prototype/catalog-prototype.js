@@ -3,7 +3,7 @@
  *
  * A per-deploy product catalog for `dd-prototype` ERP/CRM prototype sources. Each `sourcePaths`
  * entry is a path the source repo owns at the same place as in the engine tree: `engine-prototype`
- * on the public channel, `engine-test-prototype` on the private one. The engine ignores these
+ * on the public channel, `engine-prototype-private` on the private one. The engine ignores these
  * paths, so the tree is the working copy and the repo its git view
  * (`node bin/build dd-prototype --sync-sources [--channel public]` mirrors one to the other).
  * @module src/projects/prototype/catalog-prototype.js
@@ -11,6 +11,8 @@
  */
 
 export default {
+  schemaVersion: 1,
+  displayName: 'Prototype',
   sourcePaths: [
     'src/api/healthcare-appointment',
     'src/client/components/bymyelectrics',
@@ -33,7 +35,6 @@ export default {
     'src/client/ssr/head/PwaCecinasmarcelina.js',
     'src/client/ssr/head/PwaHealthcare.js',
   ],
-  privateConfPaths: [],
   templatePaths: ['/src/projects/prototype'],
   keywords: [],
   description: '',

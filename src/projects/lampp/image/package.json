@@ -7,7 +7,7 @@
     "node": "24.x"
   },
   "dependencies": {
-    "@underpost/runtime": "file:vendor/underpost-runtime-0.1.0.tgz",
+    "@underpostnet/runtime": "file:vendor/underpostnet-runtime-4.5.0.tgz",
     "dotenv": "^18.0.10",
     "fs-extra": "^11.4.1"
   }

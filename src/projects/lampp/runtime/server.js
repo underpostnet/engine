@@ -9,10 +9,10 @@
 
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { Lampp } from './lampp.js';
-import { ProcessController } from '@underpost/runtime/process';
-import { buildRuntime } from '@underpost/runtime/launcher';
+import { ProcessController } from '@underpostnet/runtime/process';
+import { buildRuntime } from '@underpostnet/runtime/launcher';
 import {
   RUNTIME_STATUS,
   deployStatusPort,
@@ -20,7 +20,7 @@ import {
   setRuntimeStatus,
   setStartContainerStatus,
   startInternalStatusServer,
-} from '@underpost/runtime/status';
+} from '@underpostnet/runtime/status';
 
 dotenv.config();
 

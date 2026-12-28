@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
 import catalog from '../../../src/projects/lampp/catalog-lampp.js';
-import { productDependencyPlanFactory, productImageContextFactory } from '../../../src/server/build/package.js';
+import { productDependencyPlanFactory, productImageContextFactory } from '../../../packages/underpost-cli/src/server/build/package.js';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 const IMAGE = nodePath.join(ROOT, 'src/projects/lampp/image');

@@ -6,9 +6,9 @@
  */
 
 import fs from 'fs-extra';
-import { runCommandSync } from '@underpost/runtime/process';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { initLocalRepo } from '@underpost/runtime/git';
+import { runCommandSync } from '@underpostnet/runtime/process';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { initLocalRepo } from '@underpostnet/runtime/git';
 import { provisionSiteRoot } from './site-root.js';
 
 const logger = loggerFactory(import.meta);

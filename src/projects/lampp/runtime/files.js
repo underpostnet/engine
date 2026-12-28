@@ -7,7 +7,7 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { runCommandSync } from '@underpost/runtime/process';
+import { runCommandSync } from '@underpostnet/runtime/process';
 
 /** One entry of a host account database, as its fields. */
 const getent = (database, name) =>

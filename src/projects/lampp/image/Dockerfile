@@ -39,9 +39,10 @@ COPY --from=dependencies /app/node_modules ./node_modules
 COPY package.json package-lock.json image-manifest.json ./
 COPY src ./src
 ENV PATH=/opt/lampp/bin:/usr/local/bin:/usr/bin:/bin NODE_ENV=production
-# Every dependency loads in this stage, and the XAMPP control script gets its edits once, here.
+# Every dependency is installed, the LAMP runtime loads, and the XAMPP control script gets its edits once, here.
 RUN node --input-type=module -e "import fs from 'node:fs'; \
-      for (const name of Object.keys(JSON.parse(fs.readFileSync('package.json', 'utf8')).dependencies)) await import(name); \
+      for (const name of Object.keys(JSON.parse(fs.readFileSync('package.json', 'utf8')).dependencies)) \
+        if (!fs.existsSync('node_modules/' + name + '/package.json')) throw new Error(name + ' is not installed'); \
       const { Lampp } = await import('./src/projects/lampp/runtime/lampp.js'); Lampp.patchInstalledScript();"
 # XAMPP starts Apache as root, then drops to its daemon user: the process keeps root.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s \

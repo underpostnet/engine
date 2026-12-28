@@ -19,6 +19,7 @@ const TEMPLATE_RESTORE_PATHS = [
   `./.github/workflows/publish.ci.yml`,
   `./.github/workflows/release.cd.yml`,
   `./deploy/lib`,
+  './deploy/target.sh',
   './deploy/release',
   './deploy/pwa-microservices-template',
   './src/client/services/user/GuestService.js',
@@ -77,4 +78,19 @@ const TEMPLATE_DESCRIPTION =
  */
 const ENGINE_GRAPH = Object.freeze({ out: 'docs/graphify-out', files: Object.freeze(['GRAPH_REPORT.md']) });
 
-export { TEMPLATE_RESTORE_PATHS, TEMPLATE_PRESERVED_ENTRIES, TEMPLATE_KEYWORDS, TEMPLATE_DESCRIPTION, ENGINE_GRAPH };
+/**
+ * The version of the application template archive (`underpost package --application-template`). A change of the
+ * template files or of its generated manifest bumps it.
+ * @constant {string}
+ * @memberof UnderpostCatalog
+ */
+const TEMPLATE_VERSION = '1.0.0';
+
+export {
+  TEMPLATE_RESTORE_PATHS,
+  TEMPLATE_VERSION,
+  TEMPLATE_PRESERVED_ENTRIES,
+  TEMPLATE_KEYWORDS,
+  TEMPLATE_DESCRIPTION,
+  ENGINE_GRAPH,
+};

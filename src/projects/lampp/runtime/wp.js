@@ -14,13 +14,13 @@
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'path';
-import { runCommandSync } from '@underpost/runtime/process';
+import { runCommandSync } from '@underpostnet/runtime/process';
 import { chownTree, installFile, ownerIds } from './files.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { ARTIFACTS, WORDPRESS_PLUGINS, pluginArtifact, systemToolPath, withVerifiedArtifact } from './artifacts.js';
 import { Lampp } from './lampp.js';
 import { withClientOptionFile } from './mysql-option-file.js';
-import { initLocalRepo } from '@underpost/runtime/git';
+import { initLocalRepo } from '@underpostnet/runtime/git';
 import { persistSiteRoot, provisionSiteRoot } from './site-root.js';
 
 const logger = loggerFactory(import.meta);

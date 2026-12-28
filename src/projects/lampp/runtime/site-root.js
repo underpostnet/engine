@@ -14,8 +14,8 @@ import {
   pushRepository,
   remoteUrlFactory,
   runGit,
-} from '@underpost/runtime/git';
-import { loggerFactory } from '@underpost/runtime/logging';
+} from '@underpostnet/runtime/git';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { chownTree } from './files.js';
 
 const logger = loggerFactory(import.meta);

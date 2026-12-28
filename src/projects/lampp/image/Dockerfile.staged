@@ -1,0 +1,103 @@
+# syntax=docker/dockerfile:1.7
+#
+# The PRODUCTION image of a LAMP deployment, built from a staged context.
+#
+# The control host stages the context from exact commits (`node bin deployment build <deployment-id>`):
+#   underpost-cli.tgz   the CLI of the control plane
+#   engine/             the workload source at the commit of the deployment
+# The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
+# The image holds no configuration: the pod mounts the immutable configuration of its deployment.
+
+# ---------------------------------------------------------------------------
+# Stage 1 — builder: the pinned Node toolchain, the CLI and the installed workload.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS builder
+ARG UNDERPOST_VERSION
+ARG NODE_VERSION=24.15.0
+ENV NODE_ENV=production
+
+RUN set -eux; \
+    dnf install -y openssl tar xz sudo; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) node_arch=x64 ;; \
+      aarch64) node_arch=arm64 ;; \
+      *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+      | tar -xJ -C /usr/local --strip-components=1; \
+    node --version; npm --version; \
+    dnf clean all; rm -rf /var/cache/dnf; \
+    npm cache clean --force
+
+COPY underpost-cli.tgz /tmp/underpost-cli.tgz
+RUN set -eux; \
+    npm install -g /tmp/underpost-cli.tgz --omit=dev; \
+    rm -f /tmp/underpost-cli.tgz; \
+    npm cache clean --force; \
+    underpost --version | grep -Fq "${UNDERPOST_VERSION:?the build names the CLI version}"
+
+COPY engine/ /home/dd/engine/
+
+# The workload commit of the image: a production pod checks it against its deployment before it starts.
+ARG WORKLOAD_REPOSITORY
+ARG WORKLOAD_COMMIT
+WORKDIR /home/dd/engine
+RUN set -eu; \
+    printf '{"repository":"%s","commit":"%s"}\n' "${WORKLOAD_REPOSITORY:?}" "${WORKLOAD_COMMIT:?}" \
+      > /home/dd/engine/.underpost-image.json; \
+    rm -rf /home/dd/engine/engine-private; \
+    npm install; \
+    npm cache clean --force; \
+    rm -rf /home/dd/engine/.npm /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
+
+# ---------------------------------------------------------------------------
+# Stage 2 — artifacts: the pinned downloads of the catalog, each checked against its pin and its publisher.
+# ---------------------------------------------------------------------------
+FROM builder AS artifacts
+RUN set -eu; \
+    node --input-type=module -e "import fs from 'node:fs'; \
+      import catalog from './src/projects/lampp/catalog-lampp.js'; \
+      fs.writeFileSync('/tmp/artifacts.json', JSON.stringify(catalog.artifacts));"; \
+    python3 -I src/projects/lampp/image/fetch-artifacts.py /tmp/artifacts.json /opt/underpost/lampp
+
+# ---------------------------------------------------------------------------
+# Stage 3 — xampp: the installer stays in this stage.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS xampp
+RUN dnf -y install --setopt=install_weak_deps=False libnsl net-tools perl
+COPY --from=artifacts /opt/underpost/lampp/xampp-linux-x64-*-installer.run /tmp/xampp.run
+COPY --from=artifacts /opt/underpost/lampp/wp-cli-*.phar /usr/local/bin/wp
+RUN chmod 0755 /tmp/xampp.run /usr/local/bin/wp && /tmp/xampp.run --mode unattended && rm -f /tmp/xampp.run
+
+# ---------------------------------------------------------------------------
+# Stage 4 — runtime: clean base, the pinned Node toolchain, XAMPP and the installed tree.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS runtime
+ENV NODE_ENV=production PATH=/opt/lampp/bin:/usr/local/bin:/usr/bin:/bin
+
+COPY --from=builder /usr/local/ /usr/local/
+RUN dnf install -y --setopt=install_weak_deps=False \
+      libstdc++ git sudo libatomic libnsl libxcrypt-compat net-tools perl unzip && \
+    dnf clean all && rm -rf /var/cache/dnf && \
+    useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
+    # `underpost start --build` runs `sudo cp` and `sudo rm` as `dd`, and XAMPP starts Apache as root.
+    printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
+    # The underpost store directory: the runtime user writes its state there.
+    mkdir -p "$(npm root -g)/underpost" && chown -R dd:dd "$(npm root -g)/underpost"
+
+COPY --from=xampp /opt/lampp /opt/lampp
+COPY --from=xampp /usr/local/bin/wp /usr/local/bin/wp
+COPY --from=artifacts /opt/underpost/lampp/wordpress-*.zip /opt/underpost/lampp/
+COPY --from=artifacts /opt/underpost/lampp/plugins /opt/underpost/lampp/plugins
+COPY --from=artifacts /opt/underpost/lampp/artifacts-verified.json /opt/underpost/lampp/
+COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
+
+USER dd
+WORKDIR /home/dd/engine
+# The XAMPP control script gets its edits once, here.
+RUN sudo env PATH="$PATH" node --input-type=module -e \
+      "const { Lampp } = await import('./src/projects/lampp/runtime/lampp.js'); Lampp.patchInstalledScript();"
+
+# The deployment names the command: it copies the mounted configuration, then builds and runs the clients.
+CMD ["/bin/sh", "-c", "underpost --version"]
