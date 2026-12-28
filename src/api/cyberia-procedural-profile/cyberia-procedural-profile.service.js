@@ -6,7 +6,7 @@
  * @namespace CyberiaProceduralProfileService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CyberiaProceduralProfileDto } from './cyberia-procedural-profile.model.js';
 import {
   importPaletteDefaults,

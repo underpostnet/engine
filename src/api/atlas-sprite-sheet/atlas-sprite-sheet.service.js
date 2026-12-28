@@ -1,6 +1,6 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { AtlasSpriteSheetDto } from './atlas-sprite-sheet.model.js';
 import { IpfsClient } from '../ipfs/ipfs.client.js';
 import { removePinRecordsAndUnpin } from '../ipfs/ipfs.service.js';
@@ -15,8 +15,8 @@ import {
   renderMetadataCid,
 } from '../object-layer/object-layer.identity.js';
 import { objectLayerCache } from '../object-layer/object-layer.publication.js';
-import { CACHE_POLICY, CacheService } from '../../server/storage/cache.js';
-import { resolveObjectLayer } from '../../server/domain/object-layer-resolver.js';
+import { CACHE_POLICY, CacheService } from '../../runtime/express/storage/cache.js';
+import { resolveObjectLayer } from '../../runtime/express/domain/object-layer-resolver.js';
 
 const logger = loggerFactory(import.meta);
 

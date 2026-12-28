@@ -1,4 +1,4 @@
-import { buildCrudController, controllerHandler, sendBlob, serviceHandler } from '../../server/network/middlewares.js';
+import { buildCrudController, controllerHandler, sendBlob, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaInstanceService } from './cyberia-instance.service.js';
 import { CyberiaInstanceMapService } from './cyberia-instance-map.service.js';
 import { CyberiaInstanceBootService } from './cyberia-instance-boot.service.js';

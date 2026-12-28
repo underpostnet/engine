@@ -10,9 +10,9 @@
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { ValkeyAPI, isValkeyEnable } from '../../db/valkey/valkey.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { signSessionToken } from '../../server/security/auth.js';
-import { SIWE_NONCE_TTL_MS, buildSiweMessage, createNonce, verifySiweMessage } from '../../server/security/siwe.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { signSessionToken } from '../../runtime/express/security/auth.js';
+import { SIWE_NONCE_TTL_MS, buildSiweMessage, createNonce, verifySiweMessage } from '../../runtime/express/security/siwe.js';
 import { WalletAccountDto, caip10, normalizeAddress } from './wallet-account.model.js';
 
 const logger = loggerFactory(import.meta);

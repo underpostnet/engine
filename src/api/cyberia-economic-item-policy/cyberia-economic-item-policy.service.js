@@ -7,7 +7,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { ITEM_POLICY_ROW_FIELDS, effectiveItemPolicy } from '../cyberia-server-defaults/cyberia-server-defaults.js';
 import { assertItemPolicy, economyRevisionConflict } from '../../projects/cyberia/economy/economy-policy.js';
 

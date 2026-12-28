@@ -3,8 +3,8 @@ import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import {
   buildObjectLayerMetadata,
   objectLayerShellRendererFactory,
-} from '../../../src/server/network/object-layer-metadata.js';
-import { shellContext } from '../../../src/server/network/shell-metadata.js';
+} from '../../../src/runtime/express/network/object-layer-metadata.js';
+import { shellContext } from '../../../src/runtime/express/network/shell-metadata.js';
 
 const CID = 'bafkreiffm7bhq4erjqglbx7fh5todzdt4adjdq7fjbhhz7lojzgyrf54q4';
 const site = { title: 'Cyberia Online', siteName: 'Cyberia', description: 'An MMORPG', thumbnail: 'assets/social.png' };

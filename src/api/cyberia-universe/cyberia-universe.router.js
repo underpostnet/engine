@@ -13,7 +13,7 @@
  */
 
 import express from 'express';
-import { registerCrudRoutes } from '../../server/network/middlewares.js';
+import { registerCrudRoutes } from '../../runtime/express/network/middlewares.js';
 import { CyberiaUniverseController } from './cyberia-universe.controller.js';
 
 /** @type {import('../types.js').ApiModuleDefinition} */

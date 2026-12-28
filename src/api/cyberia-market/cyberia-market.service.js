@@ -8,7 +8,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { MARKET_CONTRACT } from '../cyberia-server-defaults/cyberia-server-defaults.js';
 import { assertMarketProfile, marketReferences } from '../../projects/cyberia/economy/market-profile.js';
 import { reloadContentServers } from '../../projects/cyberia/content/content-release.js';

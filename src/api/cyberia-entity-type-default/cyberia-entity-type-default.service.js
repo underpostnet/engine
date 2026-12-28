@@ -4,8 +4,8 @@ import {
   resolveEntityInventory,
 } from '../cyberia-server-defaults/cyberia-server-defaults.js';
 import { collectInstanceItemIds, selectInstanceSkills } from '../cyberia-instance/cyberia-instance-items.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { catalogModels, findBoundDefinitions } from '../../projects/cyberia/catalog/object-layer-catalog.js';
 import { contentArtifact } from '../../projects/cyberia/content/content-artifact.js';
 

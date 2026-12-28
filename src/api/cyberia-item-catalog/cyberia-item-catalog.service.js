@@ -6,11 +6,11 @@
  * @namespace CyberiaItemCatalogService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { objectLayerCache } from '../object-layer/object-layer.publication.js';
 import { objectLayerIpfsState, objectLayerMfsPaths } from '../object-layer/object-layer.ipfs.js';
 import { CyberiaItemCatalogDto } from './cyberia-item-catalog.model.js';
-import { CacheService } from '../../server/storage/cache.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
 import {
   bindItem,
   catalogModels,

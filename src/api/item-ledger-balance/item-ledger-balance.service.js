@@ -5,7 +5,7 @@
  * @namespace ItemLedgerBalanceService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { normalizeAddress, normalizeTokenId } from '../item-ledger/item-ledger.model.js';
 import { ItemLedgerBalanceDto } from './item-ledger-balance.model.js';
 

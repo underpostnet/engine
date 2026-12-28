@@ -9,9 +9,9 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
-import { assertOwnerOrAdmin } from '../../server/security/auth.js';
-import { apiPathOf } from '../../server/domain/api-contract.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
+import { assertOwnerOrAdmin } from '../../runtime/express/security/auth.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 import {
   CONTENT_CODE_PATTERN,
   graphLayoutDefect,

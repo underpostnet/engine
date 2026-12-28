@@ -1,7 +1,7 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
-import { CacheService } from '../../server/storage/cache.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
 import { hintsCache } from '../cyberia-client-hints/cyberia-client-hints.service.js';
 import {
   CYBERIA_INSTANCE_CONF_DEFAULTS,

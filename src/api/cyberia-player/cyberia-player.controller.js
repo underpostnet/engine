@@ -3,7 +3,7 @@ import {
   sendBlob,
   serviceHandler,
   setCrossOriginHeaders,
-} from '../../server/network/middlewares.js';
+} from '../../runtime/express/network/middlewares.js';
 import { CyberiaPlayerService } from './cyberia-player.service.js';
 
 class CyberiaPlayerController {

@@ -1,7 +1,7 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
-import { revisionGuard } from '../../server/storage/revision.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
+import { revisionGuard } from '../../runtime/express/storage/revision.js';
 
 const logger = loggerFactory(import.meta);
 const httpError = (status, message) => Object.assign(new Error(message), { status });

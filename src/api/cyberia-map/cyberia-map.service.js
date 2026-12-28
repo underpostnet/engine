@@ -1,7 +1,7 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
-import { CacheService } from '../../server/storage/cache.js';
-import { assertOwnerOrAdmin } from '../../server/security/auth.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
+import { assertOwnerOrAdmin } from '../../runtime/express/security/auth.js';
 import { CyberiaMapDto } from './cyberia-map.model.js';
 import { mapContext } from '../../projects/cyberia/content/foundation-context.js';
 import { loadSagaAssociations, withSagaFilter } from '../../projects/cyberia/saga/saga-associations.js';
@@ -13,7 +13,7 @@ import {
   refreshMapPreview,
   renderMapPreviewPng,
 } from '../../projects/cyberia/instance/map-preview-generator.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

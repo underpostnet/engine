@@ -1,7 +1,7 @@
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { ObjectLayerController } from './object-layer.controller.js';
 import express from 'express';
-import { sendError } from '../../server/network/middlewares.js';
+import { sendError } from '../../runtime/express/network/middlewares.js';
 import { parseIdentityJson } from './object-layer.identity.js';
 
 const logger = loggerFactory(import.meta);

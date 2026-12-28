@@ -20,7 +20,7 @@
  */
 
 import express from 'express';
-import { crossOriginMiddleware } from '../../server/network/middlewares.js';
+import { crossOriginMiddleware } from '../../runtime/express/network/middlewares.js';
 import { CyberiaClientHintsController } from './cyberia-client-hints.controller.js';
 
 /** @type {import('../types.js').ApiModuleDefinition} */

@@ -1,4 +1,4 @@
-import { buildCrudController, serviceHandler } from '../../server/network/middlewares.js';
+import { buildCrudController, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { ItemLedgerService } from './item-ledger.service.js';
 
 const ItemLedgerController = buildCrudController(ItemLedgerService, {

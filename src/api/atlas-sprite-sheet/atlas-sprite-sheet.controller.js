@@ -4,7 +4,7 @@ import {
   sendBlob,
   serviceHandler,
   setCrossOriginHeaders,
-} from '../../server/network/middlewares.js';
+} from '../../runtime/express/network/middlewares.js';
 import { AtlasSpriteSheetService } from './atlas-sprite-sheet.service.js';
 
 /* Streams one render as a file. Headers go on before the lookup, so a cross-origin

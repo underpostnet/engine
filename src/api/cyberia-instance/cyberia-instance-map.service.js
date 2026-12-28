@@ -5,7 +5,7 @@ import { DataBaseProviderService } from '../../db/database-provider.js';
 import { worldPreview } from '../../projects/cyberia/instance/world-preview.js';
 import { instanceMapLayout } from '../../projects/cyberia/instance/instance-map-layout.js';
 import { entrySpawn } from '../../projects/cyberia/instance/entry-spawn.js';
-import { apiPathOf } from '../../server/domain/api-contract.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 import {
   CYBERIA_INSTANCE_CONF_DEFAULTS,
   effectiveStatsSum,
@@ -14,7 +14,7 @@ import {
   resolveSpawnLoadout,
 } from '../cyberia-server-defaults/cyberia-server-defaults.js';
 import { catalogModels, findBoundDefinitions } from '../../projects/cyberia/catalog/object-layer-catalog.js';
-import { parseRgba } from '../../projects/cyberia/instance-data.js';
+import { parseRgba } from '../../projects/cyberia/instance/world-data.js';
 import {
   actionCapabilities,
   isImmortalBehavior,

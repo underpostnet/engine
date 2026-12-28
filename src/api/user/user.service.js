@@ -7,8 +7,8 @@
  * @namespace UserService
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import {
   hashPassword,
   verifyPassword,
@@ -19,7 +19,7 @@ import {
   logoutSession,
   jwtSign,
   validatePasswordMiddleware,
-} from '../../server/security/auth.js';
+} from '../../runtime/express/security/auth.js';
 import { CoreWsEmitter } from '../../ws/core/core.ws.emit.js';
 import { CoreWsMailerChannel } from '../../ws/core/channels/core.ws.mailer.js';
 import validator from 'validator';
@@ -27,7 +27,7 @@ import { FileFactory, FileCleanup } from '../file/file.service.js';
 import { UserDto, uniqueConflict } from './user.model.js';
 import { isValidUsername, timer } from '../../client/components/core/CommonJs.js';
 import { GuestService } from './guest.service.js';
-import { resolveHostKeyContext } from '../../server/runtime/conf.js';
+import { resolveHostKeyContext } from '../../runtime/express/host-key.js';
 
 const logger = loggerFactory(import.meta);
 

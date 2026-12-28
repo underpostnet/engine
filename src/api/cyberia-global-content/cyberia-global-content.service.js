@@ -1,4 +1,4 @@
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { listGlobalContent, unregisterGlobalContent } from '../../projects/cyberia/catalog/global-content.js';
 
 class CyberiaGlobalContentService {

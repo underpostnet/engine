@@ -56,7 +56,7 @@
  */
 
 /**
- * Authentication and role checks of the host path (`src/server/security/auth.js`). Each `require*`
+ * Authentication and role checks of the host path (`src/runtime/express/security/auth.js`). Each `require*`
  * chain authenticates first.
  * @typedef {Object} ApiAuthService
  * @property {ApiMiddleware} authenticate - Sets `req.auth` from the bearer token, or answers 401.

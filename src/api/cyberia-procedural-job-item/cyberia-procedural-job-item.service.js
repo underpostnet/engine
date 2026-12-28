@@ -6,7 +6,7 @@
  * @namespace CyberiaProceduralJobItemService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CyberiaProceduralJobItemDto } from './cyberia-procedural-job-item.model.js';
 
 /** The query parameters that filter a list by one field. */

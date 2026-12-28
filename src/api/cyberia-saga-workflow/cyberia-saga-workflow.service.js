@@ -12,7 +12,7 @@
  * @module src/api/cyberia-saga-workflow/cyberia-saga-workflow.service.js
  * @namespace CyberiaSagaWorkflowService
  */
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import {
   diffCandidate,
   listWorkflows,

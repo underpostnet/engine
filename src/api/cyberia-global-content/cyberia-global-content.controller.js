@@ -1,4 +1,4 @@
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaGlobalContentService } from './cyberia-global-content.service.js';
 
 class CyberiaGlobalContentController {

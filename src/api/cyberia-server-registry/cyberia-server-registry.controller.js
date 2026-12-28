@@ -1,4 +1,4 @@
-import { controllerHandler, sendSuccess, serviceHandler } from '../../server/network/middlewares.js';
+import { controllerHandler, sendSuccess, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { SERVER_REPORT_SECONDS, SERVER_TTL_SECONDS } from './cyberia-server-registry.model.js';
 import { liveEndpoints, liveServers, reportServer } from './cyberia-server-registry.service.js';
 

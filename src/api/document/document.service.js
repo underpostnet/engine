@@ -7,11 +7,11 @@
  * @namespace DocumentService
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { DocumentDto } from './document.model.js';
 import { isValidStableSlug } from '../../client/components/core/CommonJs.js';
-import { getBearerToken, verifyJWT } from '../../server/security/auth.js';
+import { getBearerToken, verifyJWT } from '../../runtime/express/security/auth.js';
 import { FileCleanup } from '../file/file.service.js';
 
 const logger = loggerFactory(import.meta);

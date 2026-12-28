@@ -11,7 +11,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { ObjectLayerRenderFramesDto } from '../object-layer-render-frames/object-layer-render-frames.model.js';
 import { toWire } from '../../client/components/objectlayer-studio/RenderSource.js';
 import { AtlasSpriteSheetStore } from '../atlas-sprite-sheet/atlas-sprite-sheet.store.js';
@@ -19,11 +19,11 @@ import { ObjectLayerDto, isObjectLayerCid } from './object-layer.model.js';
 import { objectLayerIdentity } from './object-layer.identity.js';
 import { isObjectLayerAuthority, objectLayerCache, publishDefinition } from './object-layer.publication.js';
 import { purgeObjectLayers } from './object-layer.purge.js';
-import { resolveRegisteredCids } from '../../server/domain/object-layer-resolver.js';
+import { resolveRegisteredCids } from '../../runtime/express/domain/object-layer-resolver.js';
 import { isProfileRef } from '../../client/components/objectlayer-studio/ObjectLayerProtocol.js';
-import { DataQuery } from '../../server/storage/data-query.js';
-import { CacheService } from '../../server/storage/cache.js';
-import { assertOwnerOrAdmin } from '../../server/security/auth.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
+import { assertOwnerOrAdmin } from '../../runtime/express/security/auth.js';
 
 const logger = loggerFactory(import.meta);
 

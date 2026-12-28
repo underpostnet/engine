@@ -9,13 +9,13 @@
  * @module src/api/object-layer/object-layer.publication.js
  * @namespace ObjectLayerPublication
  */
-import { loggerFactory } from '@underpost/runtime/logging';
-import { consumesOf } from '../../server/domain/consumed-api.js';
-import { domainOrigin } from '../../server/domain/domain-client.js';
-import { publishObjectLayer } from '../../server/domain/object-layer-resolver.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { consumesOf } from '../../runtime/express/domain/consumed-api.js';
+import { domainOrigin } from '../../runtime/express/domain/domain-client.js';
+import { publishObjectLayer } from '../../runtime/express/domain/object-layer-resolver.js';
 import { canonicalObjectLayerBytes, objectLayerIdentity } from './object-layer.identity.js';
 import { objectLayerMfsPaths, storeResource } from './object-layer.ipfs.js';
-import { CACHE_POLICY, CacheService } from '../../server/storage/cache.js';
+import { CACHE_POLICY, CacheService } from '../../runtime/express/storage/cache.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -23,7 +23,7 @@ const logger = loggerFactory(import.meta);
  * The cache of the definitions a host serves: every list, every key, and the render File an item
  * label resolves to. Every write to the host's ObjectLayer collection or its atlases invalidates it.
  * @param {{host?:string,path?:string}} [options] - The API context.
- * @returns {import('../../server/storage/cache.js').CacheNamespace}
+ * @returns {import('../../runtime/express/storage/cache.js').CacheNamespace}
  * @memberof ObjectLayerPublication
  */
 export const objectLayerCache = (options) => CacheService.namespace(options, 'object-layer', CACHE_POLICY.registry);

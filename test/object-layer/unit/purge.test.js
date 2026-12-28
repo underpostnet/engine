@@ -35,13 +35,13 @@ vi.mock('../../../src/api/ipfs/ipfs.client.js', () => ({
     },
   },
 }));
-vi.mock('../../../src/server/domain/object-layer-resolver.js', () => ({
+vi.mock('../../../src/runtime/express/domain/object-layer-resolver.js', () => ({
   resolveRegisteredCids: async (cids) => {
     if (!ledger.answers) throw new Error('Registration safety: ItemLedger did not answer');
     return new Set(cids.filter((cid) => registered.has(cid)));
   },
 }));
-vi.mock('../../../src/server/storage/cache.js', () => ({
+vi.mock('../../../src/runtime/express/storage/cache.js', () => ({
   CACHE_POLICY: { registry: { ttlMs: 1 } },
   CacheService: { namespace: () => ({}), invalidate: (...args) => invalidations.push(args) },
 }));
