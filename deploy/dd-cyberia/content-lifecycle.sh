@@ -31,7 +31,7 @@ NEXT_STAGE=""
 #
 # Usage: cyberia <args...>
 cyberia() {
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin/cyberia $(printf '%q ' "$@")--env-path $ENV_PATH"
+    as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin/cyberia $(printf '%q ' "$@")--env-path $ENV_PATH"
 }
 
 # Prints <expression> of the JSON document a bin/cyberia command prints, as `data`. The log lines
@@ -68,10 +68,10 @@ require_terminal() {
 # one with the reason. Read all pages first: a cancel moves a cycle to the first page.
 cancel_open_cycles() {
     local page=0 pages=1 row ids open=() id
+    local open_row='[data.totalPages, ...data.data.filter(({ status }) => !["completed", "cancelled"].includes(status)).map(({ cycleId }) => cycleId)].join(" ")'
     while [ "$page" -lt "$pages" ]; do
         page=$((page + 1))
-        row="$(cyberia_json '[data.totalPages, ...data.data.filter(({ status }) => !["completed", "cancelled"].includes(status)).map(({ cycleId }) => cycleId)].join(" ")' \
-            content lifecycle list --limit 50 --page "$page")"
+        row="$(cyberia_json "$open_row" content lifecycle list --limit 50 --page "$page")"
         read -r pages ids <<<"$row"
         open+=($ids)
     done
@@ -116,9 +116,9 @@ stage_preflight() {
 
 stage_infrastructure_backup() {
     deploy_step "Back up $DEPLOY_ID" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin db $DEPLOY_ID --kubeadm --export --prune"
+        as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin db $DEPLOY_ID --kubeadm --export --prune"
     deploy_step "Restore drill of the $DEPLOY_ID backup" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin db $DEPLOY_ID --kubeadm --verify --restore-test"
+        as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin db $DEPLOY_ID --kubeadm --verify --restore-test"
     deploy_step "Record the infrastructure backup" \
         cyberia content lifecycle verify infrastructure-backup --cycle "$CYCLE_ID"
 }

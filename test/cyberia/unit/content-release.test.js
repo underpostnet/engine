@@ -23,6 +23,7 @@ const {
   contentPartitionOf,
   contentReleaseRowFactory,
   importArtifactContent,
+  liveChangeRefusal,
   pruneContentReleases,
   requiredCanonicalCids,
   settleCanonical,
@@ -1150,7 +1151,7 @@ describe('deploy pipeline', () => {
     const helper = script.slice(script.indexOf('content_release_skipped() {'), script.indexOf('# ── Stage D'));
     const candidate = script.slice(script.indexOf('stage_content_candidate() {'), script.indexOf('# ── Stage E'));
     const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
-    const run = (discard, live = false, reason = 'the hotfix is in the next release', served = 'v1') =>
+    const run = (discard, live = false, reason = 'the hotfix is in the next release', served = 'echo v1') =>
       spawnSync(
         'bash',
         [
@@ -1166,7 +1167,7 @@ describe('deploy pipeline', () => {
           group_step() { :; }
           deployment() { :; }
           DEPLOYMENT_ID=dep-1
-          served_content_release() { echo '${served}'; }
+          served_content_release() { ${served}; }
           wait_for_http() { :; }
           wait_for_content_release() { :; }
           ${helper}
@@ -1200,14 +1201,10 @@ describe('deploy pipeline', () => {
     const refused = run('v9', true);
     expect(refused.status).toBe(1);
     expect(refused.stdout).not.toContain('content-release-promote');
-    // `active` names the release the engine serves, once for the check and the promotion.
-    const active = run('active');
-    expect(active.stdout).toContain(`job: content-release-live-changes engine:1 live-changes ${flags}`);
-    expect(active.stdout).toContain(`job: content-release-promote engine:1 promote v2 ${flags}`);
-    const first = run('active', false, 'the hotfix is in the next release', '');
-    expect(first.status).toBe(0);
-    expect(first.stdout).toContain('job: content-release-live-changes engine:1 live-changes\n');
-    expect(first.stdout).not.toContain('--discard-live-changes');
+    // The Job reads the active release from the ledger: a host that does not answer yet stops no discard.
+    const active = run('active', false, 'the hotfix is in the next release', 'false');
+    const activeFlags = flags.replace('changes v1', 'changes active');
+    expect(active.stdout).toContain(`job: content-release-live-changes engine:1 live-changes ${activeFlags}`);
     // A discard without a reason, or with one a shell could read, stops before any stage.
     for (const reason of ['', 'quote"d'])
       expect(run('v1', false, reason)).toMatchObject({ status: 1, stdout: expect.not.stringContaining('job: ') });
@@ -1501,6 +1498,26 @@ describe('deploy pipeline', () => {
       '-lc build-locked-content /engine/cyberia-content',
       '-lc cd /engine && node bin/cyberia release verify',
     ]);
+  });
+});
+
+describe('the live changes that a promotion stops serving', () => {
+  const live = { release: { releaseId: 'v1' }, notice: 'Release v1 serves live changes: cyberia-map' };
+
+  it('blocks the promotion until the discard names the active release, by its id or as active, and says why', () => {
+    expect(liveChangeRefusal(live)).toContain('or pass --discard-live-changes v1 --discard-reason <why>');
+    for (const discardLiveChanges of ['v1', 'active']) {
+      expect(liveChangeRefusal(live, { discardLiveChanges })).toContain('Say why they stop serving');
+      expect(liveChangeRefusal(live, { discardLiveChanges, discardReason: 'exported' })).toBe('');
+    }
+    expect(liveChangeRefusal(live, { discardLiveChanges: 'v0', discardReason: 'exported' })).toContain(
+      'names v0, but the active release is v1',
+    );
+  });
+
+  it('blocks nothing with no live change or no active release, whatever the discard names', () => {
+    for (const release of [live.release, null])
+      expect(liveChangeRefusal({ release, notice: '' }, { discardLiveChanges: 'active' })).toBe('');
   });
 });
 

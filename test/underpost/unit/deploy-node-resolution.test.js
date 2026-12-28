@@ -50,6 +50,18 @@ describe('deploy node resolution', () => {
     ]);
   });
 
+  it('keeps the nodes of a deployment above the scheduling', () => {
+    const nodes = ['worker-node-2'];
+    expect(Underpost.deploy.resolveDeployNodes({ nodes, env: 'production' })).to.deep.equal(nodes);
+    expect(Underpost.namespace.schedule({ resource: 'workloads', nodes, environment: 'production' })).to.include({
+      mode: 'required',
+      source: 'the deployment',
+    });
+    expect(Underpost.deploy.resolveDeployNodes({ node: 'explicit-node', nodes, env: 'production' })).to.deep.equal([
+      'explicit-node',
+    ]);
+  });
+
   it('keeps the explicit node above the scheduling', () => {
     expect(Underpost.deploy.resolveDeployNodes({ node: 'explicit-node', env: 'production' })).to.deep.equal([
       'explicit-node',

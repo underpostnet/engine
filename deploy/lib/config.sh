@@ -5,6 +5,14 @@
 # checkout is a single edit instead of a sweep. Every name here resolves from the environment
 # first, which is how a run is retargeted without editing a script.
 
+# Runs a command as root: directly when this script is root (the executor, whose request delegation the environment
+# carries), else through `sudo -n`, which declines instead of prompting.
+#
+# Usage: as_root <command> [args...]
+as_root() {
+    if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n -- "$@"; fi
+}
+
 # The engine checkout every step runs in. The library helpers take it as an argument and fall
 # back to this, so a caller driving a second checkout passes that one explicitly.
 ENGINE_ROOT="${ENGINE_ROOT:-/home/dd/engine}"

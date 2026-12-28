@@ -78,8 +78,10 @@ const deployStateFactory = ({
     for (const { pid, command } of holders) blockers.push(`process ${pid} runs an operation: ${command}`);
   } else if (operations.length) {
     state = 'inconsistent';
-    for (const { operationId, runner, state: ended } of operations)
-      blockers.push(`operation ${operationId} of ${runner} stopped as ${ended}`);
+    for (const { operationId, runner, state: ended, deployId: owner = deployId } of operations)
+      blockers.push(
+        `operation ${operationId} of ${runner}${owner === deployId ? '' : ` ${owner}`} stopped as ${ended}`,
+      );
   } else if (descriptor && OPEN_STATES.includes(descriptor.state) && descriptor.deploymentId !== ownDeployment) {
     state = 'transitioning';
     blockers.push(`deployment ${descriptor.deploymentId} is ${descriptor.state}`);
@@ -164,10 +166,19 @@ const unreadableReason = (namespace) => {
  * @param {string} [params.hostTest] - The host that carries the colour of an instance.
  * @param {string} [params.ownDeployment] - The deployment the caller runs.
  * @param {boolean} [params.ownLock] - The caller holds the rollout lock.
+ * @param {string[]} [params.families] - The rollout targets of its instance families: a stopped one blocks it too.
  * @returns {Readonly<object>} A result of {@link deployStateFactory}.
  * @memberof DeployState
  */
-const observeDeployState = ({ deployId, env, options = {}, hostTest = '', ownDeployment = '', ownLock = false }) => {
+const observeDeployState = ({
+  deployId,
+  env,
+  options = {},
+  hostTest = '',
+  ownDeployment = '',
+  ownLock = false,
+  families = [],
+}) => {
   const namespace = Underpost.namespace.of('workloads', { environment: env, options: { ...options, deployId } });
   const identity = { deployId, env, namespace };
   const unreadable = unreadableReason(namespace);
@@ -203,7 +214,7 @@ const observeDeployState = ({ deployId, env, options = {}, hostTest = '', ownDep
     colours,
     descriptor: deploymentDescriptors(deployId, env)[0] ?? null,
     ownDeployment,
-    operations: openOperationRecords(deployId, env),
+    operations: [deployId, ...families].flatMap((target) => openOperationRecords(target, env)),
     holders: ownLock ? [] : hostLockHolders(rolloutLockName(deployId, env)),
   });
 };

@@ -23,6 +23,7 @@ import {
   refusal,
   replicasFactory,
   rolloutDeclaration,
+  servesFromImage,
   unreservedSnapshot,
 } from './scope.js';
 import Underpost from '../../index.js';
@@ -169,7 +170,10 @@ const redeployDeployment = async (input) => {
       });
       await operation.stage(
         'ready',
-        async () => Underpost.monitor.monitorReadyRunner(deployId, env, colour, ignorePods, namespace),
+        async () =>
+          Underpost.monitor.monitorReadyRunner(deployId, env, colour, ignorePods, namespace, {
+            readyGate: servesFromImage((await rolloutDeclaration(deployId)).build) ? 'kubernetes' : 'runtime',
+          }),
         { mutates: false },
       );
       await operation.stage(

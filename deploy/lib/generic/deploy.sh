@@ -20,10 +20,10 @@ main() {
     deploy_start "Starting remote deploy of $DEPLOYMENT_ID"
 
     deploy_step "Load host config" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin host load"
+        as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin host load"
 
     deploy_step "Deploy $DEPLOY_ID $DEPLOYMENT_ID" \
-        sudo -n -- /bin/bash -lc \
+        as_root /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin run deploy --deployment $DEPLOYMENT_ID --deploy-id $DEPLOY_ID --env $DEPLOY_ENV"
 }
 

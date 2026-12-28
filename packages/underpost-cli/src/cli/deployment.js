@@ -11,42 +11,55 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { loggerFactory } from '@underpostnet/runtime/logging';
-import { currentBranch, fetchRevision, githubSlug, remoteUrl, remoteUrlFactory } from '@underpostnet/runtime/git';
-import { parseRepositoryName } from '@underpostnet/runtime/repository';
+import {
+  currentBranch,
+  fetchRevision,
+  gitOutput,
+  githubSlug,
+  remoteUrl,
+  remoteUrlFactory,
+  repositoryIdentityFactory,
+  safeRunGit,
+} from '@underpostnet/runtime/git';
 import { assertSourceChannel } from '@underpostnet/runtime/release';
 import crypto from 'node:crypto';
 import { loadConfInstances } from '@underpostnet/runtime/config';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
 import { runCommandSync } from '../server/runtime/process.js';
 import { selectConfInstances } from '../server/runtime/conf.js';
-import { assertPrivateDestination } from '../server/github/repository-catalog.js';
-import {
-  canonicalJson,
-  checkoutSnapshot,
-  collectLifecycleInputs,
-  gitleaksScan,
-  lifecycleRoot,
-  toolchainOf,
-} from '../server/release/lifecycle.js';
+import { assertPrivateDestination, assertPrivateRepository } from '../server/github/repository-catalog.js';
+import { canonicalJson } from '../server/runtime/canonical-json.js';
+import { OPERATION_ID } from '../server/rollout/operation.js';
+import { rolloutDeclaration, servesFromImage } from '../server/rollout/scope.js';
+import { assertNoOpenOperation } from '../server/release/release-operation.js';
+import { toolchainOf } from '../server/build/evidence.js';
+import { checkoutSnapshot, collectLifecycleInputs, lifecycleRoot } from '../server/release/lifecycle.js';
 import {
   materializeConfiguration,
   materializeInstanceConfiguration,
   podIdentityProblems,
 } from '../server/release/workload-config.js';
-import { readProjection } from '../server/release/projection-publisher.js';
+import { projectionTrailers, readProjection } from '../server/release/projection-publisher.js';
 import {
-  baseImagesOf,
-  configProblems,
-  contextProblems,
-  dockerfileProblems,
-  exportSbomPaths,
-  imageLayers,
-  layerProblems,
-  lockfileDependencies,
-  materializeSource,
-  provenanceOf,
-  sbomOf,
-  storeImageEvidence,
+  allowedSignersOf as releaseAllowedSigners,
+  confirmReleaseImage,
+  findReleaseDirectory,
+  generatedControlPlane,
+  hostCheckoutProblems,
+  missingTransfers,
+  readManifest,
+  releaseGroupOf,
+  releaseRepositories,
+  releaseScopeOf,
+  sourceGitDir,
+} from '../server/release/private-release.js';
+import { sourceRemoteProblems } from '../server/release/source-policy.js';
+import { resolveRouteRepositories, routeContext } from '../server/release/route-repositories.js';
+import {
+  imageInventory,
+  inspectBuiltImage,
+  recordImageEvidence,
+  stageBuildContext,
 } from '../server/release/image-build.js';
 import { liveReferences, prunePlan } from '../server/release/prune-plan.js';
 import {
@@ -55,10 +68,12 @@ import {
   appendRestorePoint,
   attachComponent,
   beginStep,
+  closeGroup,
   componentPins,
   endStep,
   groupProblems,
   groupRecoveryOf,
+  groupState,
   planGroup,
   readGroup,
   recordGroupState,
@@ -78,8 +93,11 @@ import {
   transitionDeployment,
   verifyInstancePods,
   verifyPods,
+  workloadOf,
 } from '../server/release/deployment-descriptor.js';
 import { acquireHostLock } from '../server/runtime/host-lock.js';
+import { authContext, releaseSigners } from './auth.js';
+import { sendImageRequest } from './private-release.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -154,6 +172,27 @@ const withDeploymentLock = async ({ deployId, env }, change) => {
 };
 
 /**
+ * The release group a subject names: a group id, or the newest group of a deploy id.
+ * @param {string} subject
+ * @param {{env?: string}} [options]
+ * @returns {object}
+ */
+const groupOf = (subject, { env } = {}) => {
+  const group = /^grp-/.test(`${subject}`) ? readGroup(subject) : releaseGroups(subject, env || 'production')[0];
+  if (!group) throw new Error(`No release group of ${subject}`);
+  return group;
+};
+
+/** The deployment a subject names: by its id, or the newest one of a deploy id or of one of its instance families. */
+const descriptorOf = (subject, { env, instance } = {}) => {
+  if (/^dep-/.test(`${subject}`)) return readDescriptor(subject);
+  const target = instance ? `${subject}-${instance}` : subject;
+  const [newest] = deploymentDescriptors(target, env || 'production');
+  if (!newest) throw new Error(`No deployment of ${target}`);
+  return newest;
+};
+
+/**
  * Runs one change of the release groups of a deploy id under a host lock.
  * @param {{deployId: string, env: string}} group
  * @param {Function} change
@@ -201,45 +240,114 @@ const instanceComponent = (deployId, family, policy, only = []) => {
 const groupComponentOf = (descriptor) =>
   descriptor.component?.kind === 'instance' ? descriptor.component.runtime.replace(/^.*-/, '') : 'engine';
 
-/** The workload a deployment belongs to: itself, or the workload of its instance family. */
-const workloadOf = (descriptor) => descriptor.component?.workload ?? descriptor.deployId;
-
-/** The engine files a deploy host rewrites itself: the dependency manifest of the deploy, installed by `prepare_host`. */
-const DEPLOY_MANIFEST_PATHS = Object.freeze(['package.json', 'package-lock.json']);
+/** The allowed signers of release signatures: the signers the verified policy of this host names. */
+const allowedSignersOf = () => releaseAllowedSigners();
 
 /**
- * The source provenance of a deployment: the control-plane commit (the canonical engine checkout that runs the
- * deploy), the workload source projection the private channel serves and the engine commit that generated it, the
- * engine-private commit, the digest of the installed deploy manifest, the locked product sources, the workspace
- * packages and the toolchain. Refuses a control plane that is not the canonical engine or has any other change, and a
- * workload source generated from another engine commit.
+ * The release a deployment deploys, read from its signed manifest: refused unless the manifest verifies, belongs to the
+ * workload in production, has the digest the deployment names, and the policy accepts its signers.
+ * @param {{releaseId: string, digest?: string}} release
+ * @param {string} deployId - The workload.
+ * @returns {{manifest: object, plan: object, directory: string}}
+ */
+const releaseOf = (release, deployId) => {
+  const context = authContext();
+  const read = readManifest({ releaseId: release.releaseId, allowedSigners: allowedSignersOf() });
+  if (read.manifest.deployId !== deployId)
+    throw new Error(`${release.releaseId} releases ${read.manifest.deployId}, not ${deployId}`);
+  if (release.digest && read.manifest.digest !== release.digest)
+    throw new Error(`${release.releaseId} does not match the digest ${release.digest}`);
+  releaseSigners({ context, operation: 'private-release.deploy', read });
+  return read;
+};
+
+/**
+ * The sources of a deployment of a signed private release: the identities its manifest pins. Refuses a control host
+ * whose control plane or shared configuration differs from the release, or reads any remote outside it.
+ * @param {object} descriptor
+ * @returns {object}
+ */
+const releaseSourcesOf = (descriptor) => {
+  const { manifest, plan, directory } = releaseOf(descriptor.release, workloadOf(descriptor));
+  const problems = hostCheckoutProblems({ plan, engineRoot: process.cwd(), directory });
+  if (problems.length) throw new Error(`The control host differs from ${manifest.releaseId}: ${problems.join('; ')}`);
+  const { controlPlane, shared, workload, workloadConfig, products } = manifest.sources;
+  const common = { controlPlane, shared, release: descriptor.release, toolchain: toolchainOf() };
+  if (descriptor.component?.kind !== 'instance') return { ...common, workload, workloadConfig, products };
+  const name = descriptor.component.repository.split('/')[1];
+  const product = products.find((entry) => entry.name === name);
+  if (!product) throw new Error(`${manifest.releaseId} pins no ${name}`);
+  return {
+    ...common,
+    product: {
+      name,
+      repository: product.repository,
+      revision: product.commit,
+      tree: product.tree,
+      lockedBy: product.lockedBy,
+    },
+  };
+};
+
+/**
+ * The site repositories and the routes of an image that serves its routes, from the server configuration at an
+ * engine-private commit. Refuses a repository that is not private.
+ * @param {string} deployId
+ * @param {string} commit
+ * @returns {Promise<{sites?: object[], routes?: object[]}>} Empty for any other image.
+ */
+const routeSourcesOf = async (deployId, commit) => {
+  const { build } = (await loadDeployCatalog(deployId)).capabilities ?? {};
+  if (build?.routes !== 'image') return {};
+  const { stdout } = safeRunGit('./engine-private', ['show', `${commit}:conf/${deployId}/conf.server.json`]);
+  return resolveRouteRepositories(JSON.parse(stdout), { describe: (slug) => assertPrivateRepository({ slug }) });
+};
+
+/**
+ * The source provenance of a deployment: the private control-plane source that runs the deploy and the engine commit
+ * it projects, the workload source projection the private channel serves, the engine-private commit, the digest of
+ * the installed deploy manifest, the locked product sources, the workspace packages and the toolchain. A deployment of
+ * a signed release takes its sources from the manifest. Refuses a control plane that reads any remote but its private
+ * source, or has any other change, and a workload source generated from another engine commit than the control plane
+ * projects: both trailers are lineage, checked against each other.
  * @param {{deployId: string, channel: string}} descriptor
  * @returns {Promise<object>}
  */
 const sourcesOf = async (descriptor) => {
+  if (descriptor.release) return releaseSourcesOf(descriptor);
   const { channel } = descriptor;
   const deployId = workloadOf(descriptor);
   if (channel !== 'private') throw new Error('A production deployment builds from the private channel');
-  const controlPlane = githubSlug(remoteUrl(process.cwd()) ?? '');
-  if (parseRepositoryName(controlPlane.split('/')[1] ?? '').role !== 'canonical-monorepo')
+  const { controlPlane } = releaseRepositories({ deployId, owner: repositoryIdentityFactory().owner });
+  const remotes = sourceRemoteProblems({
+    checkouts: [{ name: 'control plane', dir: process.cwd() }],
+    repositories: [controlPlane],
+  });
+  if (remotes.length)
     throw new Error(
-      `The control plane checkout is ${controlPlane || 'no GitHub checkout'}: it runs the canonical engine, never a workload source`,
+      `The control plane checkout reads ${remotes.map(({ url, class: cls }) => `${url || 'no remote'} (${cls})`).join(', ')}: ` +
+        `it runs the private control-plane source ${controlPlane} only`,
     );
   const inputs = await collectLifecycleInputs({ root: process.cwd(), deployIds: [deployId] });
-  const foreign = inputs.engine.changes.filter(({ path }) => !DEPLOY_MANIFEST_PATHS.includes(path));
+  const foreign = inputs.engine.changes.filter(({ path }) => !generatedControlPlane(path));
   if (foreign.length)
     throw new Error(
-      `The engine checkout has ${foreign.length} changes besides the deploy manifest ` +
+      `The engine checkout has ${foreign.length} changes the node does not write itself ` +
         `(${foreign
           .slice(0, 10)
           .map(({ path }) => path)
           .join(', ')}): a production deployment builds committed source only`,
     );
   if (!inputs.privateConf.revision) throw new Error('engine-private is not a checkout: no shared configuration commit');
+  const lineage = projectionTrailers(gitOutput(['log', '-1', '--format=%B', 'HEAD'], { cwd: process.cwd() })).source;
+  const projected = /^engine@([0-9a-f]{40})$/.exec(lineage)?.[1] ?? '';
+  if (!projected)
+    throw new Error(`${controlPlane}@${inputs.engine.revision.slice(0, 12)} records no Underpost-Source engine commit`);
   const controlPlaneSection = {
     repository: controlPlane,
     commit: inputs.engine.revision,
     branch: inputs.engine.branch,
+    lineage: { repository: 'engine', commit: projected },
     manifest: inputs.engine.changes.map(({ path, sha256 }) => ({ path, sha256 })),
   };
   const shared = { repository: 'engine-private', commit: inputs.privateConf.revision };
@@ -264,10 +372,10 @@ const sourcesOf = async (descriptor) => {
     repository: `${process.env.GITHUB_USERNAME}/${Underpost.repo.engineSourceRepoFactory(deployId, channel)}`,
     role: 'private-source-channel',
   });
-  if (workload.generator !== inputs.engine.revision)
+  if (workload.generator !== projected)
     throw new Error(
       `${workload.repository}@${workload.commit.slice(0, 12)} was generated from engine ${workload.generator.slice(0, 12)}, ` +
-        `not from the control plane ${inputs.engine.revision.slice(0, 12)}: publish the projection of this commit ` +
+        `but the control plane projects engine ${projected.slice(0, 12)}: publish both from one engine commit ` +
         `(node bin/build ${deployId} --channel private --source-sync)`,
     );
   return {
@@ -281,6 +389,7 @@ const sourcesOf = async (descriptor) => {
       ...(lockedBy ? { lockedBy } : {}),
       ...(lock ? { lock } : {}),
     })),
+    ...(await routeSourcesOf(deployId, shared.commit)),
     packages: inputs.packages.map(({ name, version, manifestSha256 }) => ({ name, version, manifestSha256 })),
     imageLock: inputs.deploys[0]?.image?.lock ?? '',
     toolchain: toolchainOf(),
@@ -417,13 +526,18 @@ const configureDeployment = async (deploymentId, options) => {
     logger.info('Deployment configured', summary);
     return saved;
   }
-  const slug = `${process.env.GITHUB_USERNAME}/${Underpost.repo.configRepoFactory(deployId)}`;
-  await assertPrivateDestination({ slug, role: 'workload-config' });
-  const projection = options.configCommit
-    ? { commit: options.configCommit, source: '' }
+  // A release acquired its configuration repository: the deploy reads that copy and no remote.
+  const release = descriptor.release ? releaseOf(descriptor.release, workloadOf(descriptor)) : null;
+  const slug = release
+    ? release.manifest.sources.workloadConfig.repository
+    : `${process.env.GITHUB_USERNAME}/${Underpost.repo.configRepoFactory(deployId)}`;
+  if (!release) await assertPrivateDestination({ slug, role: 'workload-config' });
+  const pinned = (!release && options.configCommit) || descriptor.sources.workloadConfig?.commit;
+  const projection = pinned
+    ? { commit: pinned, source: '' }
     : readProjection({ repository: slug, role: 'workload-config' });
   const shared = `engine-private@${descriptor.sources.shared.commit}`;
-  if (!options.configCommit && projection.source !== shared)
+  if (!pinned && projection.source !== shared)
     throw new Error(
       `${slug}@${projection.commit.slice(0, 12)} was published from ${projection.source || 'no recorded source'}, ` +
         `not from ${shared}: run the --conf publication of ${deployId} from that engine-private commit`,
@@ -434,9 +548,14 @@ const configureDeployment = async (deploymentId, options) => {
       deployId,
       env,
       namespace: descriptor.cluster.namespace,
-      config: { repository: slug, url: remoteUrlFactory(slug), commit: projection.commit },
+      config: {
+        repository: slug,
+        url: release ? sourceGitDir(release.directory, 'workloadConfig') : remoteUrlFactory(slug),
+        commit: projection.commit,
+      },
       engine: { root: './engine-private', commit: descriptor.sources.shared.commit },
       bundle: descriptor.artifacts?.bundle?.reference ?? '',
+      client: (await loadDeployCatalog(deployId)).capabilities?.build?.client ?? '',
       releaseNamespace: Underpost.namespace.of('releases', { options: { env, deployId } }),
       scratch: nodePath.join(scratch, 'config'),
       secrets: Underpost.secret,
@@ -470,9 +589,11 @@ const configureDeployment = async (deploymentId, options) => {
 /**
  * The image a deployment builds: its repository, the exact sources of its staged context, its Dockerfile and its build
  * arguments. A workload builds with the Dockerfile and release repositories its catalog `build` capability names,
- * beside its workload source; an instance builds its product repository with the Dockerfile at its root.
+ * beside its workload source; an image that serves its routes also takes their repositories and the route list. An
+ * instance builds its product repository with the Dockerfile at its root.
  * @param {object} descriptor - A resolved deployment.
- * @returns {Promise<{repository: string, revision: string, sources: object[], dockerfile: string, buildArgs: object}>}
+ * @returns {Promise<{repository: string, revision: string, sources: object[], files?: object, dockerfile: string,
+ *   buildArgs: object}>}
  */
 const imagePlanOf = async (descriptor) => {
   const { sources } = descriptor;
@@ -505,10 +626,14 @@ const imagePlanOf = async (descriptor) => {
       checkout: nodePath.resolve(name),
     };
   });
+  const served = sources.routes
+    ? routeContext({ ...sources, reach: ({ repository }) => ({ url: remoteUrlFactory(repository) }) })
+    : { sources: [], files: {} };
   return {
     strategy: build.strategy,
     repository: build.image,
     revision: sources.workload.commit,
+    files: served.files,
     sources: [
       {
         at: 'engine',
@@ -517,6 +642,7 @@ const imagePlanOf = async (descriptor) => {
         url: remoteUrlFactory(sources.workload.repository),
       },
       ...products,
+      ...served.sources,
     ],
     dockerfile: build.dockerfile,
     buildArgs: {
@@ -525,15 +651,6 @@ const imagePlanOf = async (descriptor) => {
       WORKLOAD_COMMIT: sources.workload.commit,
     },
   };
-};
-
-/** The local digest of a base image, or '' when root Podman does not hold it. */
-const baseImageDigest = (image) => {
-  const { code, stdout } = runCommandSync('podman', ['image', 'inspect', '--format', '{{.Digest}}', image], {
-    disableLog: true,
-    silentOnError: true,
-  });
-  return code === 0 ? `${stdout}`.trim().replace(/^sha256:/, '') : '';
 };
 
 /**
@@ -572,6 +689,71 @@ const distributePrebuilt = async (descriptor, plan, options) => {
 };
 
 /**
+ * Puts the image of a signed private release on the nodes of a deployment: the release built it offline and
+ * transferred it; each node of the deployment confirms that digest with its import receipt, and this records it.
+ * Nothing is built.
+ * @param {object} descriptor - A resolved deployment of a release.
+ * @returns {Promise<object>} The image section of the descriptor.
+ */
+const distributeRelease = async (descriptor) => {
+  const { deploymentId } = descriptor;
+  const { manifest, plan, directory } = releaseOf(descriptor.release, workloadOf(descriptor));
+  const component = groupComponentOf(descriptor);
+  const image = manifest.images[component];
+  if (!image) throw new Error(`${manifest.releaseId} holds no ${component} image`);
+  const nodes = descriptor.cluster.nodes;
+  const outside = nodes.filter((node) => !manifest.target.nodes.includes(node));
+  if (!nodes.length || outside.length)
+    throw new Error(
+      `${deploymentId} runs on ${outside.join(', ') || 'no node'}, outside the nodes of ${manifest.releaseId}`,
+    );
+  const missing = missingTransfers({ manifest, directory }).filter((pair) => {
+    const [of, node] = pair.split('/');
+    return of === component && nodes.includes(node);
+  });
+  if (missing.length)
+    throw new Error(`${manifest.releaseId} did not reach ${missing.join(', ')}: run private-release transfer first`);
+  await withDeploymentLock(descriptor, async () =>
+    beginOperation(readDescriptor(deploymentId), 'distribute', {
+      image: image.repository,
+      digest: image.digest,
+      nodes,
+    }),
+  );
+  const held = await confirmReleaseImage({
+    manifest,
+    directory,
+    component,
+    nodes,
+    approvalDigest: plan.digest,
+    sendImage: sendImageRequest,
+  });
+  const record = {
+    strategy: 'private-release',
+    reference: image.reference,
+    digest: image.digest,
+    platform: image.platform,
+    sbom: image.sbom,
+    provenance: image.provenance,
+    release: descriptor.release,
+  };
+  await withDeploymentLock(descriptor, async () => {
+    const built = transitionDeployment(readDescriptor(deploymentId), 'built', {
+      artifacts: { ...descriptor.artifacts, image: record },
+    });
+    transitionDeployment(built, 'distributed', {
+      artifacts: {
+        ...built.artifacts,
+        image: { ...record, nodes: held },
+      },
+    });
+  });
+  logger.info('Deployment image of the release on its nodes', { deploymentId, image: image.reference, nodes });
+  console.log(image.reference);
+  return record;
+};
+
+/**
  * Builds the image of a resolved deployment from a staged context and distributes it: see
  * {@link UnderpostDeployment.API.build}.
  */
@@ -579,28 +761,19 @@ const buildDeployment = async (deploymentId, options = {}) => {
   const descriptor = readDescriptor(deploymentId);
   if (descriptor.state !== 'resolved')
     throw new Error(`Deployment ${deploymentId} is ${descriptor.state}: it builds once, from resolved`);
+  if (descriptor.release) return distributeRelease(descriptor);
   const plan = await imagePlanOf(descriptor);
   if (plan.strategy === 'prebuilt') return distributePrebuilt(descriptor, plan, options);
   fs.mkdirpSync(nodePath.join(lifecycleRoot(), 'builds'));
   const work = fs.mkdtempSync(nodePath.join(lifecycleRoot(), 'builds', `${deploymentId}-`));
-  const context = nodePath.join(work, 'context');
   try {
-    if (plan.sources[0].at !== '.') fs.mkdirpSync(context);
-    const materials = plan.sources.map(({ at, ...source }) => ({
-      at,
-      ...materializeSource({ ...source, target: at === '.' ? context : nodePath.join(context, at) }),
-    }));
-    if (plan.dockerfile) fs.copyFileSync(plan.dockerfile, nodePath.join(context, 'Dockerfile'));
-    const dockerfileText = fs.readFileSync(nodePath.join(context, 'Dockerfile'), 'utf8');
-    const scan = await gitleaksScan(context, { report: nodePath.join(work, 'gitleaks.json') });
-    const problems = [
-      ...dockerfileProblems(dockerfileText).map((rule) => `Dockerfile: ${rule}`),
-      ...contextProblems(context).map(({ path, rule, line }) => `${path}${line ? `:${line}` : ''}: ${rule}`),
-      ...(scan.findings ? [`${scan.findings} gitleaks findings`] : []),
-    ];
-    if (problems.length)
-      throw new Error(`The build context of ${deploymentId} is not clean: ${problems.slice(0, 20).join('; ')}`);
-    const lockfiles = lockfileDependencies(context);
+    const staged = await stageBuildContext({
+      sources: plan.sources,
+      dockerfile: plan.dockerfile,
+      files: plan.files,
+      work,
+      scanConfig: nodePath.join(process.cwd(), '.gitleaks.toml'),
+    });
     await withDeploymentLock(descriptor, async () =>
       beginOperation(readDescriptor(deploymentId), 'distribute', {
         image: plan.repository,
@@ -613,101 +786,42 @@ const buildDeployment = async (deploymentId, options = {}) => {
     const released = Underpost.image.release({
       imageName: plan.repository,
       revision: plan.revision,
-      path: context,
+      path: staged.context,
       buildArgs: plan.buildArgs,
       details: true,
       nodes: descriptor.cluster.nodes.join(','),
       sshKeyPath: options.sshKeyPath,
       check: (reference) => {
-        const inspect = JSON.parse(
-          runCommandSync('podman', ['image', 'inspect', reference], { disableLog: true }).stdout,
-        )[0];
-        const layers = imageLayers({ reference, scratch: work });
-        inspection = {
-          layers: layers.length,
-          problems: [
-            ...configProblems(inspect).map(({ where, rule }) => `${where}: ${rule}`),
-            ...layerProblems(layers).map(({ layer, path }) => `${layer.slice(0, 19)} ${path}: forbidden-path`),
-          ],
-          rootfs: exportSbomPaths({ reference, target: nodePath.join(work, 'rootfs') }),
-        };
-        if (inspection.problems.length)
-          throw new Error(`The image ${reference} is not clean: ${inspection.problems.slice(0, 20).join('; ')}`);
+        inspection = inspectBuiltImage({ reference, work });
       },
     });
-    const finishedOn = new Date().toISOString();
     const digest = imageDigestOf(released.digest);
-    const subject = { name: plan.repository, digest };
-    const { controlPlane } = descriptor.sources;
-    const evidence = storeImageEvidence({
+    const evidence = recordImageEvidence({
       repository: plan.repository,
       digest,
-      documents: {
-        'sbom.cdx.json': sbomOf({ rootfs: inspection.rootfs, subject }),
-        'scan.json': {
-          subject,
-          context: {
-            problems: 0,
-            gitleaks: scan,
-            excluded: materials.flatMap(({ at, excluded }) => excluded.map((path) => `${at}/${path}`)),
-          },
-          image: { layers: inspection.layers, problems: 0 },
-        },
+      inventory: imageInventory({ repository: plan.repository, digest, inspection, staged }),
+      materials: staged.materials,
+      lockfiles: staged.lockfiles,
+      externalParameters: {
+        image: plan.repository,
+        revision: plan.revision,
+        dockerfile: plan.dockerfile || 'Dockerfile',
+        buildArgs: plan.buildArgs,
       },
-    });
-    const baseImages = baseImagesOf(dockerfileText).map((image) => ({
-      uri: `oci://${image}`,
-      digest: { sha256: baseImageDigest(image) },
-    }));
-    const builder = {
-      id: `https://underpost.net/builder/control-host/${os.hostname()}`,
-      version: {
-        underpost: Underpost.version,
-        podman: `${runCommandSync('podman', ['--version'], { disableLog: true, silentOnError: true }).stdout}`.trim(),
+      controlPlane: descriptor.sources.controlPlane,
+      metadata: {
+        invocationId: `${deploymentId}/${crypto.randomUUID()}`,
+        startedOn,
+        finishedOn: new Date().toISOString(),
       },
-    };
-    const provenance = storeImageEvidence({
-      repository: plan.repository,
-      digest,
-      documents: {
-        'provenance.intoto.json': provenanceOf({
-          subject,
-          externalParameters: {
-            image: plan.repository,
-            revision: plan.revision,
-            dockerfile: plan.dockerfile || 'Dockerfile',
-            buildArgs: plan.buildArgs,
-          },
-          dependencies: [
-            ...materials.map(({ at, repository, commit, tree }) => ({
-              name: at,
-              uri: `git+https://github.com/${repository}@${commit}`,
-              digest: { gitCommit: commit, gitTree: tree },
-            })),
-            {
-              name: 'underpost-cli',
-              uri: `git+https://github.com/${controlPlane.repository}@${controlPlane.commit}#packages/underpost-cli`,
-              digest: { gitCommit: controlPlane.commit },
-            },
-            ...baseImages,
-            ...lockfiles,
-          ],
-          builder,
-          metadata: { invocationId: `${deploymentId}/${crypto.randomUUID()}`, startedOn, finishedOn },
-          byproducts: Object.entries(evidence).map(([name, { sha256 }]) => ({ name, digest: { sha256 } })),
-        }),
-      },
+      version: Underpost.version,
     });
     const image = {
       reference: released.digest,
       digest,
       revision: plan.revision,
-      sources: materials.map(({ at, repository, commit, tree }) => ({ at, repository, commit, tree })),
-      baseImages,
-      builder,
-      sbom: { format: 'CycloneDX 1.5', ...evidence['sbom.cdx.json'] },
-      scan: evidence['scan.json'],
-      provenance: { format: 'in-toto v1, SLSA provenance v1', ...provenance['provenance.intoto.json'] },
+      sources: staged.materials.map(({ at, repository, commit, tree }) => ({ at, repository, commit, tree })),
+      ...evidence,
     };
     await withDeploymentLock(descriptor, async () => {
       const built = transitionDeployment(readDescriptor(deploymentId), 'built', {
@@ -853,6 +967,20 @@ class UnderpostDeployment {
       const group = options.group ? readGroup(options.group) : null;
       if (group && (group.deployId !== deployId || group.env !== env))
         throw new Error(`Release group ${group.groupId} belongs to ${group.deployId} ${group.env}`);
+      const named = options.release ? { releaseId: options.release } : (group?.release ?? null);
+      if (named && policy !== 'immutable') throw new Error('A private release deploys to production only');
+      const manifest = named ? releaseOf(named, deployId).manifest : null;
+      const release = manifest ? { releaseId: named.releaseId, digest: manifest.digest } : null;
+      if (group?.release && release?.digest !== group.release.digest)
+        throw new Error(`Release group ${group.groupId} deploys ${group.release.releaseId}, not ${release?.releaseId}`);
+      const requested = parseList(options.nodes);
+      if (manifest && requested.length)
+        throw new Error(`${named.releaseId} names its workload nodes: --nodes and --release exclude each other`);
+      const nodes = manifest
+        ? manifest.target.workloadNodes
+        : Underpost.namespace.schedule({ resource: 'workloads', environment: env, nodes: requested }).nodes;
+      if (manifest && !nodes?.length)
+        throw new Error(`The plan of ${named.releaseId} names no workload node: make a new plan`);
       const descriptor = await withDeploymentLock({ deployId: target, env }, async () =>
         planDeployment({
           deployId: target,
@@ -860,7 +988,7 @@ class UnderpostDeployment {
           channel: policy === 'immutable' || options.channel ? assertSourceChannel(options.channel || 'private') : '',
           instances: component.instances ?? parseList(options.instances),
           namespace: Underpost.namespace.of('workloads', { options: { env, deployId } }),
-          nodes: parseList(options.nodes),
+          nodes,
           controlHost: os.hostname(),
           actor: process.env.SUDO_USER || os.userInfo().username,
           component,
@@ -868,6 +996,7 @@ class UnderpostDeployment {
           replicas: options.replicas ? Number(options.replicas) : null,
           replicasFrom: options.replicasFrom ?? (options.replicas ? '--replicas' : ''),
           operationId: options.operationId ?? '',
+          release,
         }),
       );
       if (group)
@@ -881,6 +1010,7 @@ class UnderpostDeployment {
         deploymentId: descriptor.deploymentId,
         previous: descriptor.previous?.deploymentId ?? 'none',
         group: descriptor.group || 'none',
+        release: descriptor.release?.releaseId ?? 'none',
       });
       console.log(descriptor.deploymentId);
       return descriptor;
@@ -907,13 +1037,15 @@ class UnderpostDeployment {
      * `--image` with `--node-digests` the image and its transfer, `--bundle`, `--content-release`, `--colour` and
      * `--previous-colour` the rollout inputs, `--error` a redacted failure. `--intent <kind>` records the intent of a
      * side effect before it starts; the next state records its result.
-     * @param {string} deploymentId
-     * @param {object} [options]
+     * @param {string} subject - A deployment id, or a deploy id for its newest deployment: a request to a node names
+     *   the deploy id, which resolves on a host that does not hold the deployment.
+     * @param {object} [options] - `env` and `instance` select the newest deployment of a deploy id.
      * @returns {Promise<object>} The descriptor.
      * @memberof UnderpostDeployment
      */
-    async record(deploymentId, options = {}) {
-      return withDeploymentLock(readDescriptor(deploymentId), () => recordDeployment(deploymentId, options));
+    async record(subject, options = {}) {
+      const descriptor = descriptorOf(subject, options);
+      return withDeploymentLock(descriptor, () => recordDeployment(descriptor.deploymentId, options));
     },
 
     /**
@@ -933,14 +1065,15 @@ class UnderpostDeployment {
 
     /**
      * Verifies the pods of a colour against a deployment: each container runs the image digest of the descriptor,
-     * each pod mounts its ConfigMap and Secret. Moves the deployment to `--state` (`ready` by default); `--dry-run`
-     * only reports, so an older deployment's restarted pods are checked without changing its record.
+     * each pod mounts its ConfigMap and Secret, or neither when its image serves the workload. Moves the deployment to
+     * `--state` (`ready` by default); `--dry-run` only reports, so an older deployment's restarted pods are checked
+     * without changing its record.
      * @param {string} deploymentId
      * @param {{colour?: string, state?: string, dryRun?: boolean}} [options]
-     * @returns {object} The verification, or the descriptor.
+     * @returns {Promise<object>} The verification, or the descriptor.
      * @memberof UnderpostDeployment
      */
-    verify(deploymentId, options = {}) {
+    async verify(deploymentId, options = {}) {
       const descriptor = readDescriptor(deploymentId);
       if (descriptor.component?.kind === 'instance') {
         const results = descriptor.component.instances.map((instance) => {
@@ -985,7 +1118,8 @@ class UnderpostDeployment {
         { disableLog: true },
       );
       const pods = JSON.parse(stdout).items.filter((pod) => !pod.metadata?.deletionTimestamp);
-      const result = verifyPods(descriptor, pods);
+      const { build } = await rolloutDeclaration(descriptor.deployId);
+      const result = verifyPods(descriptor, pods, { imageEntry: servesFromImage(build) });
       logger.info(`Deployment ${result.ok ? 'pods match' : 'pods differ'}`, { deploymentId, colour, ...result });
       if (options.dryRun) {
         if (!result.ok) throw new Error(`Pods of ${colour} differ from ${deploymentId}: ${result.problems.join('; ')}`);
@@ -1001,17 +1135,14 @@ class UnderpostDeployment {
     },
 
     /**
-     * Prints a descriptor: by deployment id, or the newest of a deploy id.
+     * Prints a descriptor: by deployment id, or the newest of a deploy id or of its instance family.
      * @param {string} subject
-     * @param {{env?: string}} [options]
+     * @param {{env?: string, instance?: string, field?: string}} [options]
      * @returns {object}
      * @memberof UnderpostDeployment
      */
     show(subject, options = {}) {
-      const descriptor = /^dep-/.test(`${subject}`)
-        ? readDescriptor(subject)
-        : deploymentDescriptors(subject, options.env || 'production')[0];
-      if (!descriptor) throw new Error(`No deployment of ${subject}`);
+      const descriptor = descriptorOf(subject, options);
       if (!options.field) {
         console.log(JSON.stringify(descriptor, null, 2));
         return descriptor;
@@ -1051,13 +1182,15 @@ class UnderpostDeployment {
      * configure operation intended. A run that changed nothing it cannot see is recorded failed; one whose candidate
      * may serve is recorded `rollback-started` and its rollback inputs are printed as `KEY=value` lines for
      * `sync-deploy.sh` (RECOVER_DEPLOYMENT=<id>); anything else is recorded `recovery-required`. Safe to repeat.
-     * @param {string} deploymentId
-     * @param {{observe?: Function}} [options] - `observe`: reads the cluster; kubectl otherwise.
+     * @param {string} subject - A deployment id, or a deploy id for its newest deployment.
+     * @param {{observe?: Function, env?: string, instance?: string}} [options] - `observe`: reads the cluster; kubectl
+     *   otherwise. `instance`: the instance family of the deploy id.
      * @returns {Promise<object>} The recovery.
      * @memberof UnderpostDeployment
      */
-    async recover(deploymentId, { observe = observeCluster } = {}) {
-      return withDeploymentLock(readDescriptor(deploymentId), async () => {
+    async recover(subject, { observe = observeCluster, ...options } = {}) {
+      const { deploymentId, ...target } = descriptorOf(subject, options);
+      return withDeploymentLock(target, async () => {
         const descriptor = readDescriptor(deploymentId);
         const recovery =
           descriptor.component?.kind === 'instance' && ['applied', 'ready', 'promoted'].includes(descriptor.state)
@@ -1120,23 +1253,42 @@ class UnderpostDeployment {
     },
 
     /**
-     * Plans a release group of a deploy id and prints its id on the last line. Refuses while another is open.
+     * Plans a release group of a deploy id and prints its id on the last line. Refuses while another is open. A group
+     * of a release carries the images of its manifest and the step components of its release group.
      * @param {string} deployId
-     * @param {{env?: string}} [options]
+     * @param {{env?: string, release?: string, engineFirst?: boolean, skipContentRelease?: boolean}} [options] -
+     *   `engineFirst`: no colour serves, so the engine rolls out before its content candidate. `skipContentRelease`:
+     *   the runtime keeps the content release that serves, with its live changes.
      * @returns {Promise<object>} The group.
      * @memberof UnderpostDeployment
      */
     async groupPlan(deployId, options = {}) {
       const env = options.env || 'production';
+      if (options.release && env !== 'production') throw new Error('A private release deploys to production only');
+      if (options.release && !OPERATION_ID.test(`${options.operation ?? ''}`))
+        throw new Error('group-plan --release needs --operation <the supervised deploy operation>');
+      const manifest = options.release ? releaseOf({ releaseId: options.release }, deployId).manifest : null;
+      const release = manifest
+        ? { releaseId: options.release, digest: manifest.digest, operationId: options.operation }
+        : null;
+      const scope = manifest ? releaseScopeOf(Object.keys(manifest.images), await releaseGroupOf(deployId)) : undefined;
       const group = await withGroupLock({ deployId, env }, async () =>
         planGroup({
           deployId,
           env,
           actor: process.env.SUDO_USER || os.userInfo().username,
           controlHost: os.hostname(),
+          release,
+          scope,
+          engineFirst: options.engineFirst === true,
+          skipContentRelease: options.skipContentRelease === true,
         }),
       );
-      logger.info('Release group planned', { groupId: group.groupId, previous: group.previous || 'none' });
+      logger.info('Release group planned', {
+        groupId: group.groupId,
+        scope: group.scope,
+        previous: group.previous || 'none',
+      });
       console.log(group.groupId);
       return group;
     },
@@ -1194,7 +1346,8 @@ class UnderpostDeployment {
     },
 
     /**
-     * Records the verified restore point an irreversible step needs: what restores the data, and who verified it.
+     * Records the restore point of a group: the backup of its deploy that restores the data, and who verified it.
+     * Refuses a backup that is not available or did not pass its last verification.
      * @param {string} groupId
      * @param {{reference: string, verifiedBy: string}} options
      * @returns {Promise<object>} The group.
@@ -1204,6 +1357,12 @@ class UnderpostDeployment {
       if (!options.reference || !options.verifiedBy)
         throw new Error('group-restore-point needs --reference <backup> and --verified-by <operator>');
       const head = readGroup(groupId);
+      if (!(await Underpost.db.restorePointOf(head.deployId, options.reference)))
+        throw new Error(
+          `${options.reference} is no available backup of ${head.deployId} that passed its verification: run ` +
+            `db ${head.deployId} --kubeadm --export, then --verify --restore-test, and name the backup of ` +
+            '--list --restore-point',
+        );
       return withGroupLock(head, async () => {
         const group = readGroup(groupId);
         const restorePoint = {
@@ -1223,10 +1382,7 @@ class UnderpostDeployment {
      * @memberof UnderpostDeployment
      */
     groupShow(subject, options = {}) {
-      const group = /^grp-/.test(`${subject}`)
-        ? readGroup(subject)
-        : releaseGroups(subject, options.env || 'production')[0];
-      if (!group) throw new Error(`No release group of ${subject}`);
+      const group = groupOf(subject, options);
       if (!options.field) {
         console.log(JSON.stringify(group, null, 2));
         return group;
@@ -1241,15 +1397,27 @@ class UnderpostDeployment {
     /**
      * Closes an open release group whose run stopped, from its steps and its component descriptors
      * ({@link groupRecoveryOf}): failed when nothing irreversible or promoted happened, `rollback-started` when every
-     * promoted component can return to its previous verified deployment, `recovery-required` otherwise.
-     * @param {string} groupId
+     * promoted component can return to its previous verified deployment, `recovery-required` otherwise. `--state` with
+     * `--error` closes a group that waits for an operator ({@link closeGroup}).
+     * @param {string} subject - A group id, or a deploy id for its newest group.
+     * @param {{env?: string, state?: string, error?: string}} [options]
      * @returns {Promise<object>} The recovery.
      * @memberof UnderpostDeployment
      */
-    async groupRecover(groupId) {
-      const head = readGroup(groupId);
+    async groupRecover(subject, options = {}) {
+      const head = groupOf(subject, options);
+      const { groupId } = head;
       return withGroupLock(head, async () => {
         const group = readGroup(groupId);
+        // A deploy operation that still runs owns its group: only its own script closes it.
+        const owner = group.release?.operationId;
+        if (owner && owner !== process.env.RELEASE_OPERATION)
+          assertNoOpenOperation(findReleaseDirectory(group.release.releaseId), group.release.releaseId);
+        if (options.state) {
+          closeGroup(group, options.state, { error: options.error });
+          logger.info('Release group closed', { groupId, from: groupState(group), state: options.state });
+          return { action: 'record', state: options.state };
+        }
         const recovery = groupRecoveryOf(group, groupDescriptors(group));
         if (recovery.action === 'none') return recovery;
         recordGroupState(group, recovery.state, { error: recovery.reason ?? '' });

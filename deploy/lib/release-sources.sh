@@ -7,7 +7,7 @@
 # Usage: release_repositories [--locked]
 release_repositories() {
     local output
-    if ! output="$(sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin/cyberia release list ${1:-}")"; then
+    if ! output="$(as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin/cyberia release list ${1:-}")"; then
         printf '%s\n' "$output" >&2
         return 1
     fi

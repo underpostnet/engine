@@ -82,6 +82,16 @@ describe('deploy state: what an observation names', () => {
     expect(state.blockers).toEqual(['operation op-1 of promote stopped as recovery-required']);
   });
 
+  it('names the instance family of a stopped rollout that blocks the deployment', () => {
+    const state = stateOf('initialized', {
+      operations: [{ operationId: 'op-2', runner: 'instance', state: 'partial', deployId: 'dd-fixture-mmo-server' }],
+    });
+    expect(state.state).toBe('inconsistent');
+    expect(state.blockers).toEqual(['operation op-2 of instance dd-fixture-mmo-server stopped as partial']);
+    expect(assertDeployState(state, 'sync-and-deploy', { recover: true })).toBe(state);
+    expect(() => assertDeployState(state, 'sync-and-deploy')).toThrow('Examine the target');
+  });
+
   it('is inconsistent when a colour is deployed and none is routed', () => {
     const state = stateOf('uninitialized', { colours: { green: ready() } });
     expect(state.state).toBe('inconsistent');

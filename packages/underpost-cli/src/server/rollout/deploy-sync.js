@@ -22,7 +22,13 @@ import {
 } from '../network/underpost-gateway.js';
 import { cronDeployIdResolve } from '../ops/cron.js';
 import { setHostTimezone } from '../ops/host-tooling.js';
-import { OPEN_STATES, artifactPolicyOf, policyOf, readDescriptor } from '../release/deployment-descriptor.js';
+import {
+  OPEN_STATES,
+  artifactPolicyOf,
+  knownGoodDescriptor,
+  policyOf,
+  readDescriptor,
+} from '../release/deployment-descriptor.js';
 import { isTrafficServingFactory } from '../runtime/conf.js';
 import { shellExec } from '../runtime/process.js';
 import { assertDeployState, observeDeployState } from './deploy-state.js';
@@ -35,6 +41,7 @@ import {
   refusal,
   replicasFactory,
   rolloutDeclaration,
+  servesFromImage,
   unreservedSnapshot,
   workloadTargetFactory,
 } from './scope.js';
@@ -56,6 +63,7 @@ const SYNC_STAGES = Object.freeze([
   'candidate-apply',
   'readiness',
   'promotion',
+  'routing',
   'tls',
   'post-verify',
 ]);
@@ -139,6 +147,10 @@ const syncPlan = async (input, { ownLock = false, made = false } = {}) => {
     );
   const makes = !descriptor;
   if (makes && policy === 'immutable' && !build) throw refusal(`The catalog of ${deployId} declares no image build`);
+  if (makes && policy === 'ephemeral' && servesFromImage(build) && !image)
+    throw refusal(
+      `${deployId} ${env} takes --image <reference>: build one from package ${deployId} --image-context <directory>`,
+    );
   const state = assertDeployState(
     observeDeployState({
       deployId,
@@ -188,10 +200,16 @@ const syncPlan = async (input, { ownLock = false, made = false } = {}) => {
           'app-config': 'the deployment mounts its own immutable Secret',
         }
       : {}),
-    ...(options.skipFullBuild ? { ssr: '--skip-full-build: the bundle carries the views' } : {}),
+    ...(options.skipFullBuild ? { ssr: '--skip-full-build: the image or the bundle carries the views' } : {}),
     ...(options.gatewayApi ? {} : { gateway: 'the environment routes through Contour' }),
     ...(options.gatewayApi && !serving ? {} : { fallback: serving ? 'a live colour serves' : 'no shared gateway' }),
-    ...(first ? {} : { tls: 'the hosts of a routed target have their certificates' }),
+    // A routed colour proves no finished rollout: an earlier one can stop between its promotion and these stages.
+    ...(!first && knownGoodDescriptor(deployId, env)
+      ? {
+          routing: 'a verified deployment already owns its hosts',
+          tls: 'the hosts of a verified deployment have their certificates',
+        }
+      : {}),
   };
   return {
     ...identity,
@@ -340,7 +358,8 @@ const renderManifests = (plan) => {
 
 /**
  * Runs the stages of a plan under its operation. `owned` names the deployment whose record this rollout advances:
- * `applied` before the candidate, `ready` when its pods match, `promoted`, then `verified`.
+ * `applied` before the candidate, `ready` when its pods match, `promoted`, then `verified`. The release that owns a
+ * deployment of a release group records `verified`, after its content promotion.
  * @param {object} plan - A {@link syncPlan} that runs a descriptor.
  * @param {object} operation - The operation that holds the rollout lock.
  * @param {{owned: string, promoting: () => void}} context
@@ -353,6 +372,7 @@ const rollout = async (plan, operation, { owned, promoting }) => {
   const underpost = cli('underpost', { local: true });
   const dev = env === 'development' ? ' --dev' : '';
   const flags = deployFlagsFactory(plan);
+  const readyGate = servesFromImage((await rolloutDeclaration(deployId)).build) ? 'kubernetes' : 'runtime';
   const stage = (name, body, stageOptions) =>
     skipped[name] ? operation.skip(name, skipped[name]) : operation.stage(name, body, stageOptions);
   const advance = async (state, sections = {}) =>
@@ -364,7 +384,7 @@ const rollout = async (plan, operation, { owned, promoting }) => {
     async () =>
       Underpost.image.pullDockerHubImage({
         dockerhubImage: plan.image,
-        ...workloadTargetFactory(options, env, 'kubeadm'),
+        ...workloadTargetFactory(options, env, { defaultType: 'kubeadm', nodes: descriptor?.cluster.nodes }),
       }),
     { mutates: false },
   );
@@ -413,6 +433,13 @@ const rollout = async (plan, operation, { owned, promoting }) => {
         target: targetTraffic,
       });
   });
+  // The Gateway of a retired deployment holds its hosts until the Gateway of this one replaces it.
+  const reconciled = { apply: true, options: { ...placement, env, deployId } };
+  const takeRouting = async () => {
+    const { plan: steps, unchanged } = await Underpost.ingress.reconcile(reconciled);
+    if (steps.length || unchanged.length)
+      logger.info(`[sync] Routing of ${deployId}`, { removed: steps.map(({ object }) => object), unchanged });
+  };
   await stage('fallback', async () => {
     // No colour serves. A stale Ready pod of the colour to deploy would answer the probe in place of the
     // fallback of a backend with no endpoint.
@@ -423,6 +450,7 @@ const rollout = async (plan, operation, { owned, promoting }) => {
     // The route of the colour is published while its Service is absent: the site paths return the maintenance
     // document before the Deployment is submitted.
     shellExec(deployCommand({ deployId, env, flags: `${flags.workload} --disable-update-deployment${flags.shared}` }));
+    await takeRouting();
     await gatewayFallbackProbeRunner({
       checks: pwaFallbackChecksFactory(deployId),
       options,
@@ -437,9 +465,9 @@ const rollout = async (plan, operation, { owned, promoting }) => {
   await stage(
     'readiness',
     async () => {
-      await Underpost.monitor.monitorReadyRunner(deployId, env, targetTraffic, ignorePods, namespace);
+      await Underpost.monitor.monitorReadyRunner(deployId, env, targetTraffic, ignorePods, namespace, { readyGate });
       // A rollout status proves no image and no configuration: each pod is compared with the deployment.
-      if (owned) Underpost.deployment.verify(owned, { colour: targetTraffic });
+      if (owned) await Underpost.deployment.verify(owned, { colour: targetTraffic });
     },
     { mutates: false },
   );
@@ -451,14 +479,19 @@ const rollout = async (plan, operation, { owned, promoting }) => {
     });
     await advance('promoted');
   });
-  await stage('tls', async () => Underpost.tls.reconcile({ apply: true, options: { ...placement, env, deployId } }));
+  await stage('routing', takeRouting);
+  await stage('tls', async () => {
+    const { unready, unchanged } = await Underpost.tls.reconcile(reconciled);
+    if (unready.length || unchanged.length)
+      logger.warn(`[sync] The TLS of ${deployId} is not in place`, { unready, unchanged });
+  });
   await stage(
     'post-verify',
     async () => {
       const live = Underpost.deploy.getCurrentTraffic(deployId, { ...options, namespace });
       if (live !== targetTraffic)
         throw new Error(`${deployId} ${env} routes ${live || 'no colour'}, not ${targetTraffic}`);
-      await advance('verified');
+      if (!descriptor?.group) await advance('verified');
     },
     { mutates: false },
   );

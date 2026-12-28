@@ -4,8 +4,9 @@
 # each instance back to its previous colour. With RELEASE_GROUP, the group records each step and refuses one whose
 # dependencies are not done.
 #
-# Requires: DEPLOY_ID, DEPLOY_ENV, INSTANCE_ID, GROUP_COMPONENT, CYBERIA_SOURCE_CHANNEL, ENGINE_ROOT.
-# Optional: REPLICAS, RELEASE_GROUP, INSTANCE_HEALTH_URL, READINESS_TIMEOUT, UNDERPOST_NODES_WORKLOADS, DEPLOY_SSH_KEY_PATH.
+# Requires: DEPLOY_ID, DEPLOY_ENV, INSTANCE_ID, GROUP_COMPONENT, CYBERIA_SOURCE_CHANNEL, ENGINE_ROOT; RELEASE_ID in
+# production. Optional: REPLICAS, RELEASE_GROUP, INSTANCE_HEALTH_URL, READINESS_TIMEOUT, DEPLOY_SSH_KEY_PATH,
+# DEPLOY_START (`recover` closes a rollout of the family that stopped).
 
 INSTANCE_DEPLOYMENT_ID=""
 # The last stage this run started: resolved, built, configured, rollout, promotion or verified.
@@ -17,7 +18,7 @@ INSTANCE_GROUP_STEP=""
 instance_deployment() {
     local operation="$1"
     shift
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment $operation $INSTANCE_DEPLOYMENT_ID $*"
+    engine_shell "cd $ENGINE_ROOT && node bin deployment $operation $INSTANCE_DEPLOYMENT_ID $*"
 }
 
 # One step of the release group, when there is one.
@@ -27,7 +28,7 @@ instance_group_step() {
     [ -n "${RELEASE_GROUP:-}" ] || return 0
     local step="$GROUP_COMPONENT.$1"
     [ "$1" = "${1#*.}" ] || step="$1"
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment group-step $RELEASE_GROUP --step $step --$2 \
+    engine_shell "cd $ENGINE_ROOT && node bin deployment group-step $RELEASE_GROUP --step $step --$2 \
       ${3:+--error \"$3\"}"
     case "$2" in
         begin) INSTANCE_GROUP_STEP="$step" ;;
@@ -35,10 +36,16 @@ instance_group_step() {
     esac
 }
 
+# Whether the descriptor names a colour of the family that a rollback returns to.
+instance_has_previous() {
+    instance_deployment show --field "rollout.instances.$INSTANCE_ID.previous" 2>/dev/null |
+        tail -n 1 | grep -qxE 'blue|green'
+}
+
 # Routes each instance back to the previous colour of the descriptor and records the result.
 instance_rollback() {
     instance_deployment record --state rollback-started --error "'exit $1 during $INSTANCE_STAGE'" || true
-    if sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin run instance-promote \
+    if engine_shell "cd $ENGINE_ROOT && node bin run instance-promote \
           --deployment $INSTANCE_DEPLOYMENT_ID --rollback --recover"; then
         instance_deployment record --state rolled-back || true
     else
@@ -66,12 +73,20 @@ finish_instance_deployment() {
                 instance_deployment record --state failed-before-promotion \
                     --error "'exit $status before the rollout'" || true ;;
             rollout | promotion)
-                if [ "$(instance_deployment show --field state | tail -n 1)" = configured ]; then
-                    instance_deployment record --state failed-before-promotion \
-                        --error "'exit $status before the rollout'" || true
-                else
-                    instance_rollback "$status"
-                fi
+                case "$(instance_deployment show --field state | tail -n 1)" in
+                    configured | applied | ready)
+                        instance_deployment record --state failed-before-promotion \
+                            --error "'exit $status before the promotion'" || true
+                        ;;
+                    *)
+                        # With no previous colour there is no route to restore: the descriptor waits for an operator.
+                        if instance_has_previous; then
+                            instance_rollback "$status"
+                        else
+                            instance_deployment recover || true
+                        fi
+                        ;;
+                esac
                 ;;
         esac
     fi
@@ -79,11 +94,12 @@ finish_instance_deployment() {
 }
 
 deploy_instance_family() {
+    local recover=""
+    [ "${DEPLOY_START:-sync}" != recover ] || recover="--recover"
     trap finish_instance_deployment EXIT
-    INSTANCE_DEPLOYMENT_ID="$(sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment plan $DEPLOY_ID \
+    INSTANCE_DEPLOYMENT_ID="$(engine_shell "cd $ENGINE_ROOT && node bin deployment plan $DEPLOY_ID \
       --env $DEPLOY_ENV --channel $CYBERIA_SOURCE_CHANNEL --instance $INSTANCE_ID \
-      ${RELEASE_GROUP:+--group $RELEASE_GROUP} \
-      ${UNDERPOST_NODES_WORKLOADS:+--nodes '${UNDERPOST_NODES_WORKLOADS// /,}'}" | tail -n 1)"
+      ${RELEASE_GROUP:+--group $RELEASE_GROUP} ${RELEASE_ID:+--release $RELEASE_ID}" | tail -n 1)"
     case "$INSTANCE_DEPLOYMENT_ID" in
         dep-*) ;;
         *) echo "No deployment id: '$INSTANCE_DEPLOYMENT_ID'" >&2; exit 1 ;;
@@ -113,20 +129,21 @@ deploy_instance_family() {
     instance_group_step candidate-ready begin
     INSTANCE_STAGE=rollout
     deploy_step "Roll out $DEPLOY_ID $INSTANCE_ID from $INSTANCE_DEPLOYMENT_ID" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin run instance \
+        engine_shell "cd $ENGINE_ROOT && node bin run instance \
           --kubeadm \
           ${REPLICAS:+--replicas $REPLICAS} \
           --deployment $INSTANCE_DEPLOYMENT_ID \
           --image-pull-policy IfNotPresent \
           ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path $DEPLOY_SSH_KEY_PATH} \
           --deploy-id $DEPLOY_ID \
-          --instance-id $INSTANCE_ID"
+          --instance-id $INSTANCE_ID \
+          $recover"
     instance_group_step candidate-ready done
 
     instance_group_step promoted begin
     INSTANCE_STAGE=promotion
     deploy_step "Promote $DEPLOY_ID $INSTANCE_ID" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin run instance-promote \
+        engine_shell "cd $ENGINE_ROOT && node bin run instance-promote \
           --deployment $INSTANCE_DEPLOYMENT_ID"
     instance_group_step promoted done
 

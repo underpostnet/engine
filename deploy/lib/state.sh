@@ -44,7 +44,7 @@ stream_state() {
         trap 'printf "\033[?25h\n"; return 0' INT
         while true; do
             refresh=$((refresh + 1))
-            frame=$(sudo -n -- /bin/bash -lc \
+            frame=$(as_root /bin/bash -lc \
                 "cd ${engine_root} && node bin state status \
                   --env ${STATE_ENV} \
                   --args ${args},refresh=${refresh}" 2>/dev/null)
@@ -56,7 +56,7 @@ stream_state() {
     fi
 
     # RUN_QUIET_CI survives the SSH hop; unset in an ordinary shell, where this prints JSON.
-    sudo -n -- /bin/bash -lc \
+    as_root /bin/bash -lc \
         "cd ${engine_root} && RUN_QUIET_CI=${RUN_QUIET_CI:-} node bin state publish \
           --env ${STATE_ENV} \
           --args ${args}"
