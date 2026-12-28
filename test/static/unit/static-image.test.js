@@ -89,7 +89,7 @@ describe('the static image', () => {
     expect(catalog.capabilities.build.routes).toBe('image');
   });
 
-  it('passes the dependency stage of a release with the policy of its catalog, which names no npm registry', () => {
+  it('passes the dependency stage of a release with the policy of its catalog', () => {
     const policy = dependencyPolicyOf(catalog);
     expect(dependencyPolicyProblems(policy)).toEqual([]);
     expect(buildInputProblems({ text: image('Dockerfile'), profile: 'connected', policy })).toEqual([]);
@@ -112,6 +112,31 @@ describe('the static image', () => {
     expect(routeServer({ offset: 4, host: 'site.test', path: '/', redirect: 'https://www.site.test' })).toContain(
       '\t\tredir https://www.site.test{uri} 301\n',
     );
+  });
+
+  it('serves a client from the public tree of a workload, and the browser asks again for each file', () => {
+    expect(routeServer({ offset: 5, host: 'pwa.test', path: '/', client: 'shop' })).toContain(
+      '\t\timport client /home/dd/engine/public/pwa.test/\n',
+    );
+    expect(image('Caddyfile')).toMatch(
+      /^\(client\) \{\n\timport site \{args\[0\]\}\n\theader Cache-Control "public, max-age=0"\n\}$/m,
+    );
+  });
+
+  it('builds the clients in a stage of their own: the image holds no Node and no Express', () => {
+    const stages = image('Dockerfile')
+      .split(/^FROM /m)
+      .slice(1);
+    expect(stages.map((stage) => stage.split('\n')[0])).toEqual([
+      'node:24.15.0-alpine AS sites',
+      'node:24.15.0-alpine AS clients',
+      'caddy:2.11.9-alpine',
+    ]);
+    expect(stages[1]).toMatch(/npm ci --omit=dev --ignore-scripts/);
+    expect(stages[2].match(/^COPY .*--from=clients.*$/gm)).toEqual([
+      'COPY --from=clients /build/engine/public/ /home/dd/engine/public/',
+    ]);
+    expect(stages[2]).not.toMatch(/\b(node|npm|express)\b/);
   });
 
   it('keeps the served files only: no hidden entry but .well-known, and no file outside the served directory', () => {

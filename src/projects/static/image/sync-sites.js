@@ -12,22 +12,27 @@ import { fileURLToPath } from 'node:url';
 /** Where the image holds the served directories. */
 const SITES_ROOT = '/srv/sites';
 
+/** Where the image holds the built clients: the public tree of every workload, which the platform reads its pages from. */
+const CLIENTS_ROOT = '/home/dd/engine/public';
+
 /** Whether a served tree carries a file: a hidden entry stays out, except `.well-known`. */
 const servedEntry = (name) => !name.startsWith('.') || name === '.well-known';
 
 /**
  * The Caddy server of one route, on its own port. One `handle` holds the route, so the metrics count a request
  * once. Its matcher stays: Caddy flattens a block with none, and counts each handler inside.
- * @param {{offset: number, host: string, path: string, redirect?: string, site?: string, directory?: string,
- *   fallback?: string}} route
+ * @param {{offset: number, host: string, path: string, redirect?: string, client?: string, site?: string,
+ *   directory?: string, fallback?: string}} route
  * @returns {string}
  * @memberof StaticSites
  */
-const routeServer = ({ offset, host, path, redirect, site, directory, fallback }) => {
-  const serve = [
-    `import site ${nodePath.posix.join(SITES_ROOT, `${site}`, directory || '.')}`,
-    ...(fallback ? [`import fallback ${fallback}`] : []),
-  ];
+const routeServer = ({ offset, host, path, redirect, client, site, directory, fallback }) => {
+  const serve = client
+    ? [`import client ${nodePath.posix.join(CLIENTS_ROOT, host, path)}`]
+    : [
+        `import site ${nodePath.posix.join(SITES_ROOT, `${site}`, directory || '.')}`,
+        ...(fallback ? [`import fallback ${fallback}`] : []),
+      ];
   const body = redirect
     ? [`redir ${redirect}{uri} 301`]
     : path === '/'
@@ -79,8 +84,8 @@ const syncSites = ({ from, out }) => {
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [from, out] = process.argv.slice(2);
-  for (const { host, path, redirect, site } of syncSites({ from, out }))
-    console.log(`${host}${path} -> ${redirect ?? site}`);
+  for (const { host, path, redirect, client, site } of syncSites({ from, out }))
+    console.log(`${host}${path} -> ${redirect ?? client ?? site}`);
 }
 
 export { routeServer, routeServerName, syncSites };
