@@ -56,12 +56,29 @@ describe('the dd-cyberia compose stack', () => {
       INSTANCE_CODE: WORLD.instanceCode,
       CYBERIA_BASE_PATH: WORLD.path,
       CYBERIA_PUBLIC_URL: `http://localhost:8093${WORLD.path}`,
-      CYBERIA_DATA_SERVER_URL: 'http://engine-cyberia-runtime:4001',
+      CYBERIA_DATA_SERVER_URL: 'http://localhost:4001',
     });
-    expect(server.ports).toEqual(['127.0.0.1:8093:8081']);
-    expect(services['cyberia-server-runtime'].ports).toEqual(['127.0.0.1:8083:8081']);
     expect(server.container_name).toBe(`dd-fixture-server-${SLUG}`);
-    expect(server.healthcheck.test[1]).toContain(`:8081${WORLD.path}/api/v1/health/ready`);
+    expect(server.healthcheck.test[1]).toContain(`:8093${WORLD.path}/api/v1/health/ready`);
+  });
+
+  it('gives a hot reload the same server address in the engine container and in a browser', () => {
+    const { services } = generate();
+    const servers = [services['cyberia-server-runtime'], services[`cyberia-server-${SLUG}`]];
+    for (const [server, port] of [
+      [servers[0], '8083'],
+      [servers[1], '8093'],
+    ]) {
+      expect(server.network_mode).toBe('service:engine-cyberia-runtime');
+      expect(server).not.toHaveProperty('networks');
+      expect(server).not.toHaveProperty('ports');
+      expect(server.environment.SERVER_PORT).toBe(port);
+      expect(new URL(server.environment.CYBERIA_PUBLIC_URL).port).toBe(port);
+      expect(services['engine-cyberia-runtime'].ports).toContain(`127.0.0.1:${port}:${port}`);
+    }
+    // One network has one control port: the root world keeps it.
+    expect(servers[0].environment).not.toHaveProperty('CYBERIA_HOT_RELOAD_GRPC_ADDRESS');
+    expect(servers[1].environment.CYBERIA_HOT_RELOAD_GRPC_ADDRESS).toBe('localhost:0');
   });
 
   it('starts every server after the content import and the universe seed', () => {

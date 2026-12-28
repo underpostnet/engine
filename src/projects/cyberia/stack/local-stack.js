@@ -187,12 +187,24 @@ const stackUniverse = () => {
 };
 
 /**
+ * The ways this host runs the Cyberia runtimes, with the env file that names the admin account of each: `debug` runs
+ * them as processes over the services of the sandbox (`cyberia debug`), `docker` as containers (`dev-env`).
+ * @memberof CyberiaLocalStack
+ */
+const LOCAL_RUNTIMES = Object.freeze({
+  debug: 'engine-private/conf/dd-cyberia/.env.development',
+  docker: 'engine-private/conf/dd-cyberia/docker-compose/cyberia/compose.env',
+});
+
+/**
  * The requests that show the running stack serves: Studio, its assets, the content, the seeded universe and the
  * website, then the client page, the server and the WebSocket of each world.
+ * @param {string} [runtime='docker'] - One of {@link LOCAL_RUNTIMES}. The gateway of a debug run answers every world
+ *   on the port of the first one.
  * @returns {Array<{name:string, url:string}>}
  * @memberof CyberiaLocalStack
  */
-const stackProbes = () => {
+const stackProbes = (runtime = 'docker') => {
   const { hosts, dataPlane, client, worlds } = stackAddresses('dd-cyberia');
   const studio = hosts[dataPlane];
   return [
@@ -204,11 +216,14 @@ const stackProbes = () => {
       url: `${studio}/${API_BASE_PATH}/cyberia-universe/instance/${worlds[0].instanceCode}`,
     },
     { name: 'cyberia-public', url: `${hosts[CYBERIA_PUBLIC_HOST]}/` },
-    ...worlds.flatMap(({ path, instanceCode, server }) => [
-      { name: `cyberia-client ${instanceCode}`, url: `${client}${path}` },
-      { name: `cyberia-server ${instanceCode}`, url: `${server}${SERVER_READY_PATH}` },
-      { name: `cyberia-server socket ${instanceCode}`, url: `${server.replace(/^http/, 'ws')}/ws` },
-    ]),
+    ...worlds.flatMap(({ path, instanceCode, server: container }) => {
+      const server = runtime === 'debug' ? `${worlds[0].server}${path === '/' ? '' : path}` : container;
+      return [
+        { name: `cyberia-client ${instanceCode}`, url: `${client}${path}` },
+        { name: `cyberia-server ${instanceCode}`, url: `${server}${SERVER_READY_PATH}` },
+        { name: `cyberia-server socket ${instanceCode}`, url: `${server.replace(/^http/, 'ws')}/ws` },
+      ];
+    }),
   ];
 };
 
@@ -242,6 +257,7 @@ const requestProbe = async ({ url }) => {
 };
 
 export {
+  LOCAL_RUNTIMES,
   STACK_BUILDER_STAGE,
   STACK_IMAGE_IDS,
   STACK_SOURCES,

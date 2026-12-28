@@ -142,6 +142,8 @@ services:
     ports:
       - 127.0.0.1:4001-4016:4001-4016
       - 127.0.0.1:${ENGINE_CYBERIA_GRPC_PORT:-50051}:50051
+      - 127.0.0.1:8083:8083
+      - 127.0.0.1:8093:8093
     healthcheck:
       test:
         - CMD-SHELL
@@ -218,10 +220,11 @@ services:
     environment:
       INSTANCE_CODE: amethyst-strata-expansion
       CYBERIA_BASE_PATH: /
+      SERVER_PORT: '8083'
       CYBERIA_PUBLIC_URL: http://localhost:8083
       CYBERIA_SERVER_API_KEY: ${CYBERIA_SERVER_API_KEY:-}
-      CYBERIA_DATA_SERVER_URL: http://engine-cyberia-runtime:4004
-      CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-engine-cyberia-runtime:50051}
+      CYBERIA_DATA_SERVER_URL: http://localhost:4004
+      CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-localhost:50051}
       ENGINE_GRPC_RELOAD_INTERVAL_SEC: ${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}
       APP_ENV: ${CYBERIA_SERVER_APP_ENV:-development}
       LOG_LEVEL: ${CYBERIA_SERVER_LOG_LEVEL:-}
@@ -235,19 +238,19 @@ services:
       CYBERIA_MESSAGE_RATE: ${CYBERIA_MESSAGE_RATE:-}
       CYBERIA_MESSAGE_BURST: ${CYBERIA_MESSAGE_BURST:-}
       CYBERIA_MAX_STRIKES: ${CYBERIA_MAX_STRIKES:-}
-    networks:
-      - dd-cyberia-internal
-    ports:
-      - 127.0.0.1:8083:8081
+    network_mode: service:engine-cyberia-runtime
     healthcheck:
       test:
         - CMD-SHELL
-        - curl -fsS http://127.0.0.1:8081/api/v1/health/ready >/dev/null || exit 1
+        - curl -fsS http://127.0.0.1:8083/api/v1/health/ready >/dev/null || exit 1
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 30s
     depends_on:
+      engine-cyberia-runtime:
+        condition: service_healthy
+        restart: true
       engine-cyberia-universe:
         condition: service_completed_successfully
     restart: unless-stopped
@@ -257,10 +260,12 @@ services:
     environment:
       INSTANCE_CODE: beneath-leviathan
       CYBERIA_BASE_PATH: /beneath-leviathan
+      SERVER_PORT: '8093'
       CYBERIA_PUBLIC_URL: http://localhost:8093/beneath-leviathan
+      CYBERIA_HOT_RELOAD_GRPC_ADDRESS: localhost:0
       CYBERIA_SERVER_API_KEY: ${CYBERIA_SERVER_API_KEY:-}
-      CYBERIA_DATA_SERVER_URL: http://engine-cyberia-runtime:4004
-      CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-engine-cyberia-runtime:50051}
+      CYBERIA_DATA_SERVER_URL: http://localhost:4004
+      CYBERIA_DATA_SERVER_GRPC: ${CYBERIA_DATA_SERVER_GRPC:-localhost:50051}
       ENGINE_GRPC_RELOAD_INTERVAL_SEC: ${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}
       APP_ENV: ${CYBERIA_SERVER_APP_ENV:-development}
       LOG_LEVEL: ${CYBERIA_SERVER_LOG_LEVEL:-}
@@ -274,19 +279,19 @@ services:
       CYBERIA_MESSAGE_RATE: ${CYBERIA_MESSAGE_RATE:-}
       CYBERIA_MESSAGE_BURST: ${CYBERIA_MESSAGE_BURST:-}
       CYBERIA_MAX_STRIKES: ${CYBERIA_MAX_STRIKES:-}
-    networks:
-      - dd-cyberia-internal
-    ports:
-      - 127.0.0.1:8093:8081
+    network_mode: service:engine-cyberia-runtime
     healthcheck:
       test:
         - CMD-SHELL
-        - curl -fsS http://127.0.0.1:8081/beneath-leviathan/api/v1/health/ready >/dev/null || exit 1
+        - curl -fsS http://127.0.0.1:8093/beneath-leviathan/api/v1/health/ready >/dev/null || exit 1
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 30s
     depends_on:
+      engine-cyberia-runtime:
+        condition: service_healthy
+        restart: true
       engine-cyberia-universe:
         condition: service_completed_successfully
     restart: unless-stopped

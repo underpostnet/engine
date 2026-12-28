@@ -34,6 +34,7 @@ const { STACK_IMAGES } = await import('../../../src/projects/cyberia/compose-sta
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 const { universeDefect } = await import('../../../src/api/cyberia-universe/cyberia-universe.service.js');
 const {
+  LOCAL_RUNTIMES,
   STACK_BUILDER_STAGE,
   STACK_IMAGE_IDS,
   assertDockerStack,
@@ -159,6 +160,14 @@ describe('the local stack', () => {
       'http://localhost:8093/deep/api/v1/health/ready',
       'ws://localhost:8093/deep/ws',
     ]);
+  });
+
+  it('probes every world of a debug run through its gateway, and changes no other address', () => {
+    const docker = stackProbes('docker').map(({ url }) => url);
+    expect(stackProbes('debug').map(({ url }) => url)).toEqual(
+      docker.map((url) => url.replace('localhost:8093', 'localhost:8083')),
+    );
+    expect(Object.keys(LOCAL_RUNTIMES)).toEqual(['debug', 'docker']);
   });
 
   it('accepts a page probe below 400, and names the error of a closed port', async () => {

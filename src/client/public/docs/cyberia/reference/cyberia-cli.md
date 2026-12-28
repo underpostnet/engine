@@ -1123,6 +1123,8 @@ Named scripts from the `scripts/` directory for seeding and build maintenance.
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `validate-domains`    | Check API ownership, content partitions, views and components (`--env production`)                                        |
 | `dev-env [images...]` | Reset the Docker stack, build its images from `--source local` or `clone`, then run it; `--test`, `--reset`, `--no-build` |
+| `e2e <runtime>`       | Check the stack, then play and author on it in a visible browser; `debug` or `docker` selects the runtime                 |
+| `test`                | Controlled WebSocket load against the server of the world at `/`                                                          |
 | `seed-universe`       | Create the universe of the Docker stack; nothing while a universe holds its code or one of its worlds                     |
 | `docker:<action>`     | The compose action on the Cyberia stack: `generate`, `up`, `down`, `restart`, `logs`, `status`, `reset` and more          |
 
@@ -1130,7 +1132,8 @@ Named scripts from the `scripts/` directory for seeding and build maintenance.
 cyberia run-workflow dev-env --source clone --channel private
 ```
 
-`dev-env` and `seed-universe` are described in [Run the Cyberia Docker stack locally](../how-to/run-the-docker-stack-locally.md).
+`dev-env` and `seed-universe` are described in [Run the Cyberia Docker stack locally](../how-to/run-the-docker-stack-locally.md), and `e2e` in
+[Run the human journey](../how-to/run-the-human-journey.md).
 
 ---
 

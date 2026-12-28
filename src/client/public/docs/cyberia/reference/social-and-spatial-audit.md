@@ -62,8 +62,7 @@ live load server, a blockchain or a built public client.
 | Live client, before and after, 1280x800 and 844x390 | Captured and reviewed on the amethyst content with two account players    |
 | Social actions in the live client                   | Accept, Chat hand-off, wheel scroll and Escape verified                   |
 
-The browser fixture uses Playwright and `UNDERPOST_BROWSER_BIN`.
-`CYBERIA_BROWSER_DRIVER` can select its module path.
+The browser fixture uses the browser that `npx pwa-builder browser install` installs, or `UNDERPOST_BROWSER_BIN`.
 MongoDB suites require `UNDERPOST_MONGOD_BIN` or `mongod` on PATH.
 
 ## Operational limits

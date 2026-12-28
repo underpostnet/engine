@@ -301,6 +301,7 @@ export default {
       'run-workflow build-status-page': 'product.local',
       'run-workflow build-cyberia-404': 'product.local',
       'run-workflow test': 'test.local',
+      'run-workflow e2e': 'test.local',
       'run-workflow seed-audio': 'docker-compose.run',
       'run-workflow seed-universe': 'docker-compose.run',
       'run-workflow dev-env': 'docker-compose.run',
