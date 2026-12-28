@@ -25,7 +25,7 @@ CONTROL_PLANE_COMMIT="${CONTROL_PLANE_COMMIT:-}"
 # The release group this run belongs to, when the release-group script of the workload runs it.
 RELEASE_GROUP="${RELEASE_GROUP:-}"
 # The public health of the promoted client.
-INSTANCE_HEALTH_URL="${INSTANCE_HEALTH_URL:-https://client.cyberiaonline.com/}"
+INSTANCE_HEALTH_URL="${INSTANCE_HEALTH_URL:-https://play.cyberiaonline.com/}"
 
 main() {
     deploy_start "Starting remote deploy"

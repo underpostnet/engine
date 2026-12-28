@@ -98,6 +98,7 @@ import {
   engineCloneArgs,
   localImage,
   localImageEnv,
+  requestProbe,
   stackProbes,
   stackUniverse,
   stageLocalEngineSource,
@@ -1386,7 +1387,7 @@ try {
     .name('cyberia')
     .description(
       `    cyberia online network object layer management ${version}
-      https://services.cyberiaonline.com/object-layer-engine`,
+      https://studio.cyberiaonline.com/object-layer-engine`,
     )
     .version(version);
 
@@ -7442,19 +7443,12 @@ try {
   };
 
   /**
-   * Requests every probe of the running stack through the gateway names.
-   * @returns {Promise<boolean>} Whether every probe answered below 400.
+   * Sends every probe of the running stack through the gateway names.
+   * @returns {Promise<boolean>} Whether every probe got the answer it expects.
    */
   const probeStack = async () => {
     const results = await Promise.all(
-      stackProbes().map(async ({ name, url }) => {
-        try {
-          const { status } = await fetch(url, { signal: AbortSignal.timeout(10000) });
-          return { name, url, status, ok: status < 400 };
-        } catch (error) {
-          return { name, url, status: error.cause?.code || error.name, ok: false };
-        }
-      }),
+      stackProbes().map(async (probe) => ({ ...probe, ...(await requestProbe(probe)) })),
     );
     for (const { name, url, status, ok } of results) logger[ok ? 'info' : 'error'](`${name}: ${status} ${url}`);
     return results.every(({ ok }) => ok);
@@ -7540,8 +7534,7 @@ try {
   const CYBERIA_INSTANCE_IDS = ['mmo-client', 'mmo-server'];
   const CYBERIA_CONF_INSTANCES_PATH = './engine-private/conf/dd-cyberia/conf.instances.json';
   const CYBERIA_CONF_SSR_PATH = './engine-private/conf/dd-cyberia/conf.ssr.json';
-  // Copy shared by the server and the client for a given status code. A status
-  // without an entry falls back to its conf.ssr.json view title.
+  // Copy of the page of a status code. A status without an entry falls back to its conf.ssr.json view title.
   const CYBERIA_STATUS_PAGE_META = {
     404: {
       title: 'Cyberia — Sector Not Found',
@@ -7609,30 +7602,6 @@ try {
   };
 
   runner
-    .command('build-server-dashboard')
-    .option(
-      '--dev',
-      'Build a development variant of the dashboard with dev-specific env vars (e.g. localhost API endpoints).',
-    )
-    .option(
-      '--output-path <path>',
-      'Override output path for the rendered HTML (default: ./cyberia-server/public/index.html). ' +
-        'Used by CI when this command is invoked from inside an engine checkout that lives ' +
-        'alongside (not inside) the cyberia-server repo — pass e.g. ../public/index.html.',
-    )
-    .description('Build a static HTML dashboard for cyberia-server metrics and operational status. ')
-    .action((options) => {
-      const outputPath = options.outputPath || './cyberia-server/public/index.html';
-      runUnderpostCommand([
-        'static',
-        ...['--page', './src/client/ssr/views/CyberiaServerMetrics.js', '--output-path', outputPath],
-        ...['--application', 'cyberia-server', '--title', 'Metrics | CYBERIA MMO', '--favicon', '/favicon.ico'],
-        ...['--description', 'Operational dashboard for the cyberia-server MMO runtime.', '--lang', 'en'],
-        ...['--env', options.dev ? 'development' : 'production'],
-      ]);
-    });
-
-  runner
     .command('build-status-page')
     .requiredOption(
       '--status <status>',
@@ -7641,7 +7610,7 @@ try {
     .option('--dev', 'Build a development variant of the status page.')
     .option(
       '--output-path <path>',
-      'Output path for the rendered HTML, `<site root>/<status>/index.html`. Defaults to the `hostPath` the mmo-server instance declares for the status.',
+      'Output path for the rendered HTML, `<site root>/<status>/index.html`. Defaults to the `hostPath` the mmo-client instance declares for the status.',
     )
     .description(
       'Build one custom status page artifact. The SSR view is resolved from the conf.ssr.json route whose path is ' +
@@ -7650,15 +7619,15 @@ try {
     .action((options) => {
       const status = `${options.status}`;
       const statusPage = (
-        readCyberiaConfInstances().find((entry) => entry.id === 'mmo-server')?.customStatusPages || []
+        readCyberiaConfInstances().find((entry) => entry.id === 'mmo-client')?.customStatusPages || []
       ).find((page) => `${page.status}` === status);
       const outputPath =
-        options.outputPath || (statusPage ? nodePath.normalize(`./cyberia-server/${statusPage.hostPath}`) : null);
+        options.outputPath || (statusPage ? nodePath.normalize(`./cyberia-client/${statusPage.hostPath}`) : null);
       if (!outputPath) {
         logger.error(`[build-status-page] No --output-path and no customStatusPages entry for status ${status}`);
         return;
       }
-      buildCyberiaStatusPage({ status, outputPath, application: 'cyberia-server', dev: !!options.dev });
+      buildCyberiaStatusPage({ status, outputPath, application: 'cyberia-client', dev: !!options.dev });
     });
 
   runner
@@ -7666,19 +7635,18 @@ try {
     .option('--dev', 'Build a development variant of the 404 page.')
     .option(
       '--output-path <path>',
-      'Output path for the rendered 404 page (default: ./cyberia-server/public/404/index.html). ' +
-        'The same page is served, sub-path aware, by the gateway for every instance variant of both the ' +
-        'cyberia-server and cyberia-client workloads.',
+      'Output path for the rendered 404 page (default: ./cyberia-client/assets/404/index.html). ' +
+        'The gateway serves the same page, sub-path aware, for every instance variant of the cyberia-client workload.',
     )
     .description(
-      'Build the cyberpunk pixel-art "sector not found" (404) page shared by the Cyberia server + client. ' +
+      'Build the cyberpunk pixel-art "sector not found" (404) page of the Cyberia client. ' +
         'Thin alias of `build-status-page --status 404`, kept as the entrypoint the instance CI workflows call.',
     )
     .action((options) => {
       buildCyberiaStatusPage({
         status: '404',
-        outputPath: options.outputPath || './cyberia-server/public/404/index.html',
-        application: 'cyberia-server',
+        outputPath: options.outputPath || './cyberia-client/assets/404/index.html',
+        application: 'cyberia-client',
         dev: !!options.dev,
       });
     });
@@ -7802,15 +7770,7 @@ try {
    */
   const RELEASE_BUILDS = {
     'cyberia-server': {
-      build: (options) => {
-        buildGameCheckout('cyberia-server', options);
-        const outputPath = `${checkoutDir('cyberia-server')}/public/index.html`;
-        runCommandSync(
-          process.execPath,
-          [process.argv[1], 'run-workflow', 'build-server-dashboard', '--output-path', outputPath],
-          { inherit: true },
-        );
-      },
+      build: (options) => buildGameCheckout('cyberia-server', options),
       message: () => GAME_BUILD_MESSAGE,
     },
     'cyberia-client': {

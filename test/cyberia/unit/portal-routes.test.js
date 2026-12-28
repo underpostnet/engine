@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { resolvePathRoutes } from '@underpostnet/runtime/path-routes';
-import { CYBERIA_PUBLIC_HOST, CYBERIA_SERVICES_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
+import { CYBERIA_PUBLIC_HOST, CYBERIA_STUDIO_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 
 // The navigation contract of the portal: its router, its views, the documents the build makes of
 // them, and the paths the public website routes to it. Read from the live deploy configuration.
@@ -42,9 +42,9 @@ describe.skipIf(!fs.existsSync(new URL('conf.server.json', confDir)))('portal na
     expect(buttons.filter(([, path, button]) => path !== button).map(([, path]) => path)).toEqual([]);
   });
 
-  it('redirects every portal document of the public website to the services host, except its own root', () => {
+  it('redirects every portal document of the public website to the Studio host, except its own root', () => {
     const resolved = resolvePathRoutes({ confServer, confClient, confSSR, host: CYBERIA_PUBLIC_HOST, path: '/' });
-    expect(resolved.every((route) => route.redirect && route.destination.host === CYBERIA_SERVICES_HOST)).toBe(true);
+    expect(resolved.every((route) => route.redirect && route.destination.host === CYBERIA_STUDIO_HOST)).toBe(true);
     const redirected = resolved.flatMap((route) => route.matches.map((match) => match.path));
     expect(views.map((view) => view.path).filter((path) => path !== '/' && !redirected.includes(path))).toEqual([]);
     expect(redirected).toEqual(expect.arrayContaining(['/launch', '/log-in', '/api-docs']));

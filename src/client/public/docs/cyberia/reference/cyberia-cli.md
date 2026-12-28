@@ -766,14 +766,14 @@ Builds the product repositories, pins them in the deployment lock and publishes 
 repository, its release profile and its code graph directory come from `releaseRepositories` in
 `src/projects/cyberia/catalog-cyberia.js`.
 
-| Repository           | Profile             | `release build` writes                                                                                                     |
-| -------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `cyberia-content`    | `data-release`      | the code graph, then `dist/` and `artifacts/cyberia-content-<version>.tgz`, with its own `pack`                            |
-| `cyberia-audio`      | `source-sync`       | the code graph                                                                                                             |
-| `cyberia-hardhat`    | `source-sync`       | the code graph, then `test/support/object-layer-identity-vectors.json` and `README.md`                                     |
-| `cyberia-deployment` | `source-sync`       | the `dd-cyberia` conf and package manifest, the runtime images and the manifests                                           |
-| `cyberia-server`     | `container-release` | the code graph, status pages, instance manifests, the dashboard, deploy scripts, `README.md`, Dockerfiles, the CD workflow |
-| `cyberia-client`     | `container-release` | the code graph, status pages, instance manifests, deploy scripts, `README.md`, Dockerfiles, the CD workflow                |
+| Repository           | Profile             | `release build` writes                                                                                      |
+| -------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `cyberia-content`    | `data-release`      | the code graph, then `dist/` and `artifacts/cyberia-content-<version>.tgz`, with its own `pack`             |
+| `cyberia-audio`      | `source-sync`       | the code graph                                                                                              |
+| `cyberia-hardhat`    | `source-sync`       | the code graph, then `test/support/object-layer-identity-vectors.json` and `README.md`                      |
+| `cyberia-deployment` | `source-sync`       | the `dd-cyberia` conf and package manifest, the runtime images and the manifests                            |
+| `cyberia-server`     | `container-release` | the code graph, instance manifests, deploy scripts, `README.md`, Dockerfiles, the CD workflow               |
+| `cyberia-client`     | `container-release` | the code graph, status pages, instance manifests, deploy scripts, `README.md`, Dockerfiles, the CD workflow |
 
 | Subcommand                        | Description                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1115,16 +1115,14 @@ See [the debug run](../how-to/develop-content-locally.md#debug-run).
 
 Named scripts from the `scripts/` directory for seeding and build maintenance.
 
-| Subcommand               | Description                                                                                                               |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `validate-domains`       | Check API ownership, content partitions, views and components (`--env production`)                                        |
-| `build-server-dashboard` | Build the static cyberia-server metrics/status dashboard (`--dev`, `--output-path`)                                       |
-| `dev-env [images...]`    | Reset the Docker stack, build its images from `--source local` or `clone`, then run it; `--test`, `--reset`, `--no-build` |
-| `seed-universe`          | Create the universe of the Docker stack; nothing while a universe holds its code or one of its worlds                     |
-| `docker:<action>`        | The compose action on the Cyberia stack: `generate`, `up`, `down`, `restart`, `logs`, `status`, `reset` and more          |
+| Subcommand            | Description                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `validate-domains`    | Check API ownership, content partitions, views and components (`--env production`)                                        |
+| `dev-env [images...]` | Reset the Docker stack, build its images from `--source local` or `clone`, then run it; `--test`, `--reset`, `--no-build` |
+| `seed-universe`       | Create the universe of the Docker stack; nothing while a universe holds its code or one of its worlds                     |
+| `docker:<action>`     | The compose action on the Cyberia stack: `generate`, `up`, `down`, `restart`, `logs`, `status`, `reset` and more          |
 
 ```bash
-cyberia run-workflow build-server-dashboard
 cyberia run-workflow dev-env --source clone --channel private
 ```
 
@@ -1161,7 +1159,7 @@ node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-
 
 Each id runs only where `dd-cyberia` declares it, and only once the portal workload has rolled out — `cyberia-server` dials the engine's gRPC ClusterIP for its world configuration at boot, so the content authority has to be serving first. `mmo-server` names the whole variant family (`amethyst-strata-expansion`, `test`); `mmo-server-test` names one variant.
 
-`server.cyberiaonline.com` and `client.cyberiaonline.com` are hosts of `dd-cyberia`, so `node bin tls reconcile --deploy-id dd-cyberia` issues them the same self-signed certificates as the portal hosts, and they are written into the same `/etc/hosts` pass: the three services are reachable over TLS from a local browser without further setup. In production the same command creates their cert-manager Certificates instead.
+`server.cyberiaonline.com` and `play.cyberiaonline.com` are hosts of `dd-cyberia`, so `node bin tls reconcile --deploy-id dd-cyberia` issues them the same self-signed certificates as the portal hosts, and they are written into the same `/etc/hosts` pass: the three services are reachable over TLS from a local browser without further setup. In production the same command creates their cert-manager Certificates instead.
 
 To place the static documents again without redeploying — after rebuilding the portal client, for instance:
 
@@ -1176,5 +1174,5 @@ node bin deploy dd-cyberia development --sync-static --kubeadm
 - Preserve public CLI entrypoints and command names unless a change is intentionally breaking.
 - Reuse existing helpers for config loading, env resolution, path normalization, and deploy selection.
 - Prefer one source of truth for generated manifests, deploy IDs, runtime choice, and asset metadata.
-- Treat generated artifacts (atlases, manifests, dashboard HTML) as outputs only; never hand-edit them.
+- Treat generated artifacts (atlases, manifests, status pages) as outputs only; never hand-edit them.
 - `engine-private/` is a private external dependency; never assume its contents exist locally.

@@ -29,13 +29,13 @@ const fixture = () => ({
   confServer: {
     'underpost.net': host('underpost', ['user', 'file', 'test', 'document']),
     'objectlayer.org': host('objectlayer', [...SHARED, ...OL], {
-      origins: ['https://objectlayer.org', 'https://itemledger.com', 'https://services.cyberiaonline.com'],
+      origins: ['https://objectlayer.org', 'https://itemledger.com', 'https://studio.cyberiaonline.com'],
     }),
     'itemledger.com': host('itemledger', [...SHARED, ...LEDGER], {
-      origins: ['https://itemledger.com', 'https://objectlayer.org', 'https://services.cyberiaonline.com'],
+      origins: ['https://itemledger.com', 'https://objectlayer.org', 'https://studio.cyberiaonline.com'],
     }),
     'cryptokoyn.net': host('cryptokoyn', SHARED),
-    'services.cyberiaonline.com': host('cyberia-portal', [...SHARED, ...OL, ...CONTENT, ...CYBERIA_RUNTIME_APIS], {
+    'studio.cyberiaonline.com': host('cyberia-portal', [...SHARED, ...OL, ...CONTENT, ...CYBERIA_RUNTIME_APIS], {
       consumes: Object.fromEntries(OL.map((api) => [api, 'object-layer'])),
       apiExtensions: { 'object-layer': 'cyberia', 'atlas-sprite-sheet': 'cyberia' },
       db: { name: 'cyberia', partitions: { content: { name: 'cyberia-content', apis: [...CONTENT, ...OL] } } },
@@ -99,7 +99,7 @@ describe('domain ownership', () => {
       'objectlayer.org',
       'itemledger.com',
       'cryptokoyn.net',
-      'services.cyberiaonline.com',
+      'studio.cyberiaonline.com',
       'www.cyberiaonline.com',
     ]);
   });
@@ -137,7 +137,7 @@ describe('domain ownership', () => {
 
   it('refuses ItemLedger mounted by Cyberia, even when declared consumed', () => {
     const conf = fixture();
-    const cyberia = conf.confServer['services.cyberiaonline.com']['/'];
+    const cyberia = conf.confServer['studio.cyberiaonline.com']['/'];
     cyberia.apis.push('item-ledger');
     cyberia.consumes['item-ledger'] = 'item-ledger';
     expect(validateDomainConf(conf).join('\n')).toMatch(/mounts ItemLedger API item-ledger/);
@@ -145,7 +145,7 @@ describe('domain ownership', () => {
 
   it('refuses a consumption that names the wrong owner', () => {
     const conf = fixture();
-    conf.confServer['services.cyberiaonline.com']['/'].consumes['object-layer'] = 'item-ledger';
+    conf.confServer['studio.cyberiaonline.com']['/'].consumes['object-layer'] = 'item-ledger';
     expect(validateDomainConf(conf).join('\n')).toMatch(
       /consumes object-layer from item-ledger, which does not own it/,
     );
@@ -153,48 +153,48 @@ describe('domain ownership', () => {
 
   it('keeps runtime state out of the content partition, and content in it', () => {
     const conf = fixture();
-    const partition = conf.confServer['services.cyberiaonline.com']['/'].db.partitions.content;
+    const partition = conf.confServer['studio.cyberiaonline.com']['/'].db.partitions.content;
     partition.apis.push('cyberia-quest-progress');
     partition.apis.splice(partition.apis.indexOf('cyberia-map'), 1);
     const errors = validateDomainConf(conf);
     expect(errors).toContain(
-      'services.cyberiaonline.com: runtime api cyberia-quest-progress is inside the content partition',
+      'studio.cyberiaonline.com: runtime api cyberia-quest-progress is inside the content partition',
     );
-    expect(errors).toContain('services.cyberiaonline.com: content api cyberia-map is outside the content partition');
+    expect(errors).toContain('studio.cyberiaonline.com: content api cyberia-map is outside the content partition');
   });
 
   it('keeps the Procedural Engine records out of a content release', () => {
     expect(CYBERIA_RUNTIME_APIS).toEqual(expect.arrayContaining(PROCEDURAL_APIS));
     const conf = fixture();
-    conf.confServer['services.cyberiaonline.com']['/'].db.partitions.content.apis.push('cyberia-procedural-job');
+    conf.confServer['studio.cyberiaonline.com']['/'].db.partitions.content.apis.push('cyberia-procedural-job');
     expect(validateDomainConf(conf)).toContain(
-      'services.cyberiaonline.com: runtime api cyberia-procedural-job is inside the content partition',
+      'studio.cyberiaonline.com: runtime api cyberia-procedural-job is inside the content partition',
     );
   });
 
   it('requires a content database apart from the runtime database', () => {
     const conf = fixture();
-    const db = conf.confServer['services.cyberiaonline.com']['/'].db;
+    const db = conf.confServer['studio.cyberiaonline.com']['/'].db;
     db.partitions.content.name = db.name;
-    expect(validateDomainConf(conf)).toContain('services.cyberiaonline.com: content and runtime share one database');
+    expect(validateDomainConf(conf)).toContain('studio.cyberiaonline.com: content and runtime share one database');
     delete db.partitions;
-    expect(validateDomainConf(conf)).toContain('services.cyberiaonline.com: no "content" database partition');
+    expect(validateDomainConf(conf)).toContain('studio.cyberiaonline.com: no "content" database partition');
   });
 
   it('keeps an owned authority out of a content release', () => {
     const conf = fixture();
-    delete conf.confServer['services.cyberiaonline.com']['/'].consumes['object-layer'];
+    delete conf.confServer['studio.cyberiaonline.com']['/'].consumes['object-layer'];
     expect(validateDomainConf(conf).join('\n')).toMatch(/owned authority object-layer is inside the content partition/);
   });
 
   it('keeps the Cyberia Studio on the Cyberia host, over the Object Layer APIs it mounts', () => {
     const conf = fixture();
-    delete conf.confServer['services.cyberiaonline.com']['/'].apiExtensions['atlas-sprite-sheet'];
+    delete conf.confServer['studio.cyberiaonline.com']['/'].apiExtensions['atlas-sprite-sheet'];
     conf.confServer['objectlayer.org']['/'].apiExtensions = { 'object-layer': 'cyberia' };
     conf.confServer['itemledger.com']['/'].apiExtensions = { 'object-layer': 'cyberia', 'item-ledger': '../x' };
     const errors = validateDomainConf(conf);
     expect(errors).toContain(
-      'services.cyberiaonline.com: mounts atlas-sprite-sheet without its Cyberia Studio extension',
+      'studio.cyberiaonline.com: mounts atlas-sprite-sheet without its Cyberia Studio extension',
     );
     expect(errors).toContain('objectlayer.org: carries the Cyberia extension of object-layer');
     expect(errors).toContain('itemledger.com: extends object-layer, which it does not mount');
@@ -203,9 +203,9 @@ describe('domain ownership', () => {
 
   it('refuses an extension module that does not exist', () => {
     const conf = fixture();
-    conf.confServer['services.cyberiaonline.com']['/'].apiExtensions['cyberia-map'] = 'cyberia';
+    conf.confServer['studio.cyberiaonline.com']['/'].apiExtensions['cyberia-map'] = 'cyberia';
     expect(validateDomainConf(conf)).toContain(
-      'services.cyberiaonline.com: extension cyberia/cyberia-map does not exist',
+      'studio.cyberiaonline.com: extension cyberia/cyberia-map does not exist',
     );
   });
 
@@ -272,11 +272,9 @@ describe('domain ownership', () => {
 
     it('needs the owner URL and the service key of every consumed domain', () => {
       const errors = validateDomainConf({ ...fixture(), env: 'production' });
+      expect(errors).toContain('studio.cyberiaonline.com: consumes object-layer but its API origin is not configured');
       expect(errors).toContain(
-        'services.cyberiaonline.com: consumes object-layer but its API origin is not configured',
-      );
-      expect(errors).toContain(
-        'services.cyberiaonline.com: consumes another domain but DOMAIN_API_SERVICE_KEY is not configured',
+        'studio.cyberiaonline.com: consumes another domain but DOMAIN_API_SERVICE_KEY is not configured',
       );
 
       process.env.OBJECT_LAYER_API_ORIGIN = 'https://objectlayer.org';
@@ -288,7 +286,7 @@ describe('domain ownership', () => {
 
 describe('API ownership of one host', () => {
   it('tells owned from consumed APIs', () => {
-    const cyberia = fixture().confServer['services.cyberiaonline.com']['/'];
+    const cyberia = fixture().confServer['studio.cyberiaonline.com']['/'];
     expect(ownsApi(cyberia, 'cyberia-map')).toBe(true);
     expect(ownsApi(cyberia, 'object-layer')).toBe(false);
     expect(ownsApi(cyberia, 'item-ledger')).toBe(false);
@@ -300,7 +298,7 @@ describe('API ownership of one host', () => {
       /not in the host's apis/,
     );
     const conf = fixture();
-    conf.confServer['services.cyberiaonline.com']['/'].consumes['object-layer'] = 'objectlayer';
+    conf.confServer['studio.cyberiaonline.com']['/'].consumes['object-layer'] = 'objectlayer';
     expect(validateDomainConf(conf).join('\n')).toMatch(
       /consumes object-layer from objectlayer, which does not own it/,
     );

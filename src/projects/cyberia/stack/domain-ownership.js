@@ -12,7 +12,7 @@ import { CONTENT_PARTITION } from '../content/content-release.js';
 import { PROCEDURAL_APIS } from '../procedural/engine.js';
 
 /** The Cyberia host of accounts, Studio and the Cyberia APIs. */
-export const CYBERIA_SERVICES_HOST = 'services.cyberiaonline.com';
+export const CYBERIA_STUDIO_HOST = 'studio.cyberiaonline.com';
 
 /** The Cyberia public website: static documents, no API. */
 export const CYBERIA_PUBLIC_HOST = 'www.cyberiaonline.com';
@@ -23,7 +23,7 @@ export const DOMAIN_HOSTS = Object.freeze({
   'objectlayer.org': { client: 'objectlayer', domain: 'object-layer' },
   'itemledger.com': { client: 'itemledger', domain: 'item-ledger' },
   'cryptokoyn.net': { client: 'cryptokoyn', domain: '' },
-  [CYBERIA_SERVICES_HOST]: { client: 'cyberia-portal', domain: 'cyberia' },
+  [CYBERIA_STUDIO_HOST]: { client: 'cyberia-portal', domain: 'cyberia' },
   [CYBERIA_PUBLIC_HOST]: { client: 'cyberia-public', domain: '' },
 });
 
@@ -166,28 +166,28 @@ export function validateDomainConf({ confServer, confClient, env = 'development'
       if (publicSite[key]) errors.push(`${CYBERIA_PUBLIC_HOST}: the public website declares ${key}`);
   }
 
-  const cyberia = confServer[CYBERIA_SERVICES_HOST]?.['/'];
+  const cyberia = confServer[CYBERIA_STUDIO_HOST]?.['/'];
   if (cyberia) {
     for (const api of CYBERIA_STUDIO_EXTENSIONS)
       if ((cyberia.apis ?? []).includes(api) && cyberia.apiExtensions?.[api] !== 'cyberia')
-        errors.push(`${CYBERIA_SERVICES_HOST}: mounts ${api} without its Cyberia Studio extension`);
+        errors.push(`${CYBERIA_STUDIO_HOST}: mounts ${api} without its Cyberia Studio extension`);
     const partition = cyberia.db?.partitions?.[CONTENT_PARTITION];
-    if (!partition?.name) errors.push(`${CYBERIA_SERVICES_HOST}: no "${CONTENT_PARTITION}" database partition`);
+    if (!partition?.name) errors.push(`${CYBERIA_STUDIO_HOST}: no "${CONTENT_PARTITION}" database partition`);
     else {
       for (const api of partition.apis ?? []) {
         if (!(cyberia.apis ?? []).includes(api))
-          errors.push(`${CYBERIA_SERVICES_HOST}: content partition names unmounted api ${api}`);
+          errors.push(`${CYBERIA_STUDIO_HOST}: content partition names unmounted api ${api}`);
         if (CYBERIA_RUNTIME_APIS.includes(api))
-          errors.push(`${CYBERIA_SERVICES_HOST}: runtime api ${api} is inside the content partition`);
+          errors.push(`${CYBERIA_STUDIO_HOST}: runtime api ${api} is inside the content partition`);
         if (ownerDomainOf(api) && ownsApi(cyberia, api))
-          errors.push(`${CYBERIA_SERVICES_HOST}: owned authority ${api} is inside the content partition`);
+          errors.push(`${CYBERIA_STUDIO_HOST}: owned authority ${api} is inside the content partition`);
       }
       for (const api of cyberia.apis ?? []) {
         if (api.startsWith('cyberia-') && !CYBERIA_RUNTIME_APIS.includes(api) && !partition.apis?.includes(api))
-          errors.push(`${CYBERIA_SERVICES_HOST}: content api ${api} is outside the content partition`);
+          errors.push(`${CYBERIA_STUDIO_HOST}: content api ${api} is outside the content partition`);
       }
       if (partition.name === cyberia.db.name)
-        errors.push(`${CYBERIA_SERVICES_HOST}: content and runtime share one database`);
+        errors.push(`${CYBERIA_STUDIO_HOST}: content and runtime share one database`);
     }
   }
 

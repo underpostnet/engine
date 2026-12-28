@@ -1,7 +1,7 @@
 # Rename the Cyberia databases
 
 `DB_NAME_CYBERIA` and `DB_NAME_CYBERIA_CONTENT` of `engine-private/conf/dd-cyberia/.env.<env>` name
-the runtime database and the content base of `services.cyberiaonline.com`. Each content release
+the runtime database and the content base of `studio.cyberiaonline.com`. Each content release
 lives in `<content base>-<release id>`, and the release ledger records that name. A rename moves the
 data, then the ledger, then the engine. The old databases stay until you drop them.
 
@@ -18,10 +18,10 @@ The steps below move `example2-cyberia` to `cyberia`, the names of the public re
 1. Read what the newest backup holds, and note the users and Object Layer counts:
 
    ```bash
-   underpost db dd-cyberia --inspect --hosts services.cyberiaonline.com
+   underpost db dd-cyberia --inspect --hosts studio.cyberiaonline.com
    ```
 
-2. Stop the writes to `services.cyberiaonline.com`, then take a fresh backup:
+2. Stop the writes to `studio.cyberiaonline.com`, then take a fresh backup:
 
    ```bash
    underpost db dd-cyberia --export
@@ -35,9 +35,9 @@ The steps below move `example2-cyberia` to `cyberia`, the names of the public re
    and every release database:
 
    ```bash
-   underpost db dd-cyberia --inspect --backup <backup-id> --hosts services.cyberiaonline.com \
+   underpost db dd-cyberia --inspect --backup <backup-id> --hosts studio.cyberiaonline.com \
      --rename-database example2-cyberia:cyberia
-   underpost db dd-cyberia --import --backup <backup-id> --hosts services.cyberiaonline.com \
+   underpost db dd-cyberia --import --backup <backup-id> --hosts studio.cyberiaonline.com \
      --rename-database example2-cyberia:cyberia --drop
    ```
 
@@ -55,10 +55,10 @@ The steps below move `example2-cyberia` to `cyberia`, the names of the public re
 
    ```bash
    node bin/cyberia content release status
-   underpost db collection inspect user --deploy-id dd-cyberia --host services.cyberiaonline.com
+   underpost db collection inspect user --deploy-id dd-cyberia --host studio.cyberiaonline.com
    ```
 
-   Sign in at `https://services.cyberiaonline.com/log-in` and open the Object Layer viewer.
+   Sign in at `https://studio.cyberiaonline.com/log-in` and open the Object Layer viewer.
 
 8. After a full day of service, drop the `example2-cyberia*` databases.
 
@@ -74,7 +74,7 @@ Restore the same backup into the development sandbox with the rename, then run s
 
 ```bash
 underpost db dd-cyberia --import --dev --backup <backup-id> \
-  --hosts services.cyberiaonline.com --rename-database example2-cyberia:cyberia --drop
+  --hosts studio.cyberiaonline.com --rename-database example2-cyberia:cyberia --drop
 underpost sandbox up
 node bin/cyberia content release rebase --dev --apply
 ```

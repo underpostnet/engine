@@ -80,7 +80,7 @@ vi.mock('../../../src/client/services/file/FileService.js', () => ({ FileService
 vi.mock('../../../src/client/services/user/UserService.js', () => ({ UserService: { post: vi.fn() } }));
 vi.mock('../../../src/client/services/google-auth/GoogleAuthService.js', () => ({
   GoogleAuthService: {
-    signInUrl: (view) => `https://services.cyberiaonline.com/api/v1/google-auth?view=${view}`,
+    signInUrl: (view) => `https://studio.cyberiaonline.com/api/v1/google-auth?view=${view}`,
     session: vi.fn(),
     link: vi.fn(),
   },
@@ -134,7 +134,7 @@ describe('Google sign-in button', () => {
     const button = elements.get(`.${id}`);
     expect(button.disabled).toBe(true);
     expect(button.attributes['aria-busy']).toBe('true');
-    expect(location.assign).toHaveBeenCalledWith('https://services.cyberiaonline.com/api/v1/google-auth?view=sign-up');
+    expect(location.assign).toHaveBeenCalledWith('https://studio.cyberiaonline.com/api/v1/google-auth?view=sign-up');
 
     const [event, restore, options] = windowStub.addEventListener.mock.calls[0];
     expect([event, options]).toEqual(['pageshow', { once: true }]);

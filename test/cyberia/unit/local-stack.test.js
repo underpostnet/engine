@@ -10,9 +10,16 @@ vi.mock(import('../../../src/projects/cyberia/content/content-artifact.js'), asy
   openContentArtifact: vi.fn(),
 }));
 
+vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readConfInstances: vi.fn(() => [{ runtime: 'cyberia-server', redirect: 'https://www.game.test', servicePaths: [] }]),
+}));
+
 const { openContentArtifact } = await import('../../../src/projects/cyberia/content/content-artifact.js');
 const { STACK_IMAGES } = await import('../../../src/projects/cyberia/compose-stack.js');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
+const { CYBERIA_PUBLIC_HOST, CYBERIA_STUDIO_HOST } =
+  await import('../../../src/projects/cyberia/stack/domain-ownership.js');
 const { universeDefect } = await import('../../../src/api/cyberia-universe/cyberia-universe.service.js');
 const {
   STACK_BUILDER_STAGE,
@@ -22,6 +29,7 @@ const {
   engineCloneArgs,
   localImage,
   localImageEnv,
+  requestProbe,
   stackProbes,
   stackUniverse,
   stageLocalEngineSource,
@@ -54,6 +62,7 @@ const workingTree = (name) => {
 afterEach(() => {
   for (const dir of scratch.splice(0)) fs.removeSync(dir);
   vi.mocked(openContentArtifact).mockReset();
+  vi.restoreAllMocks();
 });
 
 describe('the local stack', () => {
@@ -108,21 +117,46 @@ describe('the local stack', () => {
     });
   });
 
-  it('probes the engine, the seeded universe and each world through the gateway names', () => {
+  it('probes the engine, the seeded universe, both websites and each world through the gateway names', () => {
     const probes = stackProbes();
-    expect(probes).toHaveLength(2 + 2 * RELEASE_CONTENT.instances.length);
-    expect(probes[0].url).toBe('http://engine-cyberia/api/v1/cyberia-content-release/active');
-    expect(probes[1].url).toBe(
-      `http://engine-cyberia/api/v1/cyberia-universe/instance/${RELEASE_CONTENT.instances[0].instanceCode}`,
-    );
+    expect(probes).toHaveLength(4 + 4 * RELEASE_CONTENT.instances.length);
     expect(probes.map(({ url }) => url)).toEqual(
       expect.arrayContaining([
+        `http://${CYBERIA_STUDIO_HOST}/`,
+        `http://${CYBERIA_PUBLIC_HOST}/`,
+        'http://engine-cyberia/api/v1/cyberia-content-release/active',
+        `http://engine-cyberia/api/v1/cyberia-universe/instance/${RELEASE_CONTENT.instances[0].instanceCode}`,
         'http://cyberia-client/',
         'http://cyberia-server/api/v1/health/ready',
         `http://cyberia-client${RELEASE_CONTENT.instances[1].path}/`,
         `http://cyberia-server${RELEASE_CONTENT.instances[1].path}/api/v1/health/ready`,
+        'ws://cyberia-server/ws',
+        `ws://cyberia-server${RELEASE_CONTENT.instances[1].path}/ws`,
       ]),
     );
+    expect(probes.filter(({ location }) => location)).toEqual(
+      RELEASE_CONTENT.instances.map(({ path: world, instanceCode }) => ({
+        name: `cyberia-server redirect ${instanceCode}`,
+        url: `http://cyberia-server${world === '/' ? '' : world}/`,
+        location: 'http://www.game.test/',
+      })),
+    );
+  });
+
+  it('accepts a redirect probe only at its location, and a page probe below 400', async () => {
+    const answer = (status, location) =>
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({ status, headers: new Headers(location ? { location } : {}) });
+    const redirect = { url: 'http://cyberia-server/', location: 'http://www.game.test/' };
+    answer(301, 'http://www.game.test/');
+    expect(await requestProbe(redirect)).toEqual({ status: 301, ok: true });
+    expect(fetch).toHaveBeenLastCalledWith(redirect.url, expect.objectContaining({ redirect: 'manual' }));
+    answer(301, 'http://other.test/');
+    expect((await requestProbe(redirect)).ok).toBe(false);
+    answer(200);
+    expect((await requestProbe(redirect)).ok).toBe(false);
+    expect((await requestProbe({ url: 'http://cyberia-client/' })).ok).toBe(true);
+    answer(502);
+    expect((await requestProbe({ url: 'http://cyberia-client/' })).ok).toBe(false);
   });
 
   it('seeds one valid universe of the release worlds, each linked both ways to the world at /', () => {

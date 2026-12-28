@@ -176,7 +176,7 @@ queue is pending.
 - Bot AI: hostile and passive behavior, A\* pathfinding, aggro, respawn
 - FrozenInteractionState entry and exit (`freeze_start` / `freeze_end`)
 - Object Layer hot reload over gRPC manifest diff by `cid`
-- Go server metrics REST API (`/api/v1/metrics*`)
+- Go server metrics REST API (`/api/v1/metrics`, `/api/v1/metrics/runtime`)
 - Procedural content pipeline: floor, skin and resource generators
 - CLI toolchain: `cyberia content object-layer`, `cyberia instance`, `cyberia run-workflow`
 - Session player identity: a `PlayerID` and a guest name per connection ([player identity](player-identity-and-profile.md))

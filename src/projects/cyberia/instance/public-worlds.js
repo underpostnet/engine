@@ -78,15 +78,15 @@ export const worldThumbnail = async (instanceDir, record) => {
 
 /**
  * The listed worlds of the released instance records, in release order. Each one enters through
- * the launch bridge of the services host, which takes a world code and never a URL.
+ * the launch bridge of the portal, which takes a world code and never a URL.
  * @param {Array<{record: Object, thumbnail?: Object|null}>} released - Each released record and its thumbnail images.
- * @param {string} services - The services origin.
+ * @param {string} portal - The portal origin.
  * @returns {Array<{code: string, name: string, description: string, href: string,
  *   thumbnail?: {src: string, width: number, height: number, srcset: Array<{file: string, width: number}>}}>}
  * @throws {Error} When a listed world has an invalid code, name or description.
  * @memberof CyberiaPublicWorlds
  */
-export const listedWorlds = (released, services) =>
+export const listedWorlds = (released, portal) =>
   released
     .filter(({ record }) => record?.status === LISTED_STATUS)
     .map(({ record, thumbnail }) => {
@@ -98,7 +98,7 @@ export const listedWorlds = (released, services) =>
         code,
         name: name.trim(),
         description: description.trim(),
-        href: `${services}/launch?world=${encodeURIComponent(code)}`,
+        href: `${portal}/launch?world=${encodeURIComponent(code)}`,
         ...(thumbnail
           ? {
               thumbnail: {
@@ -158,7 +158,7 @@ export const artifactProvenance = (manifest, development) => {
 
 /**
  * The build-time data of the SSR components of a dd-cyberia client: the entry points of the
- * services host and the ecosystem, the listed worlds, and their thumbnail images as files. Nothing
+ * portal and the ecosystem, the listed worlds, and their thumbnail images as files. Nothing
  * for any other client. A missing, invalid or, in production, unlocked content artifact fails the
  * build; a valid one with no listed world gives an empty list. The build log states the source
  * and every count, so an empty page is visible before it is published.
@@ -169,11 +169,11 @@ export const artifactProvenance = (manifest, development) => {
  */
 export const ssrData = async ({ deployId, client, development }) => {
   if (client !== PUBLIC_SITE_CLIENT) return undefined;
-  const { portal: services } = gameOrigins(deployId, development ? 'development' : 'production');
+  const { portal } = gameOrigins(deployId, development ? 'development' : 'production');
   const artifact = contentArtifact();
   const provenance = artifactProvenance(artifact.manifest, development);
   const released = await releasedWorlds(artifact);
-  const worlds = listedWorlds(released, services);
+  const worlds = listedWorlds(released, portal);
   const files = Object.assign({}, ...released.map(({ thumbnail }) => thumbnail?.files ?? {}));
   const excluded = {};
   for (const { record } of released)
@@ -189,12 +189,12 @@ export const ssrData = async ({ deployId, client, development }) => {
   return {
     data: {
       links: {
-        play: `${services}/launch`,
-        worlds: `${services}/instance-selection`,
-        portal: `${services}/`,
-        signUp: `${services}/sign-up`,
-        studio: `${services}/cyberia-studio`,
-        docs: `${services}/docs`,
+        play: `${portal}/launch`,
+        worlds: `${portal}/instance-selection`,
+        portal: `${portal}/`,
+        signUp: `${portal}/sign-up`,
+        studio: `${portal}/cyberia-studio`,
+        docs: `${portal}/docs`,
         objectLayer: publicSiteOf('object-layer'),
         itemLedger: publicSiteOf('item-ledger'),
       },
