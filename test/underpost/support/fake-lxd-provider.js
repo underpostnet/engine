@@ -17,8 +17,8 @@ const ACCESS = Object.freeze({
 /**
  * Hypervisors with no VM.
  * @param {string[]} nodeIds
- * @returns {object} `vms`: the VMs of each host; `images`: the digests of the images on a host; `maasAccess`: what the
- *   last access for MAAS got; `made`: each VM that was made, in order; `hub`: the VMs that the WireGuard hub answers;
+ * @returns {object} `vms`: the VMs of each host; `images`: the digests of the images on a host; `readers`: what the
+ *   last access of each LXD reader got; `made`: each VM that was made, in order; `hub`: the VMs that the WireGuard hub answers;
  *   `keys`: the public key of a VM, when it is not `key-<id>`; `onSetup`: runs in the setup of a VM.
  */
 const fakeWorld = (nodeIds) => ({
@@ -34,7 +34,7 @@ const fakeWorld = (nodeIds) => ({
   },
   volumes: [],
   images: [],
-  maasAccess: null,
+  readers: {},
   vms: Object.fromEntries(nodeIds.map((nodeId) => [nodeId, {}])),
   made: [],
   keys: {},
@@ -67,9 +67,9 @@ const fakeLxdProvider = (world, nodeId) => {
       world.host.lxd = '5.21';
       return { version: '5.21' };
     },
-    ensureMaasAccess: async (access) => {
-      world.maasAccess = access;
-      return { project: 'underpost-k3s', endpoint: `${access.address}:8443` };
+    ensureReader: async ({ reader, ...access }) => {
+      world.readers[reader] = access;
+      return { project: 'underpost-k3s', endpoint: `${access.address}:8443`, authority: `certificate of ${nodeId}` };
     },
     guestHardware: async (vm) => hardwareTextOf(vms[vm]),
     ensureStorage: async ({ image }) => ({ pool: 'local', image: image.fingerprint }),

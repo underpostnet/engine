@@ -54,6 +54,7 @@ import { PLAN_FILES } from '../server/provisioning/commissioning-plan.js';
 import { readCommissioningRecord, recoveryStatus, stageEvidence } from '../server/provisioning/commissioning-record.js';
 import { canonicalJson } from '../server/runtime/canonical-json.js';
 import { hostLockName, withHostLock } from '../server/runtime/host-lock.js';
+import { runCommand } from '../server/runtime/process.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -364,8 +365,31 @@ const runTopology = async (nodeId, options, show) => {
 };
 
 /**
+ * Makes the access of Prometheus to the LXD metrics of a hypervisor: a new client certificate, which LXD trusts in the
+ * place of the last one.
+ * @param {{nodeId: string, host: Function, source: string}} params - `source`: the address Prometheus connects from.
+ * @returns {Promise<{nodeId: string, certificate: string, key: string, authority: string}>} `authority`: the
+ *   certificate of the LXD API.
+ */
+const metricsAccessFrom = async ({ nodeId, host, source }) => {
+  const { stdout } = await runCommand(
+    'openssl',
+    [
+      ...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-sha256'],
+      ...['-days', '3650', '-subj', '/CN=prometheus', '-addext', 'extendedKeyUsage=clientAuth'],
+      ...['-keyout', '-', '-out', '-'],
+    ],
+    { silent: true, disableLog: true },
+  );
+  const [key, certificate] = stdout.match(/-----BEGIN ([A-Z ]+)-----[^-]+-----END \1-----\n/g);
+  const { authority } = await host('metrics-access', { certificate, address: source });
+  return { nodeId, certificate, key, authority };
+};
+
+/**
  * `--cluster-access`: gives root of a node the administrator access to the K3s cluster of a hypervisor. The node reaches
- * the API at the tunnel address of the server VM. The credential is in the body of signed requests only.
+ * the API at the tunnel address of the server VM. The control node runs Prometheus: it also gets
+ * {@link metricsAccessFrom}. Each credential is in the body of signed requests only.
  * @param {string} nodeId - The hypervisor.
  * @param {string} receiver - The node that gets the access.
  * @returns {Promise<void>}
@@ -378,35 +402,41 @@ const giveClusterAccess = async (nodeId, receiver) => {
   const peer = readTopology()[readNodeConfig(nodeId).hubHost].peers.find(({ id }) => id === cluster.server.machine);
   const connection = nodeConnection({ node: receiver, user: 'root' });
   if (!connection) throw refusal(`no linked key of the root binding reaches ${receiver}: link the fleet-sync key`);
-  const { access: admin } = await withHypervisors({ spec: { cluster, ...spec } }, ({ server }) =>
-    server('k3s-access', { vm: cluster.server.machine }),
-  );
-  const text = JSON.stringify(
-    accessKubeconfigOf({
-      clusterId: cluster.id,
-      address: `${peer.address}`.split('/')[0],
-      apiEndpoint: cluster.apiEndpoint,
-      admin,
-    }),
-  );
+  const { admin, metrics } = await withHypervisors({ spec: { cluster, ...spec } }, async ({ host, server }) => ({
+    admin: (await server('k3s-access', { vm: cluster.server.machine })).access,
+    metrics:
+      readNodeConfig(receiver).role === 'control'
+        ? await metricsAccessFrom({ nodeId, host, source: managementHostOf(receiver) })
+        : null,
+  }));
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-cluster-access-'));
-  try {
+  /** Runs one CLI command on the receiver, which reads `document` from stdin. */
+  const send = (argv, document) => {
+    const text = JSON.stringify(document);
     const body = nodePath.join(scratch, 'access.json');
     fs.writeFileSync(body, text, { mode: 0o600 });
-    await Underpost.wireguard.withConfirmation(receiver, () =>
+    return Underpost.wireguard.withConfirmation(receiver, () =>
       Underpost.ssh.runRequest({
         action: 'cli',
-        args: { argv: ['cluster', '--access', '-'], stdinSha256: sha256(text) },
+        args: { argv, stdinSha256: sha256(text) },
         body: [body],
         remote: true,
         host: connection.host,
         user: connection.user,
       }),
     );
+  };
+  try {
+    const address = `${peer.address}`.split('/')[0];
+    const access = accessKubeconfigOf({ clusterId: cluster.id, address, apiEndpoint: cluster.apiEndpoint, admin });
+    await send(['cluster', '--access', '-'], access);
+    if (metrics) await send(['monitor', '--all', 'production', '--metrics-access', '-'], metrics);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   logger.info(`[hypervisor] root of ${receiver} reaches ${cluster.id}: kubectl --context ${cluster.id} get nodes`);
+  if (metrics)
+    logger.info(`[hypervisor] Prometheus of ${receiver} can read the VMs of ${nodeId}: sync the observability stack`);
 };
 
 /**

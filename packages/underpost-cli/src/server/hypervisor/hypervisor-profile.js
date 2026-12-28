@@ -18,6 +18,9 @@ const K3S_VERSION = 'v1.37.4+k3s1';
 /** The LXD project of the VMs of a topology, servers and agents, on each hypervisor. MAAS shows these VMs. */
 const VM_PROJECT = 'underpost-k3s';
 
+/** The port of the LXD API of a hypervisor. */
+const LXD_API_PORT = 8443;
+
 /**
  * @constant HYPERVISOR_DEFAULTS
  * @description
@@ -60,4 +63,4 @@ const HYPERVISOR_DEFAULTS = Object.freeze({
   linkMbit: 100,
 });
 
-export { HYPERVISOR_DEFAULTS, HYPERVISOR_PROFILE, K3S_VERSION, LXD_K3S_TOPOLOGY, VM_PROJECT };
+export { HYPERVISOR_DEFAULTS, HYPERVISOR_PROFILE, K3S_VERSION, LXD_API_PORT, LXD_K3S_TOPOLOGY, VM_PROJECT };

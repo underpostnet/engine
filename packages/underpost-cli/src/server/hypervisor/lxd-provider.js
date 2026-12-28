@@ -16,7 +16,7 @@ import { loggerFactory } from '@underpostnet/runtime/logging';
 import { DIAGNOSTICS } from '../auth/executor-actions.js';
 import { controlHostService, installHostTool } from '../ops/host-tooling.js';
 import { cidrContains } from '../provisioning/management-address.js';
-import { VM_PROJECT } from './hypervisor-profile.js';
+import { LXD_API_PORT, VM_PROJECT } from './hypervisor-profile.js';
 import { CLI_ROOT } from '../runtime/environment.js';
 import { runCommand, shellExec, writeHostFile } from '../runtime/process.js';
 import { sizeText, watched } from '../runtime/progress.js';
@@ -46,12 +46,25 @@ const VM_NETWORK_UNIT = 'underpost-vm-network.service';
 const VM_NETWORK_UNIT_PATH = `/etc/systemd/system/${VM_NETWORK_UNIT}`;
 const VM_NETWORK_RULES_PATH = '/etc/underpost/vm-network.nft';
 
-/** The port of the LXD API, which MAAS reads. */
-const API_PORT = 8443;
+/** Who reads this host through the LXD API: the name of its identity and of its group, and the rights of that group. */
+const LXD_READERS = Object.freeze({
+  maas: {
+    description: 'MAAS reads this host',
+    permissions: [{ entity_type: 'server', url: '/1.0', entitlement: 'viewer' }],
+  },
+  prometheus: {
+    description: 'Prometheus reads the metrics of the VMs',
+    // LXD refuses a right on a project that the group cannot view. `can_view` shows no instance of the project.
+    permissions: ['can_view', 'can_view_metrics'].map((entitlement) => ({
+      entity_type: 'project',
+      url: `/1.0/projects/${VM_PROJECT}`,
+      entitlement,
+    })),
+  },
+});
 
-/** The LXD identity of MAAS, and its group: it reads all of LXD, and LXD refuses each change. */
-const MAAS_IDENTITY = 'maas';
-const MAAS_PERMISSIONS = Object.freeze([{ entity_type: 'server', url: '/1.0', entitlement: 'viewer' }]);
+/** The rights of a group in one order: LXD returns them in any order. */
+const sortedRights = (permissions) => permissions.toSorted((a, b) => a.entitlement.localeCompare(b.entitlement));
 
 /** The type of a TLS identity that has the rights of its groups. */
 const GROUP_IDENTITY = 'Client certificate';
@@ -488,44 +501,46 @@ const ensureNetwork = async (network) => {
 };
 
 /**
- * Lets MAAS read this host as an LXD VM host. The certificate of MAAS is an identity with {@link MAAS_PERMISSIONS}, so
- * MAAS shows the VMs and cannot start, stop, commission or delete one. An identity of MAAS with other rights or another
- * certificate is replaced. The firewall opens the API for the MAAS controller.
- * @param {{certificate: string, controller: string, address: string}} params - `certificate`: the PEM client
- *   certificate that MAAS made for this host; `controller`: the address of the MAAS controller; `address`: the
- *   management address of this host.
- * @returns {Promise<{project: string, endpoint: string}>}
+ * Lets one of {@link LXD_READERS} read this host: MAAS shows the VMs, and Prometheus gets their metrics. Neither can
+ * start, stop or delete a VM. An identity of the reader with other rights or another certificate is replaced. The
+ * firewall opens the API for the address of the reader.
+ * @param {{reader: string, certificate: string, source: string, address: string}} params - `reader`: a name of
+ *   {@link LXD_READERS}; `certificate`: its PEM client certificate; `source`: its address; `address`: the management
+ *   address of this host.
+ * @returns {Promise<{project: string, endpoint: string, authority: string}>} `authority`: the PEM certificate of the
+ *   API.
  * @memberof LxdProvider
  */
-const ensureMaasAccess = async ({ certificate, controller, address }) => {
-  const group = { description: 'MAAS reads this host', permissions: MAAS_PERMISSIONS };
-  const held = (await lxdApi('GET', '/1.0/auth/groups?recursion=1')).find(({ name }) => name === MAAS_IDENTITY);
-  if (!held) await lxdApi('POST', '/1.0/auth/groups', { name: MAAS_IDENTITY, ...group });
-  else if (!isDeepStrictEqual(held.permissions, [...MAAS_PERMISSIONS]))
-    await lxdApi('PUT', `/1.0/auth/groups/${MAAS_IDENTITY}`, group);
+const ensureReader = async ({ reader, certificate, source, address }) => {
+  const group = LXD_READERS[reader];
+  const held = (await lxdApi('GET', '/1.0/auth/groups?recursion=1')).find(({ name }) => name === reader);
+  if (!held) await lxdApi('POST', '/1.0/auth/groups', { name: reader, ...group });
+  else if (!isDeepStrictEqual(sortedRights(held.permissions), sortedRights(group.permissions)))
+    await lxdApi('PUT', `/1.0/auth/groups/${reader}`, group);
 
   const digest = new X509Certificate(certificate).fingerprint256.replaceAll(':', '').toLowerCase();
   const isReader = ({ id, type, groups }) =>
-    id === digest && type === GROUP_IDENTITY && isDeepStrictEqual(groups, [MAAS_IDENTITY]);
+    id === digest && type === GROUP_IDENTITY && isDeepStrictEqual(groups, [reader]);
   const identities = (await lxdApi('GET', '/1.0/auth/identities/tls?recursion=1')).filter(
-    ({ id, name }) => id === digest || name === MAAS_IDENTITY,
+    ({ id, name }) => id === digest || name === reader,
   );
   // LXD deletes an identity with no groups through its certificate only.
   for (const { id, type } of identities.filter((identity) => !isReader(identity)))
     await lxdApi('DELETE', `${type === GROUP_IDENTITY ? '/1.0/auth/identities/tls' : '/1.0/certificates'}/${id}`);
   if (!identities.some(isReader))
-    await lxdApi('POST', '/1.0/auth/identities/tls', { name: MAAS_IDENTITY, certificate, groups: [MAAS_IDENTITY] });
+    await lxdApi('POST', '/1.0/auth/identities/tls', { name: reader, certificate, groups: [reader] });
 
   const shared = { project: HOST_PROJECT };
-  const endpoint = `${address}:${API_PORT}`;
+  const endpoint = `${address}:${LXD_API_PORT}`;
   const { stdout } = await lxc(['config', 'get', 'core.https_address'], shared);
   if (stdout.trim() !== endpoint) await lxc(['config', 'set', `core.https_address=${endpoint}`], shared);
   ensureZoneEntry({
     zone: '',
     kind: 'rich-rule',
-    value: `rule family="ipv4" source address="${controller}" port port="${API_PORT}" protocol="tcp" accept`,
+    value: `rule family="ipv4" source address="${source}" port port="${LXD_API_PORT}" protocol="tcp" accept`,
   });
-  return { project: VM_PROJECT, endpoint };
+  const { environment } = await lxdApi('GET', '/1.0');
+  return { project: VM_PROJECT, endpoint, authority: environment.certificate };
 };
 
 /** Waits until the agent of a VM answers. */
@@ -693,10 +708,10 @@ export {
   clusterAccess,
   clusterMembers,
   ensureDaemon,
-  ensureMaasAccess,
   ensureMachine,
   ensureNetwork,
   ensureProfile,
+  ensureReader,
   ensureStorage,
   ensureTrusted,
   ensureTunnel,

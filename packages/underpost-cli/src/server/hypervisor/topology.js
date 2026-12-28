@@ -62,6 +62,16 @@ const clusterGroupsOf = (conf, clusterId) => {
 };
 
 /**
+ * The hypervisors of a cluster.
+ * @param {object} conf
+ * @param {string} clusterId
+ * @returns {string[]} Their node names.
+ * @memberof HypervisorTopology
+ */
+const clusterHostsOf = (conf, clusterId) =>
+  Object.keys(conf.hypervisors).filter((nodeId) => conf.hypervisors[nodeId].cluster === clusterId);
+
+/**
  * The API port of each server VM.
  * @param {object} conf
  * @returns {Record<string, number>} By VM name, which is also its WireGuard peer id.
@@ -518,6 +528,7 @@ export {
   capacityProblems,
   clusterAccessOf,
   clusterGroupsOf,
+  clusterHostsOf,
   declareHypervisor,
   hostNodeOf,
   hostedMachinesOf,

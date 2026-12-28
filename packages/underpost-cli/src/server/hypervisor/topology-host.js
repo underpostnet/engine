@@ -106,17 +106,23 @@ const PLAN_STAGES = Object.freeze({
   },
 });
 
-/** The stages that name no plan: the state of this host and of a VM, the access for MAAS, and the removal of remnants. */
+/** The stage that gives a reader of the LXD API its access: `address` is where the reader connects from. */
+const readerStage =
+  (reader) =>
+  ({ provider, held, self, args: { certificate, address: source } }) => {
+    if (!held) throw refusal(`${self} holds no topology plan`);
+    return provider.ensureReader({ reader, certificate, source, address: held.spec.hypervisor.managementHost });
+  };
+
+/** The stages that name no plan: the state of this host and of a VM, the LXD readers, and the removal of remnants. */
 const HOST_STAGES = Object.freeze({
   status: async ({ provider, held }) => ({
     code: stageCodeDigest(),
     ...(await provider.hostState()),
     planId: held?.planId ?? '',
   }),
-  'maas-access': ({ provider, held, self, args: { certificate, address: controller } }) => {
-    if (!held) throw refusal(`${self} holds no topology plan`);
-    return provider.ensureMaasAccess({ certificate, controller, address: held.spec.hypervisor.managementHost });
-  },
+  'maas-access': readerStage('maas'),
+  'metrics-access': readerStage('prometheus'),
   'vm-hardware': async ({ provider, args: { vm } }) => ({ text: await provider.guestHardware(vm) }),
   'vm-remove': ({ provider, self, args: { vm } }) => provider.removeMachine({ vm, owner: self }),
   'volume-remove': ({ provider, args: { volume } }) => provider.removeVolume(volume),

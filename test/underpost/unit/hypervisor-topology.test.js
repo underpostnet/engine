@@ -31,7 +31,7 @@ import {
 import {
   bridgeSettingsOf,
   ensureDaemon,
-  ensureMaasAccess,
+  ensureReader,
   ensureMachine,
   ensureStorage,
   guestK3s,
@@ -377,7 +377,7 @@ describe('the LXD provider', () => {
     const certificate = tls.rootCertificates[0];
     const id = new X509Certificate(certificate).fingerprint256.replaceAll(':', '').toLowerCase();
     const permissions = [{ entity_type: 'server', url: '/1.0', entitlement: 'viewer' }];
-    const access = () => ensureMaasAccess({ certificate, controller: '192.0.2.2', address: '192.0.2.20' });
+    const access = () => ensureReader({ reader: 'maas', certificate, source: '192.0.2.2', address: '192.0.2.20' });
     const holds = (groups, identities) => {
       harness.calls.length = 0;
       harness.route({ match: /request GET .*groups/, stdout: JSON.stringify(groups) });
@@ -392,13 +392,14 @@ describe('the LXD provider', () => {
     harness = shellHarness([
       { match: '--query-rich-rule', code: 1 },
       { match: /--project .* query /, code: 1, stderr: 'Error: --project cannot be used with the query command' },
+      { match: /request GET \/1\.0$/, stdout: '{"environment":{"certificate":"LXD"}}' },
     ]);
     const group = { description: 'MAAS reads this host', permissions };
     const identity = { name: 'maas', certificate, groups: ['maas'] };
 
     // A certificate with the rights of a project, from another setup of the same VM host.
     holds([], [{ id, name: 'maas', type: 'Client certificate (restricted)', groups: null }]);
-    expect(await access()).toEqual({ project: VM_PROJECT, endpoint: '192.0.2.20:8443' });
+    expect(await access()).toEqual({ project: VM_PROJECT, endpoint: '192.0.2.20:8443', authority: 'LXD' });
     expect(changesOf()).toEqual([
       ['POST /1.0/auth/groups', { name: 'maas', ...group }],
       [`DELETE /1.0/certificates/${id}`],
@@ -423,6 +424,32 @@ describe('the LXD provider', () => {
     holds([{ name: 'maas', permissions }], [{ ...old, id }, other]);
     await access();
     expect(changesOf()).toEqual([]);
+  });
+
+  it('gives Prometheus the metrics of the VM project only, on a project that its group can view', async () => {
+    const certificate = tls.rootCertificates[0];
+    const access = () =>
+      ensureReader({ reader: 'prometheus', certificate, source: '192.0.2.5', address: '192.0.2.20' });
+    harness = shellHarness([
+      { match: '--query-rich-rule', code: 1 },
+      { match: /request GET \/1\.0$/, stdout: '{"environment":{"certificate":"LXD"}}' },
+    ]);
+    await access();
+    const group = harness.calls.find((call) => / POST .*\/1\.0\/auth\/groups$/.test(call));
+    const { permissions } = JSON.parse(/--data (.*) \S+$/.exec(group)[1]);
+    const url = `/1.0/projects/${VM_PROJECT}`;
+    expect(permissions).toEqual([
+      { entity_type: 'project', url, entitlement: 'can_view' },
+      { entity_type: 'project', url, entitlement: 'can_view_metrics' },
+    ]);
+    expect(harness.ran('source address="192.0.2.5" port port="8443"')).toBe(true);
+
+    // LXD returns the rights in any order: the group does not change again.
+    const held = [{ name: 'prometheus', permissions: permissions.toReversed() }];
+    harness.route({ match: /request GET .*groups/, stdout: JSON.stringify(held) });
+    harness.calls.length = 0;
+    await access();
+    expect(harness.calls.filter((call) => / (POST|PUT) .*\/1\.0\/auth\/groups/.test(call))).toEqual([]);
   });
 
   it('keeps a storage pool that exists, and drops the images of earlier plans', async () => {
