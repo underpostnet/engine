@@ -2,6 +2,9 @@
 
 Minimalist reference for managing LXD virtual machines as K3s Kubernetes nodes using the Underpost CLI.
 
+This page is for a lab on one host, which an operator builds by hand. The VMs of a fleet hypervisor come from a signed plan:
+[Commission a Hypervisor](manage-baremetal-hosts.md#commission-a-hypervisor).
+
 ---
 
 ## Table of Contents
@@ -75,7 +78,7 @@ The command runs as root or as a regular user. Two separate authorizations apply
 
 Access to the local LXD socket gives full control of the daemon, and so of the host: an instance can attach host paths and devices and change its security settings. Membership of the `lxd` group grants that access, so it is root-equivalent. Underpost adds no user to the group. Run the command as root, or as a user that you trust with root.
 
-`lxc exec` runs as root in the guest unless `--user` names another user. The guest commands of this CLI (the node token read, the worker label, the setup scripts) carry no `sudo`.
+`lxc exec` runs as root in the guest unless `--user` names another user. The guest commands of this CLI (the join token, the worker label, the setup scripts) carry no `sudo`.
 
 ### Pre-reboot procedure and post-boot restore
 
@@ -93,7 +96,7 @@ After the host comes back up, snap auto-starts the LXD daemon but does **not** a
 underpost lxd --restore
 ```
 
-`--restore` runs `snap start lxd` as root, waits up to 30 s for the daemon's REST socket to respond (`lxc info`), then `lxc start <vm>` for every VM. VMs already in `Running` state are skipped. This is the symmetric counterpart to `--shutdown`.
+`--restore` runs `snap start lxd` as root, waits up to 30 s for the daemon's REST socket to respond (`lxc info`), then `lxc start <vm>` for every VM. On a hypervisor, it starts only the VMs of the topology plan, the server first. VMs already in `Running` state are skipped. This is the symmetric counterpart to `--shutdown`.
 
 ### Admin profile hardening
 
@@ -204,7 +207,7 @@ systemctl start snap.lxd.daemon
 underpost lxd --install
 ```
 
-Installs the LXD snap. Idempotent — skipped if already installed.
+Installs `epel-release`, which serves `snapd`, then `snapd` and the LXD snap. Idempotent — an installed part stays as it is.
 
 ### Initialize LXD
 
@@ -328,7 +331,8 @@ Runs connectivity and health checks on the specified VM.
 1. `packages/underpost-cli/scripts/lxd-vm-setup.sh` — OS base setup (NIC + DHCP with static fallback, DNS, root resize, `tar`/`jq`/`curl`/`epel`, `br_netfilter`). Fails closed if outbound connectivity is unreachable.
    The Rocky bootstrap uses a MAC-based DHCP client ID so LXD managed bridge leases behave correctly, and only falls back to a manual IPv4 config if DHCP still does not settle.
 2. Engine bootstrap — mirrors the host `/home/dd/engine` (and `engine-private/` if present) into the VM at `/home/dd/engine`. Respects `.gitignore`.
-3. `packages/underpost-cli/scripts/k3s-node-setup.sh` — installs Node.js via nvm and drives the K3s install **only** through `node bin ...` from the mirrored engine root. No global `underpost` is installed.
+3. `packages/underpost-cli/scripts/lxd-vm-engine-setup.sh` — installs Node.js 24 at a system path and the dependencies of the mirrored engine.
+4. `packages/underpost-cli/scripts/k3s-node-setup.sh` — installs the pinned K3s release and its role. It needs no engine.
 
 ### Control Plane Node
 
@@ -339,11 +343,10 @@ underpost lxd k3s-control --vm-init --control
 ### Worker Node
 
 ```bash
-underpost lxd k3s-worker --vm-init --worker
 underpost lxd k3s-worker --vm-init --worker --join-node k3s-control
 ```
 
-When `--join-node <control-name>` is provided, the worker reads the control plane's IP and node token over `lxc exec` and joins the cluster automatically.
+`--worker` needs `--join-node <control-name>`. The control plane makes a join token for 15 minutes, and the worker takes it on its standard input.
 
 ### Join an Existing Worker
 
@@ -351,7 +354,7 @@ When `--join-node <control-name>` is provided, the worker reads the control plan
 underpost lxd --join-node k3s-worker,k3s-control
 ```
 
-Standalone join: runs the same `packages/underpost-cli/scripts/k3s-node-setup.sh --worker --control-ip=… --token=…` path that `--vm-init --worker` uses. One K3s install code path.
+Standalone join: the same `k3s-node-setup.sh agent` step that `--vm-init --worker` uses. One K3s install code path.
 
 ---
 
@@ -378,27 +381,30 @@ Removes the named proxy devices. If a device isn't present, the step is a no-op 
 
 ## Options Reference
 
-| Option                       | Description                                                                                                                                    | Default           |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `--init`                     | Initialize LXD via preseed                                                                                                                     | -                 |
-| `--reset`                    | **Host-safe reset**: remove proxy devices, stop/delete VMs, drop `admin-profile` and `lxdbr0`. Does NOT touch the LXD snap or storage pools.   | -                 |
-| `--purge`                    | **Destructive**: gracefully shut LXD daemon (60s), then `snap remove lxd --purge`. Combine with `--reset` to wipe per-VM state first.          | -                 |
-| `--shutdown`                 | **Pre-host-reboot procedure**: graceful stop of every VM and the LXD daemon. Run BEFORE any `reboot`/`poweroff`.                               | -                 |
-| `--restore`                  | **Post-boot restore**: start LXD daemon, wait for it to be responsive, start every VM. Symmetric counterpart to `--shutdown`.                  | -                 |
-| `--install`                  | Install the LXD snap (idempotent)                                                                                                              | -                 |
-| `--dev`                      | Use local paths instead of global npm installation                                                                                             | -                 |
-| `--create-virtual-network`   | Create the `lxdbr0` bridge network (idempotent)                                                                                                | -                 |
-| `--ipv4-address <cidr>`      | IPv4 address/CIDR for the bridge network                                                                                                       | `10.250.250.1/24` |
-| `--create-admin-profile`     | Create (or update) the `admin-profile`                                                                                                         | -                 |
-| `--control`                  | Initialize target VM as K3s control plane node (use with `--vm-init`)                                                                          | -                 |
-| `--worker`                   | Initialize target VM as K3s worker node (use with `--vm-init`)                                                                                 | -                 |
-| `[vm-id]`                    | Shared VM identifier argument for `--vm-create`, `--vm-delete`, `--vm-init`, `--vm-info`, and `--vm-test`                                      | -                 |
-| `--vm-create`                | Copy LXC launch command for the VM identified by the `[vm-id]` command argument                                                                | -                 |
-| `--vm-delete`                | Stop and delete the VM identified by the `[vm-id]` command argument. Pre-condition checks gate every step; failures propagate.                 | -                 |
-| `--vm-init`                  | OS base setup + mirror `/home/dd/engine` into the VM identified by the `[vm-id]` command argument + K3s role install (single end-to-end step). | -                 |
-| `--vm-info`                  | Display full VM configuration and status for the VM identified by the `[vm-id]` command argument                                               | -                 |
-| `--vm-test`                  | Run connectivity and health checks on the VM identified by the `[vm-id]` command argument                                                      | -                 |
-| `--root-size <gb>`           | Root disk size in GiB for `--vm-create`                                                                                                        | `32`              |
-| `--join-node <nodes>`        | Join K3s worker to control plane. Formats: `workerName,controlName` or just the control name                                                   | -                 |
-| `--expose <vm-name:ports>`   | Proxy host ports to VM (e.g., `k3s-control:80,443`)                                                                                            | -                 |
-| `--delete-expose <vm:ports>` | Remove proxied ports from a VM                                                                                                                 | -                 |
+| Option                       | Description                                                                                                                                                                                      | Default           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------- |
+| `--init`                     | Initialize LXD via preseed                                                                                                                                                                       | -                 |
+| `--reset`                    | **Host-safe reset**: remove proxy devices, stop/delete VMs, drop `admin-profile` and `lxdbr0`. Does NOT touch the LXD snap or storage pools.                                                     | -                 |
+| `--purge`                    | **Destructive**: gracefully shut LXD daemon (60s), then `snap remove lxd --purge`. Combine with `--reset` to wipe per-VM state first.                                                            | -                 |
+| `--shutdown`                 | **Pre-host-reboot procedure**: graceful stop of every VM and the LXD daemon. Run BEFORE any `reboot`/`poweroff`.                                                                                 | -                 |
+| `--restore`                  | **Post-boot restore**: start LXD daemon, wait for it to be responsive, start every VM. Symmetric counterpart to `--shutdown`.                                                                    | -                 |
+| `--install`                  | Install the LXD snap (idempotent)                                                                                                                                                                | -                 |
+| `--dev`                      | Use local paths instead of global npm installation                                                                                                                                               | -                 |
+| `--create-virtual-network`   | Create the `lxdbr0` bridge network (idempotent)                                                                                                                                                  | -                 |
+| `--ipv4-address <cidr>`      | IPv4 address/CIDR for the bridge network                                                                                                                                                         | `10.250.250.1/24` |
+| `--create-admin-profile`     | Create (or update) the `admin-profile`                                                                                                                                                           | -                 |
+| `--control`                  | Initialize target VM as K3s control plane node (use with `--vm-init`)                                                                                                                            | -                 |
+| `--worker`                   | Initialize target VM as K3s worker node (use with `--vm-init`)                                                                                                                                   | -                 |
+| `[vm-id]`                    | Shared VM identifier argument for `--vm-create`, `--vm-delete`, `--vm-init`, `--vm-info`, and `--vm-test`                                                                                        | -                 |
+| `--vm-create`                | Copy LXC launch command for the VM identified by the `[vm-id]` command argument                                                                                                                  | -                 |
+| `--vm-delete`                | Stop and delete the VM identified by the `[vm-id]` command argument. Pre-condition checks gate every step; failures propagate.                                                                   | -                 |
+| `--vm-init`                  | OS base setup + mirror `/home/dd/engine` into the VM identified by the `[vm-id]` command argument + K3s role install (single end-to-end step).                                                   | -                 |
+| `--vm-info`                  | Display full VM configuration and status for the VM identified by the `[vm-id]` command argument                                                                                                 | -                 |
+| `--vm-test`                  | Run connectivity and health checks on the VM identified by the `[vm-id]` command argument                                                                                                        | -                 |
+| `--root-size <gb>`           | Root disk size in GiB for `--vm-create`                                                                                                                                                          | `32`              |
+| `--join-node <nodes>`        | Join K3s worker to control plane. Formats: `workerName,controlName` or just the control name                                                                                                     | -                 |
+| `--topology-sync`            | On a hypervisor: brings the VM network and the tunnel of each running VM to the synced documents. A fleet sync runs it                                                                           | -                 |
+| `--maas-project <project>`   | The LXD project of all `lxc` commands. The default is `underpost-k3s` on a hypervisor, else the current project of the client                                                                    | -                 |
+| `--move-to-project`          | Stop the `[vm-id]` VM in `default`, move it to `--maas-project` and start it. When MAAS tracks that project, its next refresh commissions the VM, and the deletion of its machine deletes the VM | -                 |
+| `--expose <vm-name:ports>`   | Proxy host ports to VM (e.g., `k3s-control:80,443`)                                                                                                                                              | -                 |
+| `--delete-expose <vm:ports>` | Remove proxied ports from a VM                                                                                                                                                                   | -                 |
