@@ -458,12 +458,7 @@ class UniverseEngineCyberia {
       // A member the stored universe does not hold yet shows its servers; its content shows once saved.
       for (const { instanceCode } of state.draft.instances)
         if (!state.members.has(instanceCode)) {
-          const live = state.endpoints.filter((e) => e.instanceCode === instanceCode);
-          const status = live.some((e) => e.status === 'available')
-            ? 'available'
-            : live.length
-              ? 'draining'
-              : 'offline';
+          const status = CyberiaServerRegistryService.statusOf(state.endpoints, instanceCode);
           state.members.set(instanceCode, { instanceCode, name: instanceCode, served: null, status });
         }
       renderGraph();

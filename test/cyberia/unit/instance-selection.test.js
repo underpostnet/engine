@@ -5,6 +5,7 @@ const ui = vi.hoisted(() => ({
   htmls: vi.fn(),
   pager: vi.fn(),
   get: vi.fn(),
+  endpoints: vi.fn(),
   push: vi.fn(),
   load: vi.fn(),
   search: vi.fn(),
@@ -28,6 +29,9 @@ vi.mock('../../../src/client/components/core/VanillaJs.js', () => ({
   htmlStrSanitize: (text) => text,
 }));
 vi.mock('../../../src/client/components/core/Router.js', () => ({ getProxyPath: () => '/' }));
+vi.mock('../../../src/client/components/core/Logger.js', () => ({
+  loggerFactory: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
+}));
 vi.mock('../../../src/client/components/core/ListPager.js', () => ({
   ListPager: { instance: ui.pager, load: ui.load, search: ui.search },
 }));
@@ -35,27 +39,21 @@ vi.mock('../../../src/client/services/core/CoreService.js', () => ({ getApiBaseU
 vi.mock('../../../src/client/services/cyberia-instance/CyberiaInstanceService.js', () => ({
   CyberiaInstanceService: { get: ui.get },
 }));
-vi.mock('../../../src/client/components/cyberia/GameLaunchCyberia.js', () => ({
-  gameServerUrl: (code) => `https://server.test/${code}`,
-  launchWorld: ui.launch,
-}));
+vi.mock(
+  import('../../../src/client/services/cyberia-server-registry/CyberiaServerRegistryService.js'),
+  async (importOriginal) => {
+    const { CyberiaServerRegistryService } = await importOriginal();
+    CyberiaServerRegistryService.endpoints = ui.endpoints;
+    return { CyberiaServerRegistryService };
+  },
+);
+vi.mock('../../../src/client/components/cyberia/GameLaunchCyberia.js', () => ({ launchWorld: ui.launch }));
 
-const {
-  InstanceSelectionView,
-  defaultInstanceProvider,
-  normalizeInstance,
-  resolveStatus,
-  statusFromMetrics,
-  STATUS_ORDER,
-} = await import('../../../src/client/components/cyberia/InstanceSelectionView.js');
+const { InstanceSelectionView, defaultInstanceProvider, normalizeInstance, resolveStatus, STATUS_ORDER } =
+  await import('../../../src/client/components/cyberia/InstanceSelectionView.js');
 
-const metrics = (values = {}) => ({
-  health: 'healthy',
-  entities: { total_entities: 50000 },
-  workload: { current_load: 'critical', max_entity_capacity: 3000 },
-  websocket: { status: 'running', active_connections: 2, max_connections: 2000 },
-  ...values,
-});
+const worlds = (...data) => ui.get.mockResolvedValue({ status: 'success', data: { data, total: data.length } });
+const registry = (...data) => ui.endpoints.mockResolvedValue({ status: 'success', data });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -71,113 +69,57 @@ afterEach(() => {
 
 describe('world selection status', () => {
   it('offers only availability filters', () => {
-    expect(STATUS_ORDER).toEqual(['online', 'full', 'maintenance', 'coming-soon', 'offline', 'unknown']);
+    expect(STATUS_ORDER).toEqual(['online', 'maintenance', 'coming-soon', 'offline', 'unknown']);
   });
 
-  it.each([0, 74, 75, 99])('keeps %i percent population online', (players) => {
-    expect(
-      statusFromMetrics(
-        metrics({
-          websocket: { status: 'running', active_connections: players, max_connections: 100 },
-        }),
-      ),
-    ).toBe('online');
-  });
-
-  it('uses content lifecycle without population estimates', () => {
-    expect(resolveStatus({ status: 'draft', runtimeStatus: 'online', players: 0, capacity: 100 })).toBe('maintenance');
+  it('uses the content lifecycle', () => {
+    expect(resolveStatus({ status: 'draft', runtimeStatus: 'online' })).toBe('maintenance');
     expect(resolveStatus({ status: 'archived', runtimeStatus: 'online' })).toBe('offline');
-    expect(normalizeInstance({ code: 'forest', players: 100, capacity: 100 })).toMatchObject({
-      status: 'online',
-      players: null,
-      capacity: null,
-    });
-  });
-
-  it.each(['healthy', 'degraded', 'critical'])(
-    'keeps a reachable %s world joinable despite entity counts',
-    (health) => {
-      expect(statusFromMetrics(metrics({ health }))).toBe('online');
-    },
-  );
-
-  it('uses the configured connection limit for a full world', () => {
-    expect(
-      statusFromMetrics(metrics({ websocket: { status: 'running', active_connections: 10, max_connections: 10 } })),
-    ).toBe('full');
-    expect(
-      statusFromMetrics(metrics({ websocket: { status: 'running', active_connections: 5000, max_connections: 0 } })),
-    ).toBe('online');
-  });
-
-  it.each(['stopping', 'error', 'crashed', 'unknown'])('handles websocket state %s', (status) => {
-    expect(statusFromMetrics(metrics({ websocket: { status } }))).toBe(
-      status === 'stopping' ? 'maintenance' : 'offline',
-    );
-  });
-
-  it('handles unavailable, malformed and maintenance metrics', () => {
-    expect(statusFromMetrics(null)).toBe('offline');
-    expect(statusFromMetrics({})).toBe('offline');
-    expect(statusFromMetrics(metrics({ health: 'maintenance' }))).toBe('maintenance');
+    expect(normalizeInstance({ code: 'forest' })).toMatchObject({ status: 'online', playable: true });
   });
 });
 
-describe('world population source', () => {
-  it('reads connection population and capacity from the live metrics endpoint', async () => {
-    ui.get.mockResolvedValue({ status: 'success', data: { data: [{ code: 'forest' }], total: 1 } });
-    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => metrics() });
+describe('world availability source', () => {
+  const statuses = async () =>
+    Object.fromEntries(
+      (await defaultInstanceProvider()).data.map(({ code, status, playable }) => [code, [status, playable]]),
+    );
+
+  it('reads the registry of the engine once for a page of worlds, and no game server', async () => {
+    const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    expect(await defaultInstanceProvider()).toMatchObject({
-      data: [{ code: 'forest', status: 'online', players: 2, capacity: 2000, playable: true }],
-      total: 1,
-    });
-    expect(fetch).toHaveBeenCalledWith('https://server.test/forest/api/v1/metrics', expect.anything());
-  });
-
-  it('keeps draft worlds unavailable and clears stale population when the metrics read fails', async () => {
-    ui.get.mockResolvedValue({
-      status: 'success',
-      data: {
-        data: [
-          { code: 'draft', status: 'draft' },
-          { code: 'offline', players: 20, capacity: 100 },
-        ],
-        total: 2,
-      },
-    });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockResolvedValueOnce({ ok: true, json: async () => metrics() })
-        .mockResolvedValueOnce({ ok: false, status: 404 }),
+    worlds({ code: 'forest' }, { code: 'cave' }, { code: 'violet' }, { code: 'draft', status: 'draft' });
+    registry(
+      { instanceCode: 'forest', status: 'draining' },
+      { instanceCode: 'forest', status: 'available' },
+      { instanceCode: 'cave', status: 'draining' },
+      { instanceCode: 'draft', status: 'available' },
     );
-    const { data } = await defaultInstanceProvider();
-    expect(data[0]).toMatchObject({ status: 'maintenance', playable: false });
-    expect(data[1]).toMatchObject({ status: 'offline', playable: false, players: null, capacity: null });
+    expect(await statuses()).toEqual({
+      forest: ['online', true],
+      cave: ['maintenance', false],
+      violet: ['offline', false],
+      draft: ['maintenance', false],
+    });
+    expect(ui.endpoints).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('calls a world unknown, not offline, when its server sends no answer', async () => {
-    ui.get.mockResolvedValue({ status: 'success', data: { data: [{ code: 'forest' }, { code: 'violet' }], total: 2 } });
-    vi.stubGlobal(
-      'fetch',
-      vi
-        .fn()
-        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-        .mockResolvedValueOnce({ ok: true, json: async () => Promise.reject(new SyntaxError('not JSON')) }),
-    );
-    const { data } = await defaultInstanceProvider();
-    expect(data[0]).toMatchObject({ status: 'unknown', playable: true, players: null, capacity: null });
-    expect(data[1]).toMatchObject({ status: 'offline', playable: false });
+  it.each([
+    ['fails', () => ui.endpoints.mockRejectedValue(new TypeError('Failed to fetch'))],
+    ['returns an error', () => ui.endpoints.mockResolvedValue({ status: 'error', message: 'down' })],
+  ])('keeps a world playable, as unknown, when the registry read %s', async (_, answer) => {
+    worlds({ code: 'forest' });
+    answer();
+    expect(await statuses()).toEqual({ forest: ['unknown', true] });
   });
 
-  it('renders the online card and filter under high operational load', async () => {
+  it('renders the online card and filter', async () => {
     ui.nodes.set('.isv-grid', {});
     ui.nodes.set('.isv-filters', {});
     await InstanceSelectionView.render();
     const { render } = ui.pager.mock.calls[0][0];
-    render([{ ...normalizeInstance({ code: 'forest' }), players: 90, capacity: 100 }]);
+    render([normalizeInstance({ code: 'forest' })]);
     const filters = ui.htmls.mock.calls.find(([selector]) => selector === '.isv-filters')[1];
     const card = ui.htmls.mock.calls.find(([selector]) => selector === '.isv-grid')[1];
     expect(filters).toContain('data-filter="online"');
@@ -225,11 +167,14 @@ describe('world selection view', () => {
 
   it('launches a playable world and explains why another cannot start', async () => {
     const { render, click } = await mount();
-    render([world({ id: 'a', code: 'forest' }), world({ id: 'b', code: 'cave', status: 'full', playable: false })]);
+    render([
+      world({ id: 'a', code: 'forest' }),
+      world({ id: 'b', code: 'cave', status: 'maintenance', playable: false }),
+    ]);
     click({ '.isv-play:not(.isv-play-disabled)': { dataset: { instanceId: 'a' } } });
     expect(ui.launch).toHaveBeenCalledWith('forest');
     click({ '.isv-play:not(.isv-play-disabled)': { dataset: { instanceId: 'b' } } });
-    expect(ui.push).toHaveBeenCalledWith({ html: 'Forest is Full.', status: 'warning' });
+    expect(ui.push).toHaveBeenCalledWith({ html: 'Forest is Maintenance.', status: 'warning' });
     // A card no longer in the page launches nothing.
     click({ '.isv-play:not(.isv-play-disabled)': { dataset: { instanceId: 'gone' } } });
     expect(ui.launch).toHaveBeenCalledOnce();
@@ -245,7 +190,7 @@ describe('world selection view', () => {
     expect(htmlOf('.isv-grid')).not.toContain('data-status="online"');
     expect(htmlOf('.isv-filters')).toContain('isv-chip-active');
 
-    click({ '.isv-chip': { dataset: { filter: 'full' } } });
+    click({ '.isv-chip': { dataset: { filter: 'offline' } } });
     expect(htmlOf('.isv-grid')).toContain('No worlds match your filters');
 
     ui.load.mockClear();
@@ -298,6 +243,8 @@ describe('world registry source', () => {
     const { data } = await defaultInstanceProvider({ liveStatus: false, search: 'name', page: 2, limit: 5 });
     expect(ui.get.mock.calls[0][0]).toMatchObject({ page: 2, limit: 5, filterModel: { name: { filter: 'name' } } });
     expect(data[0]).toMatchObject({ name: 'Nameless', thumbnailUrl: '/assets/ui-icons/world-default-forest-city.png' });
+
+    expect(ui.endpoints).not.toHaveBeenCalled();
 
     ui.get.mockResolvedValueOnce({ status: 'error', message: 'denied' });
     await expect(defaultInstanceProvider()).rejects.toThrow('denied');

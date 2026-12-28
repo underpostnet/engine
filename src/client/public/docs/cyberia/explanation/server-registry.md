@@ -81,6 +81,17 @@ ready. The ticket endpoint issues a launch only for a world with an `available` 
 
 The public reads hold no process name and no internal address.
 
+The world selection of the portal reads the first endpoint once for each page of worlds. It never asks a game server:
+
+| Registry                  | Card          | Play |
+| ------------------------- | ------------- | ---- |
+| `available`               | `Online`      | Yes  |
+| `draining`                | `Maintenance` | No   |
+| No endpoint for the world | `Offline`     | No   |
+| No answer                 | `Unknown`     | Yes  |
+
+With no answer, the launch decides: the ticket endpoint refuses a world that has no server.
+
 ---
 
 ## Hot reload

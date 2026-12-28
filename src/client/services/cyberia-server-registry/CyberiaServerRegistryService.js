@@ -26,5 +26,16 @@ class CyberiaServerRegistryService {
   static endpoints = () => read('');
   /** Every live game server process (moderator). */
   static servers = () => read('servers');
+  /**
+   * The status of a world from the logical endpoints: `available` while one of its servers takes sessions.
+   * @param {Array<{instanceCode: string, status: string}>} endpoints
+   * @param {string} instanceCode
+   * @returns {'available'|'draining'|'offline'}
+   */
+  static statusOf = (endpoints, instanceCode) => {
+    const live = endpoints.filter((endpoint) => endpoint.instanceCode === instanceCode);
+    if (live.some(({ status }) => status === 'available')) return 'available';
+    return live.length ? 'draining' : 'offline';
+  };
 }
 export { CyberiaServerRegistryService };

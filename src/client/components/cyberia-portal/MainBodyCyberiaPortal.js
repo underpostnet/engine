@@ -260,7 +260,6 @@ class MainBodyCyberiaPortal {
             };
             --world-glow: ${darkTheme ? 'rgba(187, 143, 206, 0.55)' : 'rgba(255, 204, 0, 0.55)'};
             --world-ok: ${darkTheme ? '#43d17a' : '#3ddc84'};
-            --world-err: ${darkTheme ? '#ff5b5b' : '#ff6b6b'};
             --world-info: ${darkTheme ? '#c084fc' : '#c9a2ff'};
             --world-muted: ${darkTheme ? '#8a8a96' : '#b0b0bd'};
             --world-accent: ${darkTheme ? '#bb8fce' : '#ffcc00'};
@@ -652,9 +651,6 @@ class MainBodyCyberiaPortal {
           }
           .hero-tone-ok {
             --tone: var(--world-ok);
-          }
-          .hero-tone-err {
-            --tone: var(--world-err);
           }
           .hero-tone-info {
             --tone: var(--world-info);

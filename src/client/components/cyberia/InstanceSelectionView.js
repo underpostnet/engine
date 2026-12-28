@@ -6,18 +6,18 @@ import { getProxyPath } from '../core/Router.js';
 import { ListPager } from '../core/ListPager.js';
 import { getApiBaseUrl } from '../../services/core/CoreService.js';
 import { CyberiaInstanceService } from '../../services/cyberia-instance/CyberiaInstanceService.js';
-import { gameServerUrl, launchWorld } from './GameLaunchCyberia.js';
+import { CyberiaServerRegistryService } from '../../services/cyberia-server-registry/CyberiaServerRegistryService.js';
+import { launchWorld } from './GameLaunchCyberia.js';
 import { worldPicture } from './SharedDefaultsCyberia.js';
 
 const placeholderThumbnail = () => `${getProxyPath()}assets/ui-icons/world-default-forest-city.png`;
 
 const STATUS_META = {
   online: { label: 'Online', tone: 'ok', playable: true },
-  full: { label: 'Full', tone: 'err', playable: false, cta: 'Full' },
   maintenance: { label: 'Maintenance', tone: 'info', playable: false, cta: 'Down' },
   'coming-soon': { label: 'Coming Soon', tone: 'accent', playable: false, cta: 'Soon' },
   offline: { label: 'Offline', tone: 'muted', playable: false, cta: 'Offline' },
-  // No answer proves nothing about the world: the launch, not the probe, decides whether it runs.
+  // Without the registry nothing is known about the world: the launch decides whether it runs.
   unknown: { label: 'Unknown', tone: 'muted', playable: true },
 };
 const STATUS_ORDER = Object.keys(STATUS_META);
@@ -39,54 +39,25 @@ const normalizeInstance = (doc) => {
     description: doc.description || 'A dynamic pixel-art sandbox world awaiting explorers.',
     thumbnailUrl: code ? getApiBaseUrl(worldPicture(doc)) : placeholderThumbnail(),
     status,
-    players: null,
-    capacity: null,
     tags: Array.isArray(doc.tags) ? doc.tags.filter(Boolean) : [],
     playable: statusMeta(status).playable,
   };
 };
 
-const statusFromMetrics = (metrics) => {
-  if (!metrics) return 'offline';
-  if (metrics.health === 'maintenance' || metrics.websocket?.status === 'stopping') return 'maintenance';
-  if (metrics.websocket?.status !== 'running') return 'offline';
-  const players = Number(metrics.websocket?.active_connections);
-  const capacity = Number(metrics.websocket?.max_connections);
-  if (capacity > 0 && players >= capacity) return 'full';
-  return 'online';
-};
+/** The card status of a world, by the status of its servers in the registry. */
+const LIVE_STATUS = { available: 'online', draining: 'maintenance', offline: 'offline' };
 
-/**
- * The status the metrics endpoint of a world proves: its metrics when its server answers, `offline`
- * when an answer carries none, and `unknown` when no answer arrives (network, origin policy, timeout).
- */
-const probeWorld = async (url, timeoutMs = 3500) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
-    const metrics = res.ok ? await res.json().catch(() => null) : null;
-    return { status: statusFromMetrics(metrics), metrics };
-  } catch {
-    return { status: 'unknown', metrics: null };
-  } finally {
-    clearTimeout(timer);
-  }
-};
-
-const enrichWithLiveStatus = async (instances) => {
-  await Promise.all(
-    instances.map(async (inst) => {
-      const { status, metrics: m } = await probeWorld(`${gameServerUrl(inst.code)}/api/v1/metrics`);
-      inst.status = inst.status === 'maintenance' ? 'maintenance' : status;
-      const players = Number(m?.websocket?.active_connections);
-      const capacity = Number(m?.websocket?.max_connections);
-      inst.players = Number.isFinite(players) && players >= 0 ? players : null;
-      inst.capacity = Number.isFinite(capacity) && capacity > 0 ? capacity : null;
-      inst.playable = statusMeta(inst.status).playable;
-    }),
-  );
-  return instances;
+/** Sets the live status of each published world from one read of the server registry of the engine. */
+const withLiveStatus = async (instances) => {
+  const registry = await CyberiaServerRegistryService.endpoints().catch(() => null);
+  return instances.map((instance) => {
+    if (instance.status !== 'online') return instance;
+    const status =
+      registry?.status === 'success'
+        ? LIVE_STATUS[CyberiaServerRegistryService.statusOf(registry.data, instance.code)]
+        : 'unknown';
+    return { ...instance, status, playable: statusMeta(status).playable };
+  });
 };
 
 const defaultInstanceProvider = async ({ liveStatus = true, page = 1, limit = 12, search = '' } = {}) => {
@@ -95,8 +66,10 @@ const defaultInstanceProvider = async ({ liveStatus = true, page = 1, limit = 12
   const res = await CyberiaInstanceService.get({ sort: 'createdAt', order: 'asc', page, limit, filterModel });
   if (res?.status !== 'success') throw new Error(res?.message || 'Could not load instances');
   const instances = res.data.data.map(normalizeInstance);
-  if (liveStatus && instances.length > 0) await enrichWithLiveStatus(instances);
-  return { data: instances, total: res.data.total };
+  return {
+    data: liveStatus && instances.length > 0 ? await withLiveStatus(instances) : instances,
+    total: res.data.total,
+  };
 };
 
 const escapeHtml = (value = '') =>
@@ -269,7 +242,6 @@ class InstanceSelectionView {
             --isv-accent: ${accent};
             --isv-accent-2: ${accent2};
             --isv-ok: ${darkTheme ? '#43d17a' : '#1f9d55'};
-            --isv-err: ${darkTheme ? '#ff5b5b' : '#d63031'};
             --isv-info: ${darkTheme ? '#c084fc' : '#7c3aed'};
             --isv-grid-line: ${darkTheme ? 'rgba(155, 89, 182, 0.14)' : 'rgba(255, 204, 0, 0.22)'};
             --isv-shadow: ${darkTheme ? '0 10px 26px rgba(0,0,0,0.55)' : '0 10px 26px rgba(0,0,0,0.12)'};
@@ -576,9 +548,6 @@ class InstanceSelectionView {
           .isv-tone-ok {
             color: var(--isv-ok);
           }
-          .isv-tone-err {
-            color: var(--isv-err);
-          }
           .isv-tone-info {
             color: var(--isv-info);
           }
@@ -740,7 +709,6 @@ export {
   placeholderThumbnail,
   normalizeInstance,
   resolveStatus,
-  statusFromMetrics,
   STATUS_META,
   STATUS_ORDER,
 };

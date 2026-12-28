@@ -2,7 +2,7 @@
 //
 // Every launch goes through the launch bridge, the portal view `/launch`. The bridge asks for a
 // single-use ticket for the session of this browser (the signed-in account, or a guest on
-// request) and opens the game client with the ticket in the URL fragment. The game origins come
+// request) and opens the game client with the ticket in the URL fragment. The client origin comes
 // from the build manifest, so a development portal opens the development client and never falls
 // back to production.
 
@@ -13,22 +13,16 @@ import { s } from '../core/VanillaJs.js';
 import { DEFAULT_INSTANCE_CODE, worldPathOf } from './SharedDefaultsCyberia.js';
 
 /**
- * The origin of a Cyberia runtime in this build: `cyberia-client` or `cyberia-server`.
- * @param {string} runtime
+ * The game client page of a world.
+ * @param {string} code
  * @returns {string}
- * @throws {Error} When the build manifest names no origin for it.
+ * @throws {Error} When the build manifest names no game client origin.
  */
-const gameOrigin = (runtime) => {
-  const origin = buildManifest().runtime.instanceOrigins?.[runtime];
-  if (!origin) throw new Error(`The build manifest names no origin for ${runtime}`);
-  return origin;
+const gameClientUrl = (code) => {
+  const origin = buildManifest().runtime.instanceOrigins?.['cyberia-client'];
+  if (!origin) throw new Error('The build manifest names no origin for cyberia-client');
+  return `${origin}${worldPathOf(code)}`;
 };
-
-/** The game client page of a world. */
-const gameClientUrl = (code) => `${gameOrigin('cyberia-client')}${worldPathOf(code)}`;
-
-/** The authoritative server of a world, for its metrics API. */
-const gameServerUrl = (code) => `${gameOrigin('cyberia-server')}${worldPathOf(code)}`;
 
 /**
  * The launch bridge of a world. `as` asks for an `account` or a `guest` session; without it the
@@ -102,4 +96,4 @@ const resumeLaunch = async () => {
   RouterReady.then(() => s(`.main-btn-log-in`)?.click());
 };
 
-export { gameClientUrl, gameServerUrl, launchUrl, launchWorld, resumeLaunch };
+export { gameClientUrl, launchUrl, launchWorld, resumeLaunch };
