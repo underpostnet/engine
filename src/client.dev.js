@@ -3,7 +3,7 @@
 import { loggerFactory } from './server/ops/logger.js';
 import { ProcessController } from './server/runtime/process.js';
 import { Config, buildClientStaticConf } from './server/runtime/conf.js';
-import { createClientDevServer } from './client-builder/client-dev-server.js';
+import { createClientDevServer } from './server/build/client-dev-server.js';
 
 const logger = loggerFactory(import.meta);
 

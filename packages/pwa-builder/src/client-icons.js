@@ -1,14 +1,13 @@
 /**
  * Module for building client-side icons
- * @module src/client-builder/client-icons.js
+ * @module @underpost/pwa-builder/icons
  * @namespace clientIcons
  */
 import { favicons } from 'favicons';
-import { loggerFactory } from '../server/ops/logger.js';
 import fs from 'fs-extra';
-import { getCapVariableName } from '../client/components/core/CommonJs.js';
+import { appContract, builderLogger } from './builder-host.js';
 
-const logger = loggerFactory(import.meta);
+const logger = builderLogger(import.meta);
 
 /**
  * @function buildIcons
@@ -97,7 +96,7 @@ const buildIcons = async ({
     for (const file of response.files)
       fs.writeFileSync(`./src/client/public/${publicClientId}/${file.name}`, file.contents, 'utf8');
 
-    const ssrPath = `./src/client/ssr/head/Pwa${getCapVariableName(publicClientId)}.js`;
+    const ssrPath = `./src/client/ssr/head/Pwa${appContract.getCapVariableName(publicClientId)}.js`;
     if (!fs.existsSync(ssrPath))
       fs.writeFileSync(
         ssrPath,

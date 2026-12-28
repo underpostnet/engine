@@ -1,6 +1,6 @@
 /**
  * Manages the client-side build process, including full builds and incremental builds.
- * @module src/client-builder/client-build.js
+ * @module @underpost/pwa-builder/build
  * @namespace clientBuild
  */
 
@@ -16,27 +16,14 @@ import {
   serviceWorkerManifest,
   writeBuildManifest,
 } from './build-manifest.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { getCapVariableName, orderArrayFromAttrInt, uniqueArray } from '../client/components/core/CommonJs.js';
-import { loadProjectExport, publicClientIdFactory, readConfInstances, readConfJson } from '../server/runtime/conf.js';
 import { minify } from 'html-minifier-terser';
-import { extractZipTo, findZipEntry, isZipBuffer, loadZip, zipFromLocalFiles } from '../server/storage/zip.js';
 import * as dir from 'path';
-import { shellExec } from '../server/runtime/process.js';
 import { SitemapStream, streamToPromise } from 'sitemap';
 import { Readable } from 'stream';
 import { buildIcons, rebaseIconManifests } from './client-icons.js';
-import { statusPageBuildSegment } from '../server/network/underpost-gateway.js';
-import { repositoryIdentityFactory } from '../server/storage/repository.js';
-import Underpost from '../index.js';
 import { buildDocs, runTypedoc } from './client-build-docs.js';
-import { TYPEDOC_DIRECTORY, TYPEDOC_PREVIEW, docsPlanFactory } from '../server/build/docs.js';
-import { acquireHostLock, hostLockName } from '../server/runtime/host-lock.js';
-import { coverageReportsFactory } from '../server/build/coverage.js';
 import { ssrFactory } from './ssr.js';
-import { apiPathOf } from '../server/domain/api-contract.js';
-import { statusPageRoutesFactory, viewShipsBundle } from '../server/network/view-routes.js';
-import { instanceOriginsFactory, localHostAddress } from '../server/network/router.js';
+import { appContract, builderLogger, hostServices } from './builder-host.js';
 
 /** TypeDoc outcomes that leave a site unpublished. */
 const UNPUBLISHED_TYPEDOC = ['failed', 'rejected'];
@@ -189,10 +176,9 @@ const getZipPartPaths = (zipPath) => {
 
 const resolveClientBuildZip = (buildPrefix) => {
   const normalizedPrefix = buildPrefix.replace(/\.zip(?:[.-]part\d+|[.-]part\*)?$/, '').replace(/[.-]part\*$/, '');
-  const candidatePrefixes = uniqueArray([
-    normalizedPrefix,
-    normalizedPrefix.endsWith('-') ? normalizedPrefix : `${normalizedPrefix}-`,
-  ]);
+  const candidatePrefixes = [
+    ...new Set([normalizedPrefix, normalizedPrefix.endsWith('-') ? normalizedPrefix : `${normalizedPrefix}-`]),
+  ];
 
   for (const prefix of candidatePrefixes) {
     const zipPath = `${prefix}.zip`;
@@ -220,12 +206,14 @@ const resolveClientBuildZip = (buildPrefix) => {
     throw new Error(`Build directory not found: ${searchDir}`);
   }
 
-  const matches = uniqueArray(
-    fs
-      .readdirSync(searchDir)
-      .filter((name) => name.startsWith(prefixBase) && /\.zip(?:[.-]part\d+)?$/.test(name))
-      .map((name) => name.replace(/[.-]part\d+$/, '')),
-  );
+  const matches = [
+    ...new Set(
+      fs
+        .readdirSync(searchDir)
+        .filter((name) => name.startsWith(prefixBase) && /\.zip(?:[.-]part\d+)?$/.test(name))
+        .map((name) => name.replace(/[.-]part\d+$/, '')),
+    ),
+  ];
 
   if (matches.length === 1) {
     const zipPath = dir.join(searchDir, matches[0]);
@@ -257,7 +245,7 @@ const mergeClientBuildZip = async ({ buildPrefix, logger }) => {
   // Normalize to get the zip path, then look for parts directly (bypassing resolveClientBuildZip
   // which prefers an existing monolithic zip over parts).
   const normalizedPrefix = buildPrefix.replace(/\.zip(?:[.-]part\d+)?$/, '').replace(/[-.]$/, '') + '-';
-  const candidatePrefixes = uniqueArray([buildPrefix, buildPrefix.endsWith('-') ? buildPrefix : `${buildPrefix}-`]);
+  const candidatePrefixes = [...new Set([buildPrefix, buildPrefix.endsWith('-') ? buildPrefix : `${buildPrefix}-`])];
 
   let zipPath;
   let partPaths = [];
@@ -285,11 +273,11 @@ const mergeClientBuildZip = async ({ buildPrefix, logger }) => {
   // extract the inner entry rather than using the wrapper bytes.
   const readPartBytes = async (partPath) => {
     const rawBytes = fs.readFileSync(partPath);
-    if (!isZipBuffer(rawBytes)) return rawBytes;
+    if (!hostServices.isZipBuffer(rawBytes)) return rawBytes;
 
     let wrapper;
     try {
-      wrapper = await loadZip(rawBytes);
+      wrapper = await hostServices.loadZip(rawBytes);
     } catch (_) {
       // A raw split part carries the zip signature but no central directory, so failing to load
       // is how a part that was never wrapped identifies itself.
@@ -299,7 +287,7 @@ const mergeClientBuildZip = async ({ buildPrefix, logger }) => {
     // A part pulled from storage arrives inside the archive the download produced. Falling back
     // to that wrapper's own bytes merges compressed data into the bundle and surfaces much later
     // as a corrupt archive, so a wrapper whose part cannot be found fails here and names itself.
-    const entry = findZipEntry(wrapper, dir.basename(partPath).replace(/\.zip$/i, ''));
+    const entry = hostServices.findZipEntry(wrapper, dir.basename(partPath).replace(/\.zip$/i, ''));
     if (!entry) throw new Error(`Bundle part wrapper holds no matching entry: ${partPath}`);
     return await entry.async('nodebuffer');
   };
@@ -335,7 +323,7 @@ const unzipClientBuild = async ({ buildPrefix, logger }) => {
 
   fs.removeSync(outputPath);
 
-  await extractZipTo(
+  await hostServices.extractZipTo(
     partPaths.length > 0 ? Buffer.concat(partPaths.map((partPath) => fs.readFileSync(partPath))) : zipPath,
     outputPath,
   );
@@ -554,20 +542,20 @@ const buildClient = async (
     iconsBuild: false,
   },
 ) => {
-  const logger = loggerFactory(import.meta);
+  const logger = builderLogger(import.meta);
   const deployId = options.deployId || process.env.DEPLOY_ID;
   // Carried as an argument rather than re-derived from DEPLOY_SUB_CONF: the caller already
   // resolved which sub-configuration this build is for, and a build that reads a different
   // conf.server than the one its caller loaded renders the wrong set of hosts.
   const subConf = `${options.subConf ?? ''}`.trim();
-  const confClient = readConfJson(deployId, 'client', { subConf });
-  const confServer = readConfJson(deployId, 'server', { subConf, loadReplicas: true });
-  const confSSR = readConfJson(deployId, 'ssr', { subConf });
+  const confClient = hostServices.readConfJson(deployId, 'client', { subConf });
+  const confServer = hostServices.readConfJson(deployId, 'server', { subConf, loadReplicas: true });
+  const confSSR = hostServices.readConfJson(deployId, 'ssr', { subConf });
   const packageData = JSON.parse(fs.readFileSync(`./package.json`, 'utf8'));
   const acmeChallengePath = `/.well-known/acme-challenge`;
   const publicPath = `./public`;
   const ssrOnly = options.ssrOnly === true;
-  const docsPlan = options.docs ?? docsPlanFactory({ docs: 'skip' }, process.env.NODE_ENV);
+  const docsPlan = options.docs ?? hostServices.docsPlanFactory({ docs: 'skip' }, process.env.NODE_ENV);
   const buildRunId = options.buildId || clientBuildIdFactory();
   const buildStarted = performance.now();
   const cpuStarted = process.cpuUsage();
@@ -629,7 +617,7 @@ const buildClient = async (
 
     buildAcmeChallengePath(acmeChallengeFullPath);
 
-    clearDirectory(rootClientPath, [TYPEDOC_DIRECTORY, ...nestedRoots]);
+    clearDirectory(rootClientPath, [hostServices.TYPEDOC_DIRECTORY, ...nestedRoots]);
 
     if (fs.existsSync(`./src/client/public/${publicClientId}`)) {
       if (iconsBuild === true) await buildIcons({ publicClientId, metadata });
@@ -672,12 +660,14 @@ const buildClient = async (
     options && options.liveClientBuildPaths && options.liveClientBuildPaths.length > 0 ? true : false;
   const isDevelopment = process.env.NODE_ENV === 'development';
   // The custom instances every client of the deploy links to, on the origins of this build mode.
-  const instanceOrigins = instanceOriginsFactory(
-    fs.existsSync(`./engine-private/conf/${deployId}/conf.instances.json`) ? readConfInstances(deployId) : [],
+  const instanceOrigins = hostServices.instanceOriginsFactory(
+    fs.existsSync(`./engine-private/conf/${deployId}/conf.instances.json`)
+      ? hostServices.readConfInstances(deployId)
+      : [],
     isDevelopment,
   );
   // Build-time data the deploy project gives the SSR components of a client: `{ data, files }`.
-  const ssrDataFactory = await loadProjectExport(deployId, 'instance-data.js', 'ssrData');
+  const ssrDataFactory = await hostServices.loadProjectExport(deployId, 'instance-data.js', 'ssrData');
   const recordTypedoc = (host, path, result) => {
     typedocResults.push({ host, path, ...result });
     if (result.status === 'cancelled') throw new Error(`TypeDoc of ${host}${path} ${result.reason}`);
@@ -687,7 +677,7 @@ const buildClient = async (
   let hostLock = null;
   try {
     for (const host of Object.keys(confServer)) {
-      const paths = orderArrayFromAttrInt(Object.keys(confServer[host]), 'length', 'asc');
+      const paths = Object.keys(confServer[host]).sort((a, b) => a.length - b.length);
       for (const path of paths) {
         // One build of a client root at a time across every process of the host.
         hostLock?.release();
@@ -727,11 +717,11 @@ const buildClient = async (
             dir.relative(rootClientPath, confServer[host][other].directory || `${publicPath}/${host}${other}`),
           )
           .filter((relative) => relative && !relative.startsWith('..') && !dir.isAbsolute(relative));
-        hostLock = await acquireHostLock({
-          name: hostLockName('client', rootClientPath),
+        hostLock = await hostServices.acquireHostLock({
+          name: hostServices.hostLockName('client', rootClientPath),
           onWait: (holders) => logger.warn('Waiting for another build of this client', { rootClientPath, holders }),
         });
-        const publicClientId = publicClientIdFactory(client, confClient[client]);
+        const publicClientId = hostServices.publicClientIdFactory(client, confClient[client]);
         const fullBuildEnabled = options.fullBuild && !enableLiveRebuild;
         const minifyBuild = process.env.NODE_ENV === 'production';
         // Services another domain owns, endpoint → host: the client reads them at their owner. A
@@ -739,7 +729,7 @@ const buildClient = async (
         const endpointHosts = Object.fromEntries(
           Object.entries(apiHosts ?? {}).map(([endpoint, owner]) => [
             endpoint,
-            isDevelopment ? localHostAddress(confServer, owner) || owner : owner,
+            isDevelopment ? hostServices.localHostAddress(confServer, owner) || owner : owner,
           ]),
         );
 
@@ -846,11 +836,11 @@ const buildClient = async (
         }
 
         const buildId = `${client}.index`;
-        const bundled = (views ?? []).some(viewShipsBundle);
+        const bundled = (views ?? []).some(hostServices.viewShipsBundle);
         const siteMapLinks = [];
         const ssrPath = path === '/' ? path : `${path}/`;
         // The SSR views of the client: its status pages, and the offline and maintenance fallbacks.
-        const ssrClientConf = (client && confSSR[getCapVariableName(client)]) || {};
+        const ssrClientConf = (client && confSSR[appContract.getCapVariableName(client)]) || {};
         const ssrViews = Array.isArray(ssrClientConf.views) ? ssrClientConf.views : [];
         // Every document of this instance, its manifest file and its service worker carry this one manifest.
         let buildManifest;
@@ -869,9 +859,11 @@ const buildClient = async (
             siteName: metadata?.siteName || metadata?.title,
             documentation: {
               // The deploy's package repository, `engine-ghpkg-<conf-id>`, cuts its releases.
-              repository: repositoryIdentityFactory({ deployPackage: Underpost.repo.ghpkgRepoFactory(deployId) }),
+              repository: hostServices.repositoryIdentityFactory({
+                deployPackage: hostServices.ghpkgRepoFactory(deployId),
+              }),
               // The reports the docs menu offers, each published at /docs/coverage/<id>.
-              coverage: coverageReportsFactory(docs),
+              coverage: hostServices.coverageReportsFactory(docs),
             },
             ...(bundled
               ? {
@@ -927,7 +919,7 @@ const buildClient = async (
 
               logger.info('View build', buildPath);
 
-              const viewBundled = viewShipsBundle(view);
+              const viewBundled = hostServices.viewShipsBundle(view);
               if (viewBundled)
                 fs.writeFileSync(
                   `${buildPath}${buildId}.js`,
@@ -1050,7 +1042,7 @@ const buildClient = async (
                     host,
                     path,
                     ttiLoadTimeLimit,
-                    version: Underpost.version,
+                    version: hostServices.version,
                     backgroundImage: backgroundImage ? (path === '/' ? path : `${path}/`) + backgroundImage : undefined,
                     data: ssrData,
                   });
@@ -1123,7 +1115,7 @@ const buildClient = async (
             `${rootClientPath}/robots.txt`,
             [
               'User-agent: *',
-              `Disallow: ${apiPathOf(path)}/`,
+              `Disallow: ${hostServices.apiPathOf(path)}/`,
               ...(siteMapLinks.length > 0 ? [`Sitemap: https://${host}${path === '/' ? '' : path}/sitemap.xml`] : []),
               '',
             ].join('\n'),
@@ -1149,7 +1141,7 @@ const buildClient = async (
 
         if (client) {
           const proxyPrefix = path === '/' ? '' : path;
-          const statusPageRoutes = statusPageRoutesFactory({ views: ssrViews, proxyPath: path });
+          const statusPageRoutes = hostServices.statusPageRoutesFactory({ views: ssrViews, proxyPath: path });
           if (statusPageRoutes.length > 0) logger.info('ssr status page routes', statusPageRoutes);
           for (const view of ssrViews) {
             const SsrComponent = await ssrFactory(`./src/client/ssr/views/${view.client}.js`);
@@ -1172,7 +1164,7 @@ const buildClient = async (
             const clientRoot =
               rootClientPath[rootClientPath.length - 1] === '/' ? rootClientPath.slice(0, -1) : rootClientPath;
             const buildPath = statusCode
-              ? `${clientRoot}/${dir.dirname(statusPageBuildSegment(statusCode))}/`
+              ? `${clientRoot}/${dir.dirname(hostServices.statusPageBuildSegment(statusCode))}/`
               : `${clientRoot}${view.path === '/' ? view.path : `${view.path}/`}`;
 
             if (!fs.existsSync(buildPath)) fs.mkdirSync(buildPath, { recursive: true });
@@ -1215,7 +1207,7 @@ ${swTransformedJs}`,
 
           for (const relativePath of files) {
             // The TypeDoc preview is a development artifact.
-            if (relativePath.startsWith(`${TYPEDOC_DIRECTORY}/${TYPEDOC_PREVIEW}`)) continue;
+            if (relativePath.startsWith(`${hostServices.TYPEDOC_DIRECTORY}/${hostServices.TYPEDOC_PREVIEW}`)) continue;
             const filePath = dir.resolve(`${rootClientPath}/${relativePath}`);
             if (!fs.lstatSync(filePath).isDirectory()) {
               const folder = dir.relative(`public/${host}${path}`, dir.dirname(filePath));
@@ -1230,7 +1222,7 @@ ${swTransformedJs}`,
 
           logger.warn('write zip', zipPath);
 
-          fs.writeFileSync(zipPath, await zipFromLocalFiles(zipEntries));
+          fs.writeFileSync(zipPath, await hostServices.zipFromLocalFiles(zipEntries));
 
           if (options.split) {
             splitFileByMb({
@@ -1253,7 +1245,7 @@ ${swTransformedJs}`,
         );
       const [{ host, path, metadata, docs }] = watchCandidates;
       logger.warn('TypeDoc preview', {
-        url: `${path === '/' ? '' : path}/${TYPEDOC_DIRECTORY}/${TYPEDOC_PREVIEW}/`,
+        url: `${path === '/' ? '' : path}/${hostServices.TYPEDOC_DIRECTORY}/${hostServices.TYPEDOC_PREVIEW}/`,
         host,
       });
       recordTypedoc(

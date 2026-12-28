@@ -1,14 +1,14 @@
 /**
  * Module for creating a client-side development server
- * @module src/client-builder/client-dev-server.js
+ * @module src/server/build/client-dev-server.js
  * @namespace clientDevServer
  */
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
-import { shellExec } from '../server/runtime/process.js';
-import { exitOnSignals, watchRunnerFactory } from '../server/runtime/watch-runner.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import Underpost from '../index.js';
+import { shellExec } from '../runtime/process.js';
+import { exitOnSignals, watchRunnerFactory } from '../runtime/watch-runner.js';
+import { loggerFactory } from '../ops/logger.js';
+import Underpost from '../../index.js';
 
 const logger = loggerFactory(import.meta);
 
