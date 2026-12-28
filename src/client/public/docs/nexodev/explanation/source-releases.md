@@ -104,10 +104,11 @@ A `package-release` never deploys an application, and a publication never starts
 The Core and Builder packages are npm workspaces of the engine. A repository of their own distributes each one, and the
 channel resolver names it like any product repository:
 
-| Package                  | Workspace                | Public repository          | Private repository                 |
-| ------------------------ | ------------------------ | -------------------------- | ---------------------------------- |
-| `underpost`              | `packages/underpost-cli` | `underpostnet/underpost`   | `underpostnet/underpost-private`   |
-| `@underpost/pwa-builder` | `packages/pwa-builder`   | `underpostnet/pwa-builder` | `underpostnet/pwa-builder-private` |
+| Package                  | Workspace                    | Public repository                | Private repository                       |
+| ------------------------ | ---------------------------- | -------------------------------- | ---------------------------------------- |
+| `underpost`              | `packages/underpost-cli`     | `underpostnet/underpost`         | `underpostnet/underpost-private`         |
+| `@underpost/runtime`     | `packages/underpost-runtime` | `underpostnet/underpost-runtime` | `underpostnet/underpost-runtime-private` |
+| `@underpost/pwa-builder` | `packages/pwa-builder`       | `underpostnet/pwa-builder`       | `underpostnet/pwa-builder-private`       |
 
 A release records the engine commit it projects from and the revision of the projection, apart. The engine-source
 pair of a deploy id (`engine-test-<id>`) is not the mapping of a package. `src/server/release/package-projection.js`

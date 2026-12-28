@@ -57,14 +57,20 @@ supersedes part of it (see Supersession).
    storage, readiness, a provider adapter with its version) and imports no application driver. Removing a driver
    from Core removes no MariaDB or MongoDB operation.
 
-   A product runtime depends on the runtime contract of the platform, never on the CLI: the configuration reader
-   (`conf-reader.js`), the listeners (`listen.js`), the runtime status and its store, the process boundary, the
-   logger and the site-root Git helpers. The platform owns the `nodejs` runtime; a product catalog declares its
-   own (`runtimes`), and the loader checks the id, keeps the module inside the product directory, refuses a runtime
-   of another product and checks `createApp`. Implemented for `dd-lampp`: its runtime lives in
-   `src/projects/lampp/runtime/`, starts from its own entry point, and its graph reaches no `src/index.js`,
-   `src/cli/`, Builder or other product module (`lampp:contract`). The `nodejs` runtime and Cyberia still reach
-   the CLI.
+   A product runtime depends on the runtime foundation, never on the CLI. The foundation is a third package,
+   `@underpost/runtime` (`packages/underpost-runtime/`), with its own version, lockfile, tests and projection
+   (`underpostnet/underpost-runtime`). Its subpaths are `logging`, `process`, `config`, `http`, `launcher`, `catalog`,
+   `status`, `state`, `storage` and `git`; no other path is exported. Core and each product runtime depend on it; it
+   depends on no other Underpost package, takes every root explicitly and grants no host-admin operation: `sudo`
+   elevation, shell strings and host file operations stay in Core, which installs its execution policy into the
+   runtime command runner. The Builder does not depend on it. The ownership map of the 17 shared modules is in the
+   private engineering context (`engineering/inventory/runtime-foundation-ownership.json`).
+
+   The platform owns the `nodejs` runtime; a product catalog declares its own (`runtimes`), and the launcher checks
+   the id, keeps the module inside the product directory, refuses a runtime of another product and checks
+   `createApp`. Implemented for `dd-lampp`: its runtime lives in `src/projects/lampp/runtime/`, starts from its own
+   entry point, and its graph holds its own modules only (`lampp:contract`); its image installs
+   `@underpost/runtime` from the lockfile. The `nodejs` runtime and Cyberia still reach the CLI.
 
    `underpost` is the only canonical Core package. `@underpostnet/underpost` and `@underpost/underpost` are
    compatibility identities: first-party consumers move to `underpost`, the published versions stay available,
@@ -78,8 +84,8 @@ supersedes part of it (see Supersession).
    one owner. Implemented: no code reads or writes operational data in `.underpost/`. `underpost permissions
 audit` reports a private file there that another user can read.
 3. **Distribution repositories are projections.** After the engine CI passes on a commit, an export job
-   projects each changed package with `git subtree split` into its repository: `underpostnet/underpost` and
-   `underpostnet/pwa-builder`. A package imports only its own files, Node built-ins and its declared
+   projects each changed package with `git subtree split` into its repository: `underpostnet/underpost`,
+   `underpostnet/underpost-runtime` and `underpostnet/pwa-builder`. A package imports only its own files, Node built-ins and its declared
    dependencies. The projection carries its own lockfile and passes `npm ci`, its tests, a packed dry run and a
    clean-room install without the engine. Its tarball has an allowlist. No root `pwa-builder/` source tree exists
    beside `packages/pwa-builder/`. Each export commits
@@ -123,6 +129,15 @@ audit` reports a private file there that another user can read.
    source commit, build id, Builder version, environment, file manifest with hashes, route and view metadata,
    asset paths, service worker metadata) and imports no build module. `client`, `static` and the bundle runners
    stay as adapters: without the extension they name the package and the install command, and install nothing.
+
+   The Builder imports no host module. `@underpost/pwa-builder/host` holds its port: a host installs its services
+   (`installBuilderHost`), and the Builder reads each one at call time; standalone, it has console logs, its
+   process version and no host lock, and every other service refuses with its name. The Builder conforms to the
+   application it builds: `loadApplicationContract(root)` loads the build manifest contract and the naming helpers
+   from the client tree of that application. In the engine, `src/server/build/pwa-builder.js` installs the CLI
+   services, loads the contract from the CLI root, and is the only module of Core that imports the Builder.
+   The `pwa-builder` binary waits for standalone services: configuration reading, archives, origins, status pages.
+
 7. **The extension contract and its trust boundary.**
    - **Manifest.** The `underpost` field of the extension `package.json` names `extensionApi` (an integer),
      its entry module and its command names; a JSON Schema validates it. `peerDependencies.underpost` names the
@@ -167,11 +182,12 @@ audit` reports a private file there that another user can read.
      belongs to the caller.
    - The host configuration root is `UNDERPOST_CONFIG_DIR`, else the global installation, else the user
      configuration root; no fallback is in a workspace.
-   - The container state store is `container-state.env` in the state root, with a schema version (2). While a
-     global installation or `UNDERPOST_CONFIG_DIR` gives a legacy `.state`, the published CLI of an earlier
-     container stage reads only that file: the legacy file stays the source of truth, and each write goes to it
-     and then to the state root copy. An image that starts its own entry point has no legacy file and uses the
-     state root only. The legacy path goes when no supported image installs a global CLI.
+   - The container state store is `container-state.env` in the state root, with a schema version (2) and a lock
+     around each read-modify-write. The legacy `.state` of a global installation is named only by
+     `UNDERPOST_LEGACY_STATE_FILE`, which the CLI and the legacy `src/server.js` entry set: the published CLI of an
+     earlier container stage reads only that file, so it stays the source of truth and each write goes to it first.
+     An image that starts its own entry point sets nothing and uses the state root only. The bridge goes when no
+     deployed image starts a global CLI.
    - Development TLS is in `tlsRoot`, change-set journals in `stateRoot/change-sets`, with absolute paths.
 
 10. **Permissions are audited and repaired by class.** `underpost permissions audit` classifies each file of the
@@ -260,6 +276,13 @@ deprecations, and production deployment.
 
 Done on 2026-12-02, outside production:
 
+- `@underpost/runtime` and `@underpost/pwa-builder` are workspaces with 0 imports across their boundaries. Each
+  export preview (`export.json`, no remote, no commit) passed a clean room: `npm ci`, the package tests and
+  `npm pack`, with the tarball integrity of the export record (runtime 13 files, Builder 11).
+- The engine depends on each workspace by its folder (`file:packages/<name>`), and its tarball ships their
+  sources: an installed tarball resolves them with no registry, and npm installs their own dependencies for the
+  platform. A bundle was rejected: it carried the `esbuild` and `sharp` binaries of one platform.
+
 - The `dd-lampp` image, built from its own context with `npm ci --omit=dev` (6 direct and 70 resolved packages),
   pinned base images and pinned downloads, ran without `underpost`, `npm` or a CLI module. It served a static site
   and a fresh WordPress install against MariaDB, answered its readiness check, and stopped on `SIGTERM`.
@@ -272,9 +295,10 @@ Done on 2026-12-02, outside production:
 
 Pending:
 
-- The move of the Core and Builder sources into their workspaces: `underpost package --boundary` reports 61 and 53
-  imports across the boundaries (2026-12-02). Then a clean-room install of each tarball.
-- An export of each workspace with `export.json` (`underpost package --export <id>` exists; no workspace yet).
+- The move of the Core sources into their workspace: `underpost package --boundary underpost` reports 24 imports
+  across the boundary (2026-12-02). Then a clean-room install of its tarball.
+- The standalone `pwa-builder` binary and the `underpost pwa` extension commands.
+- The static generation of `underpost static`, which the Builder owns, still in Core.
 - The workflow changes of 2026-12-01 (`npm ci`, the exact `safe.directory`, `--github-env`) and the Node 26 lane in
   an Actions run.
 - The Cyberia images from catalog-declared dependencies only, and the Cyberia runtime without the CLI.

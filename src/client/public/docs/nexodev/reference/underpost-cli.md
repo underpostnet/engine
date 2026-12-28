@@ -2007,7 +2007,7 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 
 | Argument | Description |
 | --- | --- |
-| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
+| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, runtime, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, runtime:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
 
 ### Options
 
@@ -2234,6 +2234,7 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 | `--boundary <package>` | Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move with it, become a dependency or load through a workspace contract before the sources move. Reads only. |
 | `--export <package>` | Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git repository with no remote and no commit. |
 | `--out <dir>` | For --export: an absent or empty directory outside the checkout. |
+| `--lock-package <package>` | Writes the lockfile of a package projection (underpost-runtime, underpost or pwa-builder): npm resolves its manifest alone, with no install script. |
 | `--json` | With --dependency-inventory, --plan, --boundary or --export: prints JSON. |
 | `-h, --help` | display help for command |
 
