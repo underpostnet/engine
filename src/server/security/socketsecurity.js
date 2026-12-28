@@ -14,9 +14,10 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { environmentValueFactory } from '../runtime/environment.js';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
 
 const logger = loggerFactory(import.meta);
 

@@ -31,14 +31,16 @@ import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { timer } from '../../client/components/core/CommonJs.js';
-import { instanceStatusPageEntriesFactory, loadConfServerJson, loadReplicas } from '../runtime/conf.js';
+import { instanceStatusPageEntriesFactory } from '../runtime/conf.js';
+import { loadConfServerJson, loadReplicas } from '@underpost/runtime/config';
 import { compressionConfFactory, compressionModulesConfFactory, nginxImageFactory } from './underpost-compression.js';
 import { serviceDnsName } from './service-dns.js';
 import { podSchedulingYaml } from '../runtime/pod-scheduling.js';
 import Underpost from '../../index.js';
-import { loggerFactory } from '../ops/logger.js';
-import { removeHostPath, shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { removeHostPath, shellExec } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -1263,7 +1265,7 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, gatewayStatu
           bodyMatchesConfiguredAsset: actualHash === expectedHash,
           expectedAsset: expectedHash ? check.assetPath : '(missing on disk)',
         });
-      if (attempts < 30) await timer(2000);
+      if (attempts < 30) await delay(2000);
     }
     const result = {
       ...check,

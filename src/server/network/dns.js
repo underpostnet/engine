@@ -6,9 +6,9 @@
  */
 import axios from 'axios';
 import { isIP } from 'node:net';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../../index.js';
-import { readConfJson } from '../runtime/conf.js';
+import { readConfJson } from '@underpost/runtime/config';
 import { Ip } from './ip.js';
 
 const logger = loggerFactory(import.meta);

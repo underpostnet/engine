@@ -8,7 +8,7 @@
 
 import express from 'express';
 import { createProxyServer } from 'httpxy';
-import { loggerFactory, loggerMiddleware } from '../ops/logger.js';
+import { loggerFactory, loggerMiddleware } from '@underpost/runtime/logging';
 import { etcHostFactory, getTlsHosts, isDevProxyContext, isTlsDevProxy } from '../runtime/conf.js';
 import { buildPortProxyRouter, buildProxyRouter } from './router.js';
 import { matchPathRoute } from './path-routes.js';

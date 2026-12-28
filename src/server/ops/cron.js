@@ -33,8 +33,9 @@
  * @namespace UnderpostCron
  */
 
-import { loggerFactory } from './logger.js';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
 import fs from 'fs-extra';
 import os from 'node:os';
 import dotenv from 'dotenv';
@@ -432,7 +433,7 @@ const engineMirrorContentsFactory = () => [
   '--exclude=/src/client/public/**',
   // The CLI, its modules, and the manifest that makes them resolvable. `/src` is taken whole
   // apart from those two subtrees: it is one import graph, and the entrypoint pulls from every
-  // corner of it — `src/runtime/nginx` among them.
+  // corner of it.
   '--include=/bin/',
   '--include=/bin/**',
   '--include=/src/',
@@ -442,6 +443,12 @@ const engineMirrorContentsFactory = () => [
   '--include=/underpost.cluster.config.js',
   '--include=/node_modules/',
   '--include=/node_modules/**',
+  // The workspace packages: `node_modules` links to their sources.
+  '--include=/packages/',
+  '--include=/packages/*/',
+  '--include=/packages/*/package.json',
+  '--include=/packages/*/src/',
+  '--include=/packages/*/src/**',
   // The deploy configuration the job bodies resolve, named file-shape by file-shape rather than
   // globbed: `conf/<id>` also holds per-deploy key pairs and `deploy/` holds the fleet's own, and
   // an allowlist is only worth having if it stops at the files that are actually read.

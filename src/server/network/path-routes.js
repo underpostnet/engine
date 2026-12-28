@@ -16,10 +16,9 @@
  * @namespace PathRoutes
  */
 
-import { getCapVariableName } from '../../client/components/core/CommonJs.js';
 import { apiPathOf, socketPathOf } from '../domain/api-contract.js';
 import { staticContextRoutesFactory, statusPageRoutesFactory } from './view-routes.js';
-import { clientPublicTreesFactory, publicClientIdFactory } from '../runtime/conf.js';
+import { clientPublicTreesFactory, getCapVariableName, publicClientIdFactory } from '../runtime/conf.js';
 
 /**
  * The match kinds of a path route. `Exact` and `PathPrefix` take a `path`; the other kinds derive

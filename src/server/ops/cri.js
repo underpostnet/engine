@@ -7,7 +7,8 @@
  * @namespace CriEndpoint
  */
 
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
 
 const CRIO_SOCKET_PATH = '/var/run/crio/crio.sock';
 

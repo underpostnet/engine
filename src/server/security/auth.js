@@ -5,7 +5,7 @@
  */
 
 import jwt from 'jsonwebtoken';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import crypto from 'crypto';
 import { promisify } from 'util';
 import { UserDto, restrictionMessage, restrictionOf, uniqueConflict } from '../../api/user/user.model.js';

@@ -19,7 +19,8 @@ import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
 import { git } from './release-workspace.js';
 
 /** The Graphify release every host and runner uses. */

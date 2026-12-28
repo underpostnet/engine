@@ -11,15 +11,9 @@ import { createHash } from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { loggerFactory } from './logger.js';
-import {
-  installHostFile,
-  linkHostPath,
-  removeHostPath,
-  shellArgumentFactory,
-  shellExec,
-  writeHostFile,
-} from '../runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { installHostFile, linkHostPath, removeHostPath, shellExec, writeHostFile } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 
 const logger = loggerFactory(import.meta);
 

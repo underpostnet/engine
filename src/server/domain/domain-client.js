@@ -12,8 +12,8 @@
  * @module src/server/domain/domain-client.js
  * @namespace DomainClient
  */
-import { loggerFactory } from '../ops/logger.js';
-import { hostPortsFactory } from '../runtime/listen.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { hostPortsFactory } from '@underpost/runtime/http';
 import { deployConfServer, ownerHostOf } from './consumed-api.js';
 import { API_BASE_PATH, DOMAIN_API_VERSION } from './api-contract.js';
 import { retryAfterMs, retryDelayMs } from '../runtime/retry.js';

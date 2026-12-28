@@ -1,8 +1,8 @@
 'use strict';
 
-import { loggerFactory } from './server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { buildProxy } from './server/network/proxy.js';
-import { ProcessController } from './server/runtime/process.js';
+import { ProcessController } from '@underpost/runtime/process';
 import { Config } from './server/runtime/conf.js';
 
 await Config.build(process.argv[2], process.argv[3], process.argv[4]);

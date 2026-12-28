@@ -1,7 +1,7 @@
 'use strict';
 
-import { loggerFactory } from './server/ops/logger.js';
-import { ProcessController } from './server/runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { ProcessController } from '@underpost/runtime/process';
 import { Config, buildClientStaticConf } from './server/runtime/conf.js';
 import { createClientDevServer } from './server/build/client-dev-server.js';
 

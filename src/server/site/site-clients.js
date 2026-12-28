@@ -13,10 +13,10 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { getCapVariableName } from '../../client/components/core/CommonJs.js';
 import { fileChange } from '../storage/file-change-set.js';
 import { deployConfFolder, serverConfFiles } from './site-conf.js';
 import { dbNameEnvChanges, routeEntryFactory } from './site-routes.js';
+import { getCapVariableName } from '../runtime/conf.js';
 
 const CLIENT_ROOT = './src/client';
 const TEXT_EXTENSIONS = new Set([

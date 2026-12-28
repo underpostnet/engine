@@ -6,7 +6,7 @@
 'use strict';
 
 import clipboard from 'clipboardy';
-import { loggerFactory } from './logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

@@ -9,9 +9,10 @@ import https from 'https';
 import path from 'path';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { loggerFactory } from '../ops/logger.js';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
-import { ensureStorageDirectory, ownByScope, storageRootsFactory } from '../runtime/storage-roots.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
+import { ensureStorageDirectory, ownByScope, storageRootsFactory } from '@underpost/runtime/storage';
 
 const logger = loggerFactory(import.meta);
 

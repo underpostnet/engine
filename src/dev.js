@@ -5,7 +5,7 @@
  * Usage: `node src/dev <src/api|src/server> [args...]`.
  * @module src/dev.js
  */
-import { loggerFactory } from './server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { exitOnSignals, watchRunnerFactory } from './server/runtime/watch-runner.js';
 
 const logger = loggerFactory(import.meta);

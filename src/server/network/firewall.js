@@ -5,7 +5,7 @@
  * @namespace UnderpostFirewall
  */
 import net from 'node:net';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { shellExec } from '../runtime/process.js';
 
 const logger = loggerFactory(import.meta);

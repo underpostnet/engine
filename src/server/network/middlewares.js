@@ -7,7 +7,7 @@
 
 import fs from 'fs-extra';
 import nodePath from 'path';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { PublicRoutes, parsePublicRoute } from '../../client/components/core/CommonJs.js';
 import { BUILD_MANIFEST_FILE } from '../../client/components/core/BuildManifest.js';
 import { ENVELOPE_RESPONSES, LIST_PARAMETERS, documented } from '../domain/api-document.js';
