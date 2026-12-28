@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 vi.mock(import('../../../src/projects/cyberia/content/content-artifact.js'), async (importOriginal) => ({
   ...(await importOriginal()),

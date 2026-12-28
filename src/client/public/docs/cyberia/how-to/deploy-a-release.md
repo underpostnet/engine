@@ -26,16 +26,17 @@ Nothing before Stage E changes what players see: a candidate that fails stops th
 
 | Stage | Name                   | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A     | Source synchronization | Every product repository from one source channel: the deployment at its branch tip, every other at the revision the deployment lock pins                                                                                                                                                                                                                                                                                                                                                                                                            |
-| B     | Immutable artifacts    | Catalog install, release id `v<version>-<commit>-<content revision>`, image `engine-cyberia:v<version>` by registry digest                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| C     | Configuration          | `app load`, `validate-domains`, manifests, locked content artifact, [client bundle](#client-bundle), private conf                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| A     | Source synchronization | The control plane checked at `CONTROL_PLANE_COMMIT`, never replaced; every product repository from one source channel at the revision the deployment lock pins                                                                                                                                                                                                                                                                                                                                                                                      |
+| B     | Immutable artifacts    | Catalog install, release id `v<version>-<commit>-<content revision>`, the engine image built from a staged context of exact commits (`deployment build`), checked, described by its SBOM and provenance, and loaded into each workload node by digest                                                                                                                                                                                                                                                                                               |
+| C     | Configuration          | `app load`, `validate-domains`, manifests, locked content artifact, [client bundle](#client-bundle), then one immutable ConfigMap and one immutable Secret of the deployment descriptor                                                                                                                                                                                                                                                                                                                                                             |
 | D     | Data                   | A Release Job makes the indexes of the runtime records the ones their models declare; a record that refuses a unique index stops the deploy and names the key. The host prepares the locked revision; a Release Job builds its artifact once, imports the foundation then each instance as durable steps, makes every definition canonical at the Object Layer authority as durable tasks, and validates it, with the data-release Secret alone. A rerun resumes the release. A third Job stops the deploy when the active release has live changes |
-| E     | Application rollout    | Loads deployment configuration and starts the new pod at the engine commit of the release; the pod restores the client bundle; blue/green traffic switches when it is Ready                                                                                                                                                                                                                                                                                                                                                                         |
+| E     | Application rollout    | Starts the new colour from the image digest and mounts the ConfigMap and Secret of its descriptor; the pod clones nothing and restores the client bundle; blue/green traffic switches when it is Ready, then each pod is checked against the descriptor                                                                                                                                                                                                                                                                                             |
 | F     | Readiness              | Engine API, Object Layer authority, the TypeDoc entry of the client bundle                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | G     | Promotion              | Promote the release, wait until the runtime serves it and the game server is ready, then prune the databases, the release store and the client bundles                                                                                                                                                                                                                                                                                                                                                                                              |
 
-Stage B refuses a `:latest` image unless `ALLOW_LATEST_IMAGE=1`. Then it resolves the tag to the digest the registry
-holds. Every pod and Release Job of the deploy runs that digest.
+Stage B never pulls an image: `node bin deployment build` builds it on the control host from the workload source and
+the locked product sources at their exact commits, with no Git credential and no environment file in the build. Every
+pod and Release Job of the deploy runs its digest.
 
 Set `SKIP_CONTENT_RELEASE=1` to deploy the runtimes only. The content candidate of Stage D and Stage G do not run; the index sync still runs. The new pod serves the release that is already active.
 
@@ -47,7 +48,8 @@ them, set `DISCARD_LIVE_CHANGES=<active-release-id>` and `DISCARD_REASON=<reason
 active release. The reason must not be empty and must not contain quotes, `$`, backticks or
 backslashes. The ledger records both with the changes.
 
-`REPLICAS` sets the pod count of each colour (default `1`). Stage E and a switch back render this count.
+`REPLICAS` sets the pod count of each colour. It has no default: name the count of your capacity plan. Stage E and a
+switch back render this count.
 
 ## Client bundle
 
@@ -72,7 +74,7 @@ and runs `cyberia release verify`. Anything else stops the deploy there. The Rel
 builds the same revision and checks the same lock digest, so both builds are the artifact the lock
 pins.
 
-`node bin run push-bundle` runs the client build as a managed task:
+`node bin pwa bundle push` runs the client build as a managed task:
 `client --env production --docs build --build-zip`. The task builds the client assets, the SSR views,
 the TypeDoc site of the engine version and the ZIP of each route. It runs below the priority of the
 pods, and only when the host has memory above its reserve. Then the push checks each route tree,
@@ -87,8 +89,8 @@ underpost/client-bundles/<deploy-id>/<release-id>/<build-id>/manifest.json
 ```
 
 A reference pins one bundle: `<release-id>/<build-id>@sha256:<manifest digest>`. Stage E gives it to
-every pod as `underpost start --bundle <reference>`, and `client-bundle.json` in the deployment conf
-names it. The pod checks every part, every ZIP and every route tree before it replaces `public/`. A
+every pod as `underpost start --bundle <reference>`, and `client-bundle.json` in the ConfigMap of the
+deployment names it. The pod checks every part, every ZIP and every route tree before it replaces `public/`. A
 bundle that does not verify fails the pod start. The pod never falls back to a build.
 
 The host keeps a record of each build, published or failed:
@@ -143,7 +145,7 @@ On the development host:
 4. Review `git diff` in `cyberia-content`, run its tests, and commit. Put the `Baseline:` line the
    export prints in the commit message: it records the provenance of the change.
 5. Build, lock and publish the source release: `cyberia release build --commit`,
-   `cyberia release lock --commit`, `cyberia release publish --private`.
+   `cyberia release lock --commit`, `cyberia release publish --channel private`.
 6. Deploy with `DISCARD_LIVE_CHANGES=<active-release-id>` and
    `DISCARD_REASON="exported to cyberia-content <revision>"`. The live changes are now source, but the
    guard compares the release with its build, so it still names them. The promotion records the
@@ -200,9 +202,10 @@ deploy, in this order:
 1. The content release this deploy promoted is rolled back: `content release rollback --from <id>`,
    which does nothing unless that release is the active one.
 2. Traffic returns to the colour that served before:
-   `underpost run promote <deploy-id> --traffic <colour>`, which only routes to a colour that is
-   deployed and Ready. That colour restores its own client bundle: no prune removes a bundle a
-   colour restores.
+   `underpost run promote --deployment <deployment> --rollback --recover`, which only routes to a colour
+   that is deployed and Ready. That colour keeps its own image digest, ConfigMap, Secret version and client
+   bundle: no prune removes a bundle a colour restores. Its pods are checked against the descriptor of the
+   previous deployment before the route changes.
 
 A rollback brings back a release this deployment served before, even one that was not built from an
 exact source revision. A failure after the commit point, in prune, fails the deploy and leaves the
@@ -214,13 +217,13 @@ has its own cache keys, so a rollback reads the values of the release it restore
 `CYBERIA_SOURCE_CHANNEL` selects the repository every source is fetched from; the stages are the
 same on both channels.
 
-| `CYBERIA_SOURCE_CHANNEL` | Engine                | Product repositories |
-| ------------------------ | --------------------- | -------------------- |
-| `private` (default)      | `engine-test-cyberia` | `<name>-private`     |
-| `public`                 | `engine-cyberia`      | `<name>`             |
+| `CYBERIA_SOURCE_CHANNEL` | Engine                   | Product repositories |
+| ------------------------ | ------------------------ | -------------------- |
+| `private` (default)      | `engine-cyberia-private` | `<name>-private`     |
+| `public`                 | `engine-cyberia`         | `<name>`             |
 
-A release from the private channel serves production like any other. The deploy only reads from
-the channel: it never pushes to a repository. To publish to the public repositories, run
+A release from the private channel serves production like any other. The deploy reads every source
+repository and pushes none. To publish to the public repositories, run
 [`cyberia release publish`](../reference/cyberia-cli.md#cyberia-release--product-repositories) by hand.
 
 A deploy ships the revisions `underpost.lock.json` of the deployment checkout pins, as it is:
@@ -244,14 +247,19 @@ It uses the live engine image and the data-release Secret.
 Use `held` to inspect held stacks and `rebind-held` to update their definition bindings.
 The Job log streams to the terminal.
 
-## Game server and client images
+## Engine, game server and client images
 
-`deploy/cyberia-server/deploy.sh` and `deploy/cyberia-client/deploy.sh` release their instance as a
-container release, on the same `CYBERIA_SOURCE_CHANNEL`, from the revision the deployment lock pins.
-The public channel runs the `latest` image CI pushed; the private channel builds it on the node from
-the checkout at that revision. Either way the instance runs the image by digest. `REPLICAS` sets the
-pod count of the instance (default `1`), and the CD workflows `cyberia-server.cd.yml` and
-`cyberia-client.cd.yml` take it as an input. The game server scales by world, not by replica: see the
+`deploy/dd-cyberia/sync-deploy.sh` builds the engine image on the control host with `node bin deployment build`: a
+staged context of the private workload source at the commit of its descriptor and of `cyberia-deployment` and
+`cyberia-content` at their locked commits, built with `src/runtime/engine-cyberia/Dockerfile.staged`, the control-plane
+engine packed as the image CLI. It loads the image into each workload node as `localhost/engine-cyberia@<digest>`. The
+pods and Release Jobs run it by digest and never pull it.
+
+`deploy/cyberia-server/deploy.sh` and `deploy/cyberia-client/deploy.sh` deploy their instance family from its own
+deployment descriptor (`deploy/lib/instance-release.sh`): the revision the deployment lock pins, an image built from a
+staged context of that revision, one immutable Secret per instance, the candidate colour, then the promotion.
+`REPLICAS` sets the pod count of the instance and has no default. `deploy/dd-cyberia/release-group.sh` runs the engine,
+the server and the client as one release group. The game server scales by world, not by replica: see the
 topology below.
 
 ## Game server topology

@@ -13,9 +13,9 @@
 import crypto from 'crypto';
 import canonicalize from 'canonicalize';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { clearDomainCache, domainOrigin } from '../../../server/domain/domain-client.js';
-import { publishObjectLayer, resolveObjectLayer } from '../../../server/domain/object-layer-resolver.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { clearDomainCache, domainOrigin } from '../../../runtime/express/domain/domain-client.js';
+import { publishObjectLayer, resolveObjectLayer } from '../../../runtime/express/domain/object-layer-resolver.js';
 import { cacheCanonical } from '../../../api/object-layer/object-layer.publication.js';
 import {
   claimTask,
@@ -25,7 +25,7 @@ import {
   resumeTasks,
   runTasks,
   taskSummary,
-} from '../../../server/release/release-tasks.js';
+} from './release-tasks.js';
 import { objectLayerIdentity, renderContractOf } from '../../../api/object-layer/object-layer.identity.js';
 import { isProfileRef } from '../../../client/components/objectlayer-studio/ObjectLayerProtocol.js';
 import {
@@ -41,7 +41,7 @@ import { CyberiaObjectLayerProfile } from '../../../client/components/cyberia/Ob
 import { AtlasSpriteSheetStore } from '../../../api/atlas-sprite-sheet/atlas-sprite-sheet.store.js';
 import { pruneUnreferencedContent } from '../../../api/object-layer/object-layer.ipfs.js';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
-import { assertReleaseId } from '../../../server/release/source-release.js';
+import { assertReleaseId } from '@underpostnet/runtime/release';
 import {
   loadContentArtifact,
   refreshWorkspaceArtifact,

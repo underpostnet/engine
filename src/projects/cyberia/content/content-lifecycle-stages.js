@@ -12,10 +12,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DR_BACKUP_PROFILE } from '../../../cli/db.js';
-import { listBackups, readBackupManifest, readVerifications } from '../../../server/storage/backup.js';
-import { SOURCE_LOCK_FILE, readSourceLockFile } from '../../../server/release/source-lock.js';
-import { remoteHead } from '@underpost/runtime/git';
+import { DR_BACKUP_PROFILE, listBackups, readBackupManifest, readVerifications } from '@underpostnet/runtime/backup';
+import { SOURCE_LOCK_FILE, readSourceLockFile } from '@underpostnet/runtime/release';
+import { remoteHead } from '@underpostnet/runtime/git';
 import {
   checkoutGit,
   contentCheckoutRevision,
@@ -193,8 +192,8 @@ export const STAGE_VERIFIERS = Object.freeze({
     if (published !== head)
       throw blocked(
         published
-          ? `The origin of cyberia-deployment holds ${published} on ${branch}, not the lock commit ${head}: run cyberia release publish`
-          : `The origin of cyberia-deployment answers no ${branch} branch: run cyberia release publish, and check the network and GITHUB_TOKEN`,
+          ? `The origin of cyberia-deployment holds ${published} on ${branch}, not the lock commit ${head}: run cyberia release publish --channel <channel>`
+          : `The origin of cyberia-deployment answers no ${branch} branch: run cyberia release publish --channel <channel>, and check the network and GITHUB_TOKEN`,
       );
     const lockDigest = `sha256:${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`;
     return {

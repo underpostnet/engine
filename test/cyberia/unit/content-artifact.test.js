@@ -19,12 +19,12 @@ vi.mock('../../../src/api/object-layer/object-layer.publication.js', () => ({
   isObjectLayerAuthority: () => true,
   objectLayerCache: () => ({}),
 }));
-vi.mock('../../../src/server/storage/cache.js', () => ({ CacheService: { invalidate: async () => {} } }));
+vi.mock('../../../src/runtime/express/storage/cache.js', () => ({ CacheService: { invalidate: async () => {} } }));
 
 const { objectLayerIdentity } = await import('../../../src/api/object-layer/object-layer.identity.js');
 const { composeItemDefinition } = await import('../../../src/projects/cyberia/catalog/object-layer-catalog.js');
 const { SOURCE_LOCK_VERSION, readSourceLock, verifyLockedSource } =
-  await import('../../../src/server/release/source-lock.js');
+  await import('@underpostnet/runtime/release');
 const {
   CONTENT_FAMILIES,
   CONTENT_SCHEMA_VERSION,

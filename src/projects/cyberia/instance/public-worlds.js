@@ -15,8 +15,8 @@ import { gameOrigins } from '../runtime/game-origins.js';
 import { DOMAIN_HOSTS } from '../stack/domain-ownership.js';
 import { fileFromBackup } from './instance-backup.js';
 import { CONTENT_CODE_PATTERN, LISTED_STATUS } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { SOURCE_LOCK_FILE, readSourceLockFile, verifyLockedSource } from '../../../server/release/source-lock.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { SOURCE_LOCK_FILE, readSourceLockFile, verifyLockedSource } from '@underpostnet/runtime/release';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

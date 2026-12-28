@@ -3,7 +3,7 @@ import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { FRIENDS_MAX, FRIEND_REQUESTS_MAX } from '../../../api/cyberia-social/social-contract.js';
 import { presenceOf } from './player-session.js';
 import { accountAppearances } from './appearance-preview.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

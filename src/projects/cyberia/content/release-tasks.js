@@ -13,10 +13,10 @@
  *   the task is `blocked`, for an operator to resume. A permanent failure is `failed`.
  * - A retry never resets a completed task.
  *
- * @module src/server/release/release-tasks.js
+ * @module src/projects/cyberia/content/release-tasks.js
  * @namespace ReleaseTasks
  */
-import { CircuitBreaker, isTransientError, retryDelayMs } from '../runtime/retry.js';
+import { CircuitBreaker, isTransientError, retryDelayMs } from '@underpostnet/runtime/retry';
 
 /** Lifecycle of a task. */
 export const TASK_STATUS = Object.freeze(['pending', 'running', 'retry', 'completed', 'blocked', 'failed']);

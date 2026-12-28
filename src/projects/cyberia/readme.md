@@ -261,7 +261,7 @@ cyberia content lifecycle handoff <cycle-id>
 # Product repositories: build, pin in the deployment lock, publish
 cyberia release build --commit
 cyberia release lock --commit
-cyberia release publish
+cyberia release publish --channel public
 
 # Named workflows
 cyberia run-workflow build-server-dashboard

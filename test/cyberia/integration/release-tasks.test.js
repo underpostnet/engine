@@ -11,7 +11,7 @@ import {
   runTasks,
   taskIdFactory,
   taskSummary,
-} from '../../../src/server/release/release-tasks.js';
+} from '../../../src/projects/cyberia/content/release-tasks.js';
 
 // Needs `mongod`: `UNDERPOST_MONGOD_BIN`, or one on PATH. The claims are conditional updates: only a
 // real server proves that two of them never both win.

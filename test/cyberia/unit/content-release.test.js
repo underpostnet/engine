@@ -34,7 +34,7 @@ const {
   validateContentRelease,
 } = await import('../../../src/projects/cyberia/content/content-release.js');
 const { triggerHotReload } = await import('../../../src/projects/cyberia/runtime/hot-reload-trigger.js');
-const { assertReleaseId } = await import('../../../src/server/release/source-release.js');
+const { assertReleaseId } = await import('@underpostnet/runtime/release');
 const { CyberiaContentReleaseSchema } =
   await import('../../../src/api/cyberia-content-release/cyberia-content-release.model.js');
 const { objectLayerIdentity, renderContractOf } =
@@ -1015,12 +1015,30 @@ describe('deploy pipeline', () => {
     expect(script).not.toMatch(/drop-db|ol --drop|--drop\b|dropDatabase/);
   });
 
-  it('deploys a pinned image, never a floating tag', () => {
-    expect(script).toMatch(/image_tag="\$\{DEPLOY_IMAGE:-underpost\/engine-cyberia:v\$\{version\}\}"/);
-    expect(script).toMatch(/\*:latest\)\s+if \[ "\$\{ALLOW_LATEST_IMAGE:-0\}" != "1" \]/);
-    expect(script).toMatch(
-      /DEPLOY_IMAGE="\$\(.*node bin image --digest '\$image_tag'\$\{UNDERPOST_NODES_WORKLOADS:\+ --nodes '\$\{UNDERPOST_NODES_WORKLOADS\/\/ \/,\}' --ssh-key-path '\$DEPLOY_SSH_KEY_PATH'\}" \| tail -n 1\)"/,
+  it('deploys the image its deployment built, by digest, never a floating tag or a pull', () => {
+    const build = script.slice(script.indexOf('stage_build() {'), script.indexOf('# ── Stage C'));
+    expect(build).toContain('deployment build ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path "$DEPLOY_SSH_KEY_PATH"}');
+    expect(build).toContain('DEPLOY_IMAGE="$(deployment show --field artifacts.image.reference | tail -n 1)"');
+    expect(build).toMatch(/case "\$DEPLOY_IMAGE" in\s+\*@sha256:\*\) ;;/);
+    expect(build).not.toMatch(/image --release|image --digest|--build-secret-env|ALLOW_LATEST_IMAGE|:latest/);
+    expect(script).toContain('IMAGE_PULL_POLICY=Never');
+    expect(script).toContain('--image-pull-policy $IMAGE_PULL_POLICY');
+  });
+
+  it('builds the engine image from a staged context: the Dockerfile clones nothing and mounts no build secret', () => {
+    const dockerfile = fs.readFileSync(
+      new URL('../../../src/runtime/engine-cyberia/Dockerfile.staged', import.meta.url),
+      'utf8',
     );
+    expect(dockerfile).not.toMatch(/git clone|underpost clone|--mount=type=secret|GITHUB_TOKEN/);
+    for (const copied of [
+      'COPY engine/',
+      'COPY cyberia-deployment/',
+      'COPY cyberia-content/',
+      'COPY underpost-cli.tgz',
+    ])
+      expect(dockerfile).toContain(copied);
+    expect(dockerfile).not.toMatch(/app load/);
   });
 
   it('runs the stages in order: the data before the rollout, the promotion after readiness', () => {
@@ -1102,8 +1120,7 @@ describe('deploy pipeline', () => {
           `set -euo pipefail
           DEPLOY_IMAGE=engine:2 SKIP_CONTENT_RELEASE=1
           deploy_step() { shift; "$@"; }
-          apply_release_secret() { echo secret; }
-          release_job() { echo "job: $*"; return ${status}; }
+          release_job() { echo "job[\${JOB_STEP:-}]: $*"; return ${status}; }
           ${stage}
           stage_runtime_indexes
           echo next`,
@@ -1113,7 +1130,7 @@ describe('deploy pipeline', () => {
     const synced = run(0);
     expect(synced.status).toBe(0);
     expect(synced.stdout).toBe(
-      'secret\njob: runtime-indexes engine:2 node bin/cyberia runtime-indexes --apply\nnext\n',
+      'job[data.runtime-indexes]: runtime-indexes engine:2 node bin/cyberia runtime-indexes --apply\nnext\n',
     );
     const failed = run(1);
     expect(failed.status).not.toBe(0);
@@ -1121,10 +1138,10 @@ describe('deploy pipeline', () => {
   });
 
   it('promotes a release from either channel and never pushes to a repository', () => {
-    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('# ── Revert'));
+    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
     expect(promotion).not.toMatch(/CYBERIA_SOURCE_CHANNEL|private|public/);
-    expect(promotion).toContain(
-      'content_release_job "content-release-promote" "$DEPLOY_IMAGE" promote "$CONTENT_RELEASE_ID"',
+    expect(promotion).toMatch(
+      /JOB_STEP=content\.promoted deploy_step [^\n]+\n\s+content_release_job "content-release-promote" "\$DEPLOY_IMAGE" promote \\\n\s+"\$CONTENT_RELEASE_ID"/,
     );
     for (const deploy of [script, lib]) expect(deploy).not.toMatch(/git push|source-release mirror/);
   });
@@ -1132,7 +1149,7 @@ describe('deploy pipeline', () => {
   it('stops on live changes before the rollout, and stops serving them only when asked', () => {
     const helper = script.slice(script.indexOf('content_release_skipped() {'), script.indexOf('# ── Stage D'));
     const candidate = script.slice(script.indexOf('stage_content_candidate() {'), script.indexOf('# ── Stage E'));
-    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('# ── Revert'));
+    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
     const run = (discard, live = false, reason = 'the hotfix is in the next release', served = 'v1') =>
       spawnSync(
         'bash',
@@ -1146,7 +1163,9 @@ describe('deploy pipeline', () => {
           deploy_step() { shift; "$@"; }
           content_release_job() { echo "job: $*"; ${live ? '[ "$1" != content-release-live-changes ]' : ':'}; }
           sudo() { :; }
-          apply_release_secret() { :; }
+          group_step() { :; }
+          deployment() { :; }
+          DEPLOYMENT_ID=dep-1
           served_content_release() { echo '${served}'; }
           wait_for_http() { :; }
           wait_for_content_release() { :; }
@@ -1197,7 +1216,7 @@ describe('deploy pipeline', () => {
   });
 
   it('prunes after the commit: the databases in a Release Job, then the release store on the host', () => {
-    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('# ── Revert'));
+    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
     const committed = promotion.indexOf('RELEASE_STATE=committed');
     const databases = promotion.indexOf('content_release_job "content-release-prune" "$DEPLOY_IMAGE" prune');
     const store = promotion.indexOf('node bin source-release prune $CONTENT_RELEASE_ID');
@@ -1217,10 +1236,11 @@ describe('deploy pipeline', () => {
           content_release_job() { echo "job: $*"; }
           live_colour() { echo green; }
           sudo() { echo "host: \${@: -1}"; }
-          DEPLOY_ID=dd-cyberia DEPLOY_ENV=production DEPLOY_IMAGE=engine:1 ENGINE_ROOT=/engine ROUTING_FLAGS='--replicas 1'
+          DEPLOY_ID=dd-cyberia DEPLOY_ENV=production DEPLOY_IMAGE=engine:1 ENGINE_ROOT=/engine ROUTING_FLAGS='--kubeadm'
+          DEPLOYMENT_ID=dep-20261206T000000000Z-abcdef
           CONTENT_RELEASE_ID=v2 PREVIOUS_COLOUR=blue PREVIOUS_RELEASE=${previousRelease} RELEASE_STATE=${state}
           ${revert}
-          trap revert_release EXIT
+          trap 'revert_release ${status}' EXIT
           exit ${status}`,
         ],
         { encoding: 'utf8' },
@@ -1228,16 +1248,21 @@ describe('deploy pipeline', () => {
     const promoting = run('promoting', 'v1');
     expect(promoting.status).toBe(1);
     expect(promoting.stdout).toContain('job: content-release-rollback engine:1 rollback --from v2');
-    expect(promoting.stdout).toContain('node bin run promote dd-cyberia,production --traffic blue --replicas 1');
+    expect(promoting.stdout).toContain(
+      'node bin run promote --deployment dep-20261206T000000000Z-abcdef --rollback --recover --kubeadm',
+    );
     expect(promoting.stdout.indexOf('rollback --from v2')).toBeLessThan(promoting.stdout.indexOf('run promote'));
     const switched = run('switched', '');
-    expect(switched.stdout).not.toContain('rollback');
-    expect(switched.stdout).toContain('--traffic blue');
-    expect(run('promoting', 'v2').stdout).not.toContain('rollback');
-    for (const quiet of [run('committed', 'v1'), run('', ''), run('promoting', 'v1', 0)]) expect(quiet.stdout).toBe('');
+    expect(switched.stdout).not.toContain('rollback --from');
+    expect(switched.stdout).toContain('run promote --deployment dep-20261206T000000000Z-abcdef --rollback');
+    expect(run('promoting', 'v2').stdout).not.toContain('rollback --from');
+    // The exit of a run calls the revert only between the switch and the commit.
+    const finish = script.slice(script.indexOf('finish_deployment() {'), script.indexOf('revert_release() {'));
+    expect(finish).toMatch(/elif \[ "\$RELEASE_STATE" = committed \]; then\n\s+deployment record --error/);
+    expect(finish).toMatch(/else\n\s+revert_release "\$status"/);
   });
 
-  it('runs a content release in a Release Job with the data-release Secret alone', () => {
+  it('runs a content release in a Release Job with the data-release Secret alone, outside production its projection', () => {
     // A stub sudo hands the host command to the real CLI with --dry-run.
     const libDir = new URL('../../../deploy/lib/', import.meta.url).pathname;
     const manifest = execFileSync(
@@ -1246,14 +1271,14 @@ describe('deploy pipeline', () => {
         '-c',
         `sudo() { shift 2; /bin/bash -lc "$3 --dry-run"; }; ` +
           `source ${libDir}github-actions-logging.sh; source ${libDir}host.sh; source ${libDir}content-release.sh; ` +
-          'DEPLOY_ID=dd-cyberia DEPLOY_ENV=production ENGINE_ROOT=' +
+          'DEPLOY_ID=dd-cyberia DEPLOY_ENV=development ENGINE_ROOT=' +
           new URL('../../../', import.meta.url).pathname +
           '; content_release_job v1-abc engine:1 build v1-abc --from source --instances a,b',
       ],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     );
     const [container] = load(manifest).spec.template.spec.containers;
-    expect(container.envFrom).toEqual([{ secretRef: { name: 'dd-cyberia-production-data-release' } }]);
+    expect(container.envFrom).toEqual([{ secretRef: { name: 'dd-cyberia-development-data-release' } }]);
     expect(container.env.map(({ name }) => name)).toEqual([
       'NODE_ENV',
       'OBJECT_LAYER_API_ORIGIN',
@@ -1363,17 +1388,17 @@ describe('deploy pipeline', () => {
 
   it('builds the content with its own commands and no Secret in their environment', () => {
     const contract = cli.slice(cli.indexOf('const runContentContract = '), cli.indexOf('const buildRelease = '));
-    expect(contract).toContain("shellExecAsync('npm ci && npm test && npm pack'");
+    expect(contract).toContain("for (const step of ['ci', 'test', 'pack'])");
+    expect(contract).toContain("await runCommand('npm', [step], {");
     expect(contract).toContain("env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true' }");
   });
 
   it('syncs every product repository from the one source channel, at the revision the lock pins', () => {
     const sources = script.slice(script.indexOf('stage_sources() {'), script.indexOf('# ── Stage B'));
-    expect(sources.indexOf('prepare_host')).toBeLessThan(sources.indexOf('sync_release_sources'));
+    expect(sources.indexOf('prepare_control_plane')).toBeLessThan(sources.indexOf('sync_release_sources'));
     expect(sources).toContain('sync_release_sources "$CYBERIA_SOURCE_CHANNEL"');
     expect(script).toContain('content_revision="$(checkout_revision cyberia-content)"');
     expect(script).toContain('CYBERIA_SOURCE_CHANNEL="${CYBERIA_SOURCE_CHANNEL:-private}"');
-    expect(script).toContain('ENGINE_SRC_REPO="$(engine_source_repo "$DEPLOY_ID" "$CYBERIA_SOURCE_CHANNEL")"');
     expect(script).not.toMatch(/underpostnet\/cyberia-/);
     // The CLI answers through stubs: two repositories, the deployment holding the lock that pins the content.
     const run = execFileSync(
@@ -1422,14 +1447,25 @@ describe('deploy pipeline', () => {
     expect(run.stderr).toContain('No underpost.lock.json: run cyberia release lock --commit');
   });
 
-  it('releases each game instance from the revision the lock pins', () => {
+  it('releases each game instance from its deployment, which resolves the revision the lock pins', () => {
     for (const project of ['cyberia-server', 'cyberia-client']) {
       const deploy = fs.readFileSync(new URL(`../../../deploy/${project}/deploy.sh`, import.meta.url), 'utf8');
       const synced = deploy.indexOf('sync_release_sources "$CYBERIA_SOURCE_CHANNEL"');
-      expect(synced).toBeGreaterThan(deploy.indexOf('prepare_host'));
-      expect(deploy.indexOf('revision="$(checkout_revision "${RELEASE_REPOSITORY##*/}")"')).toBeGreaterThan(synced);
-      expect(deploy).not.toContain('sync_checkout');
+      expect(synced).toBeGreaterThan(deploy.indexOf('prepare_control_plane'));
+      expect(deploy.indexOf('    deploy_instance_family')).toBeGreaterThan(synced);
+      expect(deploy).not.toMatch(/sync_checkout|checkout_revision|--source-revision|--build-path/);
     }
+    const instance = fs.readFileSync(new URL('../../../deploy/lib/instance-release.sh', import.meta.url), 'utf8');
+    for (const fragment of [
+      'node bin deployment plan $DEPLOY_ID',
+      '--instance $INSTANCE_ID',
+      'instance_deployment build',
+      'instance_deployment configure',
+      '--deployment $INSTANCE_DEPLOYMENT_ID',
+    ])
+      expect(instance, fragment).toContain(fragment);
+    const family = instance.slice(instance.indexOf('deploy_instance_family() {'));
+    expect(family.indexOf('node bin run instance \\')).toBeLessThan(family.indexOf('node bin run instance-promote'));
   });
 
   it('builds the game checkouts on the host, without code graphs, and only `release lock` writes the lock', () => {
@@ -1448,7 +1484,7 @@ describe('deploy pipeline', () => {
     const built = stage.indexOf('deploy_step "Build the locked content artifact" build_locked_content_artifact');
     expect(bundleMode).toBeGreaterThan(stage.indexOf('release build cyberia-server cyberia-client'));
     expect(built).toBeGreaterThan(bundleMode);
-    expect(stage.indexOf('node bin run push-bundle')).toBeGreaterThan(built);
+    expect(stage.indexOf('node bin pwa bundle push')).toBeGreaterThan(built);
     const run = spawnSync(
       'bash',
       [

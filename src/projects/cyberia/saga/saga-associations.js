@@ -13,7 +13,7 @@
  * @namespace CyberiaSagaAssociations
  */
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { DataQuery } from '../../../server/storage/data-query.js';
+import { DataQuery } from '../../../runtime/express/storage/data-query.js';
 import { SAGA_FILTER_KEY } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { collectInstanceItemIds } from '../../../api/cyberia-instance/cyberia-instance-items.js';
 import { contentArtifact, ignoredSagas } from '../content/content-artifact.js';

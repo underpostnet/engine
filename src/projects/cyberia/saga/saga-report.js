@@ -65,7 +65,7 @@ import {
 import { assertMarketProfile, marketDefect, scopeKeyOf } from '../economy/market-profile.js';
 import { terminalItemIds, worldDiagnostics } from '../economy/terminal-diagnostics.js';
 import { loadSagaAssociations } from './saga-associations.js';
-import { toInstanceConfig } from '../instance-data.js';
+import { toInstanceConfig } from '../instance/world-data.js';
 import { collectInstanceItemIds, selectInstanceSkills } from '../../../api/cyberia-instance/cyberia-instance-items.js';
 import {
   OBJECTIVE_PROBLEMS,

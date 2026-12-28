@@ -27,7 +27,7 @@
  * @namespace CyberiaSagaSync
  */
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { revisionGuard } from '../../../server/storage/revision.js';
+import { revisionGuard } from '../../../runtime/express/storage/revision.js';
 import { collectInstanceItemIds } from '../../../api/cyberia-instance/cyberia-instance-items.js';
 import {
   ITEM_DIALOGUE_PREFIX,

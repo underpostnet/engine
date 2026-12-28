@@ -6,12 +6,11 @@
  * @namespace CyberiaComposeStack
  */
 
-import Underpost from '../../index.js';
-import { normalizeInstanceTopology } from '../../server/runtime/conf.js';
-import { getConfFolder, loadConfServerJson } from '@underpost/runtime/config';
-import { deployHostPortsFactory } from '../../server/network/router.js';
-import { hostPortsFactory } from '@underpost/runtime/http';
+import { normalizeInstanceTopology } from '@underpostnet/runtime/config';
+import { getConfFolder, loadConfServerJson } from '@underpostnet/runtime/config';
+import { deployHostPortsFactory, hostPortsFactory } from '@underpostnet/runtime/http';
 import { RELEASE_CONTENT, buildCyberiaMmoInstanceEnv } from './content/release-content.js';
+import { CYBERIA_VERSION } from './stack/product-version.js';
 
 /** The API whose host is the Cyberia data plane: the WASM client's `/api/` and the game servers' engine. */
 const DATA_PLANE_API = 'cyberia-instance';
@@ -63,7 +62,7 @@ const healthcheck = (test, startPeriod, retries = 5) => ({
 });
 
 const imageReference = (id, env) =>
-  `\${${STACK_IMAGES[id]}_IMAGE:-underpost/${id}${env === 'development' ? '-dev' : ''}}:\${${STACK_IMAGES[id]}_TAG:-${Underpost.version}}`;
+  `\${${STACK_IMAGES[id]}_IMAGE:-underpost/${id}${env === 'development' ? '-dev' : ''}}:\${${STACK_IMAGES[id]}_TAG:-${CYBERIA_VERSION}}`;
 
 const confServerOf = (deployId) => loadConfServerJson(`${getConfFolder(deployId)}/conf.server.json`);
 
@@ -100,7 +99,8 @@ const pathLocations = (prefix, target) =>
  * @param {string} context.deployId
  * @param {string} context.env - `development` or `production`: the default images and environments, and
  *   the env file whose base port the engine ports start from.
- * @param {import('../../server/network/nginx.js').NginxService} context.nginx
+ * @param {{useResolver: Function, addMap: Function, addServer: Function}} context.nginx - The nginx configuration
+ *   the compose command of Core builds: this stack adds its maps and servers to it.
  * @returns {object} The compose document.
  * @memberof CyberiaComposeStack
  */

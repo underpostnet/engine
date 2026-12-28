@@ -12,7 +12,7 @@
  */
 import fs from 'fs-extra';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { ObjectLayerEngine } from './object-layer/object-layer.js';
 import {
   catalogModels,

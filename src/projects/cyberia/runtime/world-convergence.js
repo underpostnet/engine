@@ -42,7 +42,7 @@ import {
   requestReload,
 } from '../../../api/cyberia-server-registry/cyberia-server-registry.service.js';
 import { LISTED_STATUS } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { getInstanceModels, worldVersion } from '../instance-data.js';
+import { getInstanceModels, worldVersion } from '../instance/world-data.js';
 
 /**
  * How long a request waits for the report of its outcome: three report intervals and a world rebuild.

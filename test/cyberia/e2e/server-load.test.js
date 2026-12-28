@@ -16,7 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // past CYBERIA_LOAD_CONNECTIONS. Pointed at an untuned instance the run is capped
 // by the server's per-IP admission limit and reports a refusal, so the target is
 // named deliberately rather than defaulted to.
-// `underpost cyberia test` sets this, along with the fleet size and the duration.
+// `cyberia run-workflow test` sets this, along with the fleet size and the duration.
 const WS_URL = process.env.CYBERIA_LOAD_WS_URL ?? '';
 const CONNECTIONS = Number(process.env.CYBERIA_LOAD_CONNECTIONS ?? 5);
 const TAP_FREQUENCY = Number(process.env.CYBERIA_LOAD_TAP_FREQUENCY ?? 5);

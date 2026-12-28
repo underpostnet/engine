@@ -8,10 +8,10 @@
  * @module src/projects/cyberia/runtime/game-origins.js
  * @namespace CyberiaGameOrigins
  */
-import Underpost from '../../../index.js';
-import { readConfInstances } from '../../../server/runtime/conf.js';
-import { readConfJson } from '@underpost/runtime/config';
-import { deployHostPortsFactory, instanceOriginsFactory } from '../../../server/network/router.js';
+import { deployHostPortsFactory } from '@underpostnet/runtime/http';
+import { readConfInstances, readConfJson } from '@underpostnet/runtime/config';
+import { instanceOriginsFactory } from '@underpostnet/runtime/routes';
+import { trafficServiceName } from '@underpostnet/runtime/service-dns';
 
 /**
  * @param {string} deployId
@@ -32,7 +32,7 @@ const gameOrigins = (deployId, environment) => {
   if (!client || !server) throw new Error(`gameOrigins: ${deployId} declares no cyberia-client or cyberia-server`);
   if (!development) return { portal: `https://${portal}`, client, server, engine: `https://${portal}` };
   const port = deployHostPortsFactory(deployId, environment)[`${portal}/`];
-  const service = Underpost.deploy.trafficServiceNameFactory({ deployId, env: environment });
+  const service = trafficServiceName({ deployId, env: environment });
   return { portal: `http://localhost:${port}`, client, server, engine: `http://${service}:${port}` };
 };
 

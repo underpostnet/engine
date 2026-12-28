@@ -57,7 +57,7 @@ const store = vi.hoisted(() => {
 vi.mock('../../../src/db/database-provider.js', () => ({
   DataBaseProviderService: { getModel: (name) => store.models[name] },
 }));
-vi.mock('../../../src/server/storage/cache.js', () => ({ CacheService: { invalidate: store.invalidate } }));
+vi.mock('../../../src/runtime/express/storage/cache.js', () => ({ CacheService: { invalidate: store.invalidate } }));
 vi.mock('../../../src/api/cyberia-map/cyberia-map.service.js', () => ({ mapCache: () => 'cyberia-map' }));
 vi.mock('../../../src/api/file/file.service.js', () => ({
   FileFactory: { create: (data, name) => ({ data, name, md5: `md5-of-${data.length}-${data[data.length - 20]}` }) },

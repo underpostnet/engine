@@ -26,7 +26,7 @@ const fixture = vi.hoisted(() => ({
   ],
 }));
 
-vi.mock(import('../../../src/server/runtime/conf.js'), async (importOriginal) => ({
+vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
   ...(await importOriginal()),
   readConfJson: vi.fn(() => fixture.confServer),
   readConfInstances: vi.fn(() => fixture.instances),
@@ -34,9 +34,9 @@ vi.mock(import('../../../src/server/runtime/conf.js'), async (importOriginal) =>
   instanceEnvFilePath: vi.fn((deployId, id) => nodePath.join(fixture.dir, `${id}.env`)),
 }));
 
-vi.mock(import('../../../src/server/network/router.js'), async (importOriginal) => {
-  const router = await importOriginal();
-  return { ...router, deployHostPortsFactory: vi.fn(() => router.hostPortsFactory(fixture.confServer, 4001)) };
+vi.mock(import('@underpostnet/runtime/http'), async (importOriginal) => {
+  const http = await importOriginal();
+  return { ...http, deployHostPortsFactory: vi.fn(() => http.hostPortsFactory(fixture.confServer, 4001)) };
 });
 
 const ORIGINS = { portal: 'http://localhost:4008', server: 'http://localhost:8083', client: 'http://localhost:8082' };

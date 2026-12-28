@@ -8,7 +8,7 @@ vi.mock('../../../src/projects/cyberia/instance/map-registry.js', () => ({
 vi.mock('../../../src/db/database-provider.js', () => ({
   DataBaseProviderService: { getModel: (name) => models[name] },
 }));
-vi.mock('../../../src/server/storage/cache.js', () => ({
+vi.mock('../../../src/runtime/express/storage/cache.js', () => ({
   CacheService: { namespace: () => 'maps', invalidate: async () => {} },
 }));
 const drawn = vi.hoisted(() => []);

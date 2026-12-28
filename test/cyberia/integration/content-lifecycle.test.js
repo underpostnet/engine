@@ -7,13 +7,13 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import mongoose from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { MongooseDB } from '../../../src/db/mongo/mongoose-db.js';
-import { MongoBootstrap } from '../../../src/server/storage/mongo-bootstrap.js';
-import { DR_BACKUP_PROFILE } from '../../../src/cli/db.js';
-import { recordVerification, writeBackup } from '../../../src/server/storage/backup.js';
-import { objectStore } from '../../../src/server/storage/object-store.js';
-import { SOURCE_LOCK_FILE, writeSourceLockFile } from '../../../src/server/release/source-lock.js';
+import { MongoBootstrap } from '../../../packages/underpost-cli/src/server/storage/mongo-bootstrap.js';
+import { DR_BACKUP_PROFILE, recordVerification, writeBackup } from '../../../packages/underpost-runtime/src/backup.js';
+import { objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
+import { NODE_CAPABILITIES } from '@underpostnet/runtime/edge';
+import { SOURCE_LOCK_FILE, writeSourceLockFile } from '@underpostnet/runtime/release';
 import { BASELINE_PROFILE, BASELINE_SCHEMA_VERSION } from '../../../src/projects/cyberia/content/content-baseline.js';
 import {
   LIFECYCLE_APIS,
@@ -48,12 +48,12 @@ import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { installSandbox, mongoSandboxSession } from '../../support/sandbox.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('@underpost/runtime/status', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));
 /** A child process reads the container of the host that runs the suite. */
-const { isOciRuntime: insideContainer } = await vi.importActual('@underpost/runtime/status');
+const { isOciRuntime: insideContainer } = await vi.importActual('@underpostnet/runtime/status');
 
 // A content lifecycle on a real replica set: the journal, its projection, the stage verifiers on the
 // records each domain owns, and the CLI on two nodes. Needs `mongod` (`UNDERPOST_MONGOD_BIN`) and git.
@@ -61,7 +61,7 @@ const host = (nodeName, role, environment, { sources = false, targets = {} } = {
   node: { nodeName, role },
   environment,
   actor: `operator@${nodeName}`,
-  contexts: hostContexts({ role, environment, sources }),
+  contexts: hostContexts({ role, capabilities: NODE_CAPABILITIES[role] ?? [], environment, sources }),
   targets,
 });
 const control = host('control-1', 'control', 'production');
@@ -1001,13 +1001,22 @@ describe.skipIf(!mongodBinary)('the content lifecycle CLI across nodes', () => {
       vi.restoreAllMocks();
     });
 
-    /** A forward that reaches the runtime database the way the forward to the primary does. */
+    /**
+     * The forward to the primary: a share holds `underpost db --forward-primary` as a child process. The stand-in
+     * executable publishes the runtime database as its endpoint and logs each forward and each close.
+     */
     const forwardTo = () => {
-      const close = vi.fn();
-      const forward = vi
-        .spyOn(Underpost.kubectl, 'portForward')
-        .mockResolvedValue({ localPort: Number(mongod.host.split(':')[1]), close, ended: new Promise(() => {}) });
-      return { close, forward };
+      const log = path.join(root, `forward-${crypto.randomBytes(4).toString('hex')}.log`);
+      fs.writeFileSync(log, '');
+      vi.stubEnv('UNDERPOST_BIN', new URL('../support/primary-forward.cjs', import.meta.url).pathname);
+      vi.stubEnv('FORWARD_HOST', mongod.host);
+      vi.stubEnv('FORWARD_LOG', log);
+      const count = (line) => () =>
+        fs
+          .readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((entry) => entry === line).length;
+      return { forwards: count('forward'), closes: count('close') };
     };
     const post = (port, token, route, body) =>
       new Promise((resolve, reject) => {
@@ -1323,7 +1332,7 @@ process.exit(0);`,
     }, 120000);
 
     it('runs only on a control node, for an enrolled workstation and an open cycle, and closes on a refusal', async () => {
-      const { close, forward } = forwardTo();
+      const { closes, forwards } = forwardTo();
       process.chdir(pods.worker);
       await expect(openLifecycleShare('dd-x-202611050000-abcdef', { port: '0' })).rejects.toMatchObject({
         outcome: 'blocked',
@@ -1340,8 +1349,8 @@ process.exit(0);`,
         `Peer worker-peer is not a workstation of hub ${HUB}; its workstation peers are workstation-peer (workstation-node)`,
       );
       await expect(openLifecycleShare(cycleId, { port: '0', dev: true })).rejects.toThrow('run it without --dev');
-      expect(forward).toHaveBeenCalledTimes(3);
-      expect(close).toHaveBeenCalledTimes(3);
+      expect(forwards()).toBe(3);
+      await expect.poll(closes).toBe(3);
     });
   });
 });

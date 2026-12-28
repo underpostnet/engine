@@ -129,6 +129,10 @@ const ADDED = {
   },
   'action.added-buyback': { action: { buybackItems: ['scrap'] } },
   'action.added-burn': { action: { burnItems: ['scrap'] } },
+  // A shop of the amethyst-strata-expansion world: it gives each item the terminal lists a source in the world.
+  'action.frontier-supply': {
+    action: { shopItems: AMETHYST_ITEMS.map((itemId) => ({ itemId, priceItemId: 'coin', priceQty: 1 })) },
+  },
   // The terminal of the amethyst-strata-expansion run: a market on the foundation exchange, for six items.
   'action.interact-knot-node-terminal': {
     action: {
@@ -496,13 +500,15 @@ const validate = (id, revision) => validateRevision({ models, id, actor, body: {
 
 /** The world of the failing amethyst-strata-expansion run, and where its real configuration lives. */
 const AMETHYST = 'amethyst-strata-expansion';
-const REAL = {
-  economy: path.resolve('cyberia-content/src/content/instances/amethyst-strata-expansion/cyberia-economy.json'),
-  conf: path.resolve('cyberia-content/src/content/instances/amethyst-strata-expansion/cyberia-instance-conf.json'),
-  markets: path.resolve('cyberia-content/dist/foundation/markets.json'),
-};
-const hasReal = Object.values(REAL).every((file) => fs.existsSync(file));
-const readReal = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+/**
+ * The instance backup of the amethyst-strata-expansion world and the foundation exchange as the failing run met
+ * them, frozen from cyberia-content at the revision `source` names: the live content moves on.
+ */
+const WORLD = JSON.parse(
+  fs.readFileSync(new URL('../support/amethyst-strata-expansion-world.json', import.meta.url), 'utf8'),
+);
+const REAL = { economy: 'economy', conf: 'conf', markets: 'markets' };
+const readReal = (name) => structuredClone(WORLD[name]);
 /**
  * A workflow on the amethyst-strata-expansion world as the failing run met it: the stored economy and
  * conf of its instance backup, the foundation exchange in the served artifact and not in the store,
@@ -1581,50 +1587,47 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       await expect(resumeSagaRun({ models, id, kind: 'metadata', actor })).rejects.toMatchObject({ status: 409 });
     });
 
-    it.skipIf(!hasReal)(
-      'takes the foundation exchange of amethyst-strata-expansion with no LLM, keeps each economy refusal with its owner, and lets Repair with AI draft it: nothing writes a world document',
-      async () => {
-        const id = await openAmethyst();
-        const { report } = await candidateReport({ models, id, revision: 2, options, check });
-        expect(economyErrors(report)).toEqual(
-          expect.arrayContaining(
-            AMETHYST_ITEMS.map((itemId) => [
-              `interact-knot-node-terminal: World ${AMETHYST} (economy standard), market of ${itemId}: the economy refuses market listing of this item`,
-              'economy:standard',
-            ]),
-          ),
-        );
-        for (const row of report.rows.filter(
-          ({ gate, level, draft }) => gate === 'economy' && level === 'error' && draft,
-        ))
-          expect(row).toMatchObject({
-            ownerDomain: expect.stringMatching(/^(economy|market)$/),
-            repairScope: 'world-draft',
-            requiredContext: [{ name: 'world', available: true }],
-            repairableByMetadata: true,
-            link: { view: expect.stringMatching(/^(economy|market)-engine$/) },
-          });
-        expect(repairsOf(report).map(({ document }) => document)).toContain('economy:standard');
-        // A world in no universe joins one at World Topology: its universe market waits for it.
-        expect(report.rows.filter(({ message }) => message.includes('belongs to no universe'))).toEqual([]);
-        const { validation } = await validate(id, 2);
-        expect(validation.findings).toContainEqual(
-          expect.objectContaining({ ownerDomain: 'economy', repairableByMetadata: true, link: expect.any(Object) }),
-        );
-        expect(validation.repairs).toBeGreaterThan(0);
-        const { drafts } = await readWorkflow(models, id);
-        expect(drafts).toEqual([]);
-        expect(await model('CyberiaMarket').exists({ code: 'frontier-exchange' })).toBe(null);
-        expect(await model('CyberiaEconomy').exists({ code: AMETHYST })).toBe(null);
-        expect((await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }).lean()).economyCode).toBe(
-          'standard',
-        );
-        // The foundation exchange is no workflow draft: the report reads it from the foundation baseline.
-        expect(report.rows.find(({ key }) => key === 'draft:market:frontier-exchange')).toMatchObject({
-          level: 'pending',
+    it('takes the foundation exchange of amethyst-strata-expansion with no LLM, keeps each economy refusal with its owner, and lets Repair with AI draft it: nothing writes a world document', async () => {
+      const id = await openAmethyst();
+      const { report } = await candidateReport({ models, id, revision: 2, options, check });
+      expect(economyErrors(report)).toEqual(
+        expect.arrayContaining(
+          AMETHYST_ITEMS.map((itemId) => [
+            `interact-knot-node-terminal: World ${AMETHYST} (economy standard), market of ${itemId}: the economy refuses market listing of this item`,
+            'economy:standard',
+          ]),
+        ),
+      );
+      for (const row of report.rows.filter(
+        ({ gate, level, draft }) => gate === 'economy' && level === 'error' && draft,
+      ))
+        expect(row).toMatchObject({
+          ownerDomain: expect.stringMatching(/^(economy|market)$/),
+          repairScope: 'world-draft',
+          requiredContext: [{ name: 'world', available: true }],
+          repairableByMetadata: true,
+          link: { view: expect.stringMatching(/^(economy|market)-engine$/) },
         });
-      },
-    );
+      expect(repairsOf(report).map(({ document }) => document)).toContain('economy:standard');
+      // A world in no universe joins one at World Topology: its universe market waits for it.
+      expect(report.rows.filter(({ message }) => message.includes('belongs to no universe'))).toEqual([]);
+      const { validation } = await validate(id, 2);
+      expect(validation.findings).toContainEqual(
+        expect.objectContaining({ ownerDomain: 'economy', repairableByMetadata: true, link: expect.any(Object) }),
+      );
+      expect(validation.repairs).toBeGreaterThan(0);
+      const { drafts } = await readWorkflow(models, id);
+      expect(drafts).toEqual([]);
+      expect(await model('CyberiaMarket').exists({ code: 'frontier-exchange' })).toBe(null);
+      expect(await model('CyberiaEconomy').exists({ code: AMETHYST })).toBe(null);
+      expect((await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }).lean()).economyCode).toBe(
+        'standard',
+      );
+      // The foundation exchange is no workflow draft: the report reads it from the foundation baseline.
+      expect(report.rows.find(({ key }) => key === 'draft:market:frontier-exchange')).toMatchObject({
+        level: 'pending',
+      });
+    });
 
     describe('a finding that names a market only the foundation defines, as revision 7 of amethyst-strata-expansion held it', () => {
       const market = (id, extra = {}) => ({
@@ -3876,9 +3879,25 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
      * scope (`base`: the stored revision it edits), an economy coded as the world that allows each
      * terminal item, and the conf that selects it.
      */
+    /**
+     * A reviewed revision of the amethyst-strata-expansion world: the drafts of its market, economy and conf, and a
+     * shop that gives each item its terminal lists. Revision 2, with no source of those items, stays blocked.
+     */
     const reviewedAmethyst = async (base = null) => {
       const id = await openAmethyst();
-      const { package: pkg } = await readCandidate(models, id, 2);
+      const blocked = await validate(id, 2);
+      expect(
+        blocked.validation.findings
+          .filter(({ message }) => message.endsWith('No drop, shop, recipe or quest reward gives the target'))
+          .map(({ message }) => message.split(':')[0]),
+      ).toEqual(AMETHYST_ITEMS.map((itemId) => `The market of interact-knot-node-terminal takes ${itemId}`));
+      const { package: revision } = await readCandidate(models, id, 2);
+      const pkg = {
+        ...revision,
+        definitions: [...revision.definitions, { id: 'action.frontier-supply', name: 'Frontier Supply' }].sort((a, b) =>
+          a.id.localeCompare(b.id),
+        ),
+      };
       const standard = await readEconomy(contentModels(), 'standard');
       const rows = standard.items.filter(({ itemId }) => !AMETHYST_ITEMS.includes(itemId));
       const allowed = AMETHYST_ITEMS.map((itemId) => ({
@@ -3932,47 +3951,44 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       return { id, revision: basis.revision };
     };
 
-    it.skipIf(!hasReal)(
-      'publishes the world drafts once: the market and the world economy, the economy the world runs, and no other change',
-      async () => {
-        const standard = await (async () => {
-          await replaceEconomy(contentModels(), readReal(REAL.economy));
-          return await readEconomy(contentModels(), 'standard');
-        })();
-        const { id, revision } = await reviewedAmethyst();
-        const { entityDefaults } = await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }).lean();
-        await publish(id, revision);
-        const run = await drive(id, 'publication');
-        expect(run.summary).toMatchObject({ outcome: 'published' });
-        expect(stepOf(run, 'saga').output.families).toMatchObject({
-          markets: { inserted: 1 },
-          economies: { inserted: 1 },
-        });
-        const stored = async () => ({
-          markets: await model('CyberiaMarket').find({}, { code: 1, scope: 1, revision: 1 }).sort({ code: 1 }).lean(),
-          economy: await readEconomy(contentModels(), AMETHYST),
-          conf: await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }, { updatedAt: 0 }).lean(),
-        });
-        const first = await stored();
-        expect(first.markets.map(({ code, scope }) => [code, scope])).toEqual([
-          ['bazaar', 'instance'],
-          ['frontier-exchange', 'instance'],
-        ]);
-        expect(first.economy.items.filter(({ market }) => market).map(({ itemId }) => itemId)).toEqual(
-          expect.arrayContaining([...AMETHYST_ITEMS]),
-        );
-        expect(first.conf).toMatchObject({
-          economyCode: AMETHYST,
-          entityDefaults: expect.arrayContaining(entityDefaults),
-        });
-        expect(await readEconomy(contentModels(), 'standard')).toEqual(standard);
+    it('publishes the world drafts once: the market and the world economy, the economy the world runs, and no other change', async () => {
+      const standard = await (async () => {
+        await replaceEconomy(contentModels(), readReal(REAL.economy));
+        return await readEconomy(contentModels(), 'standard');
+      })();
+      const { id, revision } = await reviewedAmethyst();
+      const { entityDefaults } = await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }).lean();
+      await publish(id, revision);
+      const run = await drive(id, 'publication');
+      expect(run.summary).toMatchObject({ outcome: 'published' });
+      expect(stepOf(run, 'saga').output.families).toMatchObject({
+        markets: { inserted: 1 },
+        economies: { inserted: 1 },
+      });
+      const stored = async () => ({
+        markets: await model('CyberiaMarket').find({}, { code: 1, scope: 1, revision: 1 }).sort({ code: 1 }).lean(),
+        economy: await readEconomy(contentModels(), AMETHYST),
+        conf: await model('CyberiaInstanceConf').findOne({ instanceCode: AMETHYST }, { updatedAt: 0 }).lean(),
+      });
+      const first = await stored();
+      expect(first.markets.map(({ code, scope }) => [code, scope])).toEqual([
+        ['bazaar', 'instance'],
+        ['frontier-exchange', 'instance'],
+      ]);
+      expect(first.economy.items.filter(({ market }) => market).map(({ itemId }) => itemId)).toEqual(
+        expect.arrayContaining([...AMETHYST_ITEMS]),
+      );
+      expect(first.conf).toMatchObject({
+        economyCode: AMETHYST,
+        entityDefaults: expect.arrayContaining(entityDefaults),
+      });
+      expect(await readEconomy(contentModels(), 'standard')).toEqual(standard);
 
-        await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409 });
-        expect(await stored()).toEqual(first);
-      },
-    );
+      await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409 });
+      expect(await stored()).toEqual(first);
+    });
 
-    it.skipIf(!hasReal)('updates a stored market under its own code', async () => {
+    it('updates a stored market under its own code', async () => {
       await model('CyberiaMarket').create({ ...readReal(REAL.markets)[0], revision: 1 });
       const { id, revision } = await reviewedAmethyst(1);
       const { drafts } = await readWorkflow(models, id);
@@ -3983,30 +3999,26 @@ describe.skipIf(!mongodBinary)('the saga runs on a real MongoDB', () => {
       expect(markets.map(({ scope, revision: stored }) => [scope, stored])).toEqual([['instance', 2]]);
     });
 
-    it.skipIf(!hasReal)(
-      'marks the workflow stale once an economy it drafts is created after the Final Review, and publishes nothing',
-      async () => {
-        await model('CyberiaMarket').create({ ...readReal(REAL.markets)[0], revision: 1 });
-        const { id, revision } = await reviewedAmethyst(1);
-        await approveReviewOf(id);
-        await model('CyberiaEconomy').create({ code: AMETHYST, name: 'Made meanwhile' });
-        const message =
-          'Live content this workflow depends on changed: Economy amethyst-strata-expansion was created. Reset the workflow: it starts again on the current live state';
-        await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409, message });
-        await model('CyberiaEconomy').deleteOne({ code: AMETHYST });
-        await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409, message });
-        const view = await readWorkflow(models, id);
-        expect(view).toMatchObject({ stage: 'stale', publicationRun: null, finalReviewApproved: true });
-        expect(view.stale.changes).toEqual([
-          expect.objectContaining({ key: `economy:${AMETHYST}`, expected: null, current: 1 }),
-        ]);
-        expect((await readFinalReview({ models, id, options, check })).summary).toMatchObject({
-          status: 'blocked',
-          label: `Blocked · ${message}`,
-        });
-        expect((await model('CyberiaMarket').findOne({ code: 'frontier-exchange' }).lean()).revision).toBe(1);
-      },
-    );
+    it('marks the workflow stale once an economy it drafts is created after the Final Review, and publishes nothing', async () => {
+      await model('CyberiaMarket').create({ ...readReal(REAL.markets)[0], revision: 1 });
+      const { id, revision } = await reviewedAmethyst(1);
+      await approveReviewOf(id);
+      await model('CyberiaEconomy').create({ code: AMETHYST, name: 'Made meanwhile' });
+      const message =
+        'Live content this workflow depends on changed: Economy amethyst-strata-expansion was created. Reset the workflow: it starts again on the current live state';
+      await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409, message });
+      await model('CyberiaEconomy').deleteOne({ code: AMETHYST });
+      await expect(startPublication(id, revision)).rejects.toMatchObject({ status: 409, message });
+      const view = await readWorkflow(models, id);
+      expect(view).toMatchObject({ stage: 'stale', publicationRun: null, finalReviewApproved: true });
+      expect(view.stale.changes).toEqual([
+        expect.objectContaining({ key: `economy:${AMETHYST}`, expected: null, current: 1 }),
+      ]);
+      const review = await readFinalReview({ models, id, options, check });
+      expect(review.summary.blockers).toEqual([message]);
+      expect(review.state).toMatchObject({ status: 'stale', reason: message });
+      expect((await model('CyberiaMarket').findOne({ code: 'frontier-exchange' }).lean()).revision).toBe(1);
+    });
 
     it('resumes a publication a moderator stopped after a write from the operation it stopped at, and writes nothing twice', async () => {
       const id = await reviewed();

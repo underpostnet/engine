@@ -1,7 +1,7 @@
 /**
  * Production content baselines: what the active release served at one time, for review on a
  * development host. Git never carries them: a baseline is a backup of the `content-baseline`
- * profile in the object store (`src/server/storage/backup.js`).
+ * profile in the object store (`@underpostnet/runtime/backup`).
  *
  * A baseline holds what `content source export-live` reads, and no more:
  * - `release-db`: the archive of the active release database.
@@ -24,8 +24,7 @@ import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import mongoose from 'mongoose';
-import Underpost from '../../../index.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
 import { fileRefApis, fileRefFields } from '../../../api/file/file.ref.js';
 import {
@@ -34,11 +33,13 @@ import {
   readBackupManifest,
   readBackupStream,
   writeBackup,
-} from '../../../server/storage/backup.js';
-import { mongoArchiveTap, restoreMongoArchive } from '../../../server/storage/mongo-archive.js';
+} from '@underpostnet/runtime/backup';
+import { mongoArchiveTap, restoreMongoArchive } from '@underpostnet/runtime/mongo-archive';
 import { ownedCids } from '../catalog/global-content.js';
 import { liveChanges } from './content-release.js';
 import { failure } from './content-lifecycle.js';
+import { replicaSetIdOf } from './content-lifecycle-target.js';
+import { underpostCommandJson, underpostCommandOutput } from '../stack/underpost-cli.js';
 
 const logger = loggerFactory(import.meta);
 const { BSON } = mongoose.mongo;
@@ -109,6 +110,21 @@ export async function* bsonDocuments(source) {
 const gzipOf = (iterable) => Readable.from(iterable).pipe(zlib.createGzip());
 
 /**
+ * The MongoDB reads of a capture, through the public `underpost db` command: it resolves the credentials and runs the
+ * reads in a client pod.
+ * @param {{deployId: string, host: string, path: string, namespace: string}} params
+ * @returns {{snapshot: (database: string, outPath: string) => Object, dbHash: (database: string) => string}}
+ * @memberof CyberiaContentBaseline
+ */
+const underpostMongoReads = ({ deployId, host, path: routePath, namespace }) => {
+  const select = ['db', deployId, '--hosts', host, '--paths', routePath, '--namespace-mongodb', namespace];
+  return {
+    snapshot: (database, outPath) => underpostCommandJson([...select, '--snapshot', database, '--out-path', outPath]),
+    dbHash: (database) => underpostCommandJson([...select, '--db-hash', database]).dbHash,
+  };
+};
+
+/**
  * Captures a baseline of the release the production host serves. Runs on the control host: the
  * dump runs in a client pod, the projections through this process's connection.
  * @param {Object} params
@@ -116,7 +132,7 @@ const gzipOf = (iterable) => Readable.from(iterable).pipe(zlib.createGzip());
  * @param {string} params.namespace
  * @param {Object} params.context - The release context of the host: `models`, `connection`, `host`,
  *   `path`, `consumes`, `db`.
- * @param {Object} params.entry - The host's database in {@link UnderpostDB.API.databasePlan}.
+ * @param {Function} [params.mongoReads] - The MongoDB reads: {@link underpostMongoReads} by default.
  * @param {string[]} params.apis - The APIs of the content partition.
  * @param {Object} [params.store] - The object store.
  * @param {number} [params.attempts=3] - Captures tried while content writes land in the window.
@@ -124,19 +140,29 @@ const gzipOf = (iterable) => Readable.from(iterable).pipe(zlib.createGzip());
  * @throws {Error} When no release is active, or content keeps changing.
  * @memberof CyberiaContentBaseline
  */
-export async function captureContentBaseline({ deployId, namespace, context, entry, apis, store, attempts = 3 }) {
+export async function captureContentBaseline({
+  deployId,
+  namespace,
+  context,
+  apis,
+  store,
+  attempts = 3,
+  mongoReads = underpostMongoReads,
+}) {
   const { models, connection } = context;
   const release = await models.CyberiaContentRelease.active();
   if (!release) throw new Error('No release is active: production serves the workspace, which a baseline never reads');
   const live = await liveChanges({ CyberiaContentRelease: models.CyberiaContentRelease, connection });
   const keyMaterial = backupKeyMaterial();
-  const client = await Underpost.db.openMongoClient({ deployId, namespace, databases: [entry] });
-  const principal = client.principal(entry);
-  const replicaSetId = Underpost.db.mongoReplicaSetId(client, principal);
-  if (!replicaSetId) throw new Error('The replica set reports no identity: a restore could not tell production apart');
+  const mongo = mongoReads({ deployId, host: context.host, path: context.path, namespace });
+  const engineVersion = underpostCommandOutput(['--version']).trim();
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'content-baseline-'));
   try {
     for (let attempt = 1; ; attempt++) {
-      const before = Underpost.db.mongoDbHash({ client, principal, database: release.database });
+      const snapshot = await mongo.snapshot(release.database, work);
+      if (!snapshot.replicaSetId)
+        throw new Error('The replica set reports no identity: a restore could not tell production apart');
+      const before = snapshot.dbHash;
       const fileIds = await referencedFileIds({ connection, database: release.database, apis });
       const owned = (await ownedCids({ host: context.host, path: context.path })).sort();
       const capturedAt = new Date();
@@ -149,8 +175,12 @@ export async function captureContentBaseline({ deployId, namespace, context, ent
           source: {
             environment: 'production',
             namespace,
-            mongodb: { replicaSetId, members: client.hosts, clientImage: client.image },
-            engineVersion: Underpost.version,
+            mongodb: {
+              replicaSetId: snapshot.replicaSetId,
+              members: snapshot.members,
+              clientImage: snapshot.clientImage,
+            },
+            engineVersion,
           },
           meta: {
             schema: BASELINE_SCHEMA_VERSION,
@@ -188,13 +218,7 @@ export async function captureContentBaseline({ deployId, namespace, context, ent
                 format: 'mongodump-archive+gzip',
                 readPreference: 'primary',
               },
-              open: async () =>
-                Underpost.db.mongoDumpSource({
-                  client,
-                  principal,
-                  database: release.database,
-                  readPreference: 'primary',
-                }),
+              open: async () => fs.createReadStream(snapshot.archive),
               tap: mongoArchiveTap,
             },
             {
@@ -218,7 +242,7 @@ export async function captureContentBaseline({ deployId, namespace, context, ent
             },
           ],
           beforeCommit: async () => {
-            const after = Underpost.db.mongoDbHash({ client, principal, database: release.database });
+            const after = await mongo.dbHash(release.database);
             if (after !== before)
               throw Object.assign(new Error(`${release.database} changed while the baseline was captured`), {
                 contentChanged: true,
@@ -241,7 +265,7 @@ export async function captureContentBaseline({ deployId, namespace, context, ent
       }
     }
   } finally {
-    client.pod.remove();
+    fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
@@ -336,23 +360,6 @@ export async function downloadContentBaseline({ store, deployId, backupId, keyMa
   }
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
   return { ...(await openLocalBaseline(dir)), downloaded: true };
-}
-
-/**
- * The identity of the replica set a client reaches, as its configuration records it.
- * @param {import('mongodb').MongoClient} client
- * @returns {Promise<string>} The hex id; '' for a server with no replication.
- * @memberof CyberiaContentBaseline
- */
-export async function replicaSetIdOf(client) {
-  try {
-    return (
-      (await client.db('admin').command({ replSetGetConfig: 1 })).config?.settings?.replicaSetId?.toHexString() ?? ''
-    );
-  } catch (error) {
-    if (error?.codeName === 'NoReplicationEnabled') return '';
-    throw error;
-  }
 }
 
 /**

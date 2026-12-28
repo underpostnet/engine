@@ -14,7 +14,7 @@ ENV NODE_ENV=production
 
 RUN set -eux; \
     # `sudo` is required because underpost's build steps shell out to
-    # `sudo cp`/`sudo rm` (src/server/runtime/start.js); the build runs as root so sudo
+    # `sudo cp`/`sudo rm` (packages/underpost-cli/src/server/runtime/start.js); the build runs as root so sudo
     # is just a passthrough, but the binary must exist.
     dnf install -y git openssl tar xz sudo; \
     arch="$(uname -m)"; \
@@ -44,19 +44,35 @@ RUN set -eux; \
 
 WORKDIR /home/dd
 
+# The source channel: empty takes the public repositories of the github_username owner; the private
+# channel names its repositories, the engine revision, and passes the github_token secret.
+ARG ENGINE_REPOSITORY=""
+ARG ENGINE_REVISION=""
+ARG DEPLOYMENT_REPOSITORY=""
+ARG CONTENT_REPOSITORY=""
+
 RUN --mount=type=secret,id=github_username \
-    # --mount=type=secret,id=github_token \
+    --mount=type=secret,id=github_token \
     set -eu; \
     export GITHUB_USERNAME="$(cat /run/secrets/github_username)"; \
-    # export GITHUB_TOKEN="$(cat /run/secrets/github_token)"; \
-    export ENGINE_CYBERIA_REPO="engine-cyberia"; \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)"; \
+    export GITHUB_TOKEN; \
+    ENGINE_REPOSITORY="${ENGINE_REPOSITORY:-$GITHUB_USERNAME/engine-cyberia}"; \
+    DEPLOYMENT_REPOSITORY="${DEPLOYMENT_REPOSITORY:-$GITHUB_USERNAME/cyberia-deployment}"; \
+    CONTENT_REPOSITORY="${CONTENT_REPOSITORY:-$GITHUB_USERNAME/cyberia-content}"; \
+    export ENGINE_CYBERIA_REPO="${ENGINE_REPOSITORY##*/}"; \
     cd /home/dd; \
-    underpost clone "$GITHUB_USERNAME/$ENGINE_CYBERIA_REPO"; \
+    underpost clone "$ENGINE_REPOSITORY"; \
+    [ -z "$ENGINE_REVISION" ] || git -C ./"$ENGINE_CYBERIA_REPO" checkout -q --detach "$ENGINE_REVISION"; \
     mkdir -p /home/dd/engine; \
     cp -a ./"$ENGINE_CYBERIA_REPO"/. /home/dd/engine/; \
+    # The workload commit of the image: a production pod checks it against its deployment before it starts.
+    printf '{"repository":"%s","commit":"%s"}\n' "$ENGINE_REPOSITORY" \
+      "$(git -C ./"$ENGINE_CYBERIA_REPO" rev-parse HEAD)" > /home/dd/engine/.underpost-image.json; \
     rm -rf ./"$ENGINE_CYBERIA_REPO"; \
     cd /home/dd; \
-    underpost clone "$GITHUB_USERNAME/cyberia-deployment"; \
+    underpost clone "$DEPLOYMENT_REPOSITORY"; \
+    [ "${DEPLOYMENT_REPOSITORY##*/}" = cyberia-deployment ] || mv ./"${DEPLOYMENT_REPOSITORY##*/}" ./cyberia-deployment; \
     rm -rf /home/dd/engine/engine-private; \
     mkdir -p /home/dd/engine/engine-private/conf/dd-cyberia; \
     cp -a ./cyberia-deployment/conf/dd-cyberia/. /home/dd/engine/engine-private/conf/dd-cyberia/.; \
@@ -69,7 +85,8 @@ RUN --mount=type=secret,id=github_username \
     # Engine runs its CLI. The scrub below removes its history: the image applies no saga.
     CONTENT_REVISION="$(CYBERIA_DEPLOYMENT_ROOT=/home/dd/cyberia-deployment node bin/cyberia release list --locked \
       | awk '$1 == "cyberia-content" { print $4 }')"; \
-    ( cd /home/dd && underpost clone "$GITHUB_USERNAME/cyberia-content" \
+    ( cd /home/dd && underpost clone "$CONTENT_REPOSITORY" \
+      && { [ "${CONTENT_REPOSITORY##*/}" = cyberia-content ] || mv ./"${CONTENT_REPOSITORY##*/}" ./cyberia-content; } \
       && git -C ./cyberia-content checkout --detach "$CONTENT_REVISION" \
       && cd ./cyberia-content && npm ci --include=dev && node bin/cyberia-content.js build && npm prune --omit=dev ); \
     mkdir -p /home/dd/engine/cyberia-content; \
@@ -82,14 +99,12 @@ RUN --mount=type=secret,id=github_username \
     node bin client dd-cyberia; \
     # --- CREDENTIAL SCRUB (defense in depth, while secrets are still in scope) -
     # 1) Redact every real secret value from any file it may have reached.
-    for _secret in "$GITHUB_USERNAME"; do \
-    # for _secret in "$GITHUB_USERNAME" "$GITHUB_TOKEN"; do \
+    for _secret in "$GITHUB_USERNAME" "$GITHUB_TOKEN"; do \
       [ -n "$_secret" ] || continue; \
       grep -rlF --exclude-dir=node_modules --exclude-dir=.git "$_secret" /home/dd/engine 2>/dev/null \
         | xargs -r sed -i "s#${_secret}#__REDACTED__#g" || true; \
     done; \
-    # unset GITHUB_TOKEN GITHUB_USERNAME; \
-    unset GITHUB_USERNAME; \
+    unset GITHUB_TOKEN GITHUB_USERNAME; \
     # 2) Every .git dir — clone URLs embed the token in .git/config, and the
     #    private history itself must not ship.
     find /home/dd/engine -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true; \
@@ -116,13 +131,13 @@ COPY --from=builder /usr/local/ /usr/local/
 RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
     useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
     # The runtime runs as `dd`, but `underpost start --build` shells out to `sudo cp`/`sudo rm`
-    # (src/server/runtime/start.js). Grant passwordless sudo so those succeed without a TTY/password.
+    # (packages/underpost-cli/src/server/runtime/start.js). Grant passwordless sudo so those succeed without a TTY/password.
     printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
     # underpost persists its global env and container state under
     # `$(npm root -g)/underpost` (getUnderpostRootPath). That path is a STORE directory, not
     # the CLI package tree: the staged package installs under its own package name, and
     # `underpost start --build` re-links the bin at the pulled checkout without moving the
-    # store (src/server/runtime/start.js#linkRuntimeCli). Create it here — the non-root
+    # store (packages/underpost-cli/src/server/runtime/start.js#linkRuntimeCli). Create it here — the non-root
     # runtime user cannot mkdir inside /usr/local itself (EACCES on the first state write).
     mkdir -p "$(npm root -g)/underpost" && chown -R dd:dd "$(npm root -g)/underpost"
 

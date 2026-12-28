@@ -9,6 +9,7 @@
  * @namespace CyberiaCLI
  */
 
+import { etcHostFactory } from '@underpostnet/runtime/http';
 import dotenv from 'dotenv';
 import { registerStatCommands } from '../src/projects/cyberia/stats/stat-commands.js';
 import { generateStatContract } from '../src/projects/cyberia/stats/stat-contract-generator.js';
@@ -18,12 +19,10 @@ import {
   checkWorldBindings,
 } from '../src/projects/cyberia/catalog/catalog-consistency.js';
 import { migrateObjectLayerStorage } from '../src/api/object-layer/object-layer.ipfs.js';
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import fs from 'fs-extra';
-import { shellArgumentFactory } from '@underpost/runtime/process';
-import { shellExec, shellExecAsync } from '../src/server/runtime/process.js';
-import { cli } from '../src/server/build/execution.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { runCommand, runCommandSync, shellEnvFactory } from '@underpostnet/runtime/process';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { generateBesuManifests, deployBesu, removeBesu } from '../src/projects/cyberia/stack/besu-genesis-generator.js';
 import { DataBaseProviderService } from '../src/db/database-provider.js';
 import { CyberiaAudioService } from '../src/api/cyberia-audio/cyberia-audio.service.js';
@@ -46,15 +45,8 @@ import {
   CyberiaMapAudioConfService,
   parseEventAudioBinding,
 } from '../src/api/cyberia-map-audio-conf/cyberia-map-audio-conf.service.js';
-import {
-  deployBasePortFactory,
-  etcHostFactory,
-  getDataDeploy,
-  instanceProjectPathFactory,
-} from '../src/server/runtime/conf.js';
-import { loadConfServerJson } from '@underpost/runtime/config';
-import { isOciRuntime } from '@underpost/runtime/status';
-import { shellEnvFactory } from '../src/server/runtime/environment.js';
+import { deployBasePortFactory, instanceProjectPathFactory, loadConfServerJson } from '@underpostnet/runtime/config';
+import { isOciRuntime } from '@underpostnet/runtime/status';
 import {
   ObjectLayerEngine,
   resolveItemIdentity,
@@ -82,7 +74,7 @@ import {
   fetchInstanceObjectLayerItemIds,
   getInstanceModels,
   loadWorld,
-} from '../src/projects/cyberia/instance-data.js';
+} from '../src/projects/cyberia/instance/world-data.js';
 import {
   activeEconomy,
   confEconomyCode,
@@ -152,23 +144,22 @@ import {
   servedContent,
   validateContentRelease,
 } from '../src/projects/cyberia/content/content-release.js';
-import { RELEASE_PROFILES, assertReleaseId, assertSourceChannel } from '../src/server/release/source-release.js';
-import { RELEASE_STORE_ROOT, ReleaseWorkspace, fetchRevision } from '../src/server/release/release-workspace.js';
-import { declareSafeDirectory, pushRepository, setOrigin } from '@underpost/runtime/git';
-import { discardChanges, syncRepository } from '../src/server/git/git.js';
-import { changeMessage, changeSummaryFactory } from '../src/server/release/change-summary.js';
-import { resumeTasks, taskSummary } from '../src/server/release/release-tasks.js';
 import {
-  graphPaths,
-  graphifyEnabled,
-  releaseGraphs,
-  staleGraphs,
-  writeGraph,
-} from '../src/server/release/graphify.js';
-import { pruneBackups, readVerifications, recordVerification, verifyBackup } from '../src/server/storage/backup.js';
-import { objectStore } from '../src/server/storage/object-store.js';
-import { inspectMongoArchive, restoreMongoArchive } from '../src/server/storage/mongo-archive.js';
-import { inventoryDefects } from '../src/cli/db.js';
+  declareSafeDirectory,
+  fetchRevision,
+  githubSlug,
+  gitOutput,
+  headRevision,
+  pushRepository,
+  remoteUrl,
+  remoteUrlFactory,
+  runGit,
+  setOrigin,
+} from '@underpostnet/runtime/git';
+import { resumeTasks, taskSummary } from '../src/projects/cyberia/content/release-tasks.js';
+import { pruneBackups, readVerifications, recordVerification, verifyBackup } from '@underpostnet/runtime/backup';
+import { objectStore } from '@underpostnet/runtime/object-store';
+import { inspectMongoArchive, inventoryDefects, restoreMongoArchive } from '@underpostnet/runtime/mongo-archive';
 import {
   BASELINE_PROFILE,
   BASELINE_STREAMS,
@@ -183,13 +174,24 @@ import {
   restoreContentBaseline,
 } from '../src/projects/cyberia/content/content-baseline.js';
 import {
+  RELEASE_PROFILES,
+  RELEASE_STORE_ROOT,
+  ReleaseWorkspace,
+  SOURCE_CHANNELS,
   SOURCE_LOCK_FILE,
+  STAGED_CLI_PACKAGE,
+  assertReleaseId,
+  assertSourceChannel,
+  graphPaths,
+  graphifyEnabled,
   lockedSource,
   readSourceLockFile,
+  releaseGraphs,
   verifyLockedSource,
   writeSourceLockFile,
-} from '../src/server/release/source-lock.js';
-import { API_BASE_PATH } from '../src/server/domain/api-contract.js';
+} from '@underpostnet/runtime/release';
+import { channelRepository } from '@underpostnet/runtime/repository';
+import { API_BASE_PATH } from '@underpostnet/runtime/routes';
 import {
   deferPublication,
   dropConsumerCanonicalPins,
@@ -203,7 +205,7 @@ import {
   workspaceScopes,
 } from '../src/projects/cyberia/content/content-workspace.js';
 import * as cyberiaStudio from '../src/projects/cyberia/object-layer.extension.js';
-import { consumedApisOf, ownsApi } from '../src/server/domain/consumed-api.js';
+import { consumedApisOf, ownsApi } from '../src/runtime/express/domain/consumed-api.js';
 import {
   CYBERIA_PLAYER_APIS,
   CYBERIA_RUNTIME_APIS,
@@ -220,14 +222,24 @@ import { migrateJobs } from '../src/projects/cyberia/procedural/jobs/migration.j
 import { migrateSkills } from '../src/projects/cyberia/content/skill-migration.js';
 import { genesisTemplates } from '../src/projects/cyberia/procedural/templates.js';
 import { ValkeyAPI, closeValkeyConnection, createValkeyConnection } from '../src/db/valkey/valkey.js';
-import { CacheService } from '../src/server/storage/cache.js';
-import { program as underpostProgram } from '../src/cli/index.js';
+import { CacheService } from '../src/runtime/express/storage/cache.js';
 import os from 'os';
 import nodePath from 'path';
-import Underpost from '../src/index.js';
 import { MongooseDB } from '../src/db/mongo/mongoose-db.js';
-import { MONGODB_STATEFULSET_NAME } from '@underpost/runtime/mongodb';
+import { MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
 import cyberiaCatalog from '../src/projects/cyberia/catalog-cyberia.js';
+import {
+  clusterPlacement,
+  edgeContext,
+  edgeState,
+  forwardDeployPrimary,
+  isUnderpostCommand,
+  runUnderpostCommand,
+  sandboxState,
+  underpostCommandJson,
+  underpostCommandOutput,
+} from '../src/projects/cyberia/stack/underpost-cli.js';
+import { CYBERIA_VERSION } from '../src/projects/cyberia/stack/product-version.js';
 import {
   assertSagaOperable,
   auditContent,
@@ -299,15 +311,13 @@ import {
 } from '../src/projects/cyberia/content/content-lifecycle-share.js';
 import { sandboxTarget, sourceTarget } from '../src/projects/cyberia/content/content-lifecycle-target.js';
 import {
+  NODE_CAPABILITIES,
   UNDERPOST_EDGE,
   hostAddressesFactory,
-  readEdgeContext,
-  readEdgeHealth,
-  readNodeConfigs,
-  readNodeIdentity,
+  roleHasCapability,
   tunnelAddressFactory,
-} from '../src/cli/wireguard.js';
-import { NODE_CAPABILITIES, roleHasCapability } from '../src/server/network/node-capability.js';
+} from '@underpostnet/runtime/edge';
+import { observeHost } from '../src/projects/cyberia/content/content-lifecycle-host.js';
 import { CATALOG_FILTERS, sagaCatalog } from '../src/projects/cyberia/saga/saga-catalog.js';
 import { consolidateWorkflows, ensureWorkflow } from '../src/projects/cyberia/saga/saga-workflow-lifecycle.js';
 import { workflowModels } from '../src/projects/cyberia/saga/saga-workflow.js';
@@ -328,14 +338,6 @@ import {
 } from '../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { commonModeratorGuard } from '../src/client/components/core/CommonJs.js';
 import { balanceStats, resolveStatBounds, statPolicyActive } from '../src/projects/cyberia/stats/stat-balance.js';
-import { loadDeployCatalog } from '@underpost/runtime/catalog';
-import {
-  DEPLOY_MANIFEST_INDENT,
-  STAGED_CLI_PACKAGE,
-  buildDeployPackageJson,
-  deployPackagePathFactory,
-  stageCliPackage,
-} from '../src/server/build/package.js';
 
 /**
  * The resolved server conf of the deploy the env names.
@@ -360,7 +362,7 @@ function deployConfServer() {
 const clusterDbHost = (host, options = {}) =>
   `${host}`.replace(
     '127.0.0.1',
-    Underpost.namespace.serviceHost({ resource: 'mongodb', member: `${MONGODB_STATEFULSET_NAME}-0`, options }),
+    clusterPlacement({ resource: 'mongodb', member: `${MONGODB_STATEFULSET_NAME}-0`, options }).serviceHost,
   );
 
 /** The help of `--dev`: the development sandbox of this host, never another meaning. */
@@ -379,8 +381,18 @@ const reachableDb = (db, options = {}) =>
   options.mongoHost
     ? { ...db, host: options.mongoHost, ...(options.mongoDirect ? { directConnection: true } : {}) }
     : options.dev
-      ? Underpost.sandbox.database(db)
+      ? sandboxDatabase(db)
       : { ...db, host: clusterDbHost(db.host, options) };
+
+/**
+ * A `db` block that reaches the MongoDB of the live Development Sandbox of this host.
+ * @param {Object} db
+ * @returns {Object}
+ */
+function sandboxDatabase(db) {
+  const { host, port } = sandboxState({ endpoint: 'mongodb' }).endpoint;
+  return { ...db, host: `${host}:${port}`, directConnection: true };
+}
 
 /**
  * The host that owns the ItemLedger API, and its database: ledger records live there only.
@@ -454,25 +466,27 @@ const hardhatRoot = () => {
 };
 
 /**
- * Runs the Hardhat CLI in the workspace.
- * @param {string} args
- * @param {object} [options] - {@link shellExec} options.
+ * Runs the Hardhat CLI in the workspace. Its output goes to this terminal, or to the result with `capture`.
+ * @param {string[]} args
+ * @param {{capture?: boolean, silentOnError?: boolean}} [options]
+ * @returns {{code: number, stdout: string, stderr: string}}
  */
-const hardhat = (args, options) => shellExec(`cd ${hardhatRoot()} && npx hardhat ${args}`, options);
+const hardhat = (args, { capture = false, silentOnError = false } = {}) =>
+  runCommandSync('npx', ['hardhat', ...args], { cwd: hardhatRoot(), inherit: !capture, silentOnError });
 
 /**
  * Runs a script on a Hardhat network from the workspace, then deletes it.
  * @param {string} name - The workspace ignores `scripts/_cli_<name>_tmp.js`.
  * @param {string} source - ES module source.
  * @param {string} network - Hardhat network name.
- * @param {object} [options] - {@link shellExec} options.
+ * @param {object} [options] - {@link hardhat} options.
  */
 function runHardhatScript(name, source, network, options) {
   const script = `scripts/_cli_${name}_tmp.js`;
   const file = nodePath.join(hardhatRoot(), script);
   fs.writeFileSync(file, source, 'utf8');
   try {
-    return hardhat(`run ${script} --network ${network}`, options);
+    return hardhat(['run', script, '--network', network], options);
   } finally {
     fs.removeSync(file);
   }
@@ -599,7 +613,7 @@ function resolveDeployDb({ envPath, mongoHost, mongoDirect, dev, release } = {})
   const hostConf = confServer[host][path];
   let db = reachableDb(hostConf.db, { mongoHost, mongoDirect, dev });
   const valkey =
-    dev && hostConf.valkey ? { ...hostConf.valkey, ...Underpost.sandbox.endpoint('valkey') } : hostConf.valkey;
+    dev && hostConf.valkey ? { ...hostConf.valkey, ...sandboxState({ endpoint: 'valkey' }).endpoint } : hostConf.valkey;
   let releaseDatabase = '';
   const workspaceDatabase = db.partitions?.[CONTENT_PARTITION]?.name ?? '';
   if (release) ({ db, database: releaseDatabase } = releaseDbConf(db, release));
@@ -619,10 +633,6 @@ function resolveDeployDb({ envPath, mongoHost, mongoDirect, dev, release } = {})
   };
 }
 
-/** The MongoDB entry of a deploy host in the database plan: its database and credentials. */
-const mongoPlanEntry = ({ deployId, host, path }) =>
-  Underpost.db.databasePlan(deployId, { hosts: host, paths: path }).find(({ provider }) => provider === 'mongoose');
-
 /**
  * The options that reach the deploy database from this host. The member names resolve only in the
  * cluster, so a production command on a host outside it reaches the primary through a forward until
@@ -633,11 +643,12 @@ const mongoPlanEntry = ({ deployId, host, path }) =>
 async function reachDeployDb(options) {
   if (options.dev || options.mongoHost || isOciRuntime())
     return { options, close: () => {}, ended: new Promise(() => {}) };
-  const { user, password } = mongoPlanEntry(resolveDeployDb(options));
-  const forward = await Underpost.db.forwardPrimary({
-    namespace: Underpost.namespace.of('mongodb', { options }),
-    user,
-    password,
+  const { deployId, host, path } = resolveDeployDb(options);
+  const forward = await forwardDeployPrimary({
+    deployId,
+    host,
+    path,
+    args: ['--namespace-mongodb', clusterPlacement({ resource: 'mongodb', options }).namespace],
   });
   return {
     options: { ...options, mongoHost: forward.host, mongoDirect: true },
@@ -714,7 +725,7 @@ const exitCodeOf = (error) => LIFECYCLE_EXIT[error?.outcome] ?? LIFECYCLE_EXIT.f
  *   sources:boolean, contexts:string[]}}
  */
 function lifecycleHost(options) {
-  const identity = readNodeIdentity();
+  const { identity } = edgeState();
   const environment = options.dev ? 'development' : 'production';
   const sources = hasContentSources();
   return {
@@ -722,7 +733,12 @@ function lifecycleHost(options) {
     environment,
     actor: `${os.userInfo().username}@${os.hostname()}`,
     sources,
-    contexts: hostContexts({ role: identity.role, environment, sources }),
+    contexts: hostContexts({
+      role: identity.role,
+      capabilities: NODE_CAPABILITIES[identity.role] ?? [],
+      environment,
+      sources,
+    }),
   };
 }
 
@@ -745,8 +761,10 @@ async function observeTargets(options, host) {
   const { deployId, db } = resolveDeployDb(options);
   const connection = await MongooseDB.connect(db);
   try {
+    const hosts = MongooseDB.normalizeHosts(db.host);
     targets.sandbox = await sandboxTarget({
       node: host.node,
+      observation: await observeHost({ database: hosts.length === 1 ? hosts[0] : '' }),
       deployId,
       environment: host.environment,
       db,
@@ -802,10 +820,11 @@ const lifecycleStoreHint = (cycleId = '<cycle-id>') =>
  * @returns {{hubHost:string, hosts:Array<{nodeName:string, role:string, peerId:string, address:string}>}}
  */
 function enrolledNodes(role) {
-  const edge = readEdgeContext();
+  const { context: edge, contextError, nodes } = edgeState();
+  if (!edge) throw new Error(contextError);
   return {
     hubHost: edge.hubHost,
-    hosts: readNodeConfigs()
+    hosts: nodes
       .filter((node) => node.role === role && node.hubHost === edge.hubHost)
       .map((node) => ({
         nodeName: node.nodeName,
@@ -943,8 +962,9 @@ async function openLifecycleShare(cycleId, options) {
     if (!store.host.contexts.includes('infrastructure-control'))
       throw failure('blocked', `A share runs on a control node; this one is ${store.host.node.role || 'none'}`);
     assertCycleOpen(await store.read(cycleId));
-    const peer = sharePeer(options.peerId);
-    const address = tunnelAddressFactory(readEdgeContext().address);
+    const named = sharePeer(options.peerId);
+    const peer = { ...named, capabilities: NODE_CAPABILITIES[named.role] ?? [] };
+    const address = tunnelAddressFactory(edgeContext().address);
     server = await openShareServer({
       cycleId,
       models: store.models,
@@ -1117,6 +1137,19 @@ const releaseRepository = (name) => {
 const lockedRepositories = () => cyberiaCatalog.releaseRepositories.filter(({ name }) => name !== DEPLOYMENT_SOURCE);
 
 /**
+ * Runs a package script of the catalog: a shell command line, as npm runs it, with the installed commands of this
+ * package first on the PATH.
+ * @param {string} name
+ * @param {Object<string, string>} [env] - The shell environment by default.
+ * @returns {{code: number}}
+ */
+const runPackageScript = (name, env = shellEnvFactory()) =>
+  runCommandSync('sh', ['-c', cyberiaCatalog.packageScripts[name]], {
+    env: { ...env, PATH: [nodePath.resolve('node_modules/.bin'), env.PATH].filter(Boolean).join(nodePath.delimiter) },
+    inherit: true,
+  });
+
+/**
  * The code graph directory of each product repository, by name, while Graphify is on.
  * @param {boolean} [flag] - `--graphify` or `--no-graphify`.
  * @returns {Object<string,string>}
@@ -1130,11 +1163,14 @@ const codeGraphs = (flag) =>
  * @param {boolean} [flag] - `--graphify` or `--no-graphify`.
  */
 const assertFreshGraphs = (revisions, flag) => {
-  const stale = staleGraphs(
-    Object.entries(codeGraphs(flag))
-      .filter(([name]) => revisions[name])
-      .map(([name, out]) => ({ name, root: checkoutDir(name), out, revision: revisions[name] })),
-  );
+  const stale = Object.entries(codeGraphs(flag))
+    .filter(([name]) => revisions[name])
+    .map(([name, out]) => {
+      const root = checkoutDir(name);
+      const args = ['graphify', root, '--out', out, '--revision', revisions[name], '--check'];
+      return { name, root, out, ...underpostCommandJson(args) };
+    })
+    .filter(({ fresh }) => !fresh);
   if (!stale.length) return;
   throw new Error(
     [
@@ -1150,10 +1186,12 @@ const assertFreshGraphs = (revisions, flag) => {
  * @param {string} dir
  * @returns {string}
  */
-const checkoutRepository = (dir) =>
-  Underpost.repo.repoSlugFactory(
-    shellExec(`git -C ${dir} remote get-url origin`, { stdout: true, silent: true, disableLog: true }).trim(),
-  );
+const checkoutRepository = (dir) => {
+  const origin = remoteUrl(dir);
+  const slug = githubSlug(origin);
+  if (!slug) throw new Error(`The origin of ${dir} is not a GitHub repository: ${origin}`);
+  return slug;
+};
 
 /**
  * The absolute checkout of a product repository: the content and deployment roots, else the nested checkout.
@@ -1162,14 +1200,6 @@ const checkoutRepository = (dir) =>
  */
 const checkoutDir = (name) =>
   ({ [CONTENT_SOURCE]: contentRoot(), [DEPLOYMENT_SOURCE]: deploymentRoot() })[name] || nodePath.resolve(name);
-
-/**
- * The commit a checkout stands at.
- * @param {string} dir
- * @returns {string}
- */
-const headRevision = (dir) =>
-  shellExec(`git -C ${dir} rev-parse HEAD`, { stdout: true, silent: true, disableLog: true }).trim();
 
 const deploymentLockPath = (root = deploymentRoot()) => nodePath.join(root, SOURCE_LOCK_FILE);
 
@@ -1185,7 +1215,7 @@ const deploymentLock = (root) => {
   try {
     lock = readSourceLockFile(file);
   } catch (error) {
-    throw new Error(`${error.message}: run cyberia release lock --commit, then cyberia release publish`);
+    throw new Error(`${error.message}: run cyberia release lock --commit, then cyberia release publish --channel <channel>`);
   }
   const names = lockedRepositories()
     .map(({ name }) => name)
@@ -1340,7 +1370,7 @@ try {
   registerStatCommands(program);
 
   /** @type {string} */
-  const version = Underpost.version;
+  const version = CYBERIA_VERSION;
 
   program
     .name('cyberia')
@@ -1892,7 +1922,7 @@ try {
           });
 
           logger.info(`Frame saved to: ${outputPath}`);
-          shellExec(`firefox ${outputPath}`);
+          runCommandSync('firefox', [outputPath], { inherit: true });
         }
 
         // ── Handle --to-atlas-sprite-sheet ───────────────────────────────
@@ -2014,7 +2044,7 @@ try {
           logger.info(`Primary render ${objectLayer.data.render?.cid} saved to: ${outputPath}`);
 
           // Open with firefox
-          shellExec(`firefox ${outputPath}`);
+          runCommandSync('firefox', [outputPath], { inherit: true });
 
           logger.info(
             `Atlas sprite sheet dimensions: ${atlasDoc.metadata.atlasWidth}x${atlasDoc.metadata.atlasHeight}`,
@@ -3531,7 +3561,7 @@ try {
         nodePortRpc: parseInt(options.nodePortRpc, 10),
         nodePortWs: parseInt(options.nodePortWs, 10),
         namespace: options.namespace,
-        clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
+        clusterDomain: clusterPlacement({ resource: 'workloads', options }).clusterDomain,
         skipGenerate: !!options.skipGenerate,
         skipWait: !!options.skipWait,
         manifestsPath: './manifests/besu',
@@ -3584,7 +3614,7 @@ try {
           networkConfigDir: nodePath.join(hardhatRoot(), 'networks'),
           validatorCount: parseInt(options.validators, 10),
           namespace: options.namespace,
-          clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
+          clusterDomain: clusterPlacement({ resource: 'workloads', options }).clusterDomain,
           chainId: parseInt(options.chainId, 10),
           blockPeriodSeconds: parseInt(options.blockPeriod, 10),
           epochLength: parseInt(options.epochLength, 10),
@@ -3618,7 +3648,7 @@ try {
     .action(async (options) => {
       const network = options.network || 'besu-k8s';
       logger.info(`Deploying ObjectLayerToken to network: ${network}`);
-      hardhat(`run scripts/deployObjectLayerToken.js --network ${network}`);
+      hardhat(['run', 'scripts/deployObjectLayerToken.js', '--network', network]);
       logger.info(`Contract deployment complete: ${contractDeploymentPath(network)}`);
     });
 
@@ -3627,7 +3657,7 @@ try {
     .description('Compile Solidity contracts via Hardhat')
     .action(async () => {
       logger.info('Compiling contracts...');
-      hardhat('compile');
+      hardhat(['compile']);
       logger.info('Compilation complete.');
     });
 
@@ -3636,7 +3666,7 @@ try {
     .description('Run Hardhat tests for ObjectLayerToken')
     .action(async () => {
       logger.info('Running ObjectLayerToken tests...');
-      hardhat('test test/ObjectLayerToken.js');
+      hardhat(['test', 'test/ObjectLayerToken.js']);
     });
 
   chain
@@ -3718,9 +3748,10 @@ try {
         main().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
       `;
       const result = runHardhatScript('register', registerScript, options.network, {
-        silent: false,
+        capture: true,
         silentOnError: true,
       });
+      process.stdout.write(result.stdout);
       if (result.code !== 0) {
         logger.error('On-chain registration failed');
         process.exit(1);
@@ -4018,7 +4049,7 @@ try {
         main().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
       `;
       const result = runHardhatScript('balance', balanceScript, options.network, {
-        silent: true,
+        capture: true,
         silentOnError: true,
       });
       if (result.code !== 0) {
@@ -4224,9 +4255,10 @@ try {
         main().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
       `;
       const result = runHardhatScript('batch_register', batchScript, options.network, {
-        silent: false,
+        capture: true,
         silentOnError: true,
       });
+      process.stdout.write(result.stdout);
       if (result.code !== 0) {
         logger.error('On-chain batch registration failed');
         process.exit(1);
@@ -4496,15 +4528,15 @@ try {
    */
   const artifactImportRunner = (root, options) => {
     const passthrough = [
-      options.envPath ? `--env-path ${options.envPath}` : '',
-      options.mongoHost ? `--mongo-host ${options.mongoHost}` : '',
-      options.dev ? '--dev' : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
+      ...(options.envPath ? ['--env-path', options.envPath] : []),
+      ...(options.mongoHost ? ['--mongo-host', options.mongoHost] : []),
+      ...(options.dev ? ['--dev'] : []),
+    ];
+    // A command line holds ids and flags: its words hold no space.
     return (args) =>
-      shellExecAsync(`${process.execPath} ${process.argv[1]} ${args} ${passthrough}`, {
+      runCommand(process.execPath, [process.argv[1], ...args.split(' ').filter(Boolean), ...passthrough], {
         env: { ...process.env, CYBERIA_CONTENT_ROOT: root },
+        inherit: true,
       });
   };
 
@@ -4530,12 +4562,15 @@ try {
       const stat = fs.lstatSync(entry);
       if (!stat.isSymbolicLink()) fs.chmodSync(entry, stat.mode | 0o200);
     }
-    const result = await shellExecAsync('npm ci && npm test && npm pack', {
-      cwd: buildDir,
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true' },
-      silentOnError: true,
-    });
-    if (result.code !== 0) throw new Error(`npm ci, npm test and npm pack exited with ${result.code}`);
+    for (const step of ['ci', 'test', 'pack']) {
+      const { code } = await runCommand('npm', [step], {
+        cwd: buildDir,
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true' },
+        inherit: true,
+        silentOnError: true,
+      });
+      if (code !== 0) throw new Error(`npm ${step} exited with ${code}`);
+    }
   };
 
   /** The tasks of a release in words: one line per stage and per kind of task. */
@@ -4578,11 +4613,7 @@ try {
         database: context.releaseDatabase,
         provenance: {
           engineVersion: JSON.parse(fs.readFileSync('./package.json', 'utf8')).version,
-          engineCommit: shellExec('git rev-parse --short HEAD', {
-            stdout: true,
-            silent: true,
-            silentOnError: true,
-          }).trim(),
+          engineCommit: gitOutput(['rev-parse', '--short', 'HEAD'], { allowFailure: true }),
           job: process.env.HOSTNAME || '',
           builtAt: new Date(),
           builtBy: os.userInfo().username,
@@ -4746,21 +4777,26 @@ try {
     try {
       const { repository, revision, artifact } = lockedSource(deploymentLock(), CONTENT_SOURCE);
       if (!artifact) throw new Error(`${deploymentLockPath()} pins no ${CONTENT_SOURCE} artifact`);
-      const sourceRepository = Underpost.repo.sourceRepoFactory(repository, assertSourceChannel(options.channel));
-      const workspace = ReleaseWorkspace.materialize({
-        root: options.store,
+      const sourceRepository = channelRepository(repository, assertSourceChannel(options.channel));
+      const record = {
+        repository,
+        sourceRevision: revision,
+        digest: artifact.digest,
+        channel: options.channel,
+        sourceRepository,
+        sources: resolvedSources(),
+      };
+      runUnderpostCommand([
+        'source-release',
+        'workspace',
         releaseId,
-        record: {
-          repository,
-          sourceRevision: revision,
-          digest: artifact.digest,
-          channel: options.channel,
-          sourceRepository,
-          sources: resolvedSources(),
-        },
-        repository: sourceRepository,
-      });
-      logger.info(`Release ${releaseId} prepared at ${workspace.dir}`, { sourceRepository, revision });
+        '--record',
+        JSON.stringify(record),
+        '--store',
+        options.store,
+      ]);
+      const { dir } = new ReleaseWorkspace({ root: options.store, releaseId });
+      logger.info(`Release ${releaseId} prepared at ${dir}`, { sourceRepository, revision });
       process.exit(0);
     } catch (error) {
       logger.error(error.message);
@@ -5180,9 +5216,8 @@ try {
         try {
           const manifest = await captureContentBaseline({
             deployId: context.deployId,
-            namespace: Underpost.namespace.of('mongodb', { options }),
+            namespace: clusterPlacement({ resource: 'mongodb', options }).namespace,
             context,
-            entry: mongoPlanEntry(context),
             apis: context.db.partitions[CONTENT_PARTITION].apis,
             store: objectStore(),
             attempts: options.attempts,
@@ -6306,10 +6341,9 @@ try {
               for (const file of files) console.log(`${mark} ${name}/${file}`);
           }
           if (options.apply) {
-            const dirty = shellExec(
-              `git -C ${shellArgumentFactory(contentRoot())} status --porcelain -- ${exported.map(({ source }) => shellArgumentFactory(source)).join(' ')}`,
-              { stdout: true, silent: true },
-            ).trim();
+            const dirty = gitOutput(['status', '--porcelain', '--', ...exported.map(({ source }) => source)], {
+              cwd: contentRoot(),
+            });
             if (dirty) throw new Error(`Commit or discard these changes before the export replaces them:\n${dirty}`);
             for (const { source, dir } of exported) {
               fs.removeSync(source);
@@ -6637,6 +6671,22 @@ try {
     }
   };
 
+  lifecycleCommand
+    .command('observe')
+    .description(
+      'The facts of this host the lifecycle monitor of an engine shows: node, tunnel and Development Sandbox ' +
+        'sessions. Prints one line of JSON',
+    )
+    .option('--database <host:port>', 'The development database: the sandbox forward that serves it')
+    .action(async (options) => {
+      try {
+        console.log(JSON.stringify(await observeHost({ database: options.database ?? '' })));
+      } catch (error) {
+        logger.error(error.message);
+        process.exitCode = exitCodeOf(error);
+      }
+    });
+
   /**
    * This host: its node identity and tunnel, its execution context, its workspace with the database
    * the command targets, and the contexts it may take. The tunnel health is a live probe.
@@ -6645,8 +6695,8 @@ try {
     const { host } = store;
     let tunnel;
     try {
-      const edge = readEdgeContext();
-      const health = readEdgeHealth(edge);
+      const { context: edge, contextError, health } = edgeState({ health: true });
+      if (!edge) throw new Error(contextError);
       tunnel = {
         status: health.ok ? 'connected' : 'down',
         hubHost: edge.hubHost,
@@ -6724,17 +6774,17 @@ try {
     const { db } = resolveDeployDb(options);
     const target = store.host.targets.sandbox;
     if (!target) return { target: null, refused: store.host.unobserved.sandbox };
-    const session = Underpost.sandbox.sessions().find(({ sandboxId }) => sandboxId === target.identity.sandboxId);
-    const services = await Promise.all(
-      (session?.forwards ?? []).map(async (forward) => ({
-        id: forward.id,
-        label: forward.label,
-        endpoint: `${forward.address}:${forward.localPort}`,
-        resource: `${forward.namespace}/${forward.resource}:${forward.remotePort}`,
-        forward: forward.state,
-        ...(await Underpost.sandbox.probe(forward)),
-      })),
+    const session = sandboxState({ probe: true }).sessions.find(
+      ({ sandboxId }) => sandboxId === target.identity.sandboxId,
     );
+    const services = (session?.forwards ?? []).map((forward) => ({
+      id: forward.id,
+      label: forward.label,
+      endpoint: `${forward.address}:${forward.localPort}`,
+      resource: `${forward.namespace}/${forward.resource}:${forward.remotePort}`,
+      forward: forward.state,
+      ...forward.health,
+    }));
     let productionExclusion = 'not applicable: the cycle keeps no baseline';
     if (cycle?.references?.baselineId) {
       const connection = await MongooseDB.connect(db);
@@ -7163,7 +7213,7 @@ try {
       try {
         if (target && !DEBUG_TARGETS.includes(target))
           throw new Error(`${target} is no debug target; use ${DEBUG_TARGETS.join(', ')}`);
-        if (target === 'engine-cyberia') return shellExec('npm run dev dd-cyberia');
+        if (target === 'engine-cyberia') return runCommandSync('npm', ['run', 'dev', 'dd-cyberia'], { inherit: true });
         const topology = loadDebugTopology('dd-cyberia');
         if (target === 'gateway') {
           for (const { origin, router } of await startDebugGateway(topology)) logger.info(`Gateway ${origin}`, router);
@@ -7177,7 +7227,7 @@ try {
             checkout: checkoutDir(target),
             build: !!options.build,
           });
-          return shellExec(command, { cwd, env: { ...process.env, ...env } });
+          return runCommandSync('sh', ['-c', command], { cwd, env: { ...process.env, ...env }, inherit: true });
         }
         console.table([
           { process: 'debug engine-cyberia', listens: `${topology.engine.url}, gRPC ${topology.engine.grpc}` },
@@ -7248,12 +7298,6 @@ try {
   });
 
   runner
-    .command('stage-cli')
-    .option('--output-path <output-path>', "Build context to stage the package in (default: '.')")
-    .description('Packs this engine checkout as underpost-cli.tgz for a runtime image build context')
-    .action((options) => stageCliPackage(options.outputPath || '.'));
-
-  runner
     .command('validate-domains')
     .option('--env <env>', 'Deploy environment; production also checks the cross-domain wiring', 'development')
     .option('--env-path <env-path>', 'Env path e.g. ./engine-private/conf/dd-cyberia/.env.production')
@@ -7272,13 +7316,16 @@ try {
     });
 
   runner.command('setup-workspace').action(() => {
-    shellExec(`node bin fs src/client/public/cyberia --tracked --pull --deploy-id dd-cyberia`);
-    if (!fs.existsSync('./cyberia-server')) shellExec(`${cli()} clone underpostnet/cyberia-server`);
-    if (!fs.existsSync('./cyberia-client')) shellExec(`${cli()} clone underpostnet/cyberia-client`);
+    runUnderpostCommand(['fs', 'src/client/public/cyberia', '--tracked', '--pull', '--deploy-id', 'dd-cyberia']);
+    for (const name of ['cyberia-server', 'cyberia-client'])
+      if (!fs.existsSync(`./${name}`)) runUnderpostCommand(['clone', `underpostnet/${name}`]);
   });
 
   runner.command('cluster').action(() => {
-    shellExec(`node bin run cluster --runtime-image express --deploy-id dd-cyberia --instance-id mmo-server --dev`);
+    runUnderpostCommand([
+      ...['run', 'cluster', '--env', 'development'],
+      ...['--deploy-id', 'dd-cyberia', '--instance-id', 'mmo-server'],
+    ]);
   });
 
   /** The release builds whose output a stack image takes when it builds from this workspace. */
@@ -7299,7 +7346,7 @@ try {
     const dir = nodePath.join(STACK_WORKDIR, 'sources', name);
     fs.removeSync(dir);
     fs.mkdirpSync(dir);
-    const repository = Underpost.repo.sourceRepoFactory(releaseRepository(name).repository, channel);
+    const repository = channelRepository(releaseRepository(name).repository, channel);
     fetchRevision(dir, repository, revision);
     return dir;
   };
@@ -7346,7 +7393,8 @@ try {
 
   /** Removes the untagged images of podman and Docker: what a newer build or load replaced. */
   const pruneSupersededImages = () => {
-    shellExec('podman image prune -f && docker image prune -f', { privileged: CONTAINER_STORAGE });
+    for (const engine of ['podman', 'docker'])
+      runCommandSync(engine, ['image', 'prune', '-f'], { privileged: CONTAINER_STORAGE, inherit: true });
   };
 
   /**
@@ -7361,30 +7409,36 @@ try {
       const builds = Object.keys(RELEASE_BUILDS).filter((name) =>
         ids.some((id) => STACK_IMAGE_BUILDS[id].includes(name)),
       );
-      shellExec(`node bin/cyberia release build ${builds.join(' ')} --dev --no-graphify`);
+      runCommandSync(process.execPath, [process.argv[1], 'release', 'build', ...builds, '--dev', '--no-graphify'], {
+        inherit: true,
+      });
     }
     const lock =
       source === 'clone' && ids.some((id) => id !== 'engine-cyberia')
         ? deploymentLock(fetchChannelCheckout(DEPLOYMENT_SOURCE, channel, 'HEAD'))
         : null;
-    const cliPackage = stageCliPackage(STACK_WORKDIR);
+    const { archive: cliPackage } = underpostCommandJson(['package', '--stage-cli', STACK_WORKDIR]);
     const archives = nodePath.join(STACK_WORKDIR, 'images');
-    Underpost.image.pullBaseImages();
     for (const id of ids) {
       const { context, buildArgs } = stackImageContext(id, { source, channel, lock });
       fs.copyFileSync(cliPackage, nodePath.join(context, STAGED_CLI_PACKAGE));
       const image = localImage(id);
-      const build = {
-        path: context,
-        dockerfileName: 'Dockerfile.dev',
-        buildArgs,
-        buildSecrets: source === 'clone' ? { github_token: process.env.GITHUB_TOKEN } : {},
-      };
-      Underpost.image.build({ ...build, imageName: image.builder, target: STACK_BUILDER_STAGE });
-      Underpost.image.build({ ...build, imageName: image.name, imageOutPath: archives, dockerCompose: true });
+      const build = [
+        'image',
+        '--build',
+        '--path',
+        context,
+        '--dockerfile-name',
+        'Dockerfile.dev',
+        ...Object.entries(buildArgs ?? {}).flatMap(([key, value]) => ['--build-arg', `${key}=${value}`]),
+        ...(source === 'clone' ? ['--build-secret-env', 'github_token=GITHUB_TOKEN'] : []),
+      ];
+      runUnderpostCommand([...build, '--image-name', image.builder, '--target', STACK_BUILDER_STAGE]);
+      runUnderpostCommand([...build, '--image-name', image.name, '--image-out-path', archives, '--docker-compose']);
       // Docker holds the image the stack runs: the podman copy and the archive are leftovers.
-      shellExec(`podman rmi ${shellArgumentFactory(`${image.repository}:${image.tag}`)}`, {
+      runCommandSync('podman', ['rmi', `${image.repository}:${image.tag}`], {
         privileged: CONTAINER_STORAGE,
+        inherit: true,
       });
       fs.removeSync(archives);
       pruneSupersededImages();
@@ -7428,7 +7482,7 @@ try {
     .action(async (images = [], options = {}) => {
       try {
         if (options.reset) {
-          shellExec(cyberiaCatalog.packageScripts['docker:reset'], { env: shellEnvFactory() });
+          runPackageScript('docker:reset');
           return;
         }
         if (options.test) {
@@ -7438,11 +7492,11 @@ try {
         const ids = assertStackImages(images);
         const source = assertStackSource(options.source);
         const channel = assertSourceChannel(options.channel);
-        shellExec(cyberiaCatalog.packageScripts['docker:reset'], { env: shellEnvFactory() });
+        runPackageScript('docker:reset');
         if (options.build) buildStackImages({ ids, source, channel });
         const { aliases, changed } = installCyberiaDockerHostAliases();
         logger.info(`Docker host aliases ${changed ? 'installed' : 'already configured'}`, { aliases });
-        shellExec(cyberiaCatalog.packageScripts['docker:up'], { env: { ...shellEnvFactory(), ...localImageEnv() } });
+        runPackageScript('docker:up', { ...shellEnvFactory(), ...localImageEnv() });
       } catch (error) {
         logger.error(error.message);
         process.exit(1);
@@ -7454,19 +7508,26 @@ try {
       logger.error(`Invalid deploy id: ${id}. Must be one of: ${STACK_IMAGE_IDS.join(', ')}`);
       process.exit(1);
     }
-    shellExec(`gh workflow run ${id}.cd.yml -R underpostnet/${id} -f job=deploy`);
+    runCommandSync('gh', ['workflow', 'run', `${id}.cd.yml`, '-R', `underpostnet/${id}`, '-f', 'job=deploy'], {
+      inherit: true,
+    });
   });
 
   runner
     .command('sync-cluster')
     .option('--build')
     .action((options) => {
-      shellExec(`node bin/build dd-cyberia --update-private`);
-      shellExec(`node bin/build dd-core --update-private`);
+      for (const deployId of ['dd-cyberia', 'dd-core'])
+        runCommandSync(process.execPath, ['bin/build.js', deployId, '--channel', 'private', '--source-sync'], { inherit: true });
       if (options.build) return;
-      shellExec(
-        `node bin wireguard --sync --repo-engine underpostnet/engine-test-cyberia --repo-engine-private underpostnet/engine-private`,
-      );
+      runUnderpostCommand([
+        'wireguard',
+        '--sync',
+        '--repo-engine',
+        'underpostnet/engine-cyberia-private',
+        '--repo-engine-private',
+        'underpostnet/engine-private',
+      ]);
     });
 
   runner
@@ -7475,20 +7536,24 @@ try {
     .option('--duration <ms>', 'Load test duration in milliseconds')
     .option('--tap-freq <seconds>', 'Frequency of tap events in seconds')
     .action((options) => {
-      shellExec(`CYBERIA_LOAD_WS_URL=ws://localhost:8081/ws \
-CYBERIA_LOAD_CONNECTIONS=${options.nCon ?? 40} \
-CYBERIA_LOAD_TAP_FREQUENCY=${options.tapFreq ?? 5} \
-CYBERIA_LOAD_DURATION_MS=${options.duration ?? 1000 * 60 * 30} \
-node bin test cyberia --grep 'Cyberia load'`);
+      runUnderpostCommand(['test', 'cyberia', '--grep', 'Cyberia load'], {
+        env: {
+          ...process.env,
+          CYBERIA_LOAD_WS_URL: 'ws://localhost:8081/ws',
+          CYBERIA_LOAD_CONNECTIONS: `${options.nCon ?? 40}`,
+          CYBERIA_LOAD_TAP_FREQUENCY: `${options.tapFreq ?? 5}`,
+          CYBERIA_LOAD_DURATION_MS: `${options.duration ?? 1000 * 60 * 30}`,
+        },
+      });
     });
 
-  for (const [cmd, action] of Object.entries(cyberiaCatalog.packageScripts))
+  for (const cmd of Object.keys(cyberiaCatalog.packageScripts))
     runner.command(cmd).action(() => {
       if (cmd === 'docker:up' || cmd === 'docker:up:build' || cmd === 'docker:restart') {
         const { aliases, changed } = installCyberiaDockerHostAliases();
         logger.info(`Docker host aliases ${changed ? 'installed' : 'already configured'}`, { aliases });
       }
-      shellExec(action, { env: shellEnvFactory() });
+      runPackageScript(cmd);
     });
 
   // The instance families `release build` sets the release variants of and writes manifests and status
@@ -7554,17 +7619,13 @@ node bin test cyberia --grep 'Cyberia load'`);
     const meta = CYBERIA_STATUS_PAGE_META[status] || {};
     const title = meta.title || view?.title || `Cyberia — ${status}`;
     const description = meta.description || `Cyberia Online ${status}.`;
-    shellExec(
-      `node bin static --page ${pagePath}` +
-        ` --output-path ${outputPath}` +
-        ` --site-root ${nodePath.dirname(nodePath.dirname(outputPath))}` +
-        ` --application ${application}` +
-        ` --title '${title}'` +
-        ` --favicon /favicon.ico` +
-        ` --description '${description}'` +
-        ` --lang en` +
-        ` --env ${dev ? 'development' : 'production'}`,
-    );
+    runUnderpostCommand([
+      'static',
+      ...['--page', pagePath, '--output-path', outputPath],
+      ...['--site-root', nodePath.dirname(nodePath.dirname(outputPath)), '--application', application],
+      ...['--title', title, '--favicon', '/favicon.ico', '--description', description],
+      ...['--lang', 'en', '--env', dev ? 'development' : 'production'],
+    ]);
     return true;
   };
 
@@ -7583,16 +7644,13 @@ node bin test cyberia --grep 'Cyberia load'`);
     .description('Build a static HTML dashboard for cyberia-server metrics and operational status. ')
     .action((options) => {
       const outputPath = options.outputPath || './cyberia-server/public/index.html';
-      shellExec(
-        `node bin static --page ./src/client/ssr/views/CyberiaServerMetrics.js` +
-          ` --output-path ${outputPath}` +
-          ` --application cyberia-server` +
-          ` --title 'Metrics | CYBERIA MMO'` +
-          ` --favicon /favicon.ico` +
-          ` --description 'Operational dashboard for the cyberia-server MMO runtime.'` +
-          ` --lang en` +
-          ` --env ${options.dev ? 'development' : 'production'}`,
-      );
+      runUnderpostCommand([
+        'static',
+        ...['--page', './src/client/ssr/views/CyberiaServerMetrics.js', '--output-path', outputPath],
+        ...['--application', 'cyberia-server', '--title', 'Metrics | CYBERIA MMO', '--favicon', '/favicon.ico'],
+        ...['--description', 'Operational dashboard for the cyberia-server MMO runtime.', '--lang', 'en'],
+        ...['--env', options.dev ? 'development' : 'production'],
+      ]);
     });
 
   runner
@@ -7676,12 +7734,18 @@ node bin test cyberia --grep 'Cyberia load'`);
             application: name,
             dev: options.dev,
           });
-    const nodeFlag = options.nodeName ? ` --node-name ${options.nodeName}` : '';
-    for (const flags of options.dev ? ['--kind --dev'] : ['--kind --dev', '--kubeadm'])
+    const nodeFlags = options.nodeName ? ['--node-name', options.nodeName] : [];
+    // Each manifest takes the pods the rollout profile of the catalog declares.
+    const render = (cluster, env) => [cluster, '--env', env];
+    for (const flags of options.dev
+      ? [render('--kind', 'development')]
+      : [render('--kind', 'development'), render('--kubeadm', 'production')])
       for (const { id } of instances)
-        shellExec(
-          `node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id ${id} ${flags}${nodeFlag}`,
-        );
+        runUnderpostCommand([
+          ...['run', 'instance-build-manifest', '--deploy-id', 'dd-cyberia', '--instance-id', id],
+          ...flags,
+          ...nodeFlags,
+        ]);
     fs.removeSync(`${dir}/deploy`);
     fs.copySync('./deploy/lib', `${dir}/deploy/lib`);
     fs.copySync(`./deploy/${name}`, `${dir}/deploy/${name}`);
@@ -7699,13 +7763,16 @@ node bin test cyberia --grep 'Cyberia load'`);
   const buildDeploymentCheckout = async () => {
     const deployment = deploymentRoot();
     if (!fs.existsSync(deployment))
-      syncRepository({ path: deployment, repository: releaseRepository(DEPLOYMENT_SOURCE).repository });
+      runUnderpostCommand(['sync', deployment, releaseRepository(DEPLOYMENT_SOURCE).repository]);
     for (const tree of ['conf', 'images', 'manifests']) fs.removeSync(`${deployment}/${tree}`);
-    shellExec('node bin run build-cluster-deployment-manifests');
+    runUnderpostCommand(['release', '--cluster-manifests']);
     for (const file of fs.readdirSync('.').filter((name) => /^underpost\.config\.dd.*\.js$/.test(name)))
       fs.removeSync(file);
-    shellExec(cyberiaCatalog.packageScripts['docker:generate']);
-    fs.copySync('./engine-private/conf/dd-cyberia/docker-compose/cyberia', './src/runtime/engine-cyberia');
+    runPackageScript('docker:generate', process.env);
+    // The rendered stack is public; the operator compose.env never leaves engine-private.
+    fs.copySync('./engine-private/conf/dd-cyberia/docker-compose/cyberia', './src/runtime/engine-cyberia', {
+      filter: (src) => nodePath.basename(src) !== 'compose.env',
+    });
     const conf = `${deployment}/conf/dd-cyberia`;
     fs.mkdirpSync(conf);
     for (const file of [
@@ -7718,22 +7785,9 @@ node bin test cyberia --grep 'Cyberia load'`);
     ])
       fs.copyFileSync(`./engine-private/conf/dd-cyberia/${file}`, `${conf}/${file}`);
     // The deploy's package manifest under the product identity, from the builder of every generated manifest.
-    fs.writeFileSync(
-      `${conf}/package.json`,
-      `${JSON.stringify(
-        buildDeployPackageJson({
-          deployId: 'dd-cyberia',
-          enginePackageJson: fs.readJsonSync('./package.json'),
-          catalog: await loadDeployCatalog('dd-cyberia'),
-          currentPackageJson: fs.readJsonSync(deployPackagePathFactory('dd-cyberia')),
-          productIdentity: true,
-        }),
-        null,
-        DEPLOY_MANIFEST_INDENT,
-      )}\n`,
-    );
+    runUnderpostCommand(['package', 'dd-cyberia', '--write-manifest', `${conf}/package.json`]);
     // The public env of an image: the placeholders of the stack, and the base port of its environment.
-    const composeEnv = fs.readFileSync('./engine-private/conf/dd-cyberia/docker-compose/cyberia/compose.env', 'utf8');
+    const composeEnv = fs.readFileSync('./src/runtime/engine-cyberia/compose.env.example', 'utf8');
     for (const env of ['production', 'development', 'test'])
       fs.writeFileSync(
         `${conf}/.env.${env}`,
@@ -7774,8 +7828,11 @@ node bin test cyberia --grep 'Cyberia load'`);
     'cyberia-server': {
       build: (options) => {
         buildGameCheckout('cyberia-server', options);
-        shellExec(
-          `node bin/cyberia run-workflow build-server-dashboard --output-path ${checkoutDir('cyberia-server')}/public/index.html`,
+        const outputPath = `${checkoutDir('cyberia-server')}/public/index.html`;
+        runCommandSync(
+          process.execPath,
+          [process.argv[1], 'run-workflow', 'build-server-dashboard', '--output-path', outputPath],
+          { inherit: true },
         );
       },
       message: () => GAME_BUILD_MESSAGE,
@@ -7785,7 +7842,8 @@ node bin test cyberia --grep 'Cyberia load'`);
       message: () => GAME_BUILD_MESSAGE,
     },
     [CONTENT_SOURCE]: {
-      build: () => shellExec(`cd ${contentRoot()} && node bin/cyberia-content.js pack`),
+      build: () =>
+        runCommandSync(process.execPath, ['bin/cyberia-content.js', 'pack'], { cwd: contentRoot(), inherit: true }),
     },
     [HARDHAT_SOURCE]: {
       build: () => {
@@ -7800,7 +7858,14 @@ node bin test cyberia --grep 'Cyberia load'`);
     },
     [DEPLOYMENT_SOURCE]: {
       build: buildDeploymentCheckout,
-      message: (options) => changeMessage(changeSummaryFactory({ count: options.fromNCommit })) || 'Update deployment',
+      message: (options) =>
+        underpostCommandOutput([
+          'release',
+          '--change-summary',
+          '--format',
+          'message',
+          ...(options.fromNCommit ? ['--from-n-commit', `${options.fromNCommit}`] : []),
+        ]).trim() || 'Update deployment',
     },
   };
 
@@ -7811,15 +7876,11 @@ node bin test cyberia --grep 'Cyberia load'`);
    * @param {string|string[]} [paths='.']
    */
   const commitCheckout = (dir, message, paths = '.') => {
-    const pathspec = [paths].flat().map(shellArgumentFactory).join(' ');
+    const pathspec = [paths].flat();
     declareSafeDirectory(dir);
-    if (
-      !shellExec(`git -C ${dir} status --porcelain -- ${pathspec}`, { stdout: true, silent: true, disableLog: true }).trim()
-    )
-      return;
-    shellExec(
-      `git -C ${dir} add -- ${pathspec} && git -C ${dir} commit -q -m ${shellArgumentFactory(message)} -- ${pathspec}`,
-    );
+    if (!gitOutput(['status', '--porcelain', '--', ...pathspec], { cwd: dir })) return;
+    runGit(['add', '--', ...pathspec], { cwd: dir });
+    runGit(['commit', '-q', '-m', message, '--', ...pathspec], { cwd: dir });
     logger.info(`Committed ${dir}: ${message.split('\n')[0]}`);
   };
 
@@ -7891,7 +7952,7 @@ node bin test cyberia --grep 'Cyberia load'`);
               throw new Error(`${releaseRepository(name).name} has nothing to build`);
           writeReleaseVariants();
           // Every build reads the ports that the route table assigns.
-          await getDataDeploy({ buildSingleReplica: true });
+          runUnderpostCommand(['client', 'sync-data-deploy']);
           if (!names.length) logger.info('Runtime contract', await generateStatContract());
           for (const name of new Set([...Object.keys(RELEASE_BUILDS), ...Object.keys(graphs)])) {
             if (names.length && !names.includes(name)) continue;
@@ -7900,7 +7961,7 @@ node bin test cyberia --grep 'Cyberia load'`);
             // The graph comes first: a content pack records the commit it builds from.
             if (graphs[name]) {
               try {
-                logger.info(`Code graph ${name}`, writeGraph({ root: dir, out: graphs[name] }));
+                runUnderpostCommand(['graphify', dir, '--out', graphs[name]]);
               } catch (error) {
                 throw new Error(`${name}: ${error.message}; --no-graphify builds without the code graph`);
               }
@@ -7910,7 +7971,7 @@ node bin test cyberia --grep 'Cyberia load'`);
             await build(options);
             if (options.commit && message) commitCheckout(dir, message(options));
           }
-          if (!names.length) shellExec('npm run security:secrets:ci');
+          if (!names.length) runCommandSync('npm', ['run', 'security:secrets:ci'], { inherit: true });
           return { summary: { names, commit: Boolean(options.commit) } };
         });
       } catch (error) {
@@ -7931,7 +7992,7 @@ node bin test cyberia --grep 'Cyberia load'`);
           for (const { name, repository } of lockedRepositories()) {
             const dir = checkoutDir(name);
             if (!fs.existsSync(`${dir}/.git`)) throw new Error(`${dir} is not a checkout of ${repository}`);
-            if (shellExec(`git -C ${dir} status --porcelain`, { stdout: true, silent: true, disableLog: true }).trim())
+            if (gitOutput(['status', '--porcelain'], { cwd: dir }))
               throw new Error(`${dir} has uncommitted changes: commit them before a lock`);
             sources[name] = { repository, revision: headRevision(dir) };
           }
@@ -7972,14 +8033,22 @@ node bin test cyberia --grep 'Cyberia load'`);
     });
 
   cycleOption(release.command('publish [names...]'))
-    .option(
-      '--private',
-      'Push each checkout to its private mirror (<repository>-private) instead of the public repository',
+    .addOption(
+      new Option(
+        '--channel <channel>',
+        'The source channel to push to: public (<repository>) or private (<repository>-private)',
+      )
+        .choices(SOURCE_CHANNELS)
+        .makeOptionMandatory(),
     )
-    .option('--dry-run', 'Track each target repository as origin and list the commits it lacks; push nothing')
+    .option(
+      '--dry-run',
+      'Print each destination with its branch, remote head and local head, track it as origin, and list the commits it lacks; push nothing',
+    )
     .description(
-      'Push the named product checkouts (default: all of them) to the repository of their source channel, and ' +
-        'track it as origin. The deployment goes last, once every other named checkout is pushed',
+      'Push the named product checkouts (default: all of them) to the repositories of one source channel, and ' +
+        'track them as origin. The deployment goes last, once every other named checkout is pushed. A Git write only: ' +
+        'no package or image is published',
     )
     .action(async (names = [], options = {}, command) => {
       const { force, graphify } = command.optsWithGlobals();
@@ -7998,20 +8067,25 @@ node bin test cyberia --grep 'Cyberia load'`);
               ),
               graphify,
             );
-          const channel = options.private ? 'private' : 'public';
+          const channel = assertSourceChannel(options.channel);
           const checkouts = [...lockedRepositories(), releaseRepository(DEPLOYMENT_SOURCE)]
             .filter(({ name }) => published(name))
             .map(({ name, repository }) => ({
               name,
               dir: checkoutDir(name),
-              target: Underpost.repo.sourceRepoFactory(repository, channel),
+              target: channelRepository(repository, channel),
             }));
           if (options.dryRun) {
             for (const { dir, target } of checkouts) {
-              logger.info(`${dir} → ${target}${force ? ' (force)' : ''}`);
+              const branch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir });
+              const url = remoteUrlFactory(target);
+              const remoteHead = gitOutput(['ls-remote', '--', url, 'HEAD'], { remote: url, allowFailure: true }).split(/\s/)[0];
+              logger.info(
+                `${dir} → ${target} ${branch}: ${remoteHead || '(empty)'} → ${headRevision(dir)}${force ? ' (force)' : ''}`,
+              );
               declareSafeDirectory(dir);
               setOrigin({ path: dir, repository: target });
-              Underpost.repo.status(dir, { log: true, unpushed: true });
+              runUnderpostCommand(['status', dir, '--log', '--unpushed']);
             }
             return { summary: { channel, dryRun: true, checkouts: checkouts.map(({ name }) => name) } };
           }
@@ -8045,58 +8119,24 @@ node bin test cyberia --grep 'Cyberia load'`);
       }
       for (const dir of (names.length ? names : written).map(checkoutDir)) {
         declareSafeDirectory(dir);
-        discardChanges({ path: dir, force: true, root: true });
+        runUnderpostCommand(['discard', dir, '--force', '--root']);
       }
     });
 
-  // An import reads the command tree; only the entry point parses a command line.
-  if (import.meta.main !== false) {
-    // Passthrough check: if the user invoked a command that is OWNED by the
-    // underpost CLI (not the cyberia overlay), throw the sentinel error so
-    // the catch block below can re-run argv through underpost. The match is
-    // strict on process.argv[2] (the first positional after `node bin/cyberia`)
-    // so we only passthrough when the top-level command name actually
-    // belongs to underpost.
-    if (
-      process.argv[2] &&
-      underpostProgram.commands.find((c) => c._name === process.argv[2]) &&
-      !program.commands.find((c) => c._name === process.argv[2])
-    ) {
-      throw new Error('Trigger underpost passthrough');
-    }
+  // An unknown command that `underpost` serves names that command, and never runs it.
+  program.on('command:*', ([name]) => {
+    if (!isUnderpostCommand(name)) return program.unknownCommand();
+    program.error(`error: unknown command '${name}': it is an underpost command, run \`underpost ${name}\``, {
+      code: 'commander.unknownCommand',
+    });
+  });
 
-    await program.parseAsync();
-  }
+  // An import reads the command tree; only the entry point parses a command line.
+  if (import.meta.main !== false) await program.parseAsync();
 } catch (error) {
-  // Reroute only on the passthrough sentinel. Every other error — a non-zero
-  // subprocess, a CLI parse error, a missing module — must exit non-zero, so a
-  // CI parent sees the failure.
-  if (error && error.message === 'Trigger underpost passthrough') {
-    // A redundant CLI name can only appear before the command; everything from the command
-    // onward is an argument. Filtering the whole of argv removed those too, so an option whose
-    // value happens to be `underpost` — a storage id, a public asset path — lost it, and the
-    // parse failed on a missing argument rather than on anything the caller wrote.
-    const commandIndex = process.argv.findIndex(
-      (token, index) => index >= 2 && underpostProgram.commands.some((command) => command._name === token),
-    );
-    if (commandIndex > 2)
-      process.argv = [
-        ...process.argv.slice(0, 2),
-        ...process.argv.slice(2, commandIndex).filter((token) => token !== 'underpost'),
-        ...process.argv.slice(commandIndex),
-      ];
-    // Diagnostic output goes to stderr; stdout carries only what the rerouted command prints.
-    if (!process.argv.includes('--plain')) process.stderr.write('Rerouting to underpost cli...\n');
-    try {
-      await underpostProgram.parseAsync();
-    } catch (err) {
-      logger.error(err);
-      process.exit(1);
-    }
-  } else {
-    logger.error(error);
-    process.exit(1);
-  }
+  // Every error exits non-zero, so a CI parent sees the failure.
+  logger.error(error);
+  process.exit(1);
 }
 
 export { program, openLifecycleShare, openLifecycleStore, reachDeployDb };

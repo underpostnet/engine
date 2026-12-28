@@ -47,7 +47,7 @@ import {
   VISUAL_LAYER_PRIORITY,
   WEARABLE_ITEM_TYPES,
 } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { apiPathOf } from '../../../server/domain/api-contract.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 import {
   FRIEND_REQUESTS_MAX,
   FRIENDS_MAX,

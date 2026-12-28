@@ -10,7 +10,7 @@
  * @namespace CyberiaCatalogConsistency
  */
 import { objectLayerIpfsState } from '../../../api/object-layer/object-layer.ipfs.js';
-import { loadWorld } from '../instance-data.js';
+import { loadWorld } from '../instance/world-data.js';
 
 /**
  * Problems that stop an item from running: unbound, bound to a definition this host does not

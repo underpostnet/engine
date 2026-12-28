@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import { resolvePathRoutes } from '../../../src/server/network/path-routes.js';
+import { resolvePathRoutes } from '@underpostnet/runtime/path-routes';
 import { CYBERIA_PUBLIC_HOST, CYBERIA_SERVICES_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 
 // The navigation contract of the portal: its router, its views, the documents the build makes of

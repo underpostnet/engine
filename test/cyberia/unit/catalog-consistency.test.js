@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 // The binding checks over stubbed collections: one item per problem, worlds read through a stub
 // of the world load, and IPFS states the test names.
 const world = vi.hoisted(() => ({ itemIds: new Set() }));
-vi.mock('../../../src/projects/cyberia/instance-data.js', () => ({ loadWorld: async () => world }));
+vi.mock('../../../src/projects/cyberia/instance/world-data.js', () => ({ loadWorld: async () => world }));
 const ipfsStates = vi.hoisted(() => new Map());
 vi.mock('../../../src/api/object-layer/object-layer.ipfs.js', () => ({
   objectLayerIpfsState: async ({ definition }) => ipfsStates.get(definition.cid) ?? [],

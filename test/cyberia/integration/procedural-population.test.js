@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Types } from 'mongoose';
-import { DataQuery } from '../../../src/server/storage/data-query.js';
+import { DataQuery } from '../../../src/runtime/express/storage/data-query.js';
 import { CyberiaProceduralJobService } from '../../../src/api/cyberia-procedural-job/cyberia-procedural-job.service.js';
 import {
   listMapSummaries,

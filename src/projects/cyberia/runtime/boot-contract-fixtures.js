@@ -10,7 +10,7 @@ import {
   toObjectLayerMsg,
   toActionMsg,
   toQuestMsg,
-} from '../instance-data.js';
+} from '../instance/world-data.js';
 
 // One definition feeds every runtime contract: the Go boot fixtures (engine → cyberia-server)
 // and the WebSocket metadata fixture (cyberia-server → cyberia-client). Its render contract and

@@ -16,7 +16,6 @@
  */
 import crypto from 'node:crypto';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
-import { roleHasCapability } from '../../../server/network/node-capability.js';
 
 /** The APIs of the lifecycle records: the cycle and its journal. */
 export const LIFECYCLE_APIS = Object.freeze(['cyberia-content-lifecycle', 'cyberia-content-lifecycle-event']);
@@ -213,7 +212,7 @@ export const LIFECYCLE_STAGES = Object.freeze([
     commands: ({ cycleId }) => [
       step(cyberia(`release build --commit --cycle ${cycleId}`), RELEASE_OPERATIONS.build),
       step(cyberia(`release lock --commit --cycle ${cycleId}`), RELEASE_OPERATIONS.lock),
-      step(cyberia(`release publish --private --cycle ${cycleId}`), RELEASE_OPERATIONS.publish),
+      step(cyberia(`release publish --channel private --cycle ${cycleId}`), RELEASE_OPERATIONS.publish),
       step(cyberia(`content lifecycle verify source-release --cycle ${cycleId}`)),
     ],
     references: ['lockDigest', 'contentDigest'],
@@ -227,7 +226,7 @@ export const LIFECYCLE_STAGES = Object.freeze([
     commands: (values) => [
       step(
         `DISCARD_LIVE_CHANGES=${values.baselineReleaseId} DISCARD_REASON="exported in cycle ${values.cycleId}" ` +
-          `./deploy/${values.deployId}/sync-deploy.sh`,
+          `./deploy/target.sh ${values.deployId} sync-deploy`,
       ),
       step(onControl(`content lifecycle verify production-deploy --cycle ${values.cycleId}`, values)),
     ],
@@ -301,17 +300,18 @@ const digest = (value) => {
  * grants a context, and a host with no node document takes none.
  * @param {Object} params
  * @param {string} params.role - The Underpost role of this host's node document; '' without one.
+ * @param {string[]} params.capabilities - The capabilities of that role.
  * @param {string} params.environment - `development`, `production` or `test`.
  * @param {boolean} params.sources - Whether this host has a writable cyberia-content checkout.
  * @returns {string[]}
  * @memberof CyberiaContentLifecycle
  */
-export function hostContexts({ role, environment, sources }) {
+export function hostContexts({ role, capabilities = [], environment, sources }) {
   return EXECUTION_CONTEXTS.filter((context) => {
     const policy = CONTEXT_POLICY[context];
     return (
       role === policy.role &&
-      roleHasCapability(role, policy.capability) &&
+      capabilities.includes(policy.capability) &&
       (!policy.environment || policy.environment === environment) &&
       (!policy.sources || sources === true)
     );

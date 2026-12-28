@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { mapSpatialDefect, worldPlacementDefects } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { REGISTRY_STATUSES } from '../../../api/cyberia-global-map-code-registry/cyberia-global-map-code-registry.model.js';
 

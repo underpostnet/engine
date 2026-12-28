@@ -13,9 +13,10 @@
 
 import fs from 'fs-extra';
 import nodePath from 'path';
-import Underpost from '../../../index.js';
-import { API_BASE_PATH } from '../../../server/domain/api-contract.js';
-import { git } from '../../../server/release/release-workspace.js';
+import { API_BASE_PATH } from '@underpostnet/runtime/routes';
+import { channelRepository, engineSourceRepoFactory } from '@underpostnet/runtime/repository';
+import { safeGitOutput } from '@underpostnet/runtime/git';
+import { CYBERIA_VERSION } from './product-version.js';
 import { resolveGraphLayout } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { openContentArtifact } from '../content/content-artifact.js';
 import { SERVER_READY_PATH, STACK_IMAGES } from '../compose-stack.js';
@@ -76,9 +77,9 @@ const STACK_BUILDER_STAGE = 'builder';
  * @memberof CyberiaLocalStack
  */
 const localImage = (id) => ({
-  name: `${id}-dev:${Underpost.version}`,
+  name: `${id}-dev:${CYBERIA_VERSION}`,
   repository: `localhost/${id}-dev`,
-  tag: Underpost.version,
+  tag: CYBERIA_VERSION,
   builder: `${id}-dev:${STACK_BUILDER_STAGE}`,
 });
 
@@ -113,9 +114,9 @@ const engineCloneArgs = ({ channel, deploymentRepository, contentRepository }) =
   const [owner] = deploymentRepository.split('/');
   return {
     CYBERIA_SOURCE: 'clone',
-    ENGINE_REPOSITORY: `${owner}/${Underpost.repo.engineSourceRepoFactory('dd-cyberia', channel)}`,
-    DEPLOYMENT_REPOSITORY: Underpost.repo.sourceRepoFactory(deploymentRepository, channel),
-    CONTENT_REPOSITORY: Underpost.repo.sourceRepoFactory(contentRepository, channel),
+    ENGINE_REPOSITORY: `${owner}/${engineSourceRepoFactory('dd-cyberia', channel)}`,
+    DEPLOYMENT_REPOSITORY: channelRepository(deploymentRepository, channel),
+    CONTENT_REPOSITORY: channelRepository(contentRepository, channel),
   };
 };
 
@@ -126,7 +127,7 @@ const engineCloneArgs = ({ channel, deploymentRepository, contentRepository }) =
  * @memberof CyberiaLocalStack
  */
 const copyWorkingTree = (from, to) => {
-  for (const file of git(from, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0'))
+  for (const file of safeGitOutput(from, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0'))
     if (file && fs.existsSync(nodePath.join(from, file)))
       fs.copySync(nodePath.join(from, file), nodePath.join(to, file));
 };

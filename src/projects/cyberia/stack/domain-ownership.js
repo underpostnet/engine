@@ -6,8 +6,8 @@
  * @namespace CyberiaDomainOwnership
  */
 import fs from 'node:fs';
-import { apiExtensionUrl, ownsApi } from '../../../server/domain/consumed-api.js';
-import { domainOrigin } from '../../../server/domain/domain-client.js';
+import { apiExtensionUrl, ownsApi } from '../../../runtime/express/domain/consumed-api.js';
+import { domainOrigin } from '../../../runtime/express/domain/domain-client.js';
 import { CONTENT_PARTITION } from '../content/content-release.js';
 import { PROCEDURAL_APIS } from '../procedural/engine.js';
 

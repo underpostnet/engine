@@ -10,10 +10,8 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
-import Underpost from '../../../index.js';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
 import { checkoutGit, contentRoot, hasContentSources } from './content-artifact.js';
-import { replicaSetIdOf } from './content-baseline.js';
 import { executionTarget, failure } from './content-lifecycle.js';
 import { CONTENT_PARTITION } from './content-release.js';
 
@@ -27,10 +25,28 @@ import { CONTENT_PARTITION } from './content-release.js';
 const hostName = (node) => node.peerId || node.nodeName || os.hostname();
 
 /**
+ * The identity of the replica set a client reaches, as its configuration records it.
+ * @param {import('mongodb').MongoClient} client
+ * @returns {Promise<string>} The hex id; '' for a server with no replication.
+ * @memberof CyberiaContentLifecycleTarget
+ */
+export async function replicaSetIdOf(client) {
+  try {
+    return (
+      (await client.db('admin').command({ replSetGetConfig: 1 })).config?.settings?.replicaSetId?.toHexString() ?? ''
+    );
+  } catch (error) {
+    if (error?.codeName === 'NoReplicationEnabled') return '';
+    throw error;
+  }
+}
+
+/**
  * The Development Sandbox target of a development database: the session of this host that serves it,
  * and the replica set and databases it holds. `databases` lists the databases the server holds now.
  * @param {Object} params
  * @param {{nodeName:string, peerId:string}} params.node - The node identity of this host.
+ * @param {?Object} params.observation - The host facts of `cyberia content lifecycle observe`.
  * @param {string} params.deployId
  * @param {string} params.environment
  * @param {Object} params.db - The database configuration of the deploy.
@@ -40,11 +56,13 @@ const hostName = (node) => node.peerId || node.nodeName || os.hostname();
  *   database, or the server holds no replica set.
  * @memberof CyberiaContentLifecycleTarget
  */
-export async function sandboxTarget({ node, deployId, environment, db, client }) {
+export async function sandboxTarget({ node, observation, deployId, environment, db, client }) {
   const hosts = MongooseDB.normalizeHosts(db.host);
-  const [host, port = '27017'] = (hosts[0] ?? '').split(':');
-  const served = hosts.length === 1 ? Underpost.sandbox.serving({ host, port }) : null;
-  if (served?.forward.id !== 'mongodb')
+  const session =
+    observation?.served?.forward === 'mongodb'
+      ? observation.sessions.find(({ sandboxId }) => sandboxId === observation.served.sandboxId)
+      : null;
+  if (!session)
     throw failure(
       'blocked',
       `The development database ${hosts.join(',') || 'of this deploy'} is not the MongoDB of a Development Sandbox ` +
@@ -53,7 +71,7 @@ export async function sandboxTarget({ node, deployId, environment, db, client })
   const replicaSetId = await replicaSetIdOf(client);
   if (!replicaSetId)
     throw failure('blocked', `${hosts[0]} answers with no replica set: a Development Sandbox serves its replica set`);
-  const { descriptor } = served.session;
+  const { descriptor } = session;
   const target = executionTarget('sandbox', `${hostName(node)}/${descriptor.sandboxId}`, {
     sandboxId: descriptor.sandboxId,
     provider: descriptor.provider,

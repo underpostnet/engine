@@ -12,7 +12,7 @@ import {
   hashToken,
   jwtSign,
   refreshSessionAndToken,
-} from '../../../src/server/security/auth.js';
+} from '../../../src/runtime/express/security/auth.js';
 import { UserDto } from '../../../src/api/user/user.model.js';
 import { createGameTicket } from '../../../src/api/cyberia-game-ticket/cyberia-game-ticket.service.js';
 import { consumeLaunch } from '../../../src/projects/cyberia/player/player-session.js';

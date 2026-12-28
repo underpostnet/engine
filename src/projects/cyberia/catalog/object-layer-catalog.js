@@ -24,9 +24,9 @@ import {
 import { objectLayerIdentity } from '../../../api/object-layer/object-layer.identity.js';
 import { publishObjectLayerBundle } from '../../../api/object-layer/object-layer.ipfs.js';
 import { AtlasSpriteSheetStore } from '../../../api/atlas-sprite-sheet/atlas-sprite-sheet.store.js';
-import { resolveObjectLayer } from '../../../server/domain/object-layer-resolver.js';
-import { CacheService } from '../../../server/storage/cache.js';
-import { DataQuery } from '../../../server/storage/data-query.js';
+import { resolveObjectLayer } from '../../../runtime/express/domain/object-layer-resolver.js';
+import { CacheService } from '../../../runtime/express/storage/cache.js';
+import { DataQuery } from '../../../runtime/express/storage/data-query.js';
 
 /** Definitions the runtime may serve: published ones, never a draft. */
 const PUBLISHED = Object.freeze({ origin: { $ne: 'draft' } });
