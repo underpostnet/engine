@@ -12,42 +12,49 @@ import compression from 'compression';
 import * as promClient from 'prom-client';
 import { createServer } from 'http';
 
-import { loggerFactory, loggerMiddleware } from '@underpost/runtime/logging';
+import { loggerFactory, loggerMiddleware } from '@underpostnet/runtime/logging';
 import { getCapVariableName, newInstance } from '../../client/components/core/CommonJs.js';
 import { MailerProvider } from '../../mailer/mailer-provider.js';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { createPeerServer } from '../../server/network/peer.js';
+import { createPeerServer } from './network/peer.js';
 import { createValkeyConnection } from '../../db/valkey/valkey.js';
-import { applySecurity } from '../../server/security/auth.js';
+import { applySecurity } from './security/auth.js';
 
-import { Config, devProxyHostFactory, isDevProxyContext, isTlsDevProxy } from '../../server/runtime/conf.js';
-import { developmentOrigins } from '../../server/network/router.js';
-import { metricsPathFactory } from '../../server/ops/monitoring.js';
+import {
+  developmentOrigins,
+  devProxyHostFactory,
+  isDevProxyContext,
+  isTlsDevProxy,
+  listenPortController,
+} from '@underpostnet/runtime/http';
 import {
   keepRawBody,
   publicRouteFallbackFactory,
   ssrViewHeaderRoutes,
   staticFileHeaders,
-} from '../../server/network/middlewares.js';
-import { publicRouteRenderersFactory } from '../../server/network/public-route-renderers.js';
-import { apiPathOf } from '../../server/domain/api-contract.js';
-import { TLS } from '../../server/network/tls.js';
-import { pathRouteForwarderFactory } from '../../server/network/proxy.js';
-import { pathRoutePlan, pathRouteSummary, routingHostsOf } from '../../server/network/path-routes.js';
+  terminalHandlersFactory,
+} from './network/middlewares.js';
+import { publicRouteRenderersFactory } from './network/public-route-renderers.js';
+import { apiPathOf, metricsPathFactory } from '@underpostnet/runtime/routes';
+import { pathRouteForwarderFactory } from './network/path-route-forwarder.js';
+import { pathRoutePlan, pathRouteSummary, routingHostsOf } from '@underpostnet/runtime/path-routes';
 import {
   apiAnnotationsOf,
   apiDocumentFactory,
   apiDocumentPathOf,
   ownRoutesOf,
-} from '../../server/domain/api-document.js';
-import { apiExtensionUrl, consumedApisOf } from '../../server/domain/consumed-api.js';
-import { buildApiModule } from '../../server/domain/api-module.js';
-import { latchRuntimeError } from '@underpost/runtime/status';
-
-import Underpost from '../../index.js';
-import { ssrMiddlewareFactory } from '../../server/build/pwa-builder.js';
+} from './domain/api-document.js';
+import { apiExtensionUrl, consumedApisOf } from './domain/consumed-api.js';
+import { buildApiModule } from './domain/api-module.js';
+import { latchRuntimeError } from '@underpostnet/runtime/status';
 
 const logger = loggerFactory(import.meta);
+
+/** Binds a server like {@link listenPortController}, and stops the start when it does not listen. */
+const listen = async (server, port, metadata) => {
+  if (!(await listenPortController(server, port, metadata)))
+    throw new Error(`${metadata.host}${metadata.path}: port ${port} does not listen`);
+};
 
 let requestCounter = null;
 
@@ -82,7 +89,6 @@ class ExpressService {
    * @param {string[]} [config.apis] - A list of API names to load and attach routers for.
    * @param {string[]} config.origins - Allowed origins for CORS.
    * @param {string} [config.directory] - The directory for static files (if overriding default).
-   * @param {boolean} [config.useLocalSsl] - Whether to use local SSL for the instance.
    * @param {string} [config.ws] - The WebSocket server name to use.
    * @param {object} [config.mailer] - Mailer configuration.
    * @param {object} [config.db] - Database configuration.
@@ -115,7 +121,6 @@ class ExpressService {
     publicRoutes,
     origins,
     directory,
-    useLocalSsl,
     ws,
     mailer,
     db,
@@ -152,7 +157,7 @@ class ExpressService {
     if (origins && isDevProxyContext())
       origins.push(devProxyHostFactory({ host, includeHttp: true, tls: isTlsDevProxy() }));
     // A development browser reaches every host on its local port, or through the dev proxy.
-    if (origins && process.env.NODE_ENV === 'development') origins = developmentOrigins(Config.default.server, origins);
+    if (origins && process.env.NODE_ENV === 'development') origins = developmentOrigins(confServer, origins);
     app.set('trust proxy', 1);
 
     const promRequestCounter = requestCounterOf();
@@ -237,7 +242,7 @@ class ExpressService {
         }
         return next();
       });
-      await Underpost.start.listenPortController(app, port, runningData);
+      await listen(app, port, runningData);
       return { portsUsed };
     }
 
@@ -259,9 +264,6 @@ class ExpressService {
 
     if (!apiBaseHost) {
       // Security and CORS — must run before swagger-ui so CSP headers are included in swagger responses
-      if (process.env.NODE_ENV === 'development' && useLocalSsl)
-        origins = origins.map((origin) => origin.replace('http', 'https'));
-
       applySecurity(app, {
         origin: origins,
       });
@@ -340,7 +342,7 @@ class ExpressService {
         const { options, meta, ioServer } = await createIoServer(server, { host, path, db, port, origins });
 
         // Listen on the main port for the WS server
-        await Underpost.start.listenPortController(ioServer, port, {
+        await listen(ioServer, port, {
           runtime: 'nodejs',
           client: null,
           host,
@@ -358,7 +360,7 @@ class ExpressService {
           origins,
           path,
         });
-        await Underpost.start.listenPortController(peerServer, peerPort, {
+        await listen(peerServer, peerPort, {
           runtime: 'nodejs',
           client: null,
           host,
@@ -377,26 +379,14 @@ class ExpressService {
       app.use(swaggerPath, swaggerUi.serveFiles(null, { swaggerUrl }), swaggerUi.setup(null, { swaggerUrl }));
     }
 
-    // SSR middleware loading
-    const ssr = await ssrMiddlewareFactory({ app, directory, rootHostPath, path });
-    for (const [_, ssrMiddleware] of Object.entries(ssr)) app.use(ssrMiddleware);
+    // The terminal handlers: an unmatched request and an unhandled error.
+    const { error500, error400 } = terminalHandlersFactory({ path });
+    app.use(error500);
+    app.use(error400);
 
-    // Start listening on the main port
-    // When behind a dev proxy (isDevProxyContext), the proxy handles TLS termination,
-    // so backend servers should listen on plain HTTP to be reachable via http://localhost:PORT
-    if (
-      (useLocalSsl || process.argv.find((arg) => arg === 'tls')) &&
-      process.env.NODE_ENV === 'development' &&
-      !isDevProxyContext()
-    ) {
-      if (!TLS.validateSecureContext()) TLS.issueCertificate();
-      const { ServerSSL } = await TLS.createSslServer(app);
-      forwarder?.attach(ServerSSL);
-      await Underpost.start.listenPortController(ServerSSL, port, runningData);
-    } else {
-      forwarder?.attach(server);
-      await Underpost.start.listenPortController(server, port, runningData);
-    }
+    // TLS terminates at the edge or at the development proxy: a host path listens on plain HTTP.
+    forwarder?.attach(server);
+    await listen(server, port, runningData);
 
     return { portsUsed };
   }

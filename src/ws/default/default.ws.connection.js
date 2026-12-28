@@ -3,7 +3,7 @@
  * @module ws/default/default.ws.connection
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { DefaultWsMainChannel } from './channels/default.ws.main.js';
 
 const logger = loggerFactory(import.meta);

@@ -1,6 +1,6 @@
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { EmailRender } from './email-render.js';
-import { apiPathOf } from '../server/domain/api-contract.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 
 /**
  * Module for configuring and sending emails using Nodemailer.

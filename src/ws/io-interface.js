@@ -4,7 +4,7 @@
  * @namespace SocketIoInterface
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { Socket } from 'socket.io';
 
 const logger = loggerFactory(import.meta);

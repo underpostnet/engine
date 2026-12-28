@@ -3,9 +3,9 @@ import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { getCapVariableName } from '../../client/components/core/CommonJs.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { isOciRuntime } from '@underpost/runtime/status';
-import { MONGODB_DEFAULT_AUTH_SOURCE, MONGODB_DEFAULT_REPLICA_SET } from '@underpost/runtime/mongodb';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { isOciRuntime } from '@underpostnet/runtime/status';
+import { MONGODB_DEFAULT_AUTH_SOURCE, MONGODB_DEFAULT_REPLICA_SET } from '@underpostnet/runtime/mongodb';
 
 /**
  * Module for connecting to and loading models for a MongoDB database using Mongoose.
