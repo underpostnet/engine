@@ -1,0 +1,72 @@
+name: CI | LAMP product image
+
+# Builds the dd-lampp image from its catalog build context and runs it once. It pushes and deploys nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/projects/lampp/**'
+      - 'src/server/build/package.js'
+      - 'src/server/runtime/**'
+      - 'src/server/git/**'
+      - '.github/workflows/lampp-image.ci.yml'
+
+permissions: {}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+
+      - name: Install from the lockfile
+        run: npm ci
+
+      - name: LAMP tests
+        run: node bin test lampp
+
+      - name: Build context from the catalog
+        run: node bin package dd-lampp --image-context "$RUNNER_TEMP/context"
+
+      - name: Build the image
+        run: docker build -t localhost/dd-lampp:ci "$RUNNER_TEMP/context"
+
+      # The status endpoint listens on PORT; the first site on PORT + 1.
+      - name: Run a static site, readiness, .git denial and SIGTERM stop
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP/run"
+          mkdir -p "$run/conf" "$run/site/.git"
+          printf '{"lampp.test":{"/":{"runtime":"lampp","client":null,"directory":"/srv/site"}}}' > "$run/conf/conf.server.json"
+          printf '{}' > "$run/conf/conf.client.json"
+          printf '{}' > "$run/conf/conf.ssr.json"
+          printf 'lampp ci\n' > "$run/site/index.html"
+          printf '[core]\n' > "$run/site/.git/config"
+          docker run -d --name lampp-ci -p 127.0.0.1:4000:4000 -p 127.0.0.1:4001:4001 \
+            -e DEPLOY_ID=dd-lampp -e NODE_ENV=production -e PORT=4000 \
+            -v "$run/conf:/app/engine-private/conf/dd-lampp:ro" -v "$run/site:/srv/site:ro" localhost/dd-lampp:ci
+          for attempt in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:4000/_internal/ready >/dev/null 2>&1 && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:4000/_internal/ready
+          test "$(curl -fsS -H 'Host: lampp.test' http://127.0.0.1:4001/)" = 'lampp ci'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: lampp.test' http://127.0.0.1:4001/.git/config)" = '404'
+          started=$(date +%s)
+          docker stop --time 20 lampp-ci
+          test "$(docker inspect --format '{{.State.ExitCode}}' lampp-ci)" = '0'
+          test $(( $(date +%s) - started )) -lt 15
+
+      - name: Container log
+        if: always()
+        run: docker logs lampp-ci 2>&1 | tail -n 200 || true
