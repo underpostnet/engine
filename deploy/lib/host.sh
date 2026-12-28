@@ -1,4 +1,4 @@
-# Host preparation for deploy/<deploy-id>/*.sh. Sourced, never executed directly.
+# Host preparation of the deploy scripts. Sourced, never executed directly.
 # Requires lib/github-actions-logging.sh for deploy_step.
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,24 +70,32 @@ host_config() {
 ENGINE_SRC_REPO="${ENGINE_SRC_REPO:-$(host_config ENGINE_SRC_REPO)}"
 ENGINE_SRC_PRIVATE_REPO="${ENGINE_SRC_PRIVATE_REPO:-$(host_config ENGINE_SRC_PRIVATE_REPO)}"
 
-# The deploy id a source repository belongs to: `engine-cyberia` and `engine-test-cyberia` are
-# both `dd-cyberia`. Pure shell on purpose — it resolves the manifest that makes the CLI
-# runnable, so it cannot be resolved by running the CLI. Prints nothing for a repository that
-# names no deploy (the monorepo itself), which callers read as "leave the checkout's own".
+# The deploy id a source repository belongs to: `engine-cyberia`, `engine-cyberia-private` and
+# `engine-cyberia-config-private` are all `dd-cyberia`. The shell twin of `parseRepositoryName`
+# (@underpostnet/runtime/repository), in the same match order. Pure shell on
+# purpose — it resolves the manifest that makes the CLI runnable, so it cannot be resolved by
+# running the CLI. Prints nothing for a repository that names no deploy (the engine, its
+# configuration repository, a product repository), which callers read as "leave the checkout's own".
 #
 # Usage: deploy_id_from_repo [owner/repo]
 deploy_id_from_repo() {
     local name="${1:-$ENGINE_SRC_REPO}"
     name="${name##*/}"
-    name="${name#engine-test-}"
-    name="${name#engine-}"
-    name="${name%-private}"
+    name="${name%.git}"
+    case "$name" in
+        engine | engine-private) return 0 ;;
+        engine-ghpkg-*) name="${name#engine-ghpkg-}" ;;
+        engine-*-config-private) name="${name#engine-}"; name="${name%-config-private}" ;;
+        engine-*-private) name="${name#engine-}"; name="${name%-private}" ;;
+        engine-*) name="${name#engine-}" ;;
+        *) return 0 ;;
+    esac
 
-    [ -n "$name" ] && [ "$name" != "engine" ] && printf 'dd-%s' "$name"
+    [ -n "$name" ] && printf 'dd-%s' "$name"
 }
 
-# The engine source repository of a deploy id on a source channel: `engine-<id>` on public, its
-# private mirror `engine-test-<id>` on private. Pure shell for the same reason as
+# The engine source repository of a deploy id on a source channel: `engine-<id>` on public,
+# `engine-<id>-private` on private. Pure shell for the same reason as
 # `deploy_id_from_repo`: the repository it names is the one that makes the CLI runnable.
 #
 # Usage: engine_source_repo <deploy-id> <public|private> [owner]
@@ -95,7 +103,7 @@ engine_source_repo() {
     local name="${1#dd-}"
     case "$2" in
         public) printf '%s/engine-%s' "${3:-underpostnet}" "$name" ;;
-        private) printf '%s/engine-test-%s' "${3:-underpostnet}" "$name" ;;
+        private) printf '%s/engine-%s-private' "${3:-underpostnet}" "$name" ;;
         *) echo "unknown source channel '$2': use public or private" >&2; return 1 ;;
     esac
 }
@@ -125,6 +133,35 @@ cluster_placement() {
         UNDERPOST_KUBECONFIG=*) eval "$placement" ;;
         *) echo "The CLI printed no placement: $placement" >&2; return 1 ;;
     esac
+}
+
+# Stops the script when the state of ${DEPLOY_ID} in ${DEPLOY_ENV:-production} does not take the operation: `--init`
+# takes an uninitialized target, `--sync` and no flag take an initialized one. A target that is in an operation, is
+# inconsistent or gives no answer takes none. Read-only. Needs the engine installed, so it runs after prepare_host
+# and before the first write.
+#
+# Usage: require_deploy_state [--sync|--init]
+require_deploy_state() {
+    deploy_step "Check $DEPLOY_ID deployment state" \
+        sudo -n -- /bin/bash -lc \
+        "cd $ENGINE_ROOT && node bin run deploy-state --deploy-id $DEPLOY_ID --env ${DEPLOY_ENV:-production}${1:+ $1}"
+}
+
+# The options of `run sync` for ${DEPLOY_ID} in ${DEPLOY_ENV:-production}. REPLICAS names the pods of the colour; without
+# it the rollout resolves the count. A production pod runs the image and the command of its deployment. Any other pod
+# clones its source and builds it at start.
+#
+# Usage: rollout_flags
+rollout_flags() {
+    local env="${DEPLOY_ENV:-production}"
+    local flags="--deploy-id $DEPLOY_ID --env $env --kubeadm"
+
+    flags="$flags${REPLICAS:+ --replicas $REPLICAS}${DEPLOY_SSH_KEY_PATH:+ --ssh-key-path $DEPLOY_SSH_KEY_PATH}"
+    if [ "$env" != production ]; then
+        flags="$flags --cmd '$(pod_bootstrap_cmd "$DEPLOY_ID" "$env" "${ENGINE_SRC_REPO:-$(engine_source_repo "$DEPLOY_ID" private)}"), \
+underpost start $DEPLOY_ID $env --build --run --skip-pull-repo-base'"
+    fi
+    printf '%s' "$flags"
 }
 
 # kubectl in the context of ${DEPLOY_ENV:-production}. `sudo` drops the environment, so the context
@@ -203,6 +240,27 @@ prepare_host() {
 
     install_deploy_dependencies "$engine_root" "$deploy_id"
 
+    deploy_step "Load host config" \
+        sudo -n -- /bin/bash -lc "cd $engine_root && node bin host load"
+}
+
+# Prepares the control-plane checkout without replacing it. The control plane is the canonical engine at the commit
+# the operator approved; a workload source never replaces it. Its dependencies and host configuration are installed
+# from that tree; the deployment descriptor refuses any other change in it.
+#
+# Usage: prepare_control_plane <engine-root> <approved-commit> <deploy-id>
+prepare_control_plane() {
+    local engine_root="$1" commit="$2" deploy_id="$3" head
+    if [ -z "$commit" ]; then
+        echo "CONTROL_PLANE_COMMIT is empty: name the approved engine commit of the control plane" >&2
+        return 1
+    fi
+    head="$(sudo -n -- git -C "$engine_root" rev-parse HEAD)"
+    if [ "$head" != "$commit" ]; then
+        echo "$engine_root stands at $head, not at the approved control-plane commit $commit" >&2
+        return 1
+    fi
+    install_deploy_dependencies "$engine_root" "$deploy_id"
     deploy_step "Load host config" \
         sudo -n -- /bin/bash -lc "cd $engine_root && node bin host load"
 }
@@ -297,11 +355,4 @@ npm install, \
 npm link --force, \
 test \"\$(readlink -f \"\$(command -v underpost)\")\" = \"\$(readlink -f ./bin/index.js)\", \
         underpost state set container-status ${deploy_id}-${env}-build-deployment"
-}
-
-# The private conf repository a deploy's pod reads. POD_SRC_PRIVATE_REPO overrides it.
-#
-# Usage: pod_private_repo <deploy-id>
-pod_private_repo() {
-    printf '%s' "${POD_SRC_PRIVATE_REPO:-underpostnet/engine-${1#dd-}-private}"
 }

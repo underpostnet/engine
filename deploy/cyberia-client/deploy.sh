@@ -4,33 +4,34 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/github-actions-logging.sh"
 source "$SCRIPT_DIR/../lib/host.sh"
+source "$SCRIPT_DIR/../lib/content-release.sh"
 source "$SCRIPT_DIR/../lib/release-sources.sh"
+source "$SCRIPT_DIR/../lib/instance-release.sh"
 
 DEPLOY_ID=dd-cyberia
+DEPLOY_ENV="${DEPLOY_ENV:-production}"
 INSTANCE_ID=mmo-client
-# The repository the instance image is built from.
-RELEASE_REPOSITORY=underpostnet/cyberia-client
-REPLICAS="${REPLICAS:-1}"
-# The source channel of every repository the deploy fetches: `public`, or `private` for the
-# private mirrors.
+# The component this instance family is in a release group.
+GROUP_COMPONENT=client
+# The approved replica count of the capacity plan. Unset keeps the count of the colour that serves: a run never
+# reduces replicas by omission.
+REPLICAS="${REPLICAS:-}"
+# The source channel of every repository the deploy fetches: production builds from the private channel.
 CYBERIA_SOURCE_CHANNEL="${CYBERIA_SOURCE_CHANNEL:-private}"
-ENGINE_SRC_REPO="$(engine_source_repo "$DEPLOY_ID" "$CYBERIA_SOURCE_CHANNEL")"
-ENGINE_SRC_PRIVATE_REPO="${ENGINE_SRC_PRIVATE_REPO:-underpostnet/engine-private}"
+# The control plane: the canonical engine checkout at the commit the operator approved; the deploy never replaces it.
+CONTROL_PLANE_COMMIT="${CONTROL_PLANE_COMMIT:-}"
+# The release group this run belongs to, when the release-group script of the workload runs it.
+RELEASE_GROUP="${RELEASE_GROUP:-}"
+# The public health of the promoted client, when the operator names one.
+INSTANCE_HEALTH_URL="${INSTANCE_HEALTH_URL:-}"
 
 main() {
     deploy_start "Starting remote deploy"
 
-    prepare_host "$ENGINE_ROOT"
+    prepare_control_plane "$ENGINE_ROOT" "$CONTROL_PLANE_COMMIT" "$DEPLOY_ID"
 
-    # The server and client checkouts carry the instance manifests; this instance's image is
-    # released from the revision the deployment lock pins.
+    # The deployment lock of cyberia-deployment pins the client revision the image builds from.
     sync_release_sources "$CYBERIA_SOURCE_CHANNEL"
-    local revision
-    revision="$(checkout_revision "${RELEASE_REPOSITORY##*/}")"
-
-    deploy_step "Build $DEPLOY_ID configuration" \
-    sudo -n -- /bin/bash -lc \
-    "cd $ENGINE_ROOT && node bin/build $DEPLOY_ID --conf"
 
     cluster_placement
 
@@ -43,21 +44,7 @@ main() {
     deploy_step "Wait for gateway rollout" \
     cluster_kubectl rollout status deployment/underpost-gateway -n "$UNDERPOST_NAMESPACE_PLATFORM" --timeout=5m
 
-    # The public channel runs the image CI built for the revision; the private channel builds it
-    # here. Either way the instance runs it by digest.
-    local build_path=""
-    [ "$CYBERIA_SOURCE_CHANNEL" = public ] || build_path="$ENGINE_ROOT/${RELEASE_REPOSITORY##*/}"
-    deploy_step "Deploy $DEPLOY_ID $INSTANCE_ID instance at $revision" \
-    sudo -n -- /bin/bash -lc \
-    "cd $ENGINE_ROOT && node bin run instance \
-          --kubeadm \
-          --replicas ${REPLICAS} \
-          --source-revision $revision \
-          ${build_path:+--build-path $build_path} \
-          --image-pull-policy IfNotPresent \
-          --ssh-key-path ${DEPLOY_SSH_KEY_PATH} \
-          --deploy-id $DEPLOY_ID \
-    --instance-id $INSTANCE_ID"
+    deploy_instance_family
 }
 
 main "$@"

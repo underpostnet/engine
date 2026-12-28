@@ -16,7 +16,7 @@ engine_api_origin() {
 
 # The versioned API path the engine serves, from its one source (`DOMAIN_API_VERSION`).
 engine_api_path() {
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node --input-type=module -e \"import('./src/server/domain/api-contract.js').then((contract) => process.stdout.write(contract.API_BASE_PATH))\""
+    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node --input-type=module -e \"import('./packages/underpost-runtime/src/routes.js').then((contract) => process.stdout.write(contract.API_BASE_PATH))\""
 }
 
 # The colour the stable traffic Service routes to: the same selector the engine reads.
@@ -51,24 +51,30 @@ live_image() {
         -o jsonpath='{.spec.template.spec.containers[0].image}'
 }
 
-# Projects the credentials of a data release into their own Secret, in the namespace of the release
-# Jobs: only the keys the `data-release` configuration scope names.
+# Outside production, projects the credentials of a data release into their own Secret, in the namespace of the
+# release Jobs: only the keys the `data-release` configuration scope names. A production Job reads the immutable
+# data-release Secret of its engine deployment instead.
 apply_release_secret() {
+    [ "$DEPLOY_ENV" != production ] || return 0
     sudo -n -- /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin app apply --env $DEPLOY_ENV --args deploy-id=$DEPLOY_ID,scope=data-release"
 }
 
 # One command line in a Release Job, on the engine this host deploys, in the namespace of the release
-# Jobs. The image's own `.env` is removed, so the data-release Secret is the only source of credentials.
+# Jobs. The image's own `.env` is removed, so the data-release Secret is the only source of credentials:
+# that of DEPLOYMENT_ID when it is set, of the newest verified deployment otherwise. JOB_STEP names the step of
+# the release group RELEASE_GROUP the Job is; the group records its intent and result.
 #
-# Usage: release_job <job-id> <image> <command line>
+# Usage: [JOB_STEP=<step>] release_job <job-id> <image> <command line>
 release_job() {
     local job_id="$1"
     local image="$2"
     local command="$3"
+    local group_flags=""
+    [ -z "${RELEASE_GROUP:-}" ] || [ -z "${JOB_STEP:-}" ] || group_flags="--group $RELEASE_GROUP --step $JOB_STEP"
     sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin source-release job $job_id \
-        --deploy-id $DEPLOY_ID --env $DEPLOY_ENV --scope data-release \
-        --image '$image' --set-env NODE_ENV=$DEPLOY_ENV,OBJECT_LAYER_API_ORIGIN=$OBJECT_LAYER_API_ORIGIN \
+        --deploy-id $DEPLOY_ID --env $DEPLOY_ENV --scope data-release ${DEPLOYMENT_ID:+--deployment $DEPLOYMENT_ID} \
+        $group_flags --image '$image' --set-env NODE_ENV=$DEPLOY_ENV,OBJECT_LAYER_API_ORIGIN=$OBJECT_LAYER_API_ORIGIN \
         --cmd 'rm -f .env && $command'"
 }
 
@@ -229,7 +235,7 @@ wait_for_client_bundle() {
     local reference="$1"
     local timeout="${2:-300}"
     local waited=0
-    until sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin run verify-bundle --deploy-id $DEPLOY_ID --bundle $reference"; do
+    until sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin pwa bundle verify --deploy-id $DEPLOY_ID --bundle $reference"; do
         waited=$((waited + 5))
         if [ "$waited" -ge "$timeout" ]; then
             echo "Timed out after ${timeout}s waiting for client bundle $reference" >&2

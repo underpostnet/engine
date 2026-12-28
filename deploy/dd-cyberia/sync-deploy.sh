@@ -9,28 +9,40 @@ source "$SCRIPT_DIR/../lib/content-release.sh"
 
 DEPLOY_ID=dd-cyberia
 DEPLOY_ENV="${DEPLOY_ENV:-production}"
-REPLICAS="${REPLICAS:-1}"
+# The approved replica count of the capacity plan. Unset keeps the count of the colour that serves: a run never
+# reduces replicas by omission.
+REPLICAS="${REPLICAS:-}"
 # The source channel of every repository the deploy fetches: `public`, or `private` for the private
 # mirrors. A private release is the same production release.
 CYBERIA_SOURCE_CHANNEL="${CYBERIA_SOURCE_CHANNEL:-private}"
-# The source the pod bootstraps from, and the private configuration each side reads: the host
-# takes the monorepo conf, the pod takes this deploy's own conf repository.
-ENGINE_SRC_REPO="$(engine_source_repo "$DEPLOY_ID" "$CYBERIA_SOURCE_CHANNEL")"
-ENGINE_SRC_PRIVATE_REPO="${ENGINE_SRC_PRIVATE_REPO:-underpostnet/engine-private}"
-POD_SRC_PRIVATE_REPO="$(pod_private_repo "$DEPLOY_ID")"
+# The control plane: the canonical engine checkout at ENGINE_ROOT, at the commit the operator approved. The deploy runs
+# it and never replaces it. The workload source the image builds from is the private source channel, at the exact
+# commit the descriptor resolves; it was generated from this control-plane commit. A pod reads only the immutable
+# ConfigMap and Secret of its deployment descriptor.
+CONTROL_PLANE_COMMIT="${CONTROL_PLANE_COMMIT:-}"
+# The instances the deployment descriptor names.
+DEPLOY_INSTANCES="${DEPLOY_INSTANCES:-mmo-server,mmo-client}"
+# The release group this run belongs to (`node bin deployment group-plan`): it records each step and refuses a step
+# whose dependencies are not done. release-group.sh beside this script plans it and runs the components in order.
+RELEASE_GROUP="${RELEASE_GROUP:-}"
+# The step of the release group this run began and did not end: a failure records it failed.
+GROUP_STEP_OPEN=""
 
 # Bundle mode: the host builds the client once, TypeDoc included, and publishes one immutable
 # bundle; every pod restores that exact bundle and never compiles the client. A production deploy
 # runs only in bundle mode. BUNDLE_MODE=0 has a development pod build from source.
 BUNDLE_MODE="${BUNDLE_MODE:-1}"
 BUNDLE_SPLIT="${BUNDLE_SPLIT:-8}"
-# The engine commit this deploy builds: the bundle and every pod run this exact source.
+# The control-plane commit the bundle builds from, and the workload source commit the image builds from.
 ENGINE_REVISION=""
+WORKLOAD_REVISION=""
+# The image is built here and exists only in the node runtimes: it is never pulled.
+IMAGE_PULL_POLICY=Never
 # The bundle the host publishes: the reference every pod of this deploy restores.
 CLIENT_BUNDLE=""
-# `mv` into a directory that already exists nests the checkout inside it rather than replacing
-# it, and the pod would then load whatever conf the image carried.
-POD_SRC_PRIVATE_DIR="${POD_SRC_PRIVATE_REPO##*/}"
+# The deployment descriptor of this run, and the colour it deploys.
+DEPLOYMENT_ID=""
+CANDIDATE_COLOUR=""
 
 # The instances a content release carries: every world the deploy topology serves, unless
 # CONTENT_INSTANCES names others. The release id: the engine version and commit and the locked
@@ -51,7 +63,7 @@ DISCARD_LIVE_CHANGES="${DISCARD_LIVE_CHANGES:-}"
 DISCARD_REASON="${DISCARD_REASON:-}"
 
 # The routing a traffic switch applies: the sync and a switch back render the same routes.
-ROUTING_FLAGS="--replicas $REPLICAS --timeout-response 10000ms"
+ROUTING_FLAGS="--kubeadm --timeout-response 10000ms"
 
 # What served before this deploy, and how far it got: `switched` from the rollout on, `promoting`
 # once the release it replaces is known, `committed` once the new release serves. A failure
@@ -59,6 +71,11 @@ ROUTING_FLAGS="--replicas $REPLICAS --timeout-response 10000ms"
 PREVIOUS_COLOUR=""
 PREVIOUS_RELEASE=""
 RELEASE_STATE=""
+# 1 once a stage may have loaded an image on a node, and once one may have written a Kubernetes object.
+HOST_CHANGED=0
+CLUSTER_CHANGED=0
+# RECOVER_DEPLOYMENT=<deployment-id> closes a deployment whose run stopped, from its descriptor alone.
+RECOVER_DEPLOYMENT="${RECOVER_DEPLOYMENT:-}"
 
 # Public origins the readiness stage probes once the new colour serves.
 CYBERIA_SERVER_ORIGIN="${CYBERIA_SERVER_ORIGIN:-https://server.cyberiaonline.com}"
@@ -70,6 +87,36 @@ engine_version() {
 
 engine_commit() {
     sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && git rev-parse HEAD" | tr -d '\n'
+}
+
+# One operation on the deployment descriptor of this run.
+#
+# Usage: deployment <operation> [args...]
+deployment() {
+    local operation="$1"
+    shift
+    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment $operation $DEPLOYMENT_ID $*"
+}
+
+# One step of the release group of this run, when there is one: begin, done or failed.
+#
+# Usage: group_step <step> <begin|done|failed> [error]
+group_step() {
+    [ -n "$RELEASE_GROUP" ] || return 0
+    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment group-step $RELEASE_GROUP --step $1 --$2 \
+      ${3:+--error \"$3\"}"
+    case "$2" in
+        begin) GROUP_STEP_OPEN="$1" ;;
+        *) GROUP_STEP_OPEN="" ;;
+    esac
+}
+
+# Refuses a release group with no content release: its steps depend on the content candidate.
+require_group_content() {
+    if [ -n "$RELEASE_GROUP" ] && [ "$SKIP_CONTENT_RELEASE" = 1 ]; then
+        echo "RELEASE_GROUP=$RELEASE_GROUP needs the content release: unset SKIP_CONTENT_RELEASE" >&2
+        exit 1
+    fi
 }
 
 # Refuses a production deploy whose pods would build the client from source.
@@ -85,45 +132,71 @@ require_bundle_mode() {
 # Every product repository from the same channel: the deployment at its branch tip, and every other
 # one at the exact revision the deployment lock pins.
 stage_sources() {
-    prepare_host "$ENGINE_ROOT"
+    prepare_control_plane "$ENGINE_ROOT" "$CONTROL_PLANE_COMMIT" "$DEPLOY_ID"
     sync_release_sources "$CYBERIA_SOURCE_CHANNEL"
+}
+
+# ── Plan — The deployment descriptor ──────────────────────────────────────────────────────
+#
+# The descriptor is written before any production change and records every later stage. Resolving it
+# reads the exact engine, engine-private and product commits, and refuses an engine checkout with changes.
+stage_plan() {
+    DEPLOYMENT_ID="$(sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin deployment plan $DEPLOY_ID \
+      --env $DEPLOY_ENV --channel $CYBERIA_SOURCE_CHANNEL --instances $DEPLOY_INSTANCES \
+      ${RELEASE_GROUP:+--group $RELEASE_GROUP} \
+      ${UNDERPOST_NODES_WORKLOADS:+--nodes '${UNDERPOST_NODES_WORKLOADS// /,}'}" | tail -n 1)"
+    case "$DEPLOYMENT_ID" in
+        dep-*) ;;
+        *) echo "No deployment id: '$DEPLOYMENT_ID'" >&2; exit 1 ;;
+    esac
+    echo "$RUN_QUIET_NODE_TAG deployment=$DEPLOYMENT_ID"
+    group_step engine.resolved begin
+    deploy_step "Resolve $DEPLOYMENT_ID sources" deployment record --state resolved
+    group_step engine.resolved done
+}
+
+# The catalog dependencies the host installs: the deploy manifest the descriptor records.
+stage_install() {
+    deploy_step "Install $DEPLOY_ID catalog dependencies" \
+        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin package $DEPLOY_ID --install"
+    deploy_step "Clean build artifacts" \
+        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin discard $ENGINE_ROOT $ENGINE_ROOT/engine-private --root --force"
 }
 
 # ── Stage B — Immutable build artifacts ───────────────────────────────────────────────────
 stage_build() {
-    deploy_step "Install $DEPLOY_ID catalog dependencies" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin package $DEPLOY_ID --install"
-    deploy_step "Clean build artifacts" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin run clean"
-
-    # The image is the deploy's identity. A version tag names one published build; a floating
-    # tag names whatever was pushed last and is refused unless the operator says so. Either way a
-    # tag can be pushed again, so every pod and Job of this deploy runs the digest it resolves to now.
-    local version image_tag
+    # The image is the deploy's identity, and every pod and Job runs it by digest. `deployment build` stages the
+    # workload source and the locked product sources at their exact commits, with no .git, .env* or credential,
+    # builds with no build secret, checks the image layer by layer, writes its SBOM and provenance, and loads it into
+    # each workload node. It records the distribute intent, then `built` and `distributed`.
+    local version
     version="$(engine_version)"
-    image_tag="${DEPLOY_IMAGE:-underpost/engine-cyberia:v${version}}"
-    case "$image_tag" in
-        *:latest)
-            if [ "${ALLOW_LATEST_IMAGE:-0}" != "1" ]; then
-                echo "DEPLOY_IMAGE=$image_tag is a floating tag; pin a version tag or digest, or set ALLOW_LATEST_IMAGE=1" >&2
-                exit 1
-            fi
-            ;;
-    esac
-    # The workload nodes pull the image and resolve its digest: it lands where the pods run.
-    DEPLOY_IMAGE="$(sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin image --digest '$image_tag'${UNDERPOST_NODES_WORKLOADS:+ --nodes '${UNDERPOST_NODES_WORKLOADS// /,}' --ssh-key-path '$DEPLOY_SSH_KEY_PATH'}" | tail -n 1)"
-    local content_revision
     ENGINE_REVISION="$(engine_commit)"
+    WORKLOAD_REVISION="$(deployment show --field sources.workload.commit | tail -n 1)"
+    group_step engine.built begin
+    HOST_CHANGED=1
+    deploy_step "Build and distribute the $DEPLOYMENT_ID image" \
+        deployment build ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path "$DEPLOY_SSH_KEY_PATH"}
+    group_step engine.built done
+    group_step engine.distributed begin
+    group_step engine.distributed done
+    DEPLOY_IMAGE="$(deployment show --field artifacts.image.reference | tail -n 1)"
+    case "$DEPLOY_IMAGE" in
+        *@sha256:*) ;;
+        *) echo "No image digest for $DEPLOYMENT_ID: '$DEPLOY_IMAGE'" >&2; exit 1 ;;
+    esac
+    local content_revision
     content_revision="$(checkout_revision cyberia-content)"
     CONTENT_RELEASE_ID="${CONTENT_RELEASE_ID:-v${version}-${ENGINE_REVISION:0:7}-${content_revision:0:8}}"
     CONTENT_RELEASE_ID="$(printf '%s' "$CONTENT_RELEASE_ID" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-')"
     ENGINE_API_PATH="$(engine_api_path)"
     CYBERIA_API_ORIGIN="$(engine_api_origin)"
-    echo "$RUN_QUIET_NODE_TAG image=$image_tag digest=${DEPLOY_IMAGE#*@} release=$CONTENT_RELEASE_ID engine=$ENGINE_REVISION channel=$CYBERIA_SOURCE_CHANNEL"
+    echo "$RUN_QUIET_NODE_TAG image=$DEPLOY_IMAGE workload=$WORKLOAD_REVISION release=$CONTENT_RELEASE_ID engine=$ENGINE_REVISION"
 }
 
 # ── Stage C — Configuration ───────────────────────────────────────────────────────────────
 stage_configuration() {
+    CLUSTER_CHANGED=1
     deploy_step "Load $DEPLOY_ID $DEPLOY_ENV environment" \
         sudo -n -- /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin app load --env $DEPLOY_ENV --args deploy-id=$DEPLOY_ID"
@@ -142,18 +215,22 @@ stage_configuration() {
         deploy_step "Build the locked content artifact" build_locked_content_artifact
         deploy_step "Build and publish $DEPLOY_ID client bundle" \
             sudo -n -- /bin/bash -lc \
-            "cd $ENGINE_ROOT && node bin run push-bundle --deploy-id $DEPLOY_ID --split $BUNDLE_SPLIT --release $CONTENT_RELEASE_ID --image '$DEPLOY_IMAGE'"
+            "cd $ENGINE_ROOT && node bin pwa bundle push --deploy-id $DEPLOY_ID --split $BUNDLE_SPLIT --release $CONTENT_RELEASE_ID --image '$DEPLOY_IMAGE'"
         CLIENT_BUNDLE="$(client_bundle_reference)"
         echo "$RUN_QUIET_NODE_TAG client-bundle=$CLIENT_BUNDLE"
     fi
+    deploy_step "Record $DEPLOYMENT_ID artifacts" \
+        deployment record ${CLIENT_BUNDLE:+--bundle "'$CLIENT_BUNDLE'"} --content-release "$CONTENT_RELEASE_ID"
 
-    # The pod replaces ./engine-private with a clone of its conf repository, so this publishes
-    # the deploy's conf there — client-bundle.json included — before the pod starts.
-    deploy_step "Build $DEPLOY_ID configuration" \
-        sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin/build $DEPLOY_ID --conf"
+    # The configuration repository at its exact head and the sealed environments at the resolved engine-private
+    # commit become one immutable ConfigMap, one immutable Secret and the immutable data-release Secret of the Release
+    # Jobs. Nothing is written to GitHub.
+    group_step engine.configured begin
+    deploy_step "Materialize $DEPLOYMENT_ID configuration" deployment configure
+    group_step engine.configured done
 }
 
-# The bundle push-bundle published, as the deployment conf names it.
+# The bundle `pwa bundle push` published, as the deployment conf names it.
 client_bundle_reference() {
     sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node -p \"require('./engine-private/conf/$DEPLOY_ID/client-bundle.json').reference\"" | tr -d '\n'
 }
@@ -200,8 +277,7 @@ resolve_discard_release() {
 # candidate database and validates it there, against the Object Layer authority. Players keep the
 # active release. A rerun resumes the same release, and a validated one is left as it is.
 stage_runtime_indexes() {
-    deploy_step "Project data-release credentials" apply_release_secret
-    deploy_step "Sync runtime indexes" \
+    JOB_STEP=data.runtime-indexes deploy_step "Sync runtime indexes" \
         release_job "runtime-indexes" "$DEPLOY_IMAGE" "node bin/cyberia runtime-indexes --apply"
 }
 
@@ -210,7 +286,7 @@ stage_content_candidate() {
     deploy_step "Prepare content release $CONTENT_RELEASE_ID" \
         sudo -n -- /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin/cyberia content release prepare $CONTENT_RELEASE_ID --channel $CYBERIA_SOURCE_CHANNEL"
-    deploy_step "Build content release $CONTENT_RELEASE_ID" \
+    JOB_STEP=content.candidate deploy_step "Build content release $CONTENT_RELEASE_ID" \
         content_release_job "$CONTENT_RELEASE_ID" "$DEPLOY_IMAGE" \
         build "$CONTENT_RELEASE_ID" --from source ${CONTENT_INSTANCES:+--instances "$CONTENT_INSTANCES"}
     resolve_discard_release
@@ -224,32 +300,27 @@ stage_content_candidate() {
 # ── Stage E — Application rollout ──────────────────────────────────────────────────────
 
 stage_rollout() {
-    local pod_cmd sync_flags=""
-    local start_flags="--build --run --skip-pull-repo-base --skip-pull-private-repo"
-    if [ "$BUNDLE_MODE" = "1" ]; then
-        start_flags="$start_flags --bundle $CLIENT_BUNDLE"
-        # The bundle carries the SSR views: the host renders none again.
-        sync_flags="--skip-full-build"
-    fi
-    pod_cmd="$(pod_bootstrap_cmd $DEPLOY_ID $DEPLOY_ENV "$ENGINE_SRC_REPO" "$ENGINE_REVISION"), \
-        underpost clone ${POD_SRC_PRIVATE_REPO}, \
-        sudo rm -rf ./engine-private, \
-        sudo mv ./${POD_SRC_PRIVATE_DIR} ./engine-private, \
-        underpost app load --env $DEPLOY_ENV --args deploy-id=$DEPLOY_ID, \
-        underpost start $DEPLOY_ID $DEPLOY_ENV $start_flags"
-
+    local sync_flags=""
+    # The bundle carries the SSR views: the host renders none again.
+    [ "$BUNDLE_MODE" = "1" ] && sync_flags="--skip-full-build"
+    # The pod command, its image digest, ConfigMap and Secret come from the descriptor; the pod clones nothing.
+    group_step engine.candidate-ready begin
+    deploy_step "Record $DEPLOYMENT_ID rollout" \
+        deployment record --state applied --colour "$CANDIDATE_COLOUR" ${PREVIOUS_COLOUR:+--previous-colour "$PREVIOUS_COLOUR"}
+    RELEASE_STATE=switched
     deploy_step "Sync $DEPLOY_ID cluster" \
         sudo -n -- /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin run sync \
           --deploy-id $DEPLOY_ID \
+          --deployment $DEPLOYMENT_ID \
+          ${REPLICAS:+--replicas $REPLICAS} \
           $ROUTING_FLAGS \
-          --image '${DEPLOY_IMAGE}' \
-          --kubeadm \
           --deploy-id-cron-jobs none \
           --ssh-key-path ${DEPLOY_SSH_KEY_PATH} \
-          --image-pull-policy Always \
-          ${sync_flags} \
-          --cmd '${pod_cmd}'"
+          --image-pull-policy $IMAGE_PULL_POLICY \
+          ${sync_flags}"
+    # Each pod of the colour runs the descriptor's image digest and mounts its ConfigMap and Secret.
+    deploy_step "Verify $CANDIDATE_COLOUR pods of $DEPLOYMENT_ID" deployment verify --colour "$CANDIDATE_COLOUR"
 }
 
 # ── Stage F — Readiness ───────────────────────────────────────────────────────────────────
@@ -261,23 +332,33 @@ stage_readiness() {
     if [ "$BUNDLE_MODE" = "1" ]; then
         deploy_step "Client bundle served" wait_for_client_bundle "$CLIENT_BUNDLE" "$READINESS_TIMEOUT"
     fi
+    group_step engine.candidate-ready done
 }
 
 # ── Stage G — Promotion ───────────────────────────────────────────────────────────────────
 stage_promotion() {
     if content_release_skipped "content promotion"; then
+        deploy_step "Record $DEPLOYMENT_ID promotion" deployment record --state promoted
         RELEASE_STATE=committed
+        deploy_step "Record $DEPLOYMENT_ID verified" deployment record --state verified
         return 0
     fi
     PREVIOUS_RELEASE="$(served_content_release "$CYBERIA_API_ORIGIN/$ENGINE_API_PATH")"
+    deploy_step "Record $DEPLOYMENT_ID content release before promotion" \
+        deployment record --previous-content-release "'$PREVIOUS_RELEASE'"
     RELEASE_STATE=promoting
-    deploy_step "Promote content release $CONTENT_RELEASE_ID" \
-        content_release_job "content-release-promote" "$DEPLOY_IMAGE" promote "$CONTENT_RELEASE_ID" $(discard_flags)
+    JOB_STEP=content.promoted deploy_step "Promote content release $CONTENT_RELEASE_ID" \
+        content_release_job "content-release-promote" "$DEPLOY_IMAGE" promote \
+        "$CONTENT_RELEASE_ID" $(discard_flags)
     deploy_step "Runtime serves $CONTENT_RELEASE_ID" \
         wait_for_content_release "$CYBERIA_API_ORIGIN/$ENGINE_API_PATH" "$CONTENT_RELEASE_ID" "$READINESS_TIMEOUT"
     deploy_step "Cyberia server ready" \
         wait_for_http "$CYBERIA_SERVER_ORIGIN/api/v1/health/ready" "$READINESS_TIMEOUT"
+    deploy_step "Record $DEPLOYMENT_ID promotion" deployment record --state promoted
     RELEASE_STATE=committed
+    group_step engine.verified begin
+    deploy_step "Record $DEPLOYMENT_ID verified" deployment record --state verified
+    group_step engine.verified done
     deploy_step "Prune content releases" \
         content_release_job "content-release-prune" "$DEPLOY_IMAGE" prune --keep "$CONTENT_RELEASES_KEEP"
     deploy_step "Prune the release store" \
@@ -291,46 +372,103 @@ stage_bundle_retention() {
     keep="$(deployed_client_bundles)"
     deploy_step "Prune client bundles" \
         sudo -n -- /bin/bash -lc \
-        "cd $ENGINE_ROOT && node bin run prune-bundles --deploy-id $DEPLOY_ID --bundle ${CLIENT_BUNDLE}${keep:+,$keep}"
+        "cd $ENGINE_ROOT && node bin pwa bundle prune --deploy-id $DEPLOY_ID --bundle ${CLIENT_BUNDLE}${keep:+,$keep}"
 }
 
-# ── Revert ────────────────────────────────────────────────────────────────────────────────
+# ── Finish ────────────────────────────────────────────────────────────────────────────────
 #
-# A deploy that fails after its traffic switch and before its release commits restores what served
-# before it: the content release, when this deploy's release became the active one, then the colour.
-revert_release() {
+# The exit of a planned deploy records its end in the descriptor. A failure before the rollout leaves the serving
+# colour as it was. A failure after the rollout and before the release commits restores what served before it.
+finish_deployment() {
     local status=$?
     trap - EXIT
-    if [ "$status" -ne 0 ] && [ -n "$RELEASE_STATE" ] && [ "$RELEASE_STATE" != committed ]; then
-        if [ "$RELEASE_STATE" = promoting ] && [ "$PREVIOUS_RELEASE" != "$CONTENT_RELEASE_ID" ]; then
-            deploy_step "Roll back content release $CONTENT_RELEASE_ID" \
-                content_release_job "content-release-rollback" "$DEPLOY_IMAGE" rollback --from "$CONTENT_RELEASE_ID" \
-                || echo "Content rollback failed: run deploy/$DEPLOY_ID/content-release.sh rollback" >&2
-        fi
-        if [ -n "$PREVIOUS_COLOUR" ] && [ "$(live_colour || true)" != "$PREVIOUS_COLOUR" ]; then
-            deploy_step "Route $DEPLOY_ID back to $PREVIOUS_COLOUR" \
-                sudo -n -- /bin/bash -lc \
-                "cd $ENGINE_ROOT && node bin run promote $DEPLOY_ID,$DEPLOY_ENV --traffic $PREVIOUS_COLOUR $ROUTING_FLAGS" \
-                || echo "Traffic revert failed: route $DEPLOY_ID to $PREVIOUS_COLOUR by hand" >&2
+    if [ "$status" -ne 0 ] && [ -n "$GROUP_STEP_OPEN" ]; then
+        group_step "$GROUP_STEP_OPEN" failed "exit $status" || true
+    fi
+    if [ "$status" -ne 0 ] && [ -n "$DEPLOYMENT_ID" ]; then
+        if [ -z "$RELEASE_STATE" ] && [ "$HOST_CHANGED" = 0 ]; then
+            deployment record --state failed-before-host-change --error "'exit $status before a host change'" || true
+        elif [ -z "$RELEASE_STATE" ] && [ "$CLUSTER_CHANGED" = 0 ]; then
+            deployment record --state failed-before-kubernetes-change \
+                --error "'exit $status before a Kubernetes change'" || true
+        elif [ -z "$RELEASE_STATE" ]; then
+            deployment record --state failed-before-promotion --error "'exit $status before the rollout'" || true
+        elif [ "$RELEASE_STATE" = committed ]; then
+            deployment record --error "'exit $status after the release committed'" || true
+        else
+            revert_release "$status"
         fi
     fi
     exit "$status"
 }
 
+# Restores the content release, when this deploy's release became the active one, then the colour. The previous
+# colour's pods still run the previous deployment's image, ConfigMap and Secret; its descriptor verifies them.
+#
+# Usage: revert_release <exit-status>
+revert_release() {
+    local failed=0
+    deployment record --state rollback-started --error "'exit $1 during $RELEASE_STATE'" || true
+    if [ "$RELEASE_STATE" = promoting ] && [ "$PREVIOUS_RELEASE" != "$CONTENT_RELEASE_ID" ]; then
+        deploy_step "Roll back content release $CONTENT_RELEASE_ID" \
+            content_release_job "content-release-rollback" "$DEPLOY_IMAGE" rollback --from "$CONTENT_RELEASE_ID" \
+            || { failed=1; echo "Content rollback failed: run deploy/$DEPLOY_ID/content-release.sh rollback" >&2; }
+    fi
+    # The promotion verifies the pods of the previous deployment and closes the rollout that stopped. It changes no
+    # route when the previous colour serves and no operation stopped.
+    if [ -n "$PREVIOUS_COLOUR" ]; then
+        deploy_step "Route $DEPLOY_ID back to $PREVIOUS_COLOUR" \
+            sudo -n -- /bin/bash -lc \
+            "cd $ENGINE_ROOT && node bin run promote --deployment $DEPLOYMENT_ID --rollback --recover $ROUTING_FLAGS" \
+            || { failed=1; echo "Traffic revert failed: route $DEPLOY_ID to $PREVIOUS_COLOUR by hand" >&2; }
+    fi
+    if [ "$failed" = 0 ]; then
+        deployment record --state rolled-back || true
+    else
+        deployment record --state rollback-failed || true
+    fi
+}
+
+# Closes the deployment RECOVER_DEPLOYMENT names after its run stopped: `deployment recover` records it failed, or
+# records `rollback-started` and prints the rollback inputs, which revert_release then restores.
+recover_deployment() {
+    local key value output
+    DEPLOYMENT_ID="$RECOVER_DEPLOYMENT"
+    output="$(deployment recover)"
+    while IFS='=' read -r key value; do
+        case "$key" in
+            PREVIOUS_COLOUR | CANDIDATE_COLOUR | RELEASE_STATE | CONTENT_RELEASE_ID | PREVIOUS_RELEASE | \
+                DEPLOY_IMAGE) printf -v "$key" '%s' "$value" ;;
+        esac
+    done <<<"$output"
+    if [ -n "$RELEASE_STATE" ]; then revert_release "recovered"; fi
+}
+
 main() {
+    if [ -n "$RECOVER_DEPLOYMENT" ]; then
+        deploy_start "Recovering deployment $RECOVER_DEPLOYMENT"
+        cluster_placement
+        recover_deployment
+        return 0
+    fi
     require_bundle_mode
     require_discard_reason
+    require_group_content
     deploy_start "Starting remote sync and deploy"
     stage_sources
     # Read once: every later stage and its subshells take the placement of this shell.
     cluster_placement
+    require_deploy_state --sync
+    stage_install
+    trap finish_deployment EXIT
+    stage_plan
     stage_build
     stage_configuration
     stage_runtime_indexes
     stage_content_candidate
     PREVIOUS_COLOUR="$(serving_colour || true)"
-    RELEASE_STATE=switched
-    trap revert_release EXIT
+    # The colour run sync deploys: the one the traffic Service does not route to. The descriptor records it.
+    if [ "$(live_colour || true)" = green ]; then CANDIDATE_COLOUR=blue; else CANDIDATE_COLOUR=green; fi
     stage_rollout
     stage_readiness
     stage_promotion
