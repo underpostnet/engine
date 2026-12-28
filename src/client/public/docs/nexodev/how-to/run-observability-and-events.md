@@ -38,14 +38,14 @@ Nothing in this stack is hand-configured. Scrape targets are derived from the sa
 
 Five responsibilities, each owned by exactly one place. Nothing detects and acts; nothing routes and communicates.
 
-| Responsibility  | Owner                          | Holds                                                       |
-| --------------- | ------------------------------ | ----------------------------------------------------------- |
+| Responsibility  | Owner                                                 | Holds                                                       |
+| --------------- | ----------------------------------------------------- | ----------------------------------------------------------- |
 | **semantics**   | `packages/underpost-cli/src/cli/event.js`             | What an event means, who it affects, and how it is repaired |
 | **rendering**   | `packages/underpost-cli/src/server/ops/monitoring.js` | Configuration and manifests, as pure functions              |
-| **detect**      | Prometheus + Blackbox          | Probes the subject and evaluates the rule                   |
-| **route**       | Alertmanager                   | Groups a firing alert and delivers it to the dispatcher     |
-| **act**         | the event handler              | Runs the remediation on the resolved subject                |
-| **communicate** | `conf.event.json`              | The providers and subscribers each event's outcome reaches  |
+| **detect**      | Prometheus + Blackbox                                 | Probes the subject and evaluates the rule                   |
+| **route**       | Alertmanager                                          | Groups a firing alert and delivers it to the dispatcher     |
+| **act**         | the event handler                                     | Runs the remediation on the resolved subject                |
+| **communicate** | `conf.event.json`                                     | The providers and subscribers each event's outcome reaches  |
 
 `monitoring.js` never decides anything — it takes probes, rules and targets and renders YAML. `event.js` never renders YAML — it declares probes, a rule and a handler, and the render layer turns those into scrape config, alert rules and a route. Neither holds a recipient: an event's behaviour is code, its audience is deployment data. This is why adding an event is one object rather than an edit in four files, and why no generated file can describe a probe that has no handler.
 
@@ -54,13 +54,13 @@ The registries stay separate too:
 ```
 conf.wireguard.json      topology + public keys        (never credentials)
 deploy/nodes/*.json      node roles + peer membership, named by hostname
-conf.users.json          accounts + hosts[] + keys     (the credential store)
+conf.identity.json       authority + account bindings: one login key per account (public keys)
 dd.routes                the deploys this engine serves
 event registry           probes + alert rule + handler (never secrets)
 conf.event.json          notification providers + subscribers per event
 ```
 
-Remediation joins node membership to topology, then joins the resulting management host to `conf.users.json`. A Prometheus rule, an Alertmanager route and an event definition name a peer id; none carries credentials.
+Remediation joins node membership to topology, then resolves the node to its account binding and linked key through the policy. A Prometheus rule, an Alertmanager route and an event definition name a peer id; none carries credentials.
 
 ---
 
@@ -125,8 +125,8 @@ Remediation joins node membership to topology, then joins the resulting manageme
    ┌──────────────────────────────┐                      │
    │  topology + nodes + identity │                      ▼
    │   peer → tunnel + management │        ┌────────────────────────────┐
-   │  conf.users.json             │        │        COMMUNICATE         │
-   │   host → user → key path     │        │                            │
+   │  conf.identity.json          │        │        COMMUNICATE         │
+   │   node → account → key       │        │                            │
    └──────────────────────────────┘        │  every route conf.event    │
         the join happens only here          │  .json declares, naming:   │
         — never in a rendered file          │   event / role / spoke     │
@@ -259,12 +259,12 @@ cd /home/dd/engine
 git pull && cd engine-private && git pull && cd ..
 npm install
 
-# The topology hub key identifies the VPS management target. Read the actual sshd
-# port on the VPS with: sudo sshd -T | awk '$1 == "port" { print $2 }'
-node bin ssh --user root --host 64.176.25.136 --port <vps-sshd-port> --user-add
+# The policy gives the account binding and key of each node (see Manage SSH access).
+# Link the key of the fleet service on this host once:
+node bin auth link <fleet credential> --key ~/.ssh/fleet
 
-# Register stable management paths for non-local peers. The local spoke is
-# repaired directly and needs no SSH hop.
+# Register a stable management path for each peer. The dispatcher reaches
+# every node through its executor, its own node included.
 node bin wireguard --build-conf --hub-host 64.176.25.136 \
   --peer-add homelab-a-hp-envy-iso-ram-rocky9 \
   --peer-ip 10.0.0.3 \
@@ -277,7 +277,7 @@ node bin event --service    # refuses installation while any repair is unresolve
 node bin monitor --observability --kubeadm --node-name localhost.localdomain --node-port
 ```
 
-This host's document must be `role: control`, reference `peerId: homelab-a`, and select hub `64.176.25.136`. The static hub key is joined directly against `conf.users.json`; a tunnel address is never used as an SSH remediation target.
+This host's document must be `role: control`, reference `peerId: homelab-a`, and select hub `64.176.25.136`. The static hub key is joined directly against the account bindings of the policy; a tunnel address is never used as an SSH remediation target.
 
 The VPS sshd port must not equal the topology's `sshForwardPort`. In this topology, public port `2222` forwards to `10.0.0.2:22`, so registering `root@64.176.25.136:2222` would target the spoke instead of the VPS. `event --list` rejects that collision before monitoring is provisioned.
 
@@ -333,7 +333,7 @@ After a change to the stack or the event code, on the control node:
 ```bash
 node bin sync . <engine repository>
 node bin sync ./engine-private <engine-private repository>   # when conf.event.json, dd.routes or topology changed
-node bin monitor dd production --observability --kubeadm --node-name localhost.localdomain --node-port
+node bin monitor --all production --observability --kubeadm --node-name localhost.localdomain --node-port
 ```
 
 `wireguard --sync` updates every other node and skips the host it runs from. Run it when the change touches code that runs on the hub or the workers, such as remediation commands.
@@ -358,15 +358,19 @@ The delete uses the Prometheus admin API. The Prometheus manifest enables it wit
 
 ## What Prometheus scrapes
 
-| Job                     | Source                                                                              |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| `prometheus`            | Itself                                                                              |
-| `envoy-gateway`         | Envoy Gateway data plane pods, port 19001, `/stats/prometheus`                      |
-| `underpost-express[-n]` | Every `nodejs` host/path in each deploy's `conf.server.json`, at its own `/metrics` |
-| `underpost-extra`       | `--extra-targets` `host:port` entries                                               |
-| `blackbox-<module>`     | Event probes, relabelled through the Blackbox Exporter                              |
+| Job                   | Source                                                                    |
+| --------------------- | ------------------------------------------------------------------------- |
+| `prometheus`          | Itself                                                                    |
+| `envoy-gateway`       | Envoy Gateway data plane pods, port 19001, `/stats/prometheus`            |
+| `underpost-<runtime>` | Pods of each deploy that serves this runtime, port `internal`, `/metrics` |
+| `underpost-extra`     | `--extra-targets` `host:port` entries                                     |
+| `blackbox-<module>`   | Event probes, relabelled through the Blackbox Exporter                    |
 
-The Express job comes from `appScrapeEntriesFactory`, which selects only paths with `runtime: nodejs` and no `redirect` — those are the ones `ExpressService.createApp` gives a `prom-client` registry to. A path serving `static` or a redirect has no registry, and scraping it would leave a permanently-down target that makes the stack's own health unreadable. Each distinct metrics path gets its own job, so `/` and `/api` on the same host are both scraped correctly. The route itself comes from `metricsPathFactory`, shared with the Express runtime, so a target cannot point at a path the server does not serve.
+**Each pod is one target.** The metrics of a process belong to the process, so a target per host would count them once per host. `servedRuntimesFactory` reads the runtimes of a deploy from its `conf.server.json`: `express` gives the job `underpost-express`, `static` gives `underpost-static`. Prometheus discovers the pods, so a new colour or replica needs no configuration change.
+
+**No public address serves `/metrics`.** The pod declares its internal port with the name `internal`. That port also answers the probes of the kubelet. No Service and no HTTPRoute publishes it. A pod can run more than one Express process: each one gives its metrics to the owner of the port, which joins them. Each series carries the `deploy_id` of its process.
+
+A pod that does not declare the port `internal` is not a target. Release a deploy before you expect its metrics.
 
 Envoy is **discovered**, not named: Envoy Gateway provisions its own Deployment per GatewayClass with a generated name, so a static target would break on every GatewayClass change. Pod discovery is why the Prometheus ServiceAccount carries a `ClusterRole`; the `ClusterRoleBinding` is generated rather than committed because it names its ServiceAccount's namespace in the document body, where `kubectl -n` does not reach.
 
@@ -376,26 +380,39 @@ Envoy is **discovered**, not named: Envoy Gateway provisions its own Deployment 
 
 An event is one object in the registry at `packages/underpost-cli/src/cli/event.js` holding its probes, its alerting rule and its handler.
 
-| Event                           | Role    | Probe                                                             | Fires after | Remediation                                                                |
-| ------------------------------- | ------- | ----------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------- |
-| `wireguard-spoke-down`          | spoke   | hub tunnel for local spoke; tunnel address for workers            | 2m          | rebuild + restart + verified handshake, locally or through LAN SSH         |
-| `wireguard-server-down`         | hub     | hub tunnel, delayed behind local-spoke remediation                | 5m          | rebuild + restart + health check through the hub's external registered SSH |
-| `public-ingress-down`           | ingress | every published host, from the same conf the traffic report reads | 10m         | unblock ingress + rebuild the tunnel on the hub, then re-probe             |
-| `node-cpu-limit-exceeded`       | node    | none — reads scraped host metrics                                 | 5m          | captures the top CPU consumers on the node the alert names                 |
-| `node-memory-limit-exceeded`    | node    | none — reads scraped host metrics                                 | 3m          | captures the top memory consumers                                          |
-| `hub-bandwidth-limit-exceeded`  | hub     | none — reads the quota the Vultr cron publishes                   | 15m         | reports the traffic breakdown                                              |
-| `node-disk-limit-exceeded`      | node    | none — reads scraped host metrics                                 | 5m          | reports what is filling the root filesystem                                |
-| `node-network-traffic-exceeded` | node    | none — reads scraped host metrics                                 | 2m          | reports the sockets carrying the burst                                     |
+| Event                           | Role        | Probe                                                             | Fires after | Remediation                                                                |
+| ------------------------------- | ----------- | ----------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------- |
+| `wireguard-spoke-down`          | spoke       | hub tunnel for local spoke; tunnel address for workers            | 2m          | rebuild + restart + verified handshake, locally or through LAN SSH         |
+| `wireguard-server-down`         | hub         | hub tunnel, delayed behind local-spoke remediation                | 5m          | rebuild + restart + health check through the hub's external registered SSH |
+| `public-ingress-down`           | ingress     | every published host, from the same conf the traffic report reads | 5m          | unblock ingress + rebuild the tunnel on the hub, then re-probe             |
+| `public-http-error`             | ingress     | none — reads the probes of `public-ingress-down`                  | 10m         | report only: the URL and its HTTP status                                   |
+| `certificate-expiring`          | certificate | none — reads the probes of `public-ingress-down`                  | 15m         | report only: less than 14 days                                             |
+| `certificate-expiry-critical`   | certificate | none — reads the probes of `public-ingress-down`                  | 15m         | report only: less than 3 days                                              |
+| `backup-failed`                 | backup      | none — reads the backup metrics of the nodes                      | 5m          | report only: the deploy whose last backup failed                           |
+| `backup-stale`                  | backup      | none — reads the backup metrics of the nodes                      | 15m         | report only: no successful backup in 30 hours                              |
+| `datastore-unreachable`         | datastore   | TCP connection to each datastore a routed deploy uses             | 3m          | report only: the datastore and its address                                 |
+| `platform-service-unreachable`  | service     | TCP connection to the event dispatcher and the forward proxy      | 3m          | report only: the service and its address                                   |
+| `node-cpu-limit-exceeded`       | node        | none — reads scraped host metrics                                 | 5m          | captures the top CPU consumers on the node the alert names                 |
+| `node-memory-limit-exceeded`    | node        | none — reads scraped host metrics                                 | 3m          | captures the top memory consumers                                          |
+| `hub-bandwidth-limit-exceeded`  | hub         | none — reads the quota the Vultr cron publishes                   | 15m         | reports the traffic breakdown                                              |
+| `node-disk-limit-exceeded`      | node        | none — reads scraped host metrics                                 | 5m          | reports what is filling the root filesystem                                |
+| `node-network-traffic-exceeded` | node        | none — reads scraped host metrics                                 | 2m          | reports the sockets carrying the burst                                     |
 
 The two-minute spoke rule runs first. If restarting the selected control node restores the tunnel, the five-minute hub rule never fires. If it remains down, hub repair uses the static topology key and does not depend on the failed tunnel.
 
-**The control plane's own tunnel silences what depends on it.** Every probe leaves the cluster through the control plane's tunnel. While that tunnel is down, the worker probes and every public-ingress probe fail with it, and only the local repair applies. The local spoke probe carries `underpost_vantage="true"`, `wireguard-spoke-down` declares `inhibits: ['wireguard-spoke-down', 'public-ingress-down']`, and Alertmanager renders an `inhibit_rules` entry from both. `wireguard-server-down` is never inhibited: it is the escalation when the local repair does not restore the tunnel.
+**The control plane's own tunnel silences what depends on it.** Every probe leaves the cluster through the control plane's tunnel. While that tunnel is down, the worker probes and every public-ingress probe fail with it, and only the repair of that tunnel applies. The local spoke probe carries `underpost_vantage="true"`, `wireguard-spoke-down` declares `inhibits: ['wireguard-spoke-down', 'public-ingress-down', 'platform-service-unreachable']`, and Alertmanager renders an `inhibit_rules` entry from both. `wireguard-server-down` is never inhibited: it is the escalation when the repair of that tunnel does not restore it.
 
 **Both probe across the tunnel, not at the interface.** ICMP to a tunnel address only succeeds if WireGuard is actually carrying traffic — a local interface that exists but forwards nothing fails the probe, which is the point. Probing the hub's public endpoint instead would be answered by any running VPS whether or not WireGuard is up.
 
 **`public-ingress-down` classifies before it acts.** Every published host answering `200` at the end of its redirect chain is not an event and reaches nobody — alerting on a healthy check is how an inbox stops being read. Some hosts failing is a per-host fault the edge cannot repair, so it is announced and left alone. Every host failing is an edge outage: ingress is unblocked and the tunnel rebuilt on the hub, in that order — a blocked edge would make the rebuild look successful while nothing could still reach it — and the same probe then decides whether the cluster recovered.
 
 The probe is the one the traffic report uses, so `node bin run get-traffic` and this event can never disagree about what "reachable" means. The final code of the chain is the answer: a `301` that never lands on a `200` is a broken route, not a served one.
+
+**An HTTP error is not an outage of the edge.** `public-ingress-down` fires when a URL gives no answer. `public-http-error` fires when the URL answers with a status of 400 or more: the edge works, and the deployment behind it does not.
+
+**The probes verify certificates.** An invalid or expired certificate fails its probe, so `public-ingress-down` reports it. The two certificate events warn before that. A probe follows redirects, so a host that only redirects reports the certificate of its destination.
+
+**A stopped dispatcher cannot send its own alert.** The dashboard shows its probe as down. A deploy that never had a backup has no backup series, so no backup event names it.
 
 **Both WireGuard events fan out.** `wireguard-spoke-down` covers every peer of this node's hub; the control plane's own address is never probed directly because a local `10.0.0.x` remains reachable when its tunnel has no handshake, so its probe targets `10.0.0.1` while worker peers retain their own tunnel targets. `wireguard-server-down` covers every hub in `conf.wireguard.json`. Each series carries `underpost_spoke` or `underpost_hub`, the handler reads that label back to know which subject to repair, and cooldown is maintained independently per subject.
 
@@ -418,23 +435,23 @@ node bin wireguard --wireguard-setup --wireguard-restart --check --check-timeout
   --expected-role <control|worker|hub> [--expected-id <peer-id>]
 ```
 
-`--wireguard-setup` rebuilds `wg0.conf`, IP forwarding and the firewall rules from topology before the restart. It keeps the key pair and leaves an equal topology file as it is. The identity flags refuse setup, restart and check on any other host. On the control plane the command runs as a local process in the engine checkout, with no SSH hop.
+`--wireguard-setup` rebuilds `wg0.conf`, IP forwarding and the firewall rules from topology before the restart. It keeps the key pair and leaves an equal topology file as it is. The identity flags refuse setup, restart and check on any other host. The dispatcher holds no privilege, so it sends the command to the executor of each node, its own node included. The request goes to the management host over the LAN, not through the tunnel, so the repair of the control plane tunnel works while that tunnel is down.
 
 Local execution is settled against this host's own interface addresses, never against the node document's name: a default hostname like `localhost.localdomain` names more than one machine, and a repair run on the wrong one is worse than no repair. An unmatched address resolves to SSH, so the check can only fail towards a remote hop.
 
-`conf.wireguard.json` stores deployment topology. `deploy/nodes/*.json` maps peers to `control` or `worker`, each document named after the host it describes, so the current machine resolves by hostname. `conf.users.json` owns accounts, ports and key paths. Host joins are exact and have no fallback account.
+`conf.wireguard.json` stores deployment topology. `deploy/nodes/*.json` maps peers to `control` or `worker`, each document named after the host it describes, so the current machine resolves by hostname. The account bindings of `conf.identity.json` own accounts and login keys; the node document owns the sshd port. Host joins are exact and have no fallback account.
 
 The hub's `sshForward` port is not its management port. For example, `:2222 -> 10.0.0.2:22` reaches the control node. If that port is registered for the VPS, the identity guard refuses remediation because it reached `control` instead of `hub`.
 
-One operator account normally reaches every spoke, so the registry records a **list of connections per account** rather than one host per account, and remediation resolves by host:
+The dispatcher runs as `underpost-event`, the account of the binding of `service:event-dispatcher` on the control node;
+`event --service` refuses a node with no such non-root binding. Its webhook token reaches it in the root-only file
+`/etc/underpost/event.env`. Remediation resolves by node: the policy gives the binding of `service:event-dispatcher`
+on that node, and the dispatcher sends it one signed request: a CLI vector, a fixed diagnostic (`cpu`, `memory`,
+`disk`, `network`) or a probe read. The executor of the node decides it for that binding: give it
+`observability-operator`, `network-operator` and `cluster-viewer` scoped to the nodes it repairs. No repair runs a
+shell command on a node.
 
-```bash
-node bin ssh --user admin --host 192.168.1.85 --user-add
-node bin ssh --user admin --host 192.168.1.191 --user-add
-node bin ssh --user root --host 64.176.25.136 --port <vps-sshd-port> --user-add
-```
-
-The two `admin` calls extend the same account; the second does not replace the first. See [SSH Management](manage-ssh-access.md) for the record shape.
+A hub whose sshd port is not 22 records it in its node document (`node bin wireguard --node-config --ssh-port <port>`). See [Manage SSH access](manage-ssh-access.md).
 
 ```bash
 # Inspect the registry: resolved probe targets and the identity each repair runs as
@@ -566,7 +583,8 @@ Each event declares its cadence in `conf.event.json` — how often its probes ru
 ```json
 {
   "events": {
-    "public-ingress-down": { "probeInterval": "10m", "alertFor": "10m" },
+    "public-ingress-down": { "probeInterval": "2m", "alertFor": "5m" },
+    "certificate-expiring": { "probeInterval": "2m", "alertFor": "15m", "threshold": 14, "repeatInterval": "24h" },
     "node-cpu-limit-exceeded": { "probeInterval": "1m", "alertFor": "5m", "threshold": 85 }
   }
 }
@@ -574,7 +592,7 @@ Each event declares its cadence in `conf.event.json` — how often its probes ru
 
 A rule that compares against a number declares it as `threshold`, and the registry writes `<threshold>` where it belongs. Tuning when an alert fires is then a configuration change, and the same gate refuses a rule whose threshold the contract never declared.
 
-`probeInterval` becomes the job's `scrape_interval`, so probes are grouped by module **and** period: a tunnel ping every `30s` and a fan-out over every published host every `10m` do not have to share a cadence, and adding a cheap event never slows an expensive one. `alertFor` becomes the rule's `for`. Prometheus stays the only scheduler — these tell it the period and the window, nothing else runs a timer.
+`probeInterval` becomes the job's `scrape_interval`, so probes are grouped by module **and** period: a tunnel ping every `30s` and a fan-out over every published host every `2m` do not have to share a cadence, and adding a cheap event never slows an expensive one. `alertFor` becomes the rule's `for`. Prometheus stays the only scheduler — these tell it the period and the window, nothing else runs a timer.
 
 Both are contract data, not registry data, because they are tuned per deployment. The registry declares _what_ is probed and _what_ fires; the contract declares _how often_ and _for how long_. Neither number appears in `packages/underpost-cli/src/cli/event.js`, so there is no second answer to drift from — an event definition carries no `for`, and the rule renderer emits nothing for an event that has not declared one.
 
@@ -585,11 +603,22 @@ An undeclared cadence is refused where rules are published, alongside the repair
 - public-ingress-down: alertFor
 ```
 
-| Event                   | `probeInterval` | `alertFor` |
-| ----------------------- | --------------- | ---------- |
-| `wireguard-spoke-down`  | `30s`           | `2m`       |
-| `wireguard-server-down` | `30s`           | `5m`       |
-| `public-ingress-down`   | `10m`           | `10m`      |
+Keep `probeInterval` below `5m`. Prometheus ignores a sample older than five minutes, so a longer period resets `alertFor`.
+
+`repeatInterval` is optional. It sets how often Alertmanager sends an alert that still fires. The default is one hour, which is too often for a certificate or a backup.
+
+| Event                          | `probeInterval` | `alertFor` | `threshold` | `repeatInterval` |
+| ------------------------------ | --------------- | ---------- | ----------- | ---------------- |
+| `wireguard-spoke-down`         | `30s`           | `2m`       |             |                  |
+| `wireguard-server-down`        | `30s`           | `5m`       |             |                  |
+| `public-ingress-down`          | `2m`            | `5m`       |             |                  |
+| `public-http-error`            | `2m`            | `10m`      |             | `6h`             |
+| `certificate-expiring`         | `2m`            | `15m`      | 14 days     | `24h`            |
+| `certificate-expiry-critical`  | `2m`            | `15m`      | 3 days      | `12h`            |
+| `backup-failed`                | `1m`            | `5m`       |             | `24h`            |
+| `backup-stale`                 | `1m`            | `15m`      | 30 hours    | `24h`            |
+| `datastore-unreachable`        | `1m`            | `3m`       |             |                  |
+| `platform-service-unreachable` | `1m`            | `3m`       |             |                  |
 
 ---
 
@@ -813,13 +842,13 @@ node bin event my-event --e2e-test   # when a scenario exists
 
 ## Grafana dashboards
 
-Three dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
+Four dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
 
 **Underpost · Envoy Gateway** — data plane uptime, allocated memory, active downstream connections, request rate, 5xx rate, and downstream throughput.
 
 Downstream 5xx is read as `envoy_http_downstream_rq_xx{envoy_response_code_class="5"}`. Envoy exposes response classes as one labelled family, not as a `..._rq_5xx` series, so selecting the label is what actually yields the 5xx rate.
 
-**Underpost · Events and Probes** — probe and target availability, probe duration by event, and Express request rate.
+**Underpost · Events and Probes** — probe and target availability, probe duration by event, Express request rate by deploy, host and path, HTTP status of each public URL, days left on each certificate, and the last backup of each deploy.
 
 `probe_success` and `up` only ever hold 0 or 1, so no panel here draws them on a numeric axis: dozens of targets that are almost always up collapse onto a single line at 1 with a legend nothing can be found in. The dashboard is laid out the way an outage is read instead.
 
@@ -834,6 +863,8 @@ Every availability field carries the same mapping and thresholds — `1` reads `
 The timelines reduce each step with `min_over_time(...[$__rate_interval])`. Prometheus answers a range query step with its last sample, so on a week-long view a two-minute outage falls between steps and disappears; taking the minimum keeps any zero inside the step, and `$__rate_interval` is guaranteed wider than the scrape interval, so the reduction never sees an empty range.
 
 Both availability domains are narrowed by the dashboard's own `Event` and `Job` variables, which read their values from `label_values(probe_success, underpost_event)` and `label_values(up, job)` — a new event or scrape job appears in the picker without a dashboard change.
+
+**Underpost · Static Sites** — the static server: request rate, status classes, p50, p95 and p99 latency, requests in progress, and uptime. Caddy has no path label, and it counts an unknown method as `OTHER`, so requests of bots add no series. Open connections are on the Envoy dashboard.
 
 **Underpost · Node Metrics** — CPU and memory percentage per node, RX/TX throughput on `wg0` and whatever a host calls its own NIC, root filesystem usage with disk I/O rates, and the hub's monthly bandwidth against its quota over time. Every panel groups by `instance`, which is the same address the node events resolve a target from, so a spike names a machine an operator can reach, and every legend carries the `underpost_role` — `hub`, `control` or `worker` — that Prometheus relabels on from the node registry.
 
@@ -1020,12 +1051,15 @@ kubectl get deployment -A | grep local-path-provisioner
 ## metrics-server
 
 ```bash
-node bin monitor --metrics-server
-node bin monitor --metrics-server --node-name node-01
+node bin monitor --metrics-server                   # the development cluster
+node bin monitor --all production --metrics-server  # the production cluster
+node bin monitor --all production --metrics-server --node-name node-01
 node bin monitor --metrics-server --k3s --force
 ```
 
 A different concern from this stack: metrics-server backs the resource API that `kubectl top` and the HorizontalPodAutoscaler read, and keeps no history. Prometheus keeps history and answers queries. Neither substitutes for the other.
+
+The install pins release 0.8.1, which supports Kubernetes 1.31 or newer. It has one replica and no disruption budget, and it removes the `metrics-server` budget of a high-availability install. That budget needs one healthy pod, so with one replica it allows no eviction, and no drain of the node can end.
 
 `--kubelet-insecure-tls` is appended on kubeadm and Kind, whose kubelets serve a self-signed certificate that metrics-server would otherwise reject with an x509 error on every node. The patch is applied only when the flag is absent, so a re-run does not append a duplicate. K3s bundles its own metrics-server already wired to its kubelets; installing this one there would leave two Deployments contending for the same APIService, so it is skipped unless `--force` is passed.
 
@@ -1072,7 +1106,7 @@ Cockpit and Prometheus both default to port 9090. They do not collide — Promet
 | `--cockpit` / `--cockpit-stop`   | Install/enable or stop the Cockpit KVM dashboard on this host               |
 | `--force`                        | Confirm an install that replaces a bundled component                        |
 
-`deploy-id` selects which deploys are scraped, not which stack to act on — the stack is cluster-scoped. Left empty or set to `dd`, it resolves to the cron deploy named by `engine-private/deploy/dd.cron` **plus** every deploy in `engine-private/deploy/dd.routes` — exactly the set `loadCronDeployEnv()` loads. `dd.routes` alone would leave the cron deploy, the one that runs the backups, the DNS records and the bandwidth guard, as the single unmonitored runtime on the cluster.
+`deploy-id` selects which deploys are scraped, not which stack to act on — the stack is cluster-scoped. Left empty, or with `--all`, it resolves to the cron deploy named by `engine-private/deploy/dd.cron` **plus** every deploy in `engine-private/deploy/dd.routes` — exactly the set `loadCronDeployEnv()` loads. `dd.routes` alone would leave the cron deploy, the one that runs the backups, the DNS records and the bandwidth guard, as the single unmonitored runtime on the cluster.
 
 ### `node bin event [event-id]`
 

@@ -36,9 +36,10 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
    - A removal never follows a link: it removes the link, and it refuses to empty one. Emptying a directory
      removes its hidden entries too.
    - An ownership change stays on the file system of its target, so a mount below it keeps its owner.
-   - A tree a command writes with the file system API belongs to the user of the process: the TFTP root,
-     the bootstrap HTTP root and the NFS root of the bare-metal commands. In a root process that user is
-     root, so the ownership does not change.
+   - A tree a command writes with the file system API belongs to the user of the process: the bootstrap
+     HTTP root of the bare-metal commands. In a root process that user is root, so the ownership does not
+     change. A release of an NFS root and its TFTP boot files are root-owned host files: a release keeps the
+     numeric owners of its image.
 3. **One subprocess boundary.** The boundary applies the execution profile and the cluster target
    ([ADR 0010](0010-namespace-placement.md), decision 7) to every command before it runs.
    `packages/underpost-cli/src/server/build/execution.js` decides and never executes. A privileged command is at least a host
@@ -57,12 +58,11 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
 6. **Factories render, callers execute.** A command factory (`selinux.js`, `container-storage.js`,
    `cri.js`) renders root commands without `sudo` and names the reason. Its runner gives the reason to the
    executor of the caller with each command, or it exports the reason (`CRICTL_PRIVILEGE`). A command
-   rendered for another host (a cloud-init file, an image chroot, an SSH session) elevates on that host.
-7. **One privilege for each script.** A script the CLI runs as root (`maas-setup.sh`,
-   `maas-nat-firewalld.sh`, `packer-setup.sh`, and the LXD guest scripts) checks that it runs as root and
-   embeds no `sudo`. A script that builds as the invoking user (`ipxe-setup.sh`) installs nothing: the CLI
-   installs its packages through the boundary first. A command shown to the operator, such as the
-   `sudo chroot` the clipboard receives, keeps its `sudo`.
+   rendered for another host (an image chroot, an SSH session) elevates on that host.
+7. **One privilege for each script.** A script the CLI runs as root (`maas-setup.sh` and the LXD guest
+   scripts) checks that it runs as root and embeds no `sudo`. A build that runs as the invoking user installs
+   nothing: the CLI installs its packages through the boundary first. A command shown to the operator, such
+   as the `sudo chroot` the clipboard receives, keeps its `sudo`.
 8. **One host tooling table.** `packages/underpost-cli/src/server/ops/host-tooling.js` holds the repositories, packages,
    services, files and release binaries of a Kubernetes host, and the cluster runtimes that use each tool.
    `cluster --init-host` installs the tools of the runtime that `--kubeadm` or `--k3s` names, or of every
@@ -116,18 +116,16 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
 
 ## Known limitations
 
-- The deploy scripts run the CLI as root (`sudo -n -- /bin/bash -lc`): the checkout, the release store and
+- The deploy scripts run the CLI as root (`as_root /bin/bash -lc`): the checkout, the release store and
   the container runtime belong to root on the nodes. Moving that boundary is a host migration.
 - The listed host administration modules embed about 230 `sudo` commands. `maas-database.js`, which the
   bare-metal command delegates to, keeps its own.
 - The scripts under `scripts/` that the bare-metal and LXD commands do not run still embed their own `sudo`.
-- The bare-metal NFS mount gives the NFS root to the user of the process with mode 0755 on every file, as
-  it did before this boundary; a root process keeps root as the owner.
 
 ## Deferred work
 
 - Step 1 of the least-privilege path for `wireguard.js`, `dns.js`, `ssh.js`, `run.js`, `image.js`,
-  `system.js`, `maas-database.js`, `cloud-init.js`, `systemd.js`, `event.js`, `monitor.js`, `monitoring.js`
+  `system.js`, `maas-database.js`, `systemd.js`, `event.js`, `monitor.js`, `monitoring.js`
   and `lampp.js`.
 - Multi-user LXD administration through the authorization and the project scoping of LXD.
 - One host configuration value for `/home/dd/engine` and `/home/dd`, the engine paths on nodes and in

@@ -20,7 +20,7 @@
 | Option | Description |
 | --- | --- |
 | `-V, --version` | output the version number |
-| `--profile <profile>` | Execution profile. One of: LIVE_CLUSTER, HERMETIC_BUILD, OFFLINE_DRY_RUN. LIVE_CLUSTER Full access: cluster and host mutation permitted. HERMETIC_BUILD Build outputs only: no cluster, host or network side effects. OFFLINE_DRY_RUN Nothing executes; every command is reported as intent. |
+| `--execution-profile <profile>` | Execution profile: the side-effect classes this run may cause, never a permission. One of: LIVE_CLUSTER, HERMETIC_BUILD, OFFLINE_DRY_RUN. LIVE_CLUSTER Every side-effect class: cluster and host mutation may run. Grants no permission (see auth). HERMETIC_BUILD Build outputs only: no cluster, host or network side effects. OFFLINE_DRY_RUN Nothing executes; every command is reported as intent. |
 | `--config-dir <path>` | The host configuration root: the directory of the host configuration store (.env). Default: UNDERPOST_CONFIG_DIR, else the global installation of underpost, else the user configuration root. |
 | `--project-dir <path>` | The workspace root of this command. Default: UNDERPOST_PROJECT_DIR of the shell, then the nearest workspace at or above the working directory, then UNDERPOST_PROJECT_DIR of the host configuration (underpost host set). A project command runs from the workspace root, so its relative paths resolve from there. The repository commands (new, clone, fetch, pull, push, sync, discard, init, status, cmt, merge-dependabot, github dispatch, github repo, github repos observed, github repos validate, github repos reconcile, github repos plan, github pr-check, root) act on the working directory. |
 | `--context <context>` | The kubeconfig context this command and each command it starts reach, instead of environments.<env>.context of conf.cluster.json. No kubeconfig changes. |
@@ -50,6 +50,7 @@
 | [`pwa`](#underpost-pwa) | The PWA Builder (@underpostnet/pwa-builder) with the capabilities of the CLI: build, static and bundle. The standalone `pwa-builder` binary runs the same Builder without the CLI. |
 | [`permissions`](#underpost-permissions) | Audits and repairs the permissions of the private trees of a workspace: engine-private, .underpost and the .env files of its root. A file is classified by its content; a repair only removes permissions. |
 | [`root`](#underpost-root) | Displays the root path of the npm installation. |
+| [`tmp`](#underpost-tmp) | Shows what fills the temporary directories of this host, and the RAM of a /tmp on tmpfs. With --apply: removes the entries no process uses. Root covers the entries of every account. |
 | [`ip`](#underpost-ip) | Displays the current public machine IP addresses. |
 | [`cluster`](#underpost-cluster) | Manages Kubernetes clusters, defaulting to Kind cluster initialization. |
 | [`deploy`](#underpost-deploy) | Manages application deployments, defaulting to deploying development pods. |
@@ -65,7 +66,7 @@
 | [`fs`](#underpost-fs) | Uploads, pulls, or deletes Cloudinary assets and synchronizes the selected storage manifest. |
 | [`monitor`](#underpost-monitor) | Manages health server monitoring, the cluster observability stack, and host dashboards. |
 | [`event`](#underpost-event) | Dispatches operational events and provisions the monitoring rules that trigger them. |
-| [`ssh`](#underpost-ssh) | Manages cluster scoped SSH credentials and sessions for remote access to cluster nodes or services. Users are registered in engine-private/deploy/conf.users.json and keys are stored in engine-private/deploy/users/<user>. |
+| [`ssh`](#underpost-ssh) | Manages the local SSH service and Unix accounts. The account bindings of the policy own login keys, sudoers rules and connections: node bin auth users add, then node bin auth reconcile. |
 | [`wireguard`](#underpost-wireguard) | Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in front of it. |
 | [`haproxy`](#underpost-haproxy) | Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as `underpost wireguard`). |
 | [`vultr`](#underpost-vultr) | Meters the edge VPS bandwidth against its Vultr plan quota and blocks egress before overage accrues. |
@@ -77,7 +78,7 @@
 | [`test`](#underpost-test) | Runs the test projects locally, inside deployment pods, or as a cluster Job with Allure reporting. |
 | [`docker-compose`](#underpost-docker-compose) | General-purpose Docker Compose development pipeline (mirrors the Kubernetes dev stack). |
 | [`lxd`](#underpost-lxd) | Manages LXD virtual machines as K3s nodes (control plane or workers). |
-| [`baremetal`](#underpost-baremetal) | Manages baremetal server operations, including installation, database setup, commissioning, and user management. |
+| [`baremetal`](#underpost-baremetal) | Manages the MAAS control server of this host, its management network and MAAS inventory, and the nodes of two Rocky Linux 9 workflow profiles, both through the signed commissioning lifecycle that enrolls the node as a WireGuard peer and a kubeadm worker: iso-ram installs a disk; chroot-container boots a node-specific NFS root over TFTP, with its identity on a local state volume. |
 | [`contract`](#underpost-contract) | The machine contract of this CLI: its name, its major version and its capabilities. Another program reads it before it runs a capability. |
 | [`package`](#underpost-package) | Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins. |
 | [`socketsecurity`](#underpost-socketsecurity) | Security audit through the Socket.dev free plan: dependency security (advisories, supply chain alerts, free security patches in .socket/manifest.json) and source code risk (alerts on this project's own code). |
@@ -85,6 +86,8 @@
 | [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle. |
 | [`source-release`](#underpost-source-release) | Source channels, the Release Job and the release store. |
 | [`deployment`](#underpost-deployment) | The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub. |
+| [`private-release`](#underpost-private-release) | A private production release: signed plan, private source acquisition, pinned public dependency reads, local build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a workflow or publishes a package or image. |
+| [`auth`](#underpost-auth) | Authentication and authorization: one signed policy (engine-private/deploy/conf.identity.json) with one root-workstation authority and the account bindings of every other actor: (node, Unix account, one ssh-login key) -> grants (role + scope) -> operations. Every command is decided before its action runs. OpenSSH and sudoers take the bindings of each node (reconcile, which wireguard --sync runs on every node); Kubernetes, GitHub and MAAS keep their own authorization. |
 
 ## Command reference
 
@@ -106,7 +109,7 @@ Initializes a new Underpost project, service, or configuration.
 | --- | --- |
 | `--deploy-id <deploy-id>` | Create deploy ID conf env files |
 | `--sub-conf <sub-conf>` | Create sub conf env files |
-| `--cluster` | Initialize the base cluster deploy folder engine-private/deploy from ./underpost.cluster.config.js: the users, WireGuard, event and cron conf files and a conf.cluster.json on one of its profiles. Existing files are kept. |
+| `--cluster` | Initialize the base cluster deploy folder engine-private/deploy from ./underpost.cluster.config.js: the WireGuard, event and cron conf files and a conf.cluster.json on one of its profiles. Existing files are kept. |
 | `--placement <profile>` | With --cluster: the built-in profile conf.cluster.json selects. recommended (default): one namespace per responsibility for a new cluster; legacy: every resource where it has always run, to adopt an existing cluster. (default: "recommended") |
 | `--build-repos` | Create deploy ID repositories |
 | `--build` | Build the deployment to pwa-microservices-template (requires --deploy-id) |
@@ -323,7 +326,7 @@ Registers a client component in the component lists of the deployment and its re
 | Option | Description |
 | --- | --- |
 | `--deploy-id <deploy-id>` | Deployment. |
-| `--all-deploys` | Every deployment in the route table, instead of --deploy-id. |
+| `--all` | Every deployment of dd.routes, instead of --deploy-id. |
 | `--client <client-id>` | Limits the clients to one. |
 | `--submodule <submodule-id>` | Limits the component lists to one submodule. |
 | `--dry-run` | Prints the change plan without writing it. |
@@ -363,6 +366,7 @@ Builds client assets, single replicas, and/or syncs environment ports.
 | `--dev` | Sets the development cli context (shorthand for --env development). |
 | `--docs <mode>` | TypeDoc site policy: auto (build in a full production build, keep the published site otherwise), skip, build, or watch (development preview of one client). (default: "auto") |
 | `--docs-only` | Builds the documentation of the selected clients without their client assets. |
+| `--docs-profile <profile>` | Resource profile of the TypeDoc task: heavy (a shared host) or container (alone in a build container). (default: "heavy") |
 | `--build-id <build-id>` | Names the build in its logs and TypeDoc events (push-bundle sets it). |
 | `-h, --help` | display help for command |
 
@@ -875,6 +879,7 @@ Prepares a deployment and builds its clients with the Builder, as `client` does.
 | `--dev` | Sets the development cli context (shorthand for --env development). |
 | `--docs <mode>` | TypeDoc site policy: auto (build in a full production build, keep the published site otherwise), skip, build, or watch (development preview of one client). (default: "auto") |
 | `--docs-only` | Builds the documentation of the selected clients without their client assets. |
+| `--docs-profile <profile>` | Resource profile of the TypeDoc task: heavy (a shared host) or container (alone in a build container). (default: "heavy") |
 | `--build-id <build-id>` | Names the build in its logs and TypeDoc events (push-bundle sets it). |
 | `-h, --help` | display help for command |
 
@@ -1080,6 +1085,25 @@ Displays the root path of the npm installation.
 
 ---
 
+## underpost tmp
+
+Shows what fills the temporary directories of this host, and the RAM of a /tmp on tmpfs. With --apply: removes the entries no process uses. Root covers the entries of every account.
+
+**Usage:** `underpost tmp [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--apply` | Removes the unused entries. Without it the command changes nothing. |
+| `--min-age <hours>` | The hours without a change after which an unused entry can go, 1 or more. Lower it only while no build and no release runs. (default: 24) |
+| `--field <fields>` | Prints only these fields of every entry, comma-separated: raw values, tab-separated. |
+| `--table` | Prints a bordered table. |
+| `--json` | Prints one JSON document of every entry. |
+| `-h, --help` | display help for command |
+
+---
+
 ## underpost ip
 
 Displays the current public machine IP addresses.
@@ -1126,7 +1150,7 @@ Displays the current public machine IP addresses.
 
 Manages Kubernetes clusters, defaulting to Kind cluster initialization.
 
-**Usage:** `underpost cluster [options] [pod-name]`
+**Usage:** `underpost cluster [options] [command] [pod-name]`
 
 ### Arguments
 
@@ -1176,22 +1200,61 @@ Manages Kubernetes clusters, defaulting to Kind cluster initialization.
 | `--dedicated-gpu` | Initializes the cluster with dedicated GPU base resources and environment settings. |
 | `--kubeadm` | Initializes the cluster using kubeadm for control plane management. |
 | `--pod-network-cidr <cidr>` | Sets custom pod network CIDR for kubeadm cluster initialization (defaults to "192.168.0.0/16"). |
-| `--control-plane-endpoint <endpoint>` | Sets custom control plane endpoint for kubeadm cluster initialization (defaults to "localhost:6443"). |
+| `--control-plane-endpoint <endpoint>` | The <host>:<port> of the API server for kubeadm cluster initialization. Without it, kubeadm uses the advertise address of this host. |
 | `--grafana` | Initializes the cluster with the observability stack (Prometheus, Alertmanager, Blackbox Exporter, Grafana). Equivalent to --prom; both converge the one stack. |
-| `--prom [hosts]` | Initializes the cluster with the observability stack. Scrape targets are derived from each deploy conf.server.json; the optional comma-separated hosts are scraped at /metrics in addition to them. |
+| `--prom` | Initializes the cluster with the observability stack. It scrapes the pods of each deploy in conf.server.json. |
 | `--dev` | Initializes a development-specific cluster configuration. |
 | `--list-pods` | Displays detailed information about all pods. |
 | `--pull-image` | Sets an optional associated image to pull during initialization. |
 | `--init-host` | Installs the host tools of the cluster runtime named by --kubeadm or --k3s, or of every runtime (docker, podman, cri-o, kind, kubeadm, helm). |
+| `--kubernetes-version <version>` | With --init-host: installs exactly this kubelet, kubeadm and kubectl version (1.<minor>.<patch>). |
+| `--crio-version <version>` | With --init-host: installs exactly this cri-o version. |
 | `--uninstall-host` | Uninstalls all host components installed by init-host. |
 | `--config` | Sets the base Kubernetes node configuration. |
 | `--chown` | Sets the appropriate ownership for Kubernetes kubeconfig files. |
 | `--k3s` | Initializes the cluster using K3s (Lightweight Kubernetes). |
-| `--hosts <hosts>` | A comma-separated list of cluster hostnames or IP addresses. |
 | `--remove-volume-host-paths` | Removes specified volume host paths after execution. |
 | `--reset-mode <mode>` | Reset mode for --reset --k3s: "drain" (stop services, keep K3s installed) or "full" (uninstall + cleanup). Default: "full". |
 | `--namespace <namespace>` | The namespace of the workloads; without it, engine-private/deploy/conf.cluster.json places them. Each other resource takes its --namespace-<resource> option. |
 | `--replicas <replicas>` | Sets a custom number of replicas for statefulset deployments. |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `lifecycle [options] <operation> [plan-id]` | The lifecycle of a kubeadm cluster as one signed plan of typed steps. status and plan change no node; prepare and finish change only engine-private; apply runs each step on the executor of its node from the state the plan recorded, after a backup; abort runs only the uncordon steps of the plan. It never regenerates the cluster CA, replaces a credential, resets kubeadm, recreates an etcd member, downgrades Kubernetes or moves Rocky Linux to another major release. |
+
+---
+
+## underpost cluster lifecycle
+
+The lifecycle of a kubeadm cluster as one signed plan of typed steps. status and plan change no node; prepare and finish change only engine-private; apply runs each step on the executor of its node from the state the plan recorded, after a backup; abort runs only the uncordon steps of the plan. It never regenerates the cluster CA, replaces a credential, resets kubeadm, recreates an etcd member, downgrades Kubernetes or moves Rocky Linux to another major release.
+
+**Usage:** `underpost cluster lifecycle [options] <operation> [plan-id]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `operation` | status: each node, each reference to the API server endpoint and the stages a plan needs, or with a plan id its steps and the last log lines of the step it reached; prepare: write the bindings and the node document a rename plan needs; plan: sign a plan of the selected stages; apply: run a signed plan; resume: continue a plan whose run stopped; abort: end such a plan and return its drained nodes to service; report: the steps and verification of a plan, signed once it is complete; finish: retire the old name after a complete rename plan. |
+| `plan-id` | For status, apply, resume, abort, report and finish: the plan. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--env <env>` | The environment of conf.cluster.json: production (the default), development or test. |
+| `--normalize-endpoint` | For plan: move the API server endpoint to the management address of the control plane. |
+| `--upgrade-baseline <mode>` | For plan: upgrade the Rocky Linux 9 packages of each node. live: only packages that need no reboot, and never a reboot. reboot: every package, then one drain, reboot and uncordon per node, workers first. |
+| `--upgrade-calico <target>` | For plan: upgrade the Calico that the Tigera operator installed, from pinned manifests. latest: the newest pinned release tested with the running Kubernetes; or one pinned 3.<minor>.<patch> release. With --upgrade-kubernetes it runs first, and the Kubernetes path counts on its release. |
+| `--upgrade-kubernetes <target>` | For plan: upgrade Kubernetes and CRI-O one minor at a time. latest: the newest release every node can reach within the tested range of Calico; or one 1.<minor>.<patch> release. |
+| `--rename-node <from=to>` | For prepare and plan: rename the control plane and its Kubernetes node, re-pin its workloads and local volumes, and keep the CA, etcd and WireGuard identity. A plan of its own, after the endpoint stage. |
+| `--delete-emptydir-data` | For plan, with a stage that drains a node: let each drain delete the emptyDir data of the workloads the plan names. The plan lists each pod and its volumes. Without it, such a pod stops the plan. |
+| `--follow` | For status with a plan id: read again every 15 seconds and print the new log lines, until the run ends. |
+| `--dry-run` | For prepare and finish: print the changes and write nothing. |
+| `--master-key <file>` | For prepare, plan, report and finish: the master key that signs. |
+| `--json` | Prints JSON. |
 | `-h, --help` | display help for command |
 
 ---
@@ -1206,7 +1269,7 @@ Manages application deployments, defaulting to deploying development pods.
 
 | Argument | Description |
 | --- | --- |
-| `deploy-list` | A comma-separated list of deployment IDs (e.g., "default-a,default-b"). |
+| `deploy-list` | A comma-separated list of deployment IDs (e.g., "dd-core,dd-test"). |
 | `env` | Optional: The environment for deployment (e.g., "development", "production"). (default: "development") |
 
 ### Options
@@ -1226,12 +1289,22 @@ Manages application deployments, defaulting to deploying development pods.
 | `--namespace-ipfs <namespace>` | The namespace of IPFS Cluster; overrides conf.cluster.json. |
 | `--namespace-envoy-gateway <namespace>` | The namespace of Envoy Gateway; overrides conf.cluster.json. |
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
+| `--all` | Every deploy id of dd.routes, instead of the deploy list: deploy --all production --ls. |
+| `--ls` | Lists the Deployments of the deploy list as plain text and changes nothing: deploy id, kind, name, state, reason, ready pods, image and hosts. The reason is serving, not-ready, standby, unrouted or absent; --all adds the Deployments no deploy id declares, with the reason undeclared. |
+| `--active` | With --ls: only the Deployments that take the traffic with a ready pod. |
+| `--inactive` | With --ls: only the Deployments that serve nothing, and the declared ones that are absent. |
+| `--logs <deployment>` | Prints the log of each container of one Deployment of the deploy list, a DEPLOYMENT of --ls, and changes nothing. |
+| `--tail <lines>` | With --logs: the last lines of each container, 100 by default. |
+| `--follow` | With --logs: also print the new lines, until the containers end or 15 minutes pass. |
+| `--field <names>` | With --ls: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no head. Also gives colour, e.g. --ls --inactive --field deployment. |
+| `--table` | With --ls: prints a bordered table. |
+| `--json` | With --ls: prints one JSON document. |
 | `--remove` | Deletes specified deployments and their associated services. |
 | `--sync` | Synchronizes deployment environment variables, ports, and replica counts. |
 | `--info-router` | Displays the current router structure and configuration. |
 | `--node <node>` | Sets optional node for deployment operations. |
 | `--ingress-node <node-name>` | Explicitly relocates the shared host-network ingress; ordinary --node placement never moves it. |
-| `--ssh-key-path <path>` | Private key path for node SSH operations. Currently used when shipping a hostPath volume to a remote target node over SSH. Defaults to engine-private/deploy/id_rsa. |
+| `--ssh-key-path <path>` | Private key path for node SSH operations. Currently used when shipping a hostPath volume to a remote target node over SSH. Empty uses the key of the node's peer connection. |
 | `--build-manifest` | Builds Kubernetes YAML manifests: deployments, services, volumes, Gateways, routes and proxies. |
 | `--sync-static` | Places the SSR status pages and intercepted contexts in the gateway static utility tree, so the edge serves them instead of the application pods. Prefers the running workload of the serving colour (or of --versions) and falls back to this checkout, so it can seed the tree before the deployment exists and refresh it once the deployment is Ready. Every traffic switch runs it from the colour it routes to. |
 | `--replicas <replicas>` | Sets a custom number of replicas for deployments. |
@@ -1387,8 +1460,18 @@ Manages Docker images, including building, saving, and loading into Kubernetes c
 | Option | Description |
 | --- | --- |
 | `--build` | Builds a Docker image using Podman, optionally saves it as a tar archive, and loads it into a specified Kubernetes cluster (Kind, Kubeadm, or K3s). |
-| `--ls` | Lists all available Underpost Dockerfile images. |
-| `--rm <image-id>` | Removes specified Underpost Dockerfile images. |
+| `--ls` | Lists the images each node runtime holds as plain text: node, image, tag, id, size, state and the pods that use it. The state is active (a container uses it, running or not), pinned (the runtime needs it) or inactive. |
+| `--active` | With --ls: only the images in use, pinned ones included. |
+| `--inactive` | With --ls: only the images nothing uses. |
+| `--prune` | Removes the images nothing uses and prints the result of each. It keeps localhost/ images, which no registry gives back, and the default image of the workloads and the CronJobs. |
+| `--include-local` | With --prune: also removes the localhost/ images nothing uses, except the images of the active, rollback and incoming private releases that the lifecycle store of this host records. Remove one of those with --rm <id>. |
+| `--active-only` | With --prune --include-local: keeps the images of the active private releases alone; a rollback or an incoming release must transfer its images again. |
+| `--keep-release <list>` | With --prune --include-local: the retention the requesting host computed, as <release id>=<active\|rollback\|incoming> pairs or none. The host that runs the prune sends it to each other node. |
+| `--dry-run` | With --prune: prints what it removes and changes nothing. |
+| `--field <names>` | With --ls or --prune: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no head. --ls also gives digest, e.g. --ls --inactive --field id. |
+| `--table` | With --ls or --prune: prints a bordered table. |
+| `--json` | With --ls or --prune: prints one JSON document. |
+| `--rm <image-id>` | Removes an image from each node runtime, by id or reference. |
 | `--path [path]` | The path to the Dockerfile directory. |
 | `--image-name [image-name]` | Sets a custom name for the Docker image. |
 | `--image-out-path [image-out-path]` | Sets the output path for the tar image archive. |
@@ -1398,13 +1481,13 @@ Manages Docker images, including building, saving, and loading into Kubernetes c
 | `--build-secret-env <id=variable>` | With --build: a build secret whose value the CLI reads from this environment variable; repeat for each. It reaches the build as a 0600 file and never the image. A --release build gets none. |
 | `--podman-save` | Exports the built image as a tar file using Podman. |
 | `--pull-base` | Ensures the baseline images (rockylinux/rockylinux:9) on the host; --build ensures them too. |
-| `--spec` | Get current cached list of container images used by all pods |
+| `--spec` | With --ls: lists the images the pod specifications name instead. |
 | `--namespace <namespace>` | Kubernetes namespace for image operations (defaults to "default"). |
 | `--kind` | Set kind cluster env image context management. |
 | `--kubeadm` | Set kubeadm cluster env image context management. |
 | `--k3s` | Set k3s cluster env image context management. |
 | `--docker-compose` | Load the built image tar into the local Docker store for Docker Compose availability. |
-| `--nodes <node-names>` | Comma-separated Kubernetes nodes that --ls, --rm, --pull-dockerhub, --digest, --release and --import-tar act on, reached through their node identity in engine-private/deploy/nodes. Empty acts on this host, or on kind-worker with --kind. |
+| `--nodes <node-names>` | Comma-separated Kubernetes nodes that --ls, --prune, --rm, --pull-dockerhub, --digest, --release and --import-tar act on, reached through their node identity in engine-private/deploy/nodes. A service key runs the first three as signed requests. Empty acts on this host, or on kind-worker with --kind. |
 | `--ssh-key-path <path>` | Replaces the registered SSH key of each --nodes peer. |
 | `--reset` | Performs a build without using the cache. |
 | `--dev` | Use development mode. |
@@ -1442,7 +1525,7 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 
 | Argument | Description |
 | --- | --- |
-| `deploy-list` | A comma-separated list of deployment IDs (e.g., "default-a,default-b"). |
+| `deploy-list` | A comma-separated list of deployment IDs (e.g., "dd-core,dd-test"). |
 
 ### Options
 
@@ -1461,10 +1544,15 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 | `--namespace-ipfs <namespace>` | The namespace of IPFS Cluster; overrides conf.cluster.json. |
 | `--namespace-envoy-gateway <namespace>` | The namespace of Envoy Gateway; overrides conf.cluster.json. |
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
+| `--all` | Every deploy id of dd.routes, instead of the deploy list. |
 | `--export` | Backs up every database of each deployment to the object store. |
 | `--import` | Restores a backup of each deployment (default: the newest available one). |
 | `--backup <backup-id>` | Selects the backup that --import, --verify or --inspect reads. |
-| `--list` | Lists the backups of each deployment, newest first, with the UTC time each one started. |
+| `--list` | Lists the backups of each deployment as plain text, newest first: deploy id, backup id (the UTC time it started), state, size and the result of its last verification. |
+| `--restore-point` | With --list: only the newest available backup of each deployment that passed its last verification. |
+| `--field <names>` | With --list: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no head, e.g. --list --restore-point --field id. |
+| `--table` | With --list: prints a bordered table. |
+| `--json` | With --list: prints one JSON document. |
 | `--inspect` | Prints one backup from its manifest, without reading its data: when it was taken, its last verification, and each stream with the collections, documents and indexes it holds. Reads --backup, or the newest available backup; --hosts and --paths keep the streams of those databases. |
 | `--rename-database <from:to>` | With --import or --inspect, restores each database whose name is <from>, or starts with <from>-, under <to>: example-shop:shop restores example-shop-content as shop-content. A renamed collection gets a new UUID. Comma-separated pairs. |
 | `--verify` | Reads every part of a backup and checks its checksums, seal and archive inventory. |
@@ -1649,13 +1737,14 @@ Manages health server monitoring, the cluster observability stack, and host dash
 
 | Argument | Description |
 | --- | --- |
-| `deploy-id` | The deployment configuration ID to monitor. With the observability flags it selects which deploys are scraped; "dd" covers every deploy in dd.routes. (default: "dd") |
+| `deploy-id` | A comma-separated list of deployment IDs to monitor. With the observability flags it selects which deploys are scraped; by default dd.cron and every deploy of dd.routes. |
 | `env` | Optional: The environment to monitor (e.g., "development", "production"). (default: "development") |
 
 ### Options
 
 | Option | Description |
 | --- | --- |
+| `--all` | Every deploy id of dd.routes, instead of the deploy list. |
 | `--ms-interval <ms-interval>` | Sets a custom millisecond interval for monitoring checks. |
 | `--now` | Executes the monitor script immediately. |
 | `--single` | Disables recurrence, running the monitor script only once. |
@@ -1704,7 +1793,7 @@ Dispatches operational events and provisions the monitoring rules that trigger t
 
 | Argument | Description |
 | --- | --- |
-| `event-id` | The operational event to dispatch. Options: wireguard-server-down,wireguard-spoke-down,public-ingress-down,node-cpu-limit-exceeded,node-memory-limit-exceeded,hub-bandwidth-limit-exceeded,node-disk-limit-exceeded,node-network-traffic-exceeded. |
+| `event-id` | The operational event to dispatch. Options: wireguard-server-down,wireguard-spoke-down,public-ingress-down,public-http-error,certificate-expiring,certificate-expiry-critical,backup-failed,backup-stale,datastore-unreachable,platform-service-unreachable,node-cpu-limit-exceeded,node-memory-limit-exceeded,hub-bandwidth-limit-exceeded,node-disk-limit-exceeded,node-network-traffic-exceeded. |
 
 ### Options
 
@@ -1718,6 +1807,7 @@ Dispatches operational events and provisions the monitoring rules that trigger t
 | `--service` | Installs the receiver on a WireGuard control node as the underpost-event systemd unit. It remains available while the tunnel is down. |
 | `--service-stop` | Stops, disables and removes the underpost-event systemd unit. |
 | `--service-status` | Reports whether the underpost-event unit is active and enabled, and its latest dispatches and notification outcomes. |
+| `--service-check` | Checks that this account repairs and reports every event: its linked keys reach each target and it reads each notification secret. --service runs it as the dispatcher account. |
 | `--list` | Lists the registered events with their resolved probe targets. |
 | `--port <port>` | Listening port for --serve and the generated unit (default: 39099). |
 | `--cooldown-ms <ms>` | Minimum interval between two dispatches of one event in --serve (default: 10000). |
@@ -1735,30 +1825,33 @@ Dispatches operational events and provisions the monitoring rules that trigger t
 
 ## underpost ssh
 
-Manages cluster scoped SSH credentials and sessions for remote access to cluster nodes or services. Users are registered in engine-private/deploy/conf.users.json and keys are stored in engine-private/deploy/users/<user>.
+Manages the local SSH service and Unix accounts. The account bindings of the policy own login keys, sudoers rules and connections: node bin auth users add, then node bin auth reconcile.
 
-**Usage:** `underpost ssh [options]`
+**Usage:** `underpost ssh [options] [node-id]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `node-id` | Log in to this fleet node as a person: the account binding of this user on the node, the login key linked on this host and the pinned host key. It refuses a service binding and takes no password. |
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `--generate` | Generates new ssh credential and stores it in current private keys file storage. |
-| `--user <user>` | Sets custom ssh user |
-| `--password <password>` | Sets custom ssh password |
-| `--host <host>` | Sets custom ssh host |
+| `--user <user>` | The Unix account (default: root; with a node id, the account of your binding). |
+| `--password <password>` | For --user-add: the account password; generated unless --disable-password. |
 | `--port <port>` | Sets custom ssh port |
-| `--filter <filter>` | Filters ssh user credentials from current private keys file storage. |
-| `--groups <groups>` | Sets comma-separated ssh user groups for the ssh user credential. |
-| `--user-add` | Adds a new ssh user credential to current private keys file storage. |
-| `--user-remove` | Removes an existing ssh user credential from current private keys file storage. |
-| `--user-ls` | Lists all ssh user credentials from current private keys file storage. |
-| `--start` | Starts an SSH session with the specified credentials. |
+| `--filter <filter>` | For --user-ls: filters the users and groups. |
+| `--groups <groups>` | For --user-add: comma-separated Unix groups; none by default. |
+| `--user-add` | Creates the Unix account and its ~/.ssh. Its login key and sudoers privilege come from its account binding (auth reconcile). |
+| `--user-remove` | Removes the Unix account and its sudoers files. |
+| `--user-ls` | Lists the Unix users and groups. |
+| `--start` | Starts the SSH service of this host for an existing account; it authorizes no key and grants no sudo. |
 | `--reset` | Resets ssh configuration and deletes all stored credentials. |
 | `--keys-list` | Lists all ssh keys from current private keys file storage. |
 | `--hosts-list` | Lists all ssh hosts from current private keys file storage. |
 | `--disable-password` | Disables password authentication for the SSH session. |
-| `--key-test` | Tests the SSH key using ssh-keygen. |
 | `--stop` | Stops the SSH service. |
 | `--status` | Checks the status of the SSH service. |
 | `-h, --help` | display help for command |
@@ -1775,7 +1868,7 @@ Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in
 
 | Option | Description |
 | --- | --- |
-| `--deploy-id <deploy-id>` | Deploy IDs whose conf.server.json/conf.instances.json define the routes. Accepts one id or a comma-separated list; defaults to "dd", every deploy in dd.routes, because the edge holds one pair of map files for the whole cluster. |
+| `--deploy-id <deploy-id>` | Deploy IDs whose conf.server.json/conf.instances.json define the routes. Accepts one id or a comma-separated list; defaults to every deploy of dd.routes, because the edge holds one pair of map files for the whole cluster. |
 | `--interface <name>` | WireGuard interface name (default: "wg0"). |
 | `--wireguard-install` | Installs the wireguard-tools, haproxy and iptables host packages. |
 | `--wireguard-key` | Creates the key pair of this machine once and prints its public key. Needs no node document, so a new machine runs it before it enrolls. The private key stays in /etc/wireguard. |
@@ -1786,10 +1879,15 @@ Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in
 | `--hub-host <ipv4>` | Static public IPv4 key of the hub topology this node belongs to. |
 | `--port <port>` | WireGuard UDP listening port (default: 51820). |
 | `--cidr <cidr>` | Hub interface address on a hub; overlay subnet routed through the hub on every other role. |
-| `--peer-ip <ip>` | Tunnel address used by --peer-add or to update the selected node during setup. |
+| `--peer-ip <ip>` | Tunnel address used by --peer-add (the lowest free address of the hub network by default) or to update the selected node during setup. |
 | `--peer-id <peer-id>` | Topology peer represented by a node identity of any role but hub. |
+| `--ssh-port <port>` | For --node-config: the sshd port of the node, when it is not 22. |
+| `--node-capabilities <list>` | For --node-config: the capabilities the node document assigns, which no role holds: baremetal-provisioning makes the machine a MAAS provisioning controller; none removes them. |
+| `--provisioning-workflow <profile-id>` | With --peer-add --build-conf: also records the node document of the peer with this workflow profile of conf.baremetal.json, the input of its commissioning plan. Needs --node-name and --node-role. "baremetal <node> --maas-reconcile" then records the MAC and the management address MAAS gives. |
+| `--provisioning-mac <mac-list>` | With --provisioning-workflow: the comma-separated MAC addresses of the machine, the wired NIC first. Optional: --maas-reconcile takes the MAC MAAS observes. |
+| `--provisioning-disk-action <action>` | With --provisioning-workflow of an iso-ram profile: wipe-and-install, the explicit approval to wipe and install the disk the plan selects. |
 | `--public-key <key>` | Public key used by off-host topology authoring or --peer-add. |
-| `--peer-add <peer-id>` | Registers a spoke and applies it to the running hub without a restart. |
+| `--peer-add <peer-id>` | Registers a spoke and applies it to the running hub without a restart. It refuses a key, an address or an allowed IP another peer holds. With --build-conf and no --public-key it records the spoke off-host only. |
 | `--peer-remove <peer-id>` | Removes a peer from the selected topology and running hub. |
 | `--allowed-ips <cidrs>` | Comma-separated CIDRs routed to the spoke (e.g. "10.0.0.2/32,192.168.10.0/24"). |
 | `--hosts <hosts>` | Comma-separated hostnames bound to the spoke, overriding instance resolution. |
@@ -1801,17 +1899,25 @@ Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in
 | `--status` | Prints the whole edge context without changing anything: role, interface, tunnel address, public key, daemon states, peers with their bindings and link health, and the resolved routing. |
 | `--build-conf` | Writes only engine-private/deploy/conf.wireguard.json and touches no host state. Combine with --wireguard-setup / --peer-add / --peer-remove to author the topology off-box; alone it normalizes and validates the existing topology. |
 | `--forward-proxy-server` | Ensures the hub HTTP/CONNECT forward proxy runs as the underpost-forward-proxy systemd service, bound to the tunnel address only (default port 1080), and returns. Authenticates every request with FORWARD_PROXY_API_KEY, so spokes can reach the internet through the VPS public address. Idempotent: re-running converges on the one service and restarts it only when the unit actually changed. |
+| `--forward-proxy-listen` | Runs the forward proxy listener in the foreground. The underpost-forward-proxy unit that --forward-proxy-server writes starts it. |
 | `--forward-proxy-server-host <host>` | Address the forward proxy binds, overriding the selected hub tunnel address. |
 | `--forward-proxy-server-port <port>` | Port the forward proxy binds (default: 1080). |
 | `--ssh-forward-port <port>` | Publishes the default spoke SSH port on this public TCP port of the hub, so CI with no fixed address can reach the cluster node (e.g. 2222). "0" closes it. Stored in hub topology. |
-| `--sync` | Brings every registered node engine checkout up to date over its SSH identity: clean, pull, fix and install. |
+| `--sync` | Converges every selected node through its executor, as the fleet-sync binding of root there: the pinned engine and engine-private commits, the policy, its confirmation, the host source records and the steps of the node role. The canary runs first; the fleet stops at the first node that fails. |
+| `--confirm` | Renews the policy confirmation of each selected node without a deployment: an account there acts only while the confirmation is fresh enough for the operation (1h sensitive, 24h write, 7d read). |
+| `--canary <node-name>` | The node --sync converges first; the others follow only when it succeeds. |
 | `--nodes <node-names>` | Comma-separated node documents --sync, --cmd, --node-exporter and --connect-uri act on. Empty covers every hub and every peer of this node hub. |
-| `--connect-uri` | Prints the SSH command that reaches each node named by --nodes, joining the node document under engine-private/deploy/nodes to the management address it is registered under in engine-private/deploy/conf.users.json. Empty --nodes lists the whole fleet. |
+| `--connect-uri` | Prints the SSH command that reaches each node named by --nodes: the account and linked ssh-login key the policy gives this host for the node document and its management address. Empty --nodes lists the whole fleet. |
 | `--copy` | Copies the --connect-uri or --wireguard-key output to the clipboard instead of printing it. |
-| `--cmd <command-list>` | Comma-separated custom commands to run on the selected nodes over their SSH identity. Given with --sync, only these run in place of the sync steps. |
+| `--cmd <command>` | One Underpost CLI invocation (words without the program name, e.g. "auth whoami") to send to the executor of each selected node. Each node decides it for the fleet-sync binding, which never runs a root-only operation such as auth reconcile. |
 | `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hub nodes, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
-| `--repo-engine <repo>` | Engine repository --sync pulls from, as owner/repo or a clone URL. Defaults to the configured account engine. |
-| `--repo-engine-private <repo>` | Private engine repository --sync pulls from, as owner/repo or a clone URL. Defaults to the configured private repo derived from --repo-engine. |
+| `--node-exporter-host <address>` | With --node-exporter: installs the collector on this node, bound to this tunnel address. |
+| `--repo-engine <repo>` | The private control-plane source --sync pulls from, as owner/repo or a clone URL. Defaults to engine-control-private of the configured account; no other repository is accepted. |
+| `--repo-engine-private <repo>` | The private configuration --sync pulls from, as owner/repo or a clone URL. Defaults to engine-private of the configured account; no other repository is accepted. |
+| `--expect-engine-head <commit>` | Required by --sync: the control-plane commit a reviewed publication produced; a tip that moved stops the sync. |
+| `--expect-engine-private-head <commit>` | Required by --sync: the engine-private commit a reviewed publication produced; a tip that moved stops the sync. |
+| `--branch <branch>` | Required by --sync: the one release channel of both private repositories; it must exist on both, and the local engine-private must track it. No branch is inferred. |
+| `--config-only` | With --sync: sends a new engine-private commit with the control plane the fleet runs. The channel and the control-plane commit come from the last fleet sync of this host, and the engine-private commit from its checkout, which must be clean and published. It replaces --branch and both --expect options. |
 | `--wireguard-start` | Enables and starts wg-quick@<interface> and the QUIC forward. |
 | `--wireguard-restart` | Restarts wg-quick@<interface> and restores the hub QUIC forward. |
 | `--wireguard-stop` | Tears down the interface and removes its transient packet rules. |
@@ -1836,7 +1942,7 @@ Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as
 
 | Option | Description |
 | --- | --- |
-| `--deploy-id <deploy-id>` | Deploy IDs whose conf.server.json/conf.instances.json define the routes. Accepts one id or a comma-separated list; defaults to "dd", every deploy in dd.routes, because the edge holds one pair of map files for the whole cluster. |
+| `--deploy-id <deploy-id>` | Deploy IDs whose conf.server.json/conf.instances.json define the routes. Accepts one id or a comma-separated list; defaults to every deploy of dd.routes, because the edge holds one pair of map files for the whole cluster. |
 | `--interface <name>` | WireGuard interface name (default: "wg0"). |
 | `--wireguard-install` | Installs the wireguard-tools, haproxy and iptables host packages. |
 | `--wireguard-key` | Creates the key pair of this machine once and prints its public key. Needs no node document, so a new machine runs it before it enrolls. The private key stays in /etc/wireguard. |
@@ -1847,10 +1953,15 @@ Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as
 | `--hub-host <ipv4>` | Static public IPv4 key of the hub topology this node belongs to. |
 | `--port <port>` | WireGuard UDP listening port (default: 51820). |
 | `--cidr <cidr>` | Hub interface address on a hub; overlay subnet routed through the hub on every other role. |
-| `--peer-ip <ip>` | Tunnel address used by --peer-add or to update the selected node during setup. |
+| `--peer-ip <ip>` | Tunnel address used by --peer-add (the lowest free address of the hub network by default) or to update the selected node during setup. |
 | `--peer-id <peer-id>` | Topology peer represented by a node identity of any role but hub. |
+| `--ssh-port <port>` | For --node-config: the sshd port of the node, when it is not 22. |
+| `--node-capabilities <list>` | For --node-config: the capabilities the node document assigns, which no role holds: baremetal-provisioning makes the machine a MAAS provisioning controller; none removes them. |
+| `--provisioning-workflow <profile-id>` | With --peer-add --build-conf: also records the node document of the peer with this workflow profile of conf.baremetal.json, the input of its commissioning plan. Needs --node-name and --node-role. "baremetal <node> --maas-reconcile" then records the MAC and the management address MAAS gives. |
+| `--provisioning-mac <mac-list>` | With --provisioning-workflow: the comma-separated MAC addresses of the machine, the wired NIC first. Optional: --maas-reconcile takes the MAC MAAS observes. |
+| `--provisioning-disk-action <action>` | With --provisioning-workflow of an iso-ram profile: wipe-and-install, the explicit approval to wipe and install the disk the plan selects. |
 | `--public-key <key>` | Public key used by off-host topology authoring or --peer-add. |
-| `--peer-add <peer-id>` | Registers a spoke and applies it to the running hub without a restart. |
+| `--peer-add <peer-id>` | Registers a spoke and applies it to the running hub without a restart. It refuses a key, an address or an allowed IP another peer holds. With --build-conf and no --public-key it records the spoke off-host only. |
 | `--peer-remove <peer-id>` | Removes a peer from the selected topology and running hub. |
 | `--allowed-ips <cidrs>` | Comma-separated CIDRs routed to the spoke (e.g. "10.0.0.2/32,192.168.10.0/24"). |
 | `--hosts <hosts>` | Comma-separated hostnames bound to the spoke, overriding instance resolution. |
@@ -1862,17 +1973,25 @@ Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as
 | `--status` | Prints the whole edge context without changing anything: role, interface, tunnel address, public key, daemon states, peers with their bindings and link health, and the resolved routing. |
 | `--build-conf` | Writes only engine-private/deploy/conf.wireguard.json and touches no host state. Combine with --wireguard-setup / --peer-add / --peer-remove to author the topology off-box; alone it normalizes and validates the existing topology. |
 | `--forward-proxy-server` | Ensures the hub HTTP/CONNECT forward proxy runs as the underpost-forward-proxy systemd service, bound to the tunnel address only (default port 1080), and returns. Authenticates every request with FORWARD_PROXY_API_KEY, so spokes can reach the internet through the VPS public address. Idempotent: re-running converges on the one service and restarts it only when the unit actually changed. |
+| `--forward-proxy-listen` | Runs the forward proxy listener in the foreground. The underpost-forward-proxy unit that --forward-proxy-server writes starts it. |
 | `--forward-proxy-server-host <host>` | Address the forward proxy binds, overriding the selected hub tunnel address. |
 | `--forward-proxy-server-port <port>` | Port the forward proxy binds (default: 1080). |
 | `--ssh-forward-port <port>` | Publishes the default spoke SSH port on this public TCP port of the hub, so CI with no fixed address can reach the cluster node (e.g. 2222). "0" closes it. Stored in hub topology. |
-| `--sync` | Brings every registered node engine checkout up to date over its SSH identity: clean, pull, fix and install. |
+| `--sync` | Converges every selected node through its executor, as the fleet-sync binding of root there: the pinned engine and engine-private commits, the policy, its confirmation, the host source records and the steps of the node role. The canary runs first; the fleet stops at the first node that fails. |
+| `--confirm` | Renews the policy confirmation of each selected node without a deployment: an account there acts only while the confirmation is fresh enough for the operation (1h sensitive, 24h write, 7d read). |
+| `--canary <node-name>` | The node --sync converges first; the others follow only when it succeeds. |
 | `--nodes <node-names>` | Comma-separated node documents --sync, --cmd, --node-exporter and --connect-uri act on. Empty covers every hub and every peer of this node hub. |
-| `--connect-uri` | Prints the SSH command that reaches each node named by --nodes, joining the node document under engine-private/deploy/nodes to the management address it is registered under in engine-private/deploy/conf.users.json. Empty --nodes lists the whole fleet. |
+| `--connect-uri` | Prints the SSH command that reaches each node named by --nodes: the account and linked ssh-login key the policy gives this host for the node document and its management address. Empty --nodes lists the whole fleet. |
 | `--copy` | Copies the --connect-uri or --wireguard-key output to the clipboard instead of printing it. |
-| `--cmd <command-list>` | Comma-separated custom commands to run on the selected nodes over their SSH identity. Given with --sync, only these run in place of the sync steps. |
+| `--cmd <command>` | One Underpost CLI invocation (words without the program name, e.g. "auth whoami") to send to the executor of each selected node. Each node decides it for the fleet-sync binding, which never runs a root-only operation such as auth reconcile. |
 | `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hub nodes, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
-| `--repo-engine <repo>` | Engine repository --sync pulls from, as owner/repo or a clone URL. Defaults to the configured account engine. |
-| `--repo-engine-private <repo>` | Private engine repository --sync pulls from, as owner/repo or a clone URL. Defaults to the configured private repo derived from --repo-engine. |
+| `--node-exporter-host <address>` | With --node-exporter: installs the collector on this node, bound to this tunnel address. |
+| `--repo-engine <repo>` | The private control-plane source --sync pulls from, as owner/repo or a clone URL. Defaults to engine-control-private of the configured account; no other repository is accepted. |
+| `--repo-engine-private <repo>` | The private configuration --sync pulls from, as owner/repo or a clone URL. Defaults to engine-private of the configured account; no other repository is accepted. |
+| `--expect-engine-head <commit>` | Required by --sync: the control-plane commit a reviewed publication produced; a tip that moved stops the sync. |
+| `--expect-engine-private-head <commit>` | Required by --sync: the engine-private commit a reviewed publication produced; a tip that moved stops the sync. |
+| `--branch <branch>` | Required by --sync: the one release channel of both private repositories; it must exist on both, and the local engine-private must track it. No branch is inferred. |
+| `--config-only` | With --sync: sends a new engine-private commit with the control plane the fleet runs. The channel and the control-plane commit come from the last fleet sync of this host, and the engine-private commit from its checkout, which must be clean and published. It replaces --branch and both --expect options. |
 | `--wireguard-start` | Enables and starts wg-quick@<interface> and the QUIC forward. |
 | `--wireguard-restart` | Restarts wg-quick@<interface> and restores the hub QUIC forward. |
 | `--wireguard-stop` | Tears down the interface and removes its transient packet rules. |
@@ -1910,8 +2029,8 @@ Meters the edge VPS bandwidth against its Vultr plan quota and blocks egress bef
 | `--month <yyyy-mm>` | Billing month to sum (default: the current UTC month). |
 | `--all-dates` | Sum every daily bucket the API returns instead of scoping to one month. |
 | `--host <ip>` | Edge VPS to block (default: VULTR_VPS_IP, then DEFAULT_SSH_HOST). |
-| `--user <user>` | SSH user on the edge VPS (default: VULTR_SSH_USER, then DEFAULT_SSH_USER, then "root"). |
-| `--key-path <path>` | SSH private key (default: VULTR_SSH_KEY_PATH, then DEFAULT_SSH_KEY_PATH). |
+| `--user <user>` | SSH user on the edge VPS (default: VULTR_SSH_USER, then "underpost-egress"). |
+| `--key-path <path>` | SSH private key (default: the projected Secret of the pod, else the account binding of the edge VPS). |
 | `--port <port>` | SSH port on the edge VPS (default: VULTR_SSH_PORT, then DEFAULT_SSH_PORT, then 22). |
 | `--force` | Re-apply the egress block even if it was already applied for this cycle. |
 | `--auto-unblock` | Restore egress automatically once consumption falls back under the threshold. |
@@ -1974,9 +2093,9 @@ Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, 
 
 | Argument | Description |
 | --- | --- |
-| `operation` | target: the cluster target (environment, context, kubeconfig, runtime, profile) against the live cluster, the identity to declare in environments.<env>.cluster and what refuses a change (exit 3 when refused); status: the cluster, the placement, the state of each resource and endpoint, the blockers and the next command; resolve: the namespace, node, context and source of each placed resource; env: shell assignments for deploy scripts; profile list, profile show <profile>: the placement profiles; nodes, nodes audit: the node groups against the node records and the cluster; nodes identify <record>: record the Kubernetes node of a node record; audit: compare the cluster and the deployment endpoints with the placement (exit 3 on an error); capture: save a read-only, sanitized record of the live cluster; adopt: the placement a capture observes, written with --write-config; plan: plan the migration from a capture to --target; migrate: recreate each unit of a plan in its destination, or one --resource; reconcile: create and label the missing namespaces Underpost owns; repair: reconcile, and suspend the duplicate CronJobs outside the operations namespace. Every change is a server dry run unless --apply. |
-| `action` | For resolve: one placed resource; for profile: list or show; for nodes: audit or identify. |
-| `name` | For profile show: a profile; for nodes identify: a node record of engine-private/deploy/nodes. |
+| `operation` | target: the cluster target (environment, context, kubeconfig, runtime, profile) against the live cluster, the identity to declare in environments.<env>.cluster and what refuses a change (exit 3 when refused); status: the cluster, the placement, the state of each resource and endpoint, the blockers and the next command; resolve: the namespace, node, context and source of each placed resource; env: shell assignments for deploy scripts; profile list, profile show <profile>: the placement profiles; nodes, nodes audit: the node groups against the node records and the cluster; nodes identify <record>: record the Kubernetes node of a node record; nodes assign <record>, nodes unassign <record>: add a node record to the --group of the environment, or take it out; audit: compare the cluster and the deployment endpoints with the placement (exit 3 on an error); capture: save a read-only, sanitized record of the live cluster; adopt: the placement a capture observes, written with --write-config; plan: plan the migration from a capture to --target; migrate: recreate each unit of a plan in its destination, or one --resource; reconcile: create and label the missing namespaces Underpost owns; repair: reconcile, and suspend the duplicate CronJobs outside the operations namespace. Every change is a server dry run unless --apply. |
+| `action` | For resolve: one placed resource; for profile: list or show; for nodes: audit, identify, assign or unassign. |
+| `name` | For profile show: a profile; for nodes identify, assign and unassign: a node record of engine-private/deploy/nodes. |
 
 ### Options
 
@@ -2005,6 +2124,7 @@ Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, 
 | `--write-config` | For adopt: write the section to conf.cluster.json, after a backup of the file. |
 | `--target <target>` | For plan: recommended (the default), legacy, another profile or configured. |
 | `--kubernetes-node <node>` | For nodes identify: the Kubernetes node of the record. |
+| `--group <group>` | For nodes assign and unassign: the node group, for example workers. |
 | `--plan <id>` | For migrate: a plan id, or latest (the default). |
 | `--resource <unit>` | For migrate: the one unit to run, for example datastores/mongodb, workloads/dd-core or platform. |
 | `--list` | For migrate: the units of the plan in execution order, with their status. |
@@ -2013,7 +2133,7 @@ Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, 
 | `--resume` | For migrate: run each unit a run left in progress. |
 | `--confirm-destructive` | For migrate: accept that a unit deletes or discards data. Underpost backs up, copies and restores none. |
 | `--dry-run` | Previews each change, the adoption, or the next operation of each unit. The default. |
-| `--apply` | For reconcile, repair and migrate: make the changes, then verify them; for nodes identify: write the record. |
+| `--apply` | For reconcile, repair and migrate: make the changes, then verify them; for nodes identify: write the record; for nodes assign and unassign: write conf.cluster.json, after a backup of the file. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2181,7 +2301,7 @@ Runs one operation of the deployment lifecycle. Each runner takes the options of
 | `--kubeadm` | Sets the kubeadm cluster context for the runner execution. |
 | `--k3s` | Sets the k3s cluster context for the runner execution. |
 | `--kind` | Sets the kind cluster context for the runner execution. |
-| `--traffic <traffic>` | Blue/green colour. promote and instance-promote route to it and never select one; instance deploys it, and without it deploys the colour that takes no traffic. `stop` accepts a comma list, e.g. blue,green. |
+| `--traffic <traffic>` | Blue/green colour. promote and instance-promote route to it and never select one; instance deploys it, and without it deploys the colour that takes no traffic. |
 | `--git-clean` | Runs git clean on volume mount paths before copying. |
 | `--deploy-id <deploy-id>` | The runtime deployment the runner acts on, such as dd-core. It is never a repository or a configuration id. |
 | `--hosts <hosts>` | Comma-separated list of hosts for the runner execution. |
@@ -2194,6 +2314,7 @@ Runs one operation of the deployment lifecycle. Each runner takes the options of
 | `--disable-http3` | Omits the QUIC/HTTP3 listener config and the Alt-Svc advertisement from Gateway API manifests. |
 | `--quic-port <port>` | UDP port advertised for QUIC/HTTP3 in generated Gateway API manifests (default 443). |
 | `--repo-engine-private <repo>` | Private configuration repository the pull runner checks out, as owner/repo or a clone URL. Defaults to the private repo derived from the engine source. |
+| `--branch <branch>` | For pull: the branch both checkouts land on. Defaults to the default branch of each repository. |
 | `--deployment <deployment-id>` | For sync, instance, promote and instance-promote: the deployment descriptor the workload or instance family runs, with its image digest, immutable configuration and colours. A production target needs one. |
 | `--logs` | Streams logs during the runner execution. |
 | `--monitor-status <status>` | Sets the status to monitor for pod/resource (default: "Running"). |
@@ -2211,9 +2332,7 @@ Runs one operation of the deployment lifecycle. Each runner takes the options of
 | `--host-aliases <host-aliases>` | Adds entries to the Pod /etc/hosts via hostAliases. Format: semicolon-separated entries of "ip=hostname1,hostname2" (e.g., "127.0.0.1=foo.local,bar.local;10.1.2.3=foo.remote,bar.remote"). |
 | `--skip-full-build` | For sync: the container restores the client bundle of the release and builds no client. |
 | `--pull-bundle` | Explicitly download the pre-built client bundle from Cloudinary inside the container (supported by: sync). Use together with --skip-full-build. |
-| `--test` | Refused by ssh-deploy: use --engine-workflow. |
-| `--engine-workflow` | For ssh-deploy: dispatches the CD workflow of the engine monorepo, not of the workload source repository. |
-| `--cd` | For template-deploy: after the build pipeline, the engine CI of --deploy-id dispatches its CD. Without it the pipeline requests no CD. |
+| `--cd` | For template-deploy: after the build pipeline, the engine CI of --deploy-id dispatches its CD with --sync or --init. Without it the pipeline requests no CD. |
 | `--sync` | For template-deploy --cd, ssh-deploy and deploy-state: the sync-and-deploy operation. It pins the approved source and configuration, reconciles them on the target, then deploys. Not with --init. |
 | `--init` | For template-deploy --cd, ssh-deploy and deploy-state: the init operation, the first deployment of a target that has none. Not with --sync. Without --sync and --init the operation is deploy: the published state, deployed again. |
 | `--build-bundle` | For template-deploy --cd: builds the client bundle of --deploy-id on this host and publishes it before the dispatch. |
@@ -2372,20 +2491,14 @@ Manages LXD virtual machines as K3s nodes (control plane or workers).
 
 ## underpost baremetal
 
-Manages baremetal server operations, including installation, database setup, commissioning, and user management.
+Manages the MAAS control server of this host, its management network and MAAS inventory, and the nodes of two Rocky Linux 9 workflow profiles, both through the signed commissioning lifecycle that enrolls the node as a WireGuard peer and a kubeadm worker: iso-ram installs a disk; chroot-container boots a node-specific NFS root over TFTP, with its identity on a local state volume.
 
-**Usage:** `underpost baremetal [options] [workflow-id]`
+**Usage:** `underpost baremetal [options] [node-id]`
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `--ip-address <ip-address>` | The IP address of the control server or the local machine. |
-| `--hostname <hostname>` | The hostname of the target baremetal machine. |
-| `--ip-file-server <ip-file-server>` | The IP address of the file server (NFS/TFTP). |
-| `--ip-config <ip-config>` | IP configuration string for the baremetal machine. |
-| `--netmask <netmask>` | Netmask of network. |
-| `--dns-server <dns-server>` | DNS server IP address. |
 | `--control-server-install` | Installs the baremetal control server. |
 | `--control-server-uninstall` | Uninstalls the baremetal control server. |
 | `--control-server-restart` | Restarts the baremetal control server. |
@@ -2397,55 +2510,44 @@ Manages baremetal server operations, including installation, database setup, com
 | `--control-server-db-uninstall` | Stops the control server database and removes its packages. The data directory stays. |
 | `--control-server-db-purge-data` | With --control-server-db-uninstall: also deletes the data directory, when it holds no database but the MAAS one. |
 | `--dry-run` | With a --control-server-db-* option: reports each change without making it. |
-| `--create-machine` | Creates a new baremetal machine entry in the database. |
-| `--mac <mac>` | Specifies the MAC address for baremetal machine operations. Use "random" for random MAC, "hardware" to use device's actual MAC (no spoofing), or specify a MAC address. |
-| `--ipxe` | Chainloads iPXE to normalize identity before commissioning. |
-| `--ipxe-rebuild` | Forces rebuild of iPXE binary with embedded boot script. |
-| `--ipxe-build-iso <iso-path>` | Builds a standalone iPXE ISO with embedded script for the specified workflow ID. |
-| `--install-packer` | Installs Packer CLI. |
-| `--packer-maas-image-template <template-path>` | Creates a new image folder from canonical/packer-maas template path (requires workflow-id). |
-| `--packer-workflow-id <workflow-id>` | Specifies the workflow ID for Packer MAAS image operations. |
-| `--packer-maas-image-build` | Builds a MAAS image using Packer for the workflow specified by --packer-workflow-id. |
-| `--packer-maas-image-upload` | Uploads an existing MAAS image artifact without rebuilding for the workflow specified by --packer-workflow-id. |
-| `--packer-maas-image-cached` | Continue last build without removing artifacts (used with --packer-maas-image-build). |
-| `--remove-machines <system-ids>` | Removes baremetal machines by comma-separated system IDs, or use "all" |
-| `--clear-discovered` | Clears all discovered baremetal machines from the database. |
-| `--commission` | Init workflow for commissioning a physical machine. |
-| `--install-disk [device]` | Explicit target install disk for Rocky deployment (e.g. /dev/nvme0n1). Omit or leave empty to auto-detect the internal disk. |
-| `--no-auto-install` | Disables the ephemeral runtime AUTO_INSTALL fallback (controller must trigger install). |
-| `--no-remote-install` | Skips the controller-side remote install orchestration over SSH. |
-| `--worker` | Post-install infra role: join the deployed node as a Kubernetes worker (requires --control <ip>). Without this flag the node is set up as a control-plane. |
-| `--control <ip>` | Control-plane IP the worker node joins (used with --worker for kubeadm infra setup). |
-| `--ssh-key-dir <dir>` | Directory holding the SSH key pair used for commissioning/orchestration (expects <dir>/id_rsa and <dir>/id_rsa.pub). Overrides the workflow "sshKeyDir"; defaults to engine-private/deploy/users/<user> for a non-root --user, otherwise engine-private/deploy. Supports a leading ~. |
-| `--deploy-id <deploy-id>` | Deployment ID used to resolve the private engine repo cloned onto the node (engine-<suffix>-private. |
-| `--user <user>` | SSH user whose cluster scoped key pair is used (engine-private/deploy/users/<user>/id_rsa) and the login user on an existing control-plane (defaults to root, whose key is engine-private/deploy/id_rsa). Mirrors the ssh command --user. |
-| `--engine-repo <url>` | Custom engine repo cloned + normalized to /home/dd/engine on the node (default: <GITHUB_USERNAME>/engine). |
-| `--engine-branch <branch>` | Branch of the engine repo to clone on the node. |
-| `--engine-private-repo <url>` | Custom private repo cloned + normalized to /home/dd/engine/engine-private on the node (default: <GITHUB_USERNAME>/engine-<id>-private). |
-| `--engine-private-branch <branch>` | Branch of the engine-private repo to clone on the node. |
-| `--bootstrap-http-server-run` | Runs a temporary bootstrap HTTP server for generic purposes such as serving iPXE scripts or ISO images during commissioning. |
-| `--bootstrap-http-server-path <path>` | Sets a custom bootstrap HTTP server path for baremetal commissioning. |
-| `--bootstrap-http-server-port <port>` | Sets a custom bootstrap HTTP server port for baremetal commissioning. |
-| `--iso-url <url>` | Uses a custom ISO URL for baremetal machine commissioning. |
-| `--nfs-build` | Builds an NFS root filesystem for a workflow id config architecture using QEMU emulation. |
-| `--nfs-mount` | Mounts the NFS root filesystem for a workflow id config architecture. |
-| `--nfs-reset` | Resets the NFS server completely, closing all connections before reloading exports. |
-| `--nfs-unmount` | Unmounts the NFS root filesystem for a workflow id config architecture. |
-| `--nfs-build-server` | Builds the NFS server for a workflow id config architecture. |
-| `--nfs-sh` | Copies QEMU emulation root entrypoint shell command to the clipboard. |
-| `--cloud-init` | Sets the kernel parameters and sets the necessary seed users on the HTTP server. |
-| `--cloud-init-update` | Updates cloud init for a workflow id config architecture. |
-| `--ubuntu-tools-build` | Builds ubuntu tools for chroot environment. |
-| `--ubuntu-tools-test` | Tests ubuntu tools in chroot environment. |
-| `--rocky-tools-build` | Builds rocky linux tools for chroot environment. |
-| `--rocky-tools-test` | Tests rocky linux tools in chroot environment. |
-| `--bootcmd <bootcmd-list>` | Comma-separated list of boot commands to execute. |
-| `--runcmd <runcmd-list>` | Comma-separated list of run commands to execute. |
-| `--logs <log-id>` | Displays logs for log id: dhcp,dhcp-lease,dhcp-lan,cloud-init,cloud-init-machine,cloud-init-config |
+| `--ipxe-build-iso <iso-path>` | For a node of an iso-ram profile, as the root-workstation authority: checks the grants of each party, the cluster of a join and the MAAS reservation of the management address, signs a plan of the node, builds the iPXE ISO that binds the NIC of its MAC with its reserved address and boots only images the authority signed, and sends the plan to its provisioning controller. "." writes ./ipxe-<node-id>.iso. |
+| `--remove-machines <system-ids>` | Removes the MAAS machines of the comma-separated system IDs. |
+| `--network-normalize` | Reads the management network of conf.baremetal.json on this host and in MAAS, and the MAAS inventory of the live fleet (node documents and WireGuard peers): prints the gates, the blockers and each MAAS change that converges them. It changes nothing. |
+| `--apply` | With --network-normalize or --maas-reconcile, on the MAAS controller: reads the state again and runs each change no blocker stops. A live node goes in as a deployed MAAS machine with its reservation, its node document and an onboarding record. A machine record with the status of another lifecycle is replaced. It changes no host, router or firewall. |
+| `--onboard <node-id=architecture>` | With --network-normalize: adds one live node that has no provisioning section to the inventory, as amd64 or arm64. The plan takes the MAC that MAAS or this host observes at its live address. --apply writes the section. |
+| `--maas-reconcile` | For a node: plans its MAAS machine (deployed=true in service, commission=false in commissioning) and the reservation of its management address. --enroll and --unenroll run it with --apply. The MAC comes from its node document, --provisioning-mac, or the one new MAC MAAS observes while the machine boots from the network. --apply runs the plan and records the MAC, the system id and the address. |
+| `--provisioning-mac <mac>` | With --maas-reconcile: the MAC of the management NIC, when MAAS observes more than one new MAC. |
+| `--config-show` | Prints the resolved configuration of a node with the source of each value and its digests; with no node, the problems of each node document with a provisioning section. |
+| `--baremetal-config <file>` | The deployment policy in place of engine-private/deploy/conf.baremetal.json. |
+| `--commission` | From the workstation: starts the session of the newest plan of the node on its provisioning controller. For an iso-ram node it streams the session and takes back its record. For a chroot-container node, on this host: checks the release against its signed manifest, serves it to the one management address of the node over TFTP and NFS, and waits for the MAAS discovery and the NFS mount of the node. |
+| `--commissioning-plan <node-id>` | As the root-workstation authority: signs the commissioning plan of a node from its node document, its WireGuard peer, its cluster group, the verified policy and the pinned pair (--branch, --expect-engine-head, --expect-engine-private-head). A join is checked against the cluster first. It prints the plan directory. |
+| `--controller-key [key]` | With --commissioning-plan or --ipxe-build-iso: the public key line of the controller; the MAAS controller node gives it by default. Alone, on the control node: prints the controller key of this host, made once. |
+| `--commissioning-medium <directory>` | As the authority: builds medium.iso beside a plan directory from the pinned Rocky boot ISO with mkksiso, and sends the plan to the MAAS controller node. The medium carries the kickstart, the installer library, the signer, the signed plan and the session token. |
+| `--boot-iso <file>` | With --commissioning-medium or --ipxe-build-iso: a local copy of the boot ISO; its SHA-256 is checked. |
+| `--plan <directory>` | With --commission: the signed plan directory; the newest plan of the node by default. |
+| `--management-ip <ip>` | With --maas-reconcile: the management address to reserve for the node, in the reservation pool of conf.baremetal.json. Without it, MAAS gives the first free address of the pool. |
+| `--without-cluster` | With --ipxe-build-iso or --commissioning-plan: an OS and network test with no Kubernetes membership. Its report is ready-without-cluster, never a worker. |
+| `--commissioning-status <directory>` | Prints the recovery status of a plan directory: the last complete stage, whether a disk write began, the next action. |
+| `--console-account <file>` | With --commissioning-plan or --ipxe-build-iso: a file with one <user>:<SHA-512 crypt hash> line, for one more console login, with no privilege. |
+| `--controller-address <ip>` | With --commissioning-plan or --ipxe-build-iso: the address the target reaches its provisioning controller at; by default the management address of the controller, or its one address in the management subnet. |
+| `--authority-address <ip>` | With --commissioning-plan: the address the authority enrolls the node from; the management address of this node by default. |
+| `--plan-lifetime <hours>` | With --commissioning-plan, --ipxe-build-iso or --nfs-build: the hours the plan is valid (24, at most 168). |
+| `--enroll <directory>` | As the root-workstation authority: enrolls the node of a plan directory. It takes the record of the MAAS controller node, passes each authority stage of the workflow type, and stops at the first one that waits. Run it again at any time: it continues from the live state of the node. |
+| `--unenroll <directory>` | As the root-workstation authority: takes the worker of a plan directory out of its cluster and resets its kubeadm state, only when it runs no workload. --enroll with the same directory joins it again. |
+| `--approve-hub-change` | With --enroll: writes the WireGuard key the node made to its peer in conf.wireguard.json. |
+| `--master-key <file>` | With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the master key that signs the plan, the release manifest or the final report. |
+| `--repo-engine <repo>` | With --commissioning-plan or --enroll: the private control-plane source. |
+| `--repo-engine-private <repo>` | With --commissioning-plan or --enroll: the private configuration. |
+| `--expect-engine-head <commit>` | With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the pinned control-plane commit; the commit of the last fleet sync of this host by default. |
+| `--expect-engine-private-head <commit>` | With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the pinned engine-private commit; the commit of the last fleet sync of this host by default. |
+| `--branch <branch>` | With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the release channel of both private repositories; the channel of the last fleet sync of this host by default. |
+| `--bootstrap-http-server-port <port>` | With --commissioning-plan or --ipxe-build-iso: the port of the HTTP server of the provisioning controller; maas.bootstrapHttpServerPort of conf.baremetal.json by default. |
+| `--nfs-build` | For a node of a chroot-container profile, as the root-workstation authority on its provisioning controller: checks the grants of each party, the cluster of a join and the MAAS reservation of its address, builds a new release of the NFS root of the node from the pinned image and repositories, through QEMU on another architecture, signs its manifest and signs the plan that serves it. It changes no published release. |
+| `--nfs-sh` | For a node of a chroot-container profile: copies the chroot command of its newest release to the clipboard. |
+| `--rocky-tools-test` | For a node of a chroot-container profile: prints what its newest release holds. A change to a release breaks its signed tree digest: build a new release. |
+| `--logs <log-id>` | Displays the logs of the MAAS DHCP server: dhcp, dhcp-lease or dhcp-lan. |
 | `--dev` | Sets the development context environment for baremetal operations. |
 | `--ls` | Lists available boot resources and machines. |
-| `--resume-infra-setup` | Skip commissioning, OS install, and all bootstrapping; resume only the SSH-based infra setup (kubeadm join/init) on a node that already has the OS installed and is reachable via SSH. |
-| `--resume-join` | Skip everything except the kubeadm join command. Assumes engine, Node.js, CRI-O, kubelet, and kubeadm are already installed. Only retrieves a fresh join token from the control-plane and runs kubeadm join. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2503,21 +2605,21 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 
 | Argument | Description |
 | --- | --- |
-| `deploy-id` | Deploy id, or a comma-separated list, to act on. Defaults to every deploy id in the private configuration tree. |
+| `deploy-id` | Deploy id, or a comma-separated list, to act on. --install needs one; --sync takes every deploy id of the private configuration tree by default. |
 
 ### Options
 
 | Option | Description |
 | --- | --- |
 | `--sync` | Regenerates each deploy manifest from the engine manifest and the deploy catalog (default). |
-| `--install` | Installs the dependencies the deploy catalog pins into this checkout. |
+| `--install` | Installs the dependencies that the catalogs of the named deploys pin into this checkout, in one npm run: for a development checkout. |
 | `--rename <name>` | Renames this checkout's package, in its manifest and its lockfile. |
 | `--set-repo <owner/repo>` | Points this checkout's package at a repository. |
 | `--dry-run` | For --sync: resolves the manifests without writing them. |
 | `--dependency-inventory` | Prints the ownership evidence of every dependency: the import groups that reach it (cli-startup, cli-command, client-build, app-runtime, browser, service-worker, product), its importers, the client configurations that copy it, and how the CLI loads it at startup. Reads only. |
 | `--plan` | Prints the exact dependency plan of one deploy id: what its entry points and configuration load, what its client configuration copies, its system tools, and the difference from its generated manifest. Reads only. |
 | `--lock` | With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its complete plan. npm resolves the lockfile without install scripts; nothing else changes. |
-| `--image-context <dir>` | With --plan: writes the build context of the product image into an empty directory: the modules of the plan, the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. |
+| `--image-context <dir>` | With --plan: writes the build context of the product image into an empty directory: the modules of the plan, the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. An image that serves its routes takes the checkout commit and the repositories of its conf.server.json instead. |
 | `--boundary <package>` | Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move with it, become a dependency or load through a workspace contract before the sources move. Reads only. |
 | `--edges` | Lists the import edges between the owners of the checkout (each workspace package, each product, the application and the engine): direction, phase, kind and policy, with the totals by direction. Reads only. |
 | `--export <package>` | Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git repository with no remote and no commit. |
@@ -2527,6 +2629,7 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 | `--template-version <version>` | For --application-template: the template version; the catalog one by default. |
 | `--stage-cli <dir>` | Packs the Underpost CLI package into a directory as underpost-cli.tgz, the archive an image build context carries, and prints its path. |
 | `--write-manifest <file>` | Writes the package manifest of one deploy id under its product identity (the bin map of its catalog) to a file; nothing else changes. |
+| `--lockfile` | With --write-manifest: also writes its package-lock.json beside it, the lockfile an image installs from with npm ci. npm resolves it against the workspace packages and the lockfile of the checkout, with no install script. |
 | `--runtime-map` | Prints the runtime map of the deploy ids (every configured one by default), generated from their catalogs: runtime family, image target, entry points, image lockfile, system tools and artifacts, beside the image the current workload manifests start. Reads only. |
 | `--switch-plan <dir>` | Writes the manifest switch plan of the deploy ids into an absent or empty directory outside the checkout: for each workload manifest, the current one, the one that starts the product image, their diff and the checks. Reads the generated manifests; writes nothing else and applies nothing. |
 | `--json` | With --dependency-inventory, --plan, --boundary, --edges, --export, --stage-cli, --runtime-map or --switch-plan: prints JSON. |
@@ -2618,9 +2721,10 @@ Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, 
 | `--fallback <message>` | For --change-summary: the only entry of the summary when none is received and the latest commits hold none. |
 | `--format <format>` | For --change-summary: json (to forward), message (to commit: one line per entry, then the trailer) or markdown. (default: "json") |
 | `--github-env` | For --change-summary: also append CHANGE_SUMMARY (json) and CHANGE_MESSAGE (message) to the file GITHUB_ENV names. |
-| `--cluster-manifests` | Writes the deployment manifests of dd for both environments; reads no cluster. |
+| `--cluster-manifests` | Writes the development manifests of every deploy id of dd.routes; reads no cluster. |
 | `--generic-target <deploy-id>` | Writes the CD workflow of a generic target from the template of deploy/lib/generic: create, update or unchanged. It refuses a target whose product owns its workflow or a lifecycle script. |
 | `--check-workflows` | Refuses a CD workflow that breaks the contract of its deployment, a member of the cluster with no workflow and a generic target that owns a lifecycle script. |
+| `--deployment-inventory` | Prints the deployment and CD inventory as JSON: each route, deployment and instance family with its CD workflow, CD identity, executor action, operations and grant scope. It fails on an incomplete inventory. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2629,7 +2733,7 @@ Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, 
 
 Source channels, the Release Job and the release store.
 
-**Usage:** `underpost source-release [options] <operation> <subject>`
+**Usage:** `underpost source-release [options] <operation> <subject> [command...]`
 
 ### Arguments
 
@@ -2637,6 +2741,7 @@ Source channels, the Release Job and the release store.
 | --- | --- |
 | `operation` | repository: the repository of a source channel; job: run a Release Job; workspace: fetch the exact source revision of a release into the release store; prune: remove the release workspaces of the store. |
 | `subject` | The public repository (repository), the release id (job, workspace), or the release to keep (prune). |
+| `command` | For job, after --: the command line of the product CLI of the deployment. Its catalog must name the command. |
 
 ### Options
 
@@ -2645,17 +2750,17 @@ Source channels, the Release Job and the release store.
 | `--channel <channel>` | For repository: the source channel, public or private. (default: "public") |
 | `--deploy-id <deploy-id>` | For job: the deployment the release belongs to. |
 | `--image <image>` | For job: the container image the Job runs. |
-| `--cmd <command>` | For job: the shell command line the Job runs. |
 | `--env <env>` | For job: the deployment environment. (default: "production") |
 | `--scope <scope>` | For job: the configuration scope of its Secret, e.g. data-release. Outside production: its `app apply` Secret. |
 | `--deployment <deployment-id>` | For job: the engine deployment whose immutable data-release Secret the Job reads; in production the newest verified one otherwise. |
 | `--group <group-id>` | For job: the release group that records the step of the Job. |
 | `--step <step>` | For job, with --group: the release step the Job is, e.g. data.runtime-indexes. |
-| `--set-env <list>` | For job: plain environment values, as KEY=value,KEY=value. |
+| `--domain-origin <domain=origin>` | For job: the https origin of a domain API the command reads, e.g. object-layer=https://objectlayer.org. Repeat for each domain. |
 | `--node-name <node-name>` | For job: pins the Job to the node that holds the release store. |
 | `--namespace <namespace>` | For job: the namespace of the Job; without it, conf.cluster.json places release Jobs. |
-| `--record <json>` | For workspace: what the release is built from, a JSON object that names sourceRepository and sourceRevision. |
-| `--fetch-from <repository>` | For workspace: where the source is fetched from (owner/repo, a URL or a path); sourceRepository by default. |
+| `--record <json>` | For workspace: what the release is built from, a JSON object that names sourceRepository, which the source is fetched from, and sourceRevision. |
+| `--private-release <release-id>` | For workspace, with --source: the approved private release whose signed plan and acquired checkout give the record and the source, instead of --record. |
+| `--source <name>` | For workspace, with --private-release: the product source it opens. |
 | `--store <path>` | For job, workspace and prune: the release store path on the node. |
 | `--timeout <seconds>` | For job: the deadline of the Job, in seconds. (default: "3600") |
 | `--image-pull-policy <policy>` | For job: Always, IfNotPresent or Never. (default: "IfNotPresent") |
@@ -2675,18 +2780,18 @@ The deployment descriptors of every environment and the release groups of produc
 | Argument | Description |
 | --- | --- |
 | `operation` | plan: create the descriptor of a deployment and print its id (immutable in production, ephemeral elsewhere); build: build its image from a staged context of exact commits, with its SBOM and provenance, and put it on its nodes; record: record a state and what it produced; configure: create the immutable ConfigMaps and Secrets of an immutable deployment, or record the image and start of an ephemeral one; verify: compare the pods with the descriptor; recover: close a deployment whose run stopped, printing its rollback inputs; check-pod: inside a production pod, check its mount, Secret, image and credentials before it starts; show: print a descriptor; rollback-target: print the newest verified deployment; group-plan, group-step, group-check, group-restore-point, group-show, group-recover: the release group of one coordinated release; prune-plan: the read-only retention plan of the immutable objects of a workload; prune-apply: delete the eligible objects of a reviewed plan. |
-| `subject` | The deploy id (plan, show, rollback-target, group-plan, group-show, prune-*), the deployment id (build, record, configure, verify, recover, show), the release group id (group-*), or the configuration mount (check-pod). |
+| `subject` | The deploy id (plan, show, record, recover, rollback-target, group-plan, group-show, group-recover, prune-*), the deployment id (build, record, configure, verify, recover, show), the release group id (group-*), or the configuration mount (check-pod). |
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `--env <env>` | For plan, show, rollback-target and the group operations: the environment. (default: "production") |
+| `--env <env>` | For plan, show, record, recover, rollback-target and the group operations: the environment. (default: "production") |
 | `--channel <channel>` | For plan: the source channel, public or private. (default: "private") |
 | `--instances <list>` | For plan: the instances the deployment carries, comma-separated. |
-| `--nodes <list>` | For plan: the workload nodes, comma-separated. |
+| `--nodes <list>` | For plan: the workload nodes, comma-separated; the workload nodes of --release, else those of the placement, by default. |
 | `--replicas <n>` | For plan: the replicas its rollout resolved; a later rollout of it keeps the count. |
-| `--state <state>` | For record and verify: the state the deployment moves to. |
+| `--state <state>` | For record and verify: the state the deployment moves to. For group-recover: the final state that closes a stopped group by hand; it needs --error. |
 | `--image <reference>` | For record: the image reference with its digest, <name>@sha256:<hex>. |
 | `--node-digests <list>` | For record: the digest each workload node holds, <node>=sha256:<hex>,... |
 | `--bundle <reference>` | For record: the client bundle reference the pods restore. |
@@ -2694,14 +2799,18 @@ The deployment descriptors of every environment and the release groups of produc
 | `--colour <colour>` | For record and verify: the candidate colour. |
 | `--previous-colour <colour>` | For record: the colour that served before the deployment. |
 | `--previous-content-release <id>` | For record: the content release that served before the promotion started; a recovery restores it. |
-| `--error <message>` | For record: the failure of the state, stored redacted. |
+| `--error <message>` | For record and group-recover --state: the reason of the state, stored redacted. |
 | `--intent <kind>` | For record: the side effect about to start, distribute or configure; its completing state records its result. |
 | `--config-commit <commit>` | For configure: the configuration repository commit; its default head otherwise. |
 | `--except <deployment-id>` | For rollback-target: a deployment that is not its own target. |
 | `--field <path>` | For show and group-show: print one value, e.g. sources.workload.commit. |
-| `--instance <family>` | For plan: the instance family the deployment deploys, e.g. mmo-server. |
+| `--instance <family>` | For plan, and for show, record and recover of a deploy id: the instance family of the deployment, e.g. mmo-server. |
 | `--group <group-id>` | For plan: the release group the deployment belongs to. |
+| `--release <release-id>` | For plan and group-plan: the signed private release it deploys; its sources and images come from the manifest. |
 | `--ssh-key-path <path>` | For build: replaces the registered SSH key of each workload node. |
+| `--engine-first` | For group-plan: no colour of the deploy id serves, so the engine rolls out before its content candidate. |
+| `--operation <id>` | For group-plan with --release: the supervised deploy operation the group belongs to. |
+| `--skip-content-release` | For group-plan: the runtime keeps the content release that serves, with its live changes; the group has no content step. |
 | `--step <step>` | For group-step: the release step, e.g. engine.built. |
 | `--begin` | For group-step: record the intent of the step before its side effect. |
 | `--done` | For group-step: record that the step ended. |
@@ -2713,5 +2822,499 @@ The deployment descriptors of every environment and the release groups of produc
 | `--verified-by <operator>` | For group-restore-point: the operator who verified the restore point. |
 | `--dry-run` | For configure: resolve and check, create nothing. For verify: report, record nothing. |
 | `-h, --help` | display help for command |
+
+---
+
+## underpost private-release
+
+A private production release: signed plan, private source acquisition, pinned public dependency reads, local build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a workflow or publishes a package or image.
+
+**Usage:** `underpost private-release [options] <operation> [subject]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `operation` | plan: pin every source of a production release from private repositories (unsigned); approve: sign the plan; bundle: write a signed Git bundle of its control-plane source; acquire: read its sources and make its product checkouts on the control host; prepare-context: install the packages of the product commands its deploy runs on the control host, each context in its own sandbox and directory (nothing when the plan needs none); dependencies: resolve its public dependencies and base images through the egress proxy on the build node of the plan (public reads: approve it apart); build: build every image on that build node, then check each archive and sign the manifest here; transfer: send each image to the image-import action of each node of the plan; verify: check signatures, control host, execution contexts and transfers; host-operation: run one product command of the plan in its execution context, for the deploy; deploy: run the release group of the workload on the control node; show: print the release; status: print its stages, operations and release groups, and what resume does next (reads only); follow: print the log of an operation until it ends (reads only); resume: from the workstation, follow an open operation or send the stages the release still needs, never a deploy; cancel: stop an open operation; recover: close its stopped release group; publish-control-plane: publish one reviewed engine commit to a named branch of engine-control-private; the commit need not be in the public engine; builders: rank the build node candidates of a deployment and say what keeps each from building; prune: remove the archives, source packs, checkouts and context trees of the releases of a deployment that no active, rollback or incoming release needs, and the builder layer cache, on this host (the signed records stay); builder-check: print the build node report of this host and fail when it cannot build; builder-setup: install the pinned tools of the build stage on this host (each fleet sync runs it on a node that holds private-release-build); deployer-evidence: print the staging audit policy, or with --audit the deployer Role, admission policy and checks that the staging audit log proves. |
+| `subject` | The deploy id (plan, builders and prune) or the release id (every other operation). |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--workload-node <nodes>` | For plan: the nodes that run the pods, comma-separated; every workload node of the production placement by default. The plan keeps them: the images, the pods and the volumes of the release go there. The nodes of the release Jobs take the images too, when the release group runs any. |
+| `--instances <list>` | For plan: the instance families the release builds; every family by default. |
+| `--commit <list>` | For plan: an exact commit per source, <source>=<sha>,...; the head of its branch otherwise. |
+| `--branch <branch>` | For plan and publish-control-plane: the branch channel of the private engine sources (control plane, shared configuration, workload source and configuration) instead of main. The plan reads products at the commits of the deployment lock. |
+| `--profile <profile>` | For plan: connected (default: dependencies read through the egress proxy) or offline (no network at build). |
+| `--build-node <node>` | For plan: auto (the eligible node with the most free memory) or the id of an eligible node. The plan keeps it: dependencies and build run there, and this coordinator checks and signs what it returns. |
+| `--json` | For builders, prune and status: print one JSON document. For follow: one JSON line per log chunk with its byte offset, then the result. |
+| `--operation <id>` | For follow: the operation, the newest by default. For cancel: the operation to stop. |
+| `--from <offset>` | For follow: the byte offset of the log to start from, 0 by default. |
+| `--active-only` | For prune: keep the active releases alone; a rollback must build or transfer again. |
+| `--field <path>` | For show: print one value, e.g. checkouts. For builders: print the named fields, e.g. node,eligibility. With --node, for plan, show and approve: print one value of the plan alone on stdout, e.g. releaseId or digest; the progress goes to stderr. |
+| `--audit <file>` | For deployer-evidence: the JSON-lines audit log of the staging deploy and recover. |
+| `--namespace <namespace>` | For deployer-evidence: the deployment namespace of the deployer. |
+| `--allow-service-accounts <list>` | For deployer-evidence: the ServiceAccounts a release pod may run as, comma-separated. |
+| `--allow-secrets <list>` | For deployer-evidence: the Secrets a release pod may mount, comma-separated. |
+| `--credential <id>` | For approve, bundle and build: the linked identity credential that signs, when several are linked. |
+| `--node <node>` | Sends the stage to the private-release runner of this control node, as the root-workstation authority: plan, show, approve, acquire, prepare-context, dependencies, build, transfer and verify. plan needs --branch and --build-node; every other stage needs --deploy-id; approve signs the plan here; each stage after approve needs --expect-plan. deploy and cancel go to root of the control node instead; status and follow need --deploy-id only; resume needs --deploy-id and --expect-plan. Ctrl-C ends the output here, never an operation the node accepted. |
+| `--restore-point <reference>` | For deploy: the verified backup the release group records. Only a group with a step that cannot be undone needs one. No deploy restores it. |
+| `--restore-point-verified-by <operator>` | For deploy: the operator who verified the restore point. |
+| `--replicas <n>` | For deploy: the pods of each component; --init and --recover need it. |
+| `--init` | For deploy: start the first deployment of a target that has none. |
+| `--recover` | For deploy: start from a stopped or inconsistent target. |
+| `--discard-live-changes <release>` | For deploy: the active content release whose live changes stop serving, or active for the one the engine serves. Without it, live changes stop the deploy. Needs --discard-reason. |
+| `--discard-reason <text>` | For deploy: why the live changes stop serving, in one plain line. |
+| `--skip-content-release` | For deploy: keep the content release that serves, with its live changes: no content candidate and no promotion. |
+| `--debug` | For deploy: print every line of each step, here and in the log of the control node. |
+| `--host-operation <name>` | For host-operation: the operation of the plan, e.g. validate-domains. |
+| `--deploy-id <deploy-id>` | With --node: the deployment of the release. |
+| `--expect-plan <digest>` | The plan digest the authority approved: a stage refuses another plan. |
+| `--plan-document` | For show: print the exact plan document between markers. |
+| `--signature <file>` | For approve: a signature of the plan made on a workstation; - reads stdin. |
+| `--bundle <file>` | For acquire: a signed bundle of the control-plane source, instead of its remote. |
+| `--out <file>` | For bundle: the bundle file to write. |
+| `--dry-run` | For publish-control-plane: stage, scan and print the receipt; push nothing. For prune: measure, remove nothing. |
+| `--expect-head <commit>` | For publish-control-plane: the remote head of the reviewed dry run, or empty. |
+| `--source-commit <commit>` | For publish-control-plane: the engine commit of the reviewed dry run; HEAD must be it. A publication needs it. |
+| `--receipt <file>` | For publish-control-plane: write the receipt to this new file and sign it with the master key. |
+| `--master-key <file>` | For publish-control-plane with --receipt: the master key; the linked one otherwise. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth
+
+Authentication and authorization: one signed policy (engine-private/deploy/conf.identity.json) with one root-workstation authority and the account bindings of every other actor: (node, Unix account, one ssh-login key) -> grants (role + scope) -> operations. Every command is decided before its action runs. OpenSSH and sudoers take the bindings of each node (reconcile, which wireguard --sync runs on every node); Kubernetes, GitHub and MAAS keep their own authorization.
+
+**Usage:** `underpost auth [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `bootstrap [options]` | Creates the trust root once, as root on the root workstation: the policy with its one authority, the trust anchor, the master key link and the applied state. A second authority is refused. |
+| `login [options] [profile]` | Logs in the binding of this Unix account on this node: the login key signs a short-lived session. A revoked key, a changed binding or a new policy revision ends it. |
+| `profiles` | Lists the auth profiles of this user and the selected one. |
+| `use <profile>` | Selects an auth profile of this user. |
+| `logout [profile]` | Ends a session of this user. |
+| `whoami` | Prints the actor of this process: principal, node, Unix account, key, grants and policy revision. |
+| `status` | Prints the auth state of this host: policy, authority, trust anchor, bindings of each node and links. |
+| `doctor` | Checks the auth state of this host and prints the access that bypasses the policy. |
+| `check [options] <operation>` | Prints the decision of one operation for this actor and one target. Records nothing. |
+| `guard [options] <cli> [argv...]` | Decides one command line of a product CLI before it runs: its catalog names the operation. Records the decision; a denial exits non-zero. |
+| `link [options] <credential>` | Links a credential of the policy to a local key of this user: a signing key, or a service login key. |
+| `users` | The principals and their account bindings. |
+| `roles` | The roles and the operations each grants. |
+| `operations` | The operation catalog of the CLI. |
+| `reconcile [options]` | Applies the verified policy on this host, as root: the applied state and the trust anchor, then the account, authorized_keys block and sudoers file of each binding of this node. Unknown keys and sudoers rules are reported, never removed; a node that holds one is not converged. wireguard --sync runs it on every node. |
+| `trust` | The authority keys this host trusts (root only). |
+| `confirm [options] <request>` | Signs one destructive invocation of one actor on one node with the master key: it expires and runs once. |
+| `clusters` | The clusters whose ServiceAccount tokens identify workloads. |
+| `workloads` | The workloads: a ServiceAccount of a pinned cluster and the exact operations it runs. |
+| `authority` | Rotates the master key of the root-workstation authority. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth bootstrap
+
+Creates the trust root once, as root on the root workstation: the policy with its one authority, the trust anchor, the master key link and the applied state. A second authority is refused.
+
+**Usage:** `underpost auth bootstrap [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--master-node <node-id>` | The node document of the root workstation, this machine. |
+| `--master-user <user>` | The Unix account of the authority: root. (default: "root") |
+| `--master-key <file>` | The master SSH key: a private key, or its .pub with the key in the SSH agent. |
+| `--confirm-fingerprint <SHA256:...>` | The fingerprint of the master key, read out of band. |
+| `--dry-run` | Prints the checks and the fingerprint to confirm, writes nothing. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth login
+
+Logs in the binding of this Unix account on this node: the login key signs a short-lived session. A revoked key, a changed binding or a new policy revision ends it.
+
+**Usage:** `underpost auth login [options] [profile]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `profile` | The profile name. (default: "default") |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--key <file>` | The login key of the binding: a private key, or its .pub with the key in the SSH agent. |
+| `--ttl <duration>` | The session lifetime: <n>m, <n>h or <n>d (8h for a human, 1h for a service). |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth profiles
+
+Lists the auth profiles of this user and the selected one.
+
+**Usage:** `underpost auth profiles [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth use
+
+Selects an auth profile of this user.
+
+**Usage:** `underpost auth use [options] <profile>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `profile` | The profile to select. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth logout
+
+Ends a session of this user.
+
+**Usage:** `underpost auth logout [options] [profile]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `profile` | The profile; the selected one by default. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth whoami
+
+Prints the actor of this process: principal, node, Unix account, key, grants and policy revision.
+
+**Usage:** `underpost auth whoami [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth status
+
+Prints the auth state of this host: policy, authority, trust anchor, bindings of each node and links.
+
+**Usage:** `underpost auth status [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth doctor
+
+Checks the auth state of this host and prints the access that bypasses the policy.
+
+**Usage:** `underpost auth doctor [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth check
+
+Prints the decision of one operation for this actor and one target. Records nothing.
+
+**Usage:** `underpost auth check [options] <operation>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `operation` | An operation id (auth operations list). |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--scope <dimension=values>` | The target: deployIds, environments, instanceIds or nodeIds with comma-separated values. Repeat for each dimension. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth guard
+
+Decides one command line of a product CLI before it runs: its catalog names the operation. Records the decision; a denial exits non-zero.
+
+**Usage:** `underpost auth guard [options] <cli> [argv...]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `cli` | The command of a product CLI: a key of the packageBin of its catalog. |
+| `argv` | The command line of the product CLI, after --. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--deploy-id <deploy-id>` | The deployment the command acts on: the target of the decision. |
+| `--env <env>` | The environment the command acts on. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth link
+
+Links a credential of the policy to a local key of this user: a signing key, or a service login key.
+
+**Usage:** `underpost auth link [options] <credential>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `credential` | A credential id of the policy. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--key <file>` | A .pub file (through the SSH agent) or the private key file. |
+| `--dry-run` | Checks the key, writes nothing. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth users
+
+The principals and their account bindings.
+
+**Usage:** `underpost auth users [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `list` | Lists the principals with their keys and bindings. |
+| `show <principal>` | Shows one principal and the SSH accounts reconcile writes for it. |
+| `add [options] <principal>` | Adds a principal, its keys and one account binding with its login key and one scoped grant, in one signed revision. |
+| `grant [options] <principal>` | Gives an account binding one more scoped grant, more scope values of a grant or another privilege. |
+| `revoke [options] [id]` | Revokes a principal, a credential, a binding (--node --user), one grant of a binding or the values of a scope. A revoked key never returns. |
+| `rotate-key [options] <principal>` | Replaces the login key of a binding in one revision; the old key is revoked when no binding uses it. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth roles
+
+The roles and the operations each grants.
+
+**Usage:** `underpost auth roles [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `list` | Lists the roles, the credential purposes and the privileges. |
+| `show <role>` | Lists the operations a role grants. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth operations
+
+The operation catalog of the CLI.
+
+**Usage:** `underpost auth operations [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `list` | Prints every operation: class, effect, provider, risk, scopes, capabilities, roles and routes. |
+| `map <domain>` | Prints the operations of one domain. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth reconcile
+
+Applies the verified policy on this host, as root: the applied state and the trust anchor, then the account, authorized_keys block and sudoers file of each binding of this node. Unknown keys and sudoers rules are reported, never removed; a node that holds one is not converged. wireguard --sync runs it on every node.
+
+**Usage:** `underpost auth reconcile [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--dry-run` | Prints each change, writes nothing. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth trust
+
+The authority keys this host trusts (root only).
+
+**Usage:** `underpost auth trust [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `install [options]` | Adds the authority key to the trust anchor of this host. |
+| `remove [options]` | Removes an authority key from the trust anchor of this host; the last key stays. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth confirm
+
+**Usage:** `underpost auth confirm [options] <request>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `request` | The confirmation request a node wrote when it refused a destructive operation. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--ttl <duration>` | How long the confirmation lives: <number>m, at most 30m (default 10m). |
+| `--master-key <file>` | The master key that signs, instead of the linked one. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost auth clusters
+
+The clusters whose ServiceAccount tokens identify workloads.
+
+**Usage:** `underpost auth clusters [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `pin [options] <cluster>` | Pins the issuer and the signing keys of a cluster in one signed revision, with the JWKS digest and capture time. A key the JWKS no longer lists stays until the last token it signed expires. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth workloads
+
+The workloads: a ServiceAccount of a pinned cluster and the exact operations it runs.
+
+**Usage:** `underpost auth workloads [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `add [options] <workload>` | Registers a workload in one signed revision. |
+| `revoke [options] <workload>` | Revokes a workload in one signed revision: its token identifies no workload after it. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost auth authority
+
+Rotates the master key of the root-workstation authority.
+
+**Usage:** `underpost auth authority [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `stage [options]` | The current master key signs a revision that names its successor; every host that applies it trusts both. |
+| `commit [options]` | The successor signs a revision in which it is the authority key; the old key is retired for good. |
+| `help [command]` | display help for command |
 
 ---

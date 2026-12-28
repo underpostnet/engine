@@ -67,8 +67,6 @@ operator, each on its own, and a deploy of this code waits for both (see Consequ
 - Until step A, a deploy of this code fails: `engine-<id>-config-private` does not exist. Between steps A and B, a
   private-channel clone of `engine-<id>-private` gets the configuration through the redirect, and its build fails.
   Freeze deploys and `--source-sync` from the first rename until this code runs on every host.
-- A host keeps `ENGINE_SRC_REPO` and `ENGINE_SRC_PRIVATE_REPO` in its configuration store. Set them to the new names
-  at the cutover.
 - `engine-test` and `dd-test` keep their names: `test` is a workload id there, not a channel.
 
 ## Verification

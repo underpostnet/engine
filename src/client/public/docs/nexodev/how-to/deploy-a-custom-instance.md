@@ -108,7 +108,7 @@ Every runtime Dockerfile must:
 - Expose the port that `fromPort` references.
 - Ship a useful default `ENTRYPOINT` / `CMD` for `docker run` direct invocations; K8S deploys override this with `cmd[env]`.
 
-The archive is a build input, never a checkout file. CI stages it with `node bin package --stage-cli <context>`. A private-channel `run instance --source-revision <sha> --build-path <checkout>` stages it from the host engine checkout before the build and removes it after.
+The archive bundles the workspace packages of the CLI, so an image installs it from npm alone. It is a build input, never a checkout file. CI stages it with `node bin package --stage-cli <context>`. A private-channel `run instance --source-revision <sha> --build-path <checkout>` stages it from the host engine checkout before the build and removes it after.
 
 ### Lifecycle, readiness, and liveness — moving status hooks out of `cmd`
 
@@ -504,12 +504,14 @@ take no `--tls`.
 Show the live blue/green colour of every routable deployment — both the default
 PWA workload and each custom instance — as a table:
 
+`--env` names the environments to read: one, or a comma-separated list.
+
 ```bash
 # Every host of every deploy, both environments
-underpost run get-traffic
+underpost run get-traffic --env development,production
 
 # Narrow to a comma-separated host list
-underpost run get-traffic myapp.example.com,api.example.com
+underpost run get-traffic myapp.example.com,api.example.com --env production
 
 # Narrow to development
 underpost run get-traffic --env development
@@ -563,14 +565,73 @@ sit on different colours.
 
 ### 4. List Deployments
 
-Display all deployments:
+`deploy --ls` prints each Deployment of the deploy list as plain text, and changes nothing. It shows which ones serve
+and which ones only use resources. Name the deploy ids, or give `--all` for every one of `dd.routes`; the environment
+is the last argument in both forms. An id outside `dd.routes` and `engine-private/conf` is refused:
 
 ```bash
-kubectl get deployments -n <namespace>
+# Every deploy id of dd.routes, and the Deployments it does not declare
+underpost deploy --all production --ls
 
-# Filter by name
-kubectl get deployments -n <namespace> | grep myapp
+# One deploy id with its instances
+underpost deploy dd-cyberia production --ls
+
+# The names of the Deployments that serve nothing
+underpost deploy --all production --ls --inactive --field deployment
 ```
+
+`STATE` is `active` when the Deployment takes the traffic and has a ready pod. `READY` is `-` when the Deployment does
+not exist: a `not-ready` row with `-` is a route to a colour the cluster has no Deployment of. `REASON` says why:
+
+| Reason       | State      | Meaning                                                    |
+| ------------ | ---------- | ---------------------------------------------------------- |
+| `serving`    | `active`   | It takes the traffic and has a ready pod                   |
+| `not-ready`  | `inactive` | It takes the traffic and has no ready pod                  |
+| `standby`    | `inactive` | It exists, and the other colour takes the traffic          |
+| `unrouted`   | `inactive` | It exists, and no colour takes the traffic                 |
+| `absent`     | `inactive` | The configuration declares it, and the cluster has none    |
+| `undeclared` | either     | No deploy id of `dd.routes` owns it; only `--all` lists it |
+
+`--active`, `--inactive`, `--field`, `--table` and `--json` work as in
+[the image list](manage-container-images.md#read-the-list-from-a-script). `--field` also gives `colour`. The command
+refuses to print a list when a cluster read fails. It reads one namespace: the workload namespace of the environment,
+or `--namespace-workloads`.
+
+To read another node, send the command there. Its output is the only text on stdout:
+
+```bash
+node bin wireguard --nodes <control-node> --cmd 'deploy dd-cyberia production --ls --inactive --field deployment'
+```
+
+The node decides the command for its fleet-sync binding, which needs `deploy.read` for each deploy id of the list. The
+`deployment-viewer` role grants only that operation:
+
+```bash
+node bin auth users grant service:fleet-sync --node <control-node> --user root \
+  --grant deployment-viewer --scope deployIds=dd-cyberia,dd-core --dry-run
+```
+
+#### Read the log of a container
+
+`deploy --logs` prints the log of each container of one Deployment, and changes nothing. Give a `DEPLOYMENT` of the
+list. A name outside the deploy list is refused:
+
+```bash
+# The last 100 lines of each container
+underpost deploy dd-cyberia production --logs dd-cyberia-mmo-server-production-blue
+
+# The last 300 lines, then each new line, while a pod starts
+underpost deploy dd-cyberia production --logs dd-cyberia-mmo-server-production-blue --tail 300 --follow
+```
+
+- `--tail` gives the last lines of each container: from 1 to 10000, 100 by default.
+- `--follow` ends when the containers end, when you press Ctrl-C, or after 15 minutes. Send the command again to read
+  on.
+- Each line starts with its pod and container.
+- With more than one pod, the command reads one of them.
+
+The read is the operation `deploy.logs`. A log can hold more than the list shows, so `deployment-viewer` does not
+grant it. `workload-operator` and `private-release-deployer` grant it for their deploy ids.
 
 ### 5. List Loaded Images
 
@@ -583,7 +644,10 @@ underpost image --ls --kubeadm
 # Specific nodes, through their node identity
 underpost image --ls --kubeadm --nodes worker-01
 
-# Detailed specification
+# Only the images nothing uses
+underpost image --ls --kubeadm --inactive
+
+# The images the pod specifications name
 underpost image --ls --spec
 ```
 
@@ -819,7 +883,7 @@ kubectl describe deployment myapp-api-v1-production-blue -n production
 kubectl get svc myapp-api-v1-production-blue-service -n production
 
 # Check the published traffic colour
-underpost run get-traffic myapp.example.com
+underpost run get-traffic myapp.example.com --env production
 ```
 
 ### Image Not Found
@@ -984,7 +1048,7 @@ underpost run instance-promote --deployment <api-deployment-id>
 kubectl get deployments -n <namespace> | grep mywebapp
 
 # Check the published traffic colours
-underpost run get-traffic app.mycompany.com,api.mycompany.com
+underpost run get-traffic app.mycompany.com,api.mycompany.com --env production
 
 # Test endpoints
 curl https://app.mycompany.com

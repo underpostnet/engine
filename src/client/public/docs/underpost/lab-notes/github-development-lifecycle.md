@@ -279,12 +279,12 @@ and the dispatch. It pushes `engine-private` only to a private repository. `--fo
 branch only while it holds what the checkout fetched. The dispatch carries `change_summary` and, with `--cd`,
 `deploy_id`, `deploy_conf_id` and `deploy_operation`. Only the engine CI of `deploy_conf_id` receives the
 `deploy_id`, and it dispatches `engine-<conf-id>.cd.yml` after its build. `ssh-deploy` dispatches that CD
-workflow alone, in the workload source repository; `--engine-workflow` dispatches the one of the engine repository.
+workflow alone, and only in the workload source repository: the engine repository runs no production CD.
 Before it dispatches, also with `--dry-run`, it reads the workflow file on the default branch and refuses a dispatch
 the file does not take. A changed CD workflow therefore needs one `template-deploy` before `ssh-deploy` can use it.
 `--plan`, `--execute` and `--deploy-plan` are stages of a stored release plan, not deployment
-operations. A `release.cd.yml` run starts only from
-`publish.ci.yml`, after the npm publish of a version tag.
+operations. A `release.cd.yml` run starts only from an explicit dispatch. It starts the image build of the engine and
+reaches no host: a node takes a release only through its fleet sync.
 
 ## 17. Close the lifecycle
 

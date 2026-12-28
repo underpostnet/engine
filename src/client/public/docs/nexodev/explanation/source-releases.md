@@ -165,7 +165,10 @@ underpost source-release prune <release-id>
 
 A release that runs in the cluster runs in a `batch/v1` Job, never in a serving pod. The Job:
 
-- runs one command once, with no retry of its own;
+- runs one command of the product CLI once, with no retry of its own: the catalog of the deployment must name it,
+  and `node` gets it as arguments that no shell parses;
+- runs as the workload of its deployment: the ServiceAccount `<deploy-id>-release` with no role and no API token, a
+  projected token for the policy audience, and the trust files of the host read only;
 - runs the deployed image, pinned to the node that holds the release store;
 - runs the engine revision the deploy runs, not the CLI its image was published with: the host
   stages the tracked files of that revision, with the deploy's `conf.*.json` files and package
@@ -175,12 +178,13 @@ A release that runs in the cluster runs in a `batch/v1` Job, never in a serving 
   label (`container_file_t` where SELinux enforces) and opens every entry to any reader, since the
   Job runs as the image's user;
 - reads one Secret: the `app apply` projection of one configuration scope;
-- gets plain, non-secret values as environment entries.
+- gets its environment, its deploy id and the https origins of the domain APIs it reads (`--domain-origin`) as
+  environment entries, and no other value.
 
 ```bash
 underpost app apply --env production --args deploy-id=dd-cyberia,scope=data-release
 underpost source-release job <release-id> --deploy-id dd-cyberia --scope data-release \
-  --image <deployed-image> --set-env NODE_ENV=production --cmd '<command>'
+  --image <deployed-image> --domain-origin object-layer=https://objectlayer.org -- runtime-indexes --apply
 ```
 
 The `data-release` scope entitles the deploy identity, the database credentials and the domain

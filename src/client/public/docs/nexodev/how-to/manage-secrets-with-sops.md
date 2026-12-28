@@ -69,8 +69,7 @@ audience — `GITHUB_NEW_SENSITIVE_TOKEN` becoming cron-visible because `GITHUB_
 policy is therefore readable from the table alone, with nothing inferred from naming.
 
 Owning a key is not by itself permission to ship it to a workload. A value a workload does not
-consume is not projected: `DEFAULT_SSH_KEY_PATH` named a path that exists only on a host, and
-handing it to a pod made the SSH resolver prefer it over the Secret volume holding the real key.
+consume is not projected. A login key reaches a workload as a Secret volume, never as a host path.
 
 | Scope        | Owns                                                                | Consumed by                  |
 | ------------ | ------------------------------------------------------------------- | ---------------------------- |
@@ -83,9 +82,9 @@ handing it to a pod made the SSH resolver prefer it over the Secret volume holdi
 
 Entitled to `cron`, by name: `VULTR_API_KEY`, `VULTR_INSTANCE_ID`, `VULTR_BANDWIDTH_THRESHOLD`,
 `VULTR_VPS_IP`, `VULTR_SSH_USER`, `VULTR_SSH_PORT`, `FORWARD_PROXY_API_KEY`, `FORWARD_PROXY_HOST`,
-`FORWARD_PROXY_PORT`, `DEFAULT_SSH_USER`, `DEFAULT_SSH_HOST`, `DEFAULT_SSH_PORT`, `GITHUB_TOKEN`,
-`GITHUB_USERNAME`, `DDNS_HOST`, `DDNS_PROVIDER`, `DDNS_API_KEY`, `DDNS_USER`, `HTTP_PLAIN_IP_URL`,
-`DEFAULT_DEPLOY_HOST`. Nothing else. On the reference fleet that is **17 of 86** keys.
+`FORWARD_PROXY_PORT`, `DEFAULT_SSH_USER`, `DDNS_HOST`, `DDNS_PROVIDER`, `DDNS_API_KEY`, `DDNS_USER`,
+`HTTP_PLAIN_IP_URL`, `DEFAULT_DEPLOY_HOST`. Nothing else. No SSH address is entitled: the node
+documents in the mirror give it, with the host key pinned at it.
 
 Classification is closed. A key no rule places is reported by key name and refused, never defaulted
 into a scope:
@@ -135,10 +134,9 @@ capability and what the role does hold — and fails closed on a role the table 
 Node bring-up performs no cluster Secret administration. Secret projection is part of the control
 node's reconciliation (`cron --setup-start --apply`), never part of a node joining the cluster.
 
-The identities stay separate: a WireGuard peer identity, the `managementHost` SSH identity in
-`conf.users.json`, a Kubernetes credential and an Underpost role are four different things, and
-remediation resolves its credentials from the management-host registry rather than from ambient
-defaults.
+The identities stay separate: a WireGuard peer is a machine, an SSH login is the one key of an
+account binding of the policy, a Kubernetes credential belongs to Kubernetes, and an Underpost role is
+a role of a binding. Remediation resolves its connection from the policy, never from ambient defaults.
 
 ### Cron environment delivery
 
@@ -148,8 +146,10 @@ The CronJob pods receive their environment **injected**, never from a file:
   is derived rather than hand-listed and cannot drift from the ownership table;
 - `NODE_ENV` is rendered into the manifest as a container `env` entry, which wins over `envFrom`, so
   the environment the manifest resolved is the environment the pod runs;
-- the shared mirror at `/opt/engine` carries **no `.env.*` at any environment**. It keeps
-  `conf.*.json`, which hold `env:` references rather than values.
+- the shared mirror at `/opt/engine` holds its allowlist only, and a refresh deletes every other
+  file. It carries **no `.env.*` at any environment**. It keeps `conf.*.json`, which hold `env:`
+  references rather than values, and the node documents and topology, which hold the SSH host key
+  pins of the fleet.
 
 The pod body is therefore `node bin cron …` alone. `app load` is not run there: it materializes a
 deployment's environment from that deployment's env file, and a workload has neither the file nor a
@@ -216,19 +216,13 @@ pretending otherwise:
 `::notice::` / `::error::` workflow commands on stdout — the only transport that survives the SSH
 hop a remote deploy runs over — plus `$GITHUB_OUTPUT` and `$GITHUB_STEP_SUMMARY` when the job is
 running on the runner itself. Anywhere else it is JSON on stdout. The far side is marked by
-`RUN_QUIET_CI`, which the CD workflows export explicitly because `GITHUB_ACTIONS` is
-runner-local and does not travel over SSH:
-
-```yaml
-# .github/workflows/cyberia-server.cd.yml
-export RUN_QUIET_CI=github
-bash /home/dd/engine/deploy/cyberia-server/deploy.sh
-```
+`RUN_QUIET_CI`: `GITHUB_ACTIONS` is runner-local and does not travel over SSH, so the executor of
+the host sets `RUN_QUIET_CI=github` for each deployment request it runs.
 
 ```bash
 # deploy/cyberia-server/deploy.sh — the canonical source for that repo's deploy scripts
 deploy_step "Export mmo-server runtime state" \
-    sudo -n -- /bin/bash -lc \
+    as_root /bin/bash -lc \
     "cd $ENGINE_ROOT && RUN_QUIET_CI=${RUN_QUIET_CI:-} node bin state publish \
       --env production \
       --args deploy-id=dd-cyberia,instance-id=mmo-server"
@@ -264,17 +258,18 @@ A manifest is keyed by what it is, never by where it runs:
   of the resource, and `kubectl apply -n` receives it. A move of MongoDB from `default` to
   `underpost-data` changes nothing in the store.
 
-| Reference                     | Kubernetes Secret     | Resource     |
-| ----------------------------- | --------------------- | ------------ |
-| `mongodb/credentials`         | `mongodb-secret`      | MongoDB      |
-| `mongodb/keyfile`             | `mongodb-keyfile`     | MongoDB      |
-| `mariadb/credentials`         | `mariadb-secret`      | MariaDB      |
-| `mysql/credentials`           | `mysql-secret`        | MySQL        |
-| `postgresql/credentials`      | `postgres-secret`     | PostgreSQL   |
-| `ipfs/cluster`                | `ipfs-cluster-secret` | IPFS Cluster |
-| `observability/grafana-admin` | `grafana-admin`       | Monitoring   |
-| `operations/environment`      | `underpost-cron-env`  | Cron jobs    |
-| `operations/ssh-key`          | `underpost-ssh-key`   | Cron jobs    |
+| Reference                     | Kubernetes Secret               | Resource           |
+| ----------------------------- | ------------------------------- | ------------------ |
+| `mongodb/credentials`         | `mongodb-secret`                | MongoDB            |
+| `mongodb/keyfile`             | `mongodb-keyfile`               | MongoDB            |
+| `mariadb/credentials`         | `mariadb-secret`                | MariaDB            |
+| `mysql/credentials`           | `mysql-secret`                  | MySQL              |
+| `postgresql/credentials`      | `postgres-secret`               | PostgreSQL         |
+| `ipfs/cluster`                | `ipfs-cluster-secret`           | IPFS Cluster       |
+| `observability/grafana-admin` | `grafana-admin`                 | Monitoring         |
+| `operations/environment`      | `underpost-cron-env`            | Cron jobs          |
+| `operations/backup-ssh-key`   | `underpost-cron-backup-ssh-key` | The backup CronJob |
+| `operations/vultr-ssh-key`    | `underpost-cron-vultr-ssh-key`  | The vultr CronJob  |
 
 ```
 engine-private/
@@ -680,9 +675,9 @@ node bin secret publish --env production --args path=/dev/shm/underpost-secrets/
 node bin secret rotate --args recipient=age1...           # re-key onto a new Age recipient
 node bin secret rotate --args "recipient=age1...,prune=true" --force
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,deploy-id=dd-cyberia"
-node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,deploy-id=dd"   # whole dd.routes fleet
-node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd" --dry-run
-node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,deploy-id=dd"
+node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,all=true"   # whole dd.routes fleet
+node bin secret rotate --args "secret=GIT_AUTH_TOKEN,all=true" --dry-run
+node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,all=true"
 node bin secret rotate --args "secret=NPM_TOKEN,source=host,target=org,deploy-id=template"   # organization mirrors
 node bin secret clean --env production --args names=postgresql/credentials --force          # archives the manifest
 node bin secret clean --env production --args "names=postgresql/credentials,delete=true" --force
@@ -992,7 +987,7 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,deploy-id=dd-cy
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,store=true,apply=true"
 
 # Sync several keys from the host configuration to the whole fleet, no prompt, no export.
-node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,deploy-id=dd" --env production
+node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,all=true" --env production
 ```
 
 A secret name is letters, digits and underscores; the `GITHUB_` prefix is reserved by GitHub.
@@ -1017,7 +1012,7 @@ record, and a stale export cannot outrank them.
 Piping is the source that keeps a value out of both the process table and the shell history:
 
 ```bash
-printf %s "$TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd"
+printf %s "$TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,all=true"
 ```
 
 Stdin is read only when fd 0 is a pipe or a redirected file, decided by `fstat` rather than
@@ -1069,19 +1064,19 @@ node bin secret rotate --args "secret=NPM_TOKEN,source=host,target=org,owner=und
 
 #### Rotating the whole fleet
 
-`deploy-id=dd` is the meta id every runner reads as "all of `engine-private/deploy/dd.routes`",
-resolved through the same reader the cluster deploys from — so a rotation covers exactly the fleet
-that is running, and cannot drift from it by parsing the route table a second time. Each deploy
+`all=true` covers every deploy of `engine-private/deploy/dd.routes`, read through the same reader the
+cluster deploys from — so a rotation covers exactly the fleet that is running. An unknown `deploy-id=`
+is refused, and `all=true` takes no `deploy-id=` beside it. Each deploy
 contributes its triple (private conf, public source, private source); the union is deduplicated,
 so a repository two deploys share is rotated once.
 
 ```bash
 # 1. See the whole target set first. dd.routes decides it; targets are probed read-only,
 #    and nothing is prompted for or written.
-node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd" --dry-run
+node bin secret rotate --args "secret=GIT_AUTH_TOKEN,all=true" --dry-run
 
 # 2. Rotate the fleet. Reads the environment or the host configuration, else prompts with no echo.
-node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd"
+node bin secret rotate --args "secret=GIT_AUTH_TOKEN,all=true"
 
 # 3. Or a subset — `|`, `;` or whitespace, since --args splits on commas.
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd-cyberia|dd-static"
@@ -1098,7 +1093,7 @@ dd.routes: dd-static,dd-cyberia,dd-core,dd-prototype,dd-test
 
 A derived name that does not exist on GitHub — a deploy with no private source repo, say — is
 reported and skipped, so the fan-out stays safe to run across a fleet whose deploys do not all own
-the same repositories. Without a checked-out `engine-private` there is no route table, and `dd`
+the same repositories. Without a checked-out `engine-private` there is no route table, and `all=true`
 falls back to the single default deploy with a warning rather than silently rotating nothing.
 
 The targets are resolved from the deploy id through the same naming `deploy/lib/host.sh` uses, so
@@ -1125,7 +1120,7 @@ fewer targets. `owner=` overrides the GitHub owner for the derived names, and
 `repos=owner/one|owner/two` adds targets, taken as written — with `|`, `;` or whitespace, because
 `--args` splits on commas.
 
-`template` is the second meta id alongside `dd`. The template lineage carries no conf id, so it
+The template lineage carries no conf id, so `deploy-id=template`
 resolves to its own repositories rather than through `engine-<conf-id>` naming:
 
 ```bash
@@ -1140,7 +1135,8 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template" --dry-r
 | `secret=`     | The secret name(s), `\|`-separated.                                                                           |
 | `value=`      | The value, for a single key. Omit it to fall through the sources above.                                       |
 | `source=host` | Read the host configuration only.                                                                             |
-| `deploy-id=`  | The deploy(s) to rotate: an id, a `\|`-separated list, `dd` for all of `dd.routes`, or `template`.            |
+| `deploy-id=`  | The deploy(s) to rotate: an id, a `\|`-separated list, or `template`.                                         |
+| `all=true`    | Rotate every deploy of `dd.routes`, instead of `deploy-id=`.                                                  |
 | `target=`     | `user` or `org`. Falls back to `$GITHUB_TARGET_TYPE`, then `user`.                                            |
 | `owner=`      | GitHub owner. Falls back to `$GITHUB_ORG_NAME` (org) or `$ENGINE_SRC_REPO`'s, then `$GITHUB_USERNAME` (user). |
 | `level=`      | `repo` (default) or `org`.                                                                                    |
