@@ -9,7 +9,7 @@
  * @module src/api/object-layer/object-layer.publication.js
  * @namespace ObjectLayerPublication
  */
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { consumesOf } from '../../server/domain/consumed-api.js';
 import { domainOrigin } from '../../server/domain/domain-client.js';
 import { publishObjectLayer } from '../../server/domain/object-layer-resolver.js';

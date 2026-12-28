@@ -1,7 +1,7 @@
 /**
  * Repository identity on the client.
  *
- * The owner is resolved at build time by `src/server/storage/repository.js` and travels
+ * The owner is resolved at build time by `@underpost/runtime/git` (`repositoryIdentityFactory`) and travels
  * in the build manifest's `documentation.repository`. Composing every GitHub, Pages and Coveralls URL
  * from it is what keeps a fork's links pointing at the fork instead of upstream.
  *

@@ -8,7 +8,7 @@
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { findCookieSession, getBearerToken, jwtVerify } from '../../server/security/auth.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import crypto from 'crypto';
 import { Types, isObjectIdOrHexString } from 'mongoose';
 

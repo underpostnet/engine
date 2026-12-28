@@ -1,4 +1,4 @@
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { isApiAsset, sendApiAsset } from '../../server/domain/api-assets.js';
 import { UserService } from './user.service.js';
 

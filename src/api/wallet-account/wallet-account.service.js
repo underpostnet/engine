@@ -10,7 +10,7 @@
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { ValkeyAPI, isValkeyEnable } from '../../db/valkey/valkey.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { signSessionToken } from '../../server/security/auth.js';
 import { SIWE_NONCE_TTL_MS, buildSiweMessage, createNonce, verifySiweMessage } from '../../server/security/siwe.js';
 import { WalletAccountDto, caip10, normalizeAddress } from './wallet-account.model.js';
