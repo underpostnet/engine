@@ -1,7 +1,7 @@
 /**
  * The storage roots of a process: configuration, state, logs, cache, data, development TLS and extensions. They
  * follow the XDG base directories of the scope user. Under `sudo` the scope user is the caller, never root.
- * @module @underpost/runtime/storage
+ * @module @underpostnet/runtime/storage
  */
 'use strict';
 
@@ -111,25 +111,45 @@ const ensureStorageDirectory = (path) => {
   for (let current = nodePath.resolve(path); !fs.existsSync(current); current = nodePath.dirname(current))
     missing.unshift(current);
   for (const directory of missing) {
-    fs.mkdirSync(directory, { mode: 0o700 });
+    try {
+      fs.mkdirSync(directory, { mode: 0o700 });
+    } catch (error) {
+      // Another process created it first, and owns it.
+      if (error.code === 'EEXIST') continue;
+      throw error;
+    }
     ownByScope(directory);
   }
   return path;
 };
 
 /**
- * Writes one storage file with an owner-only mode through a temporary file and a rename.
+ * Writes one storage file with an owner-only mode through a temporary file, an fsync and a rename, then fsyncs its
+ * directory: after a crash the file holds the old content or the new one, never a part.
  * @param {string} path - Absolute file path.
  * @param {string|Buffer} content - File content.
  * @param {number} [mode=0o600] - File mode.
  * @returns {void}
  */
 const writeStorageFile = (path, content, mode = 0o600) => {
-  ensureStorageDirectory(nodePath.dirname(path));
+  const directory = nodePath.dirname(path);
+  ensureStorageDirectory(directory);
   const staged = `${path}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(staged, content, { mode, flag: 'wx' });
+  const file = fs.openSync(staged, 'wx', mode);
+  try {
+    fs.writeFileSync(file, content);
+    fs.fsyncSync(file);
+  } finally {
+    fs.closeSync(file);
+  }
   ownByScope(staged);
   fs.renameSync(staged, path);
+  const parent = fs.openSync(directory, 'r');
+  try {
+    fs.fsyncSync(parent);
+  } finally {
+    fs.closeSync(parent);
+  }
 };
 
 /**

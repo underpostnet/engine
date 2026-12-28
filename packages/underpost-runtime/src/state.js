@@ -5,8 +5,9 @@
  * names. Bridge (temporary): when `UNDERPOST_LEGACY_STATE_FILE` names the `.state` of a global installation, that file
  * is the source of truth for the CLI of an earlier container stage; each write goes to it first, then to the state
  * file. A lock beside the file of record serializes each read-modify-write of the store.
- * @module @underpost/runtime/state
+ * @module @underpostnet/runtime/state
  */
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
@@ -175,8 +176,58 @@ const processRuns = (pid) => {
   }
 };
 
+/** A path beside a lock that no other process names. */
+const besideLock = (lock, role) => `${lock}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.${role}`;
+
+/** The owner of a lock directory, `<pid> <created ms>`, or null when it has none. */
+const lockOwner = (lock) => {
+  try {
+    return fs.readFileSync(nodePath.join(lock, 'owner'), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+};
+
+/** Whether a lock of this owner is stale. An owner without a creation time takes the time of the directory. */
+const isStale = (lock, owner) => {
+  const [pid, created] = owner.split(' ').map(Number);
+  let at = created;
+  if (!at)
+    try {
+      at = fs.statSync(lock).mtimeMs;
+    } catch {
+      return false;
+    }
+  return Date.now() - at > LOCK_STALE_MS || (pid > 0 && !processRuns(pid));
+};
+
 /**
- * Runs `run` while this process holds the lock directory of a file. A stale lock is removed.
+ * Removes the lock of one owner. The lock moves aside first, so the check and the removal see one lock: a lock of
+ * another owner goes back.
+ * @returns {boolean} Whether the lock of `owner` was removed.
+ */
+const removeLock = (lock, owner) => {
+  const removed = besideLock(lock, 'removed');
+  try {
+    fs.renameSync(lock, removed);
+  } catch {
+    return false;
+  }
+  const taken = lockOwner(removed);
+  if (taken !== owner)
+    try {
+      fs.renameSync(removed, lock);
+      return false;
+    } catch {
+      logger.warn('A lock was taken during the removal of a stale one', { lock });
+    }
+  fs.rmSync(removed, { recursive: true, force: true });
+  return taken === owner;
+};
+
+/**
+ * Runs `run` while this process holds the lock directory of a file. A lock appears with its owner: a staged
+ * directory renames onto the lock path, which fails while another lock exists. A stale lock is removed.
  * @param {string} path - The file the lock protects.
  * @param {Function} run
  * @returns {*} What `run` returns.
@@ -184,38 +235,36 @@ const processRuns = (pid) => {
  */
 const withFileLock = (path, run) => {
   const lock = `${path}.lock`;
-  const owner = nodePath.join(lock, 'owner');
   ensureStorageDirectory(nodePath.dirname(path));
+  const owner = `${process.pid} ${Date.now()}`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
+    const staged = besideLock(lock, 'staged');
+    fs.mkdirSync(staged, { mode: 0o700 });
+    fs.writeFileSync(nodePath.join(staged, 'owner'), owner);
     try {
-      fs.mkdirSync(lock, { mode: 0o700 });
-      fs.writeFileSync(owner, `${process.pid}`);
+      fs.renameSync(staged, lock);
       break;
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      let holder = 0;
-      let age = 0;
-      try {
-        holder = Number(fs.readFileSync(owner, 'utf8')) || 0;
-        age = Date.now() - fs.statSync(lock).mtimeMs;
-      } catch {
-        // The holder removed the lock between the two reads.
-        continue;
-      }
-      if (age > LOCK_STALE_MS || (holder && !processRuns(holder))) {
-        fs.rmSync(lock, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() > deadline)
-        throw Object.assign(new Error(`[state] ${path} stays locked by process ${holder}`), { expected: true });
-      pause(20);
+      fs.rmSync(staged, { recursive: true, force: true });
+      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
     }
+    const holder = lockOwner(lock);
+    if (!holder) continue;
+    if (isStale(lock, holder)) {
+      removeLock(lock, holder);
+      continue;
+    }
+    if (Date.now() > deadline)
+      throw Object.assign(new Error(`[state] ${path} stays locked by process ${holder.split(' ')[0]}`), {
+        expected: true,
+      });
+    pause(20);
   }
   try {
     return run();
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    removeLock(lock, owner);
   }
 };
 

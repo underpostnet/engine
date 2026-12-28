@@ -5,7 +5,7 @@ import {
   pathRoutePlan,
   resolvePathRoutes,
   routingHostsOf,
-} from '../../../src/server/network/path-routes.js';
+} from '@underpostnet/runtime/path-routes';
 
 const SITE = 'www.example.test';
 const APP = 'app.example.test';

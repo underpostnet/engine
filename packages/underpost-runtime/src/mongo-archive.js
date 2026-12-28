@@ -9,17 +9,27 @@
  * `mongorestore` stays the restore tool of a cluster. This reader serves a host without it: a
  * restore through the driver and the inventory of a backup.
  *
- * @module src/server/storage/mongo-archive.js
+ * @module packages/underpost-runtime/src/mongo-archive.js
  * @namespace MongoArchive
  */
 import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
-import mongoose from 'mongoose';
-
-const { BSON } = mongoose.mongo;
 
 /** The first four bytes of every archive. */
 export const MONGO_ARCHIVE_MAGIC = 0x8199e26d;
+
+/** The BSON codec of the data services provider: an optional dependency, loaded with the first archive read. */
+const bsonOf = async () => {
+  try {
+    return (await import('bson')).BSON;
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    throw Object.assign(new Error('A MongoDB archive needs the data services provider: npm install mongoose bson'), {
+      code: 'ERR_UNDERPOST_PROVIDER',
+      expected: true,
+    });
+  }
+};
 const TERMINATOR = -1;
 const GZIP_MAGIC = Buffer.from([0x1f, 0x8b]);
 
@@ -104,6 +114,7 @@ export async function* readMongoArchive(source) {
     throw new Error('The stream is not a mongodump archive');
   const header = await readDocumentOrTerminator(reader);
   if (!header) throw new Error('The archive has no header');
+  const BSON = await bsonOf();
   yield { type: 'header', header: BSON.deserialize(header) };
   for (let raw = await readDocumentOrTerminator(reader); raw; raw = await readDocumentOrTerminator(reader)) {
     const { db, collection, metadata, type } = BSON.deserialize(raw);
@@ -157,8 +168,30 @@ export async function inspectMongoArchive(source) {
 }
 
 /**
- * A tap for {@link import('./backup.js').writeBackup}: it reads the plaintext of a dump stream as it
- * is stored and returns the archive inventory.
+ * The defects of an inventory against the one a manifest records: a namespace missing or not recorded, and another
+ * count of documents or indexes.
+ * @param {{namespaces: Object<string, {documents: number, indexes: number}>}} expected
+ * @param {{namespaces: Object<string, {documents: number, indexes: number}>}} found
+ * @returns {string[]} Empty when they match.
+ */
+export const inventoryDefects = (expected, found) => {
+  const defects = [];
+  for (const [namespace, entry] of Object.entries(expected?.namespaces ?? {})) {
+    const actual = found?.namespaces?.[namespace];
+    if (!actual) defects.push(`${namespace}: missing`);
+    else if (actual.documents !== entry.documents)
+      defects.push(`${namespace}: ${actual.documents} document(s), ${entry.documents} recorded`);
+    else if (actual.indexes !== entry.indexes)
+      defects.push(`${namespace}: ${actual.indexes} index(es), ${entry.indexes} recorded`);
+  }
+  for (const namespace of Object.keys(found?.namespaces ?? {}))
+    if (!expected?.namespaces?.[namespace]) defects.push(`${namespace}: not recorded`);
+  return defects;
+};
+
+/**
+ * A tap for a backup writer: it reads the plaintext of a dump stream as it is stored and returns the
+ * archive inventory.
  * @returns {{write:(chunk:Buffer) => void, end:() => Promise<Object>}}
  * @memberof MongoArchive
  */
@@ -186,7 +219,7 @@ const collectionOptions = (metadata) => {
  * collection is created with its options and indexes before its documents arrive. The oplog of a
  * `--oplog` dump is never applied: this restore is collection by collection.
  * @param {Object} params
- * @param {import('mongodb').MongoClient} params.client
+ * @param {{db: (name: string) => object}} params.client - A connected MongoDB driver client.
  * @param {AsyncIterable<Buffer>} params.source - The archive.
  * @param {(db:string, collection:string) => string|null} [params.target] - The database a source
  *   collection restores into, or null to skip it. Default: the same database.
@@ -196,6 +229,7 @@ const collectionOptions = (metadata) => {
  * @memberof MongoArchive
  */
 export async function restoreMongoArchive({ client, source, target = (db) => db, indexes = true, batchSize = 500 }) {
+  const BSON = await bsonOf();
   const restored = {};
   const skipped = new Set();
   const destination = (db, collection) => {

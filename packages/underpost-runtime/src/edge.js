@@ -1,5 +1,6 @@
 /**
- * What each node role is allowed to do, as one table the rest of the platform reads.
+ * The edge of a node: what each node role is allowed to do, as one table the rest of the platform reads, the fixed
+ * identity of the WireGuard edge, and the addresses of this machine.
  *
  * A role is an infrastructure function and a trust boundary. It is not an environment and not an
  * application responsibility: a product derives its own permissions from the role and its
@@ -10,9 +11,10 @@
  * to administer the cluster. A workstation is a WireGuard peer; that is not a Kubernetes node and
  * not a fleet member that the control node syncs or repairs.
  *
- * @module src/server/network/node-capability.js
- * @namespace NodeCapability
+ * @module @underpostnet/runtime/edge
  */
+
+import os from 'node:os';
 
 /**
  * @constant NODE_CAPABILITIES
@@ -26,7 +28,6 @@
  * - `event-service`: the event dispatcher.
  * - `baremetal-provisioning`: the MAAS controller and machine commissioning on the host LAN.
  * - `node-metrics`: a host metrics collector that Prometheus scrapes.
- * @memberof NodeCapability
  */
 const NODE_CAPABILITIES = Object.freeze({
   hub: Object.freeze([
@@ -60,7 +61,6 @@ const NODE_ROLES = Object.freeze(Object.keys(NODE_CAPABILITIES));
 /**
  * Capabilities that reach the Kubernetes API with cluster-wide authority. No role acquires them by
  * side effect: holding `kubectl`, joining the cluster or reaching the tunnel grants none of them.
- * @memberof NodeCapability
  */
 const CLUSTER_ADMIN_CAPABILITIES = Object.freeze([
   'kubernetes-administration',
@@ -73,7 +73,6 @@ const CLUSTER_ADMIN_CAPABILITIES = Object.freeze([
  * @param {string} role - One of {@link NODE_ROLES}.
  * @param {string} capability - Capability name.
  * @returns {boolean} True when the role holds it; false for an unknown role.
- * @memberof NodeCapability
  */
 const roleHasCapability = (role, capability) => (NODE_CAPABILITIES[role] || []).includes(capability);
 
@@ -84,7 +83,6 @@ const roleHasCapability = (role, capability) => (NODE_CAPABILITIES[role] || []).
  * @param {string} params.capability - Capability the operation requires.
  * @param {string} params.operation - Operation being attempted, named in the refusal.
  * @throws {Error} When the role does not hold the capability.
- * @memberof NodeCapability
  */
 const assertRoleCapability = ({ role, capability, operation }) => {
   if (roleHasCapability(role, capability)) return;
@@ -95,4 +93,69 @@ const assertRoleCapability = ({ role, capability, operation }) => {
   );
 };
 
-export { CLUSTER_ADMIN_CAPABILITIES, NODE_CAPABILITIES, NODE_ROLES, assertRoleCapability, roleHasCapability };
+/**
+ * @constant UNDERPOST_EDGE
+ * @description Fixed identity of the edge subsystem: paths, ports and resource
+ * names that both ends of a tunnel have to agree on.
+ */
+const UNDERPOST_EDGE = {
+  interfaceName: 'wg0',
+  listenPort: 51820,
+  // The hub's own address, and the subnet a spoke routes back through it. Both
+  // sides of every tunnel have to agree on the second one, so it is declared
+  // once here rather than defaulted separately at each end.
+  cidr: '10.0.0.1/24',
+  tunnelCidr: '10.0.0.0/24',
+  // Held below the 30s NAT mapping most consumer routers use, so a spoke's
+  // outbound session is refreshed before the ISP forgets it exists.
+  keepalive: 25,
+  wireguardDir: '/etc/wireguard',
+  haproxyDir: '/etc/haproxy',
+  haproxyConfName: 'haproxy.cfg',
+  sniMapName: 'domain2backend.map',
+  httpMapName: 'domain2backend-http.map',
+  statsSocket: '/var/lib/haproxy/stats',
+  natChainPrefix: 'UNDERPOST_WG',
+  sysctlPath: '/etc/sysctl.d/99-underpost-wireguard.conf',
+  packages: ['wireguard-tools', 'haproxy', 'iptables'],
+  httpPort: 80,
+  httpsPort: 443,
+  // Spoke-side SSH. The public port is per-edge and lives in topology,
+  // because exposing SSH is a decision, not a default.
+  sshPort: 22,
+  defaultSshForwardPort: 2222,
+  // A peer is considered live within this window: WireGuard re-handshakes at
+  // least every 120s while traffic flows, so a longer gap means the link is
+  // down rather than merely idle.
+  handshakeStaleSeconds: 180,
+  // The one TCP port a peer outside the fleet may open to a fleet peer.
+  workstationPort: 7735,
+  peerChain: 'UNDERPOST_WG_PEERS',
+};
+
+/**
+ * @method hostAddressesFactory
+ * @description This machine's own routable IPv4 addresses, read from its interfaces.
+ * @returns {Set<string>} Addresses, excluding loopback.
+ */
+const hostAddressesFactory = () =>
+  new Set(
+    Object.values(os.networkInterfaces())
+      .flat()
+      .filter((entry) => entry?.family === 'IPv4' && !entry.internal)
+      .map((entry) => entry.address),
+  );
+
+/** Return an interface address without its CIDR prefix. */
+const tunnelAddressFactory = (address) => `${address || ''}`.trim().split('/')[0];
+
+export {
+  CLUSTER_ADMIN_CAPABILITIES,
+  NODE_CAPABILITIES,
+  NODE_ROLES,
+  UNDERPOST_EDGE,
+  assertRoleCapability,
+  hostAddressesFactory,
+  roleHasCapability,
+  tunnelAddressFactory,
+};

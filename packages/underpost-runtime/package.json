@@ -1,29 +1,45 @@
 {
-  "name": "@underpost/runtime",
-  "version": "0.1.0",
-  "description": "Runtime foundation of Underpost applications: logging, process lifecycle, configuration, launcher, status, state, storage roots and Git.",
+  "name": "@underpostnet/runtime",
+  "version": "4.5.0",
+  "description": "Runtime foundation of Underpost applications: logging, process lifecycle, configuration, routes, launcher, status, state, storage roots and Git.",
   "type": "module",
   "license": "MIT",
   "author": "https://github.com/underpostnet",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/underpostnet/underpost-runtime.git"
+    "url": "git+https://github.com/underpostnet/underpost.git",
+    "directory": "packages/underpost-runtime"
   },
+  "bugs": {
+    "url": "https://github.com/underpostnet/underpost/issues"
+  },
+  "homepage": "https://github.com/underpostnet/underpost/tree/main/packages/underpost-runtime#readme",
   "engines": {
     "node": ">=24"
   },
   "exports": {
+    "./backup": "./src/backup.js",
     "./catalog": "./src/catalog.js",
     "./config": "./src/config.js",
+    "./edge": "./src/edge.js",
     "./git": "./src/git.js",
     "./http": "./src/http.js",
     "./launcher": "./src/launcher.js",
     "./logging": "./src/logging.js",
+    "./mongo-archive": "./src/mongo-archive.js",
     "./mongodb": "./src/mongodb.js",
+    "./object-store": "./src/object-store.js",
+    "./path-routes": "./src/path-routes.js",
     "./process": "./src/process.js",
+    "./release": "./src/release.js",
+    "./repository": "./src/repository.js",
+    "./retry": "./src/retry.js",
+    "./routes": "./src/routes.js",
+    "./service-dns": "./src/service-dns.js",
     "./state": "./src/state.js",
     "./status": "./src/status.js",
-    "./storage": "./src/storage.js"
+    "./storage": "./src/storage.js",
+    "./zip": "./src/zip.js"
   },
   "files": [
     "src/",
@@ -39,6 +55,22 @@
     "fs-extra": "^11.4.1",
     "json-colorizer": "^3.0.1",
     "winston": "^3.19.0"
+  },
+  "peerDependencies": {
+    "bson": "^7.3.4",
+    "cloudinary": "^2.11.0",
+    "jszip": "^3.10.2"
+  },
+  "peerDependenciesMeta": {
+    "bson": {
+      "optional": true
+    },
+    "cloudinary": {
+      "optional": true
+    },
+    "jszip": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "chai": "^6.3.0",

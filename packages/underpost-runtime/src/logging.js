@@ -1,6 +1,6 @@
 /**
  * Module for managing logger control and configuration
- * @module @underpost/runtime/logging
+ * @module @underpostnet/runtime/logging
  */
 
 'use strict';
@@ -44,6 +44,27 @@ const levels = {
   debug: 4,
 };
 
+/** The levels every terminal transport writes to stderr: one object all of them share, empty until a JSON command runs. */
+const stderrLevels = {};
+
+/**
+ * Writes every log line of this process to stderr, so stdout carries one machine document: a `--json` command calls it.
+ * @memberof module:@underpostnet/runtime/logging
+ */
+const routeLogsToStderr = () => {
+  for (const name of Object.keys(levels)) stderrLevels[name] = true;
+};
+
+/**
+ * True after {@link routeLogsToStderr}: stdout carries one document of the command.
+ * @returns {boolean}
+ * @memberof module:@underpostnet/runtime/logging
+ */
+const logsOnStderr = () => Object.keys(stderrLevels).length > 0;
+
+/** A terminal transport that follows {@link routeLogsToStderr}. */
+const terminalTransportFactory = () => Object.assign(new winston.transports.Console(), { stderrLevels });
+
 /**
  * The `level` function determines the logging level based on the provided `logLevel` parameter or defaults to 'info'.
  * @param {string} logLevel - The logging level to be used. If not provided, it defaults to 'info'.
@@ -66,6 +87,21 @@ const SENSITIVE_WORDS = new Set([
   'token',
 ]);
 const SENSITIVE_COMPOUNDS = ['apikey', 'privatekey', 'accesskey', 'sessionid', 'mysqlpwd', 'mariadbpwd'];
+/** The credential formats a provider issues: each is a secret wherever it appears. */
+const CREDENTIAL_TOKEN_SOURCE = [
+  'gh[pousr]_[A-Za-z0-9]{20,}',
+  'github_pat_[A-Za-z0-9_]{20,}',
+  'glpat-[A-Za-z0-9_-]{20,}',
+  'xox[baprs]-[A-Za-z0-9-]{10,}',
+  'AKIA[0-9A-Z]{16}',
+  'sk-ant-[A-Za-z0-9_-]{20,}',
+  'sk-(?:proj-)?[A-Za-z0-9_-]{32,}',
+  'AIza[0-9A-Za-z_-]{35}',
+  'hf_[A-Za-z0-9]{30,}',
+  'eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+',
+].join('|');
+const PRIVATE_KEY_HEADER_SOURCE = '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----';
+const PRIVATE_KEY_BLOCK = new RegExp(`${PRIVATE_KEY_HEADER_SOURCE}[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`, 'g');
 /**
  * A value adjacent to a sensitive name, separated by nothing but whitespace, is only treated as
  * the secret when it is shaped like one: long enough, and carrying a digit, a capital, or a
@@ -139,11 +175,8 @@ const redactSensitiveText = (value = '') =>
   redactAdjacentCredentials(
     redactSensitiveFlags(
       `${value ?? ''}`
-        .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, REDACTED)
-        .replace(
-          /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g,
-          REDACTED,
-        )
+        .replace(PRIVATE_KEY_BLOCK, REDACTED)
+        .replace(new RegExp(`\\b(?:${CREDENTIAL_TOKEN_SOURCE})\\b`, 'g'), REDACTED)
         .replace(/([a-z][a-z0-9+.-]*\\?:(?:\\?\/){2})(?:(?:\\.)|[^/\\\s@])+(\\?@)/gi, '$1***$2')
         .replace(/\b(x-access-token\\?:)[^\s"']+?(?=\\?@github\.com\b)/gi, '$1***')
         // OAuth 2.0 redirect parameters: the authorization code and the request state.
@@ -288,7 +321,7 @@ const loggerFactory = (
   // In this example, we are using three different transports
   const transports = [
     // Allow the use the terminal to print the messages
-    new winston.transports.Console(),
+    terminalTransportFactory(),
     // Optionally write log files when enableFileLogs is true
     ...(enableFileLogs
       ? [
@@ -413,12 +446,17 @@ const actionInitLog = () =>
   );
 
 export {
+  CREDENTIAL_TOKEN_SOURCE,
+  PRIVATE_KEY_HEADER_SOURCE,
   REDACTED,
   actionInitLog,
   loggerFactory,
   loggerFormatFactory,
   loggerMiddleware,
+  logsOnStderr,
   redactSensitiveText,
+  routeLogsToStderr,
+  sensitiveField,
   serializeLogValue,
   setUpInfo,
   traceOperation,

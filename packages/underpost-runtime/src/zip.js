@@ -1,14 +1,30 @@
 /**
- * ZIP archive helpers built on JSZip, shared by the file-storage CLI and the client builder.
- * @module src/server/storage/zip.js
+ * ZIP archive helpers built on JSZip, shared by the file-storage CLI and the client builder. JSZip is part of the
+ * object storage provider: it loads with the first archive operation.
+ * @module @underpostnet/runtime/zip
  * @namespace Zip
  */
 
-import JSZip from 'jszip';
 import * as dir from 'path';
 import fs from 'fs-extra';
 
 const ZIP_LOCAL_FILE_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+
+let jszip;
+
+/** JSZip of the object storage provider: an optional dependency, loaded with the first archive operation. */
+const JSZipOf = async () => {
+  if (!jszip)
+    try {
+      jszip = (await import('jszip')).default;
+    } catch (error) {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+      throw Object.assign(new Error('A zip archive needs the object storage provider: npm install jszip'), {
+        expected: true,
+      });
+    }
+  return jszip;
+};
 
 /**
  * Reports whether a buffer starts with the ZIP local file header signature.
@@ -26,7 +42,8 @@ const isZipBuffer = (buffer) => Buffer.isBuffer(buffer) && buffer.subarray(0, 4)
  * @returns {Promise<JSZip>} The loaded archive.
  * @memberof Zip
  */
-const loadZip = async (source) => JSZip.loadAsync(Buffer.isBuffer(source) ? source : fs.readFileSync(source));
+const loadZip = async (source) =>
+  (await JSZipOf()).loadAsync(Buffer.isBuffer(source) ? source : fs.readFileSync(source));
 
 /**
  * Resolves an archive entry by exact name, then by trailing path segment, then by
@@ -67,7 +84,7 @@ const readZipEntry = async (source, entryName) => {
  * @memberof Zip
  */
 const zipFromLocalFiles = async (entries) => {
-  const zip = new JSZip();
+  const zip = new (await JSZipOf())();
   for (const { localPath, entryName } of entries) {
     const stats = fs.statSync(localPath);
     zip.file(entryName, fs.readFileSync(localPath), {

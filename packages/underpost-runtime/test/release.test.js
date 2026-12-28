@@ -10,7 +10,7 @@ import {
   readSourceLockFile,
   verifyLockedSource,
   writeSourceLockFile,
-} from '../../../src/server/release/source-lock.js';
+} from '@underpostnet/runtime/release';
 
 const revision = (digit) => digit.repeat(40);
 const sources = {

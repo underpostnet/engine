@@ -18,25 +18,21 @@
  * `UNDERPOST_BACKUP_KEY` holds the 32-byte key, base64 or hex. The manifest records its key id,
  * never the key.
  *
- * @module src/server/storage/backup.js
- * @namespace UnderpostBackup
+ * @module @underpostnet/runtime/backup
  */
 
 import crypto from 'node:crypto';
-import nodePath from 'node:path';
 import { Readable } from 'node:stream';
-import fs from 'fs-extra';
-import { loggerFactory } from '@underpost/runtime/logging';
-import Underpost from '../../index.js';
-import { loadCronDeployEnv } from '../ops/cron.js';
-import { UNDERPOST_MONITORING } from '../ops/monitoring.js';
-import { readDeployRoutes } from '../network/router.js';
+import { loggerFactory } from './logging.js';
 import { objectStore } from './object-store.js';
 
 const logger = loggerFactory(import.meta);
 
 /** The key prefix of every backup. */
 export const BACKUP_ROOT = 'underpost/backups';
+
+/** The backup profile of the disaster-recovery export of a deployment database. */
+export const DR_BACKUP_PROFILE = 'dr';
 
 /** The manifest schema this engine writes and reads. */
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -72,7 +68,6 @@ const segment = (name, value) => {
  * A new backup id: the UTC second it starts and six random hex digits. Ids sort by time.
  * @param {Date} [now=new Date()]
  * @returns {string} Such as `20261029T101500Z-a1b2c3`.
- * @memberof UnderpostBackup
  */
 export const backupIdFactory = (now = new Date()) =>
   `${now
@@ -84,7 +79,6 @@ export const backupIdFactory = (now = new Date()) =>
  * Checks a backup id.
  * @param {string} backupId
  * @returns {string}
- * @memberof UnderpostBackup
  */
 export const assertBackupId = (backupId) => {
   if (!BACKUP_ID_PATTERN.test(backupId ?? '')) throw new Error(`Invalid backup id: ${JSON.stringify(backupId)}`);
@@ -95,7 +89,6 @@ export const assertBackupId = (backupId) => {
  * The key prefix of a profile of a deployment, or of one backup in it.
  * @param {{deployId:string, profile:string, backupId?:string}} params
  * @returns {string} Ends with `/`.
- * @memberof UnderpostBackup
  */
 export const backupPrefix = ({ deployId, profile, backupId }) =>
   `${BACKUP_ROOT}/${segment('deploy id', deployId)}/${segment('profile', profile)}/${backupId ? `${assertBackupId(backupId)}/` : ''}`;
@@ -105,7 +98,6 @@ export const backupPrefix = ({ deployId, profile, backupId }) =>
  * @param {string} [value=process.env.UNDERPOST_BACKUP_KEY] - 32 bytes, base64 or hex.
  * @returns {{key:Buffer, keyId:string}}
  * @throws {Error} When the key is missing or not 32 bytes.
- * @memberof UnderpostBackup
  */
 export function backupKeyMaterial(value = process.env.UNDERPOST_BACKUP_KEY) {
   if (!value)
@@ -119,7 +111,6 @@ export function backupKeyMaterial(value = process.env.UNDERPOST_BACKUP_KEY) {
  * Seals one part: `iv | ciphertext | tag`. The additional data binds the part to its place.
  * @param {{key:Buffer, aad:string, bytes:Buffer}} params
  * @returns {Buffer}
- * @memberof UnderpostBackup
  */
 export function sealPart({ key, aad, bytes }) {
   const iv = crypto.randomBytes(IV_BYTES);
@@ -134,7 +125,6 @@ export function sealPart({ key, aad, bytes }) {
  * @param {{key:Buffer, aad:string, sealed:Buffer}} params
  * @returns {Buffer}
  * @throws {Error} When the part, its place or the key is not the one it was sealed with.
- * @memberof UnderpostBackup
  */
 export function openPart({ key, aad, sealed }) {
   if (sealed.length < IV_BYTES + TAG_BYTES) throw new Error(`Sealed part ${aad} is truncated`);
@@ -153,7 +143,6 @@ export function openPart({ key, aad, sealed }) {
  * @param {AsyncIterable<Buffer|string>} source
  * @param {number} size
  * @returns {AsyncGenerator<Buffer>}
- * @memberof UnderpostBackup
  */
 export async function* fixedParts(source, size) {
   let pending = [];
@@ -252,7 +241,6 @@ async function writeStream({ store, prefix, backupId, keyMaterial, stream, uploa
  * @param {() => Promise<Object>} [params.beforeCommit] - Runs after every stream is stored, before the
  *   manifest: what it returns joins `meta`, and a throw fails the backup.
  * @returns {Promise<Object>} The manifest.
- * @memberof UnderpostBackup
  */
 export async function writeBackup({
   store = objectStore(),
@@ -356,7 +344,6 @@ export async function writeBackup({
  * @param {{store?:Object, deployId:string, profile:string}} params
  * @returns {Promise<Array<{backupId:string, status:'available'|'failed'|'incomplete', bytes:number,
  *   objects:number, createdAt:string, verified:boolean, keys:string[]}>>}
- * @memberof UnderpostBackup
  */
 export async function listBackups({ store = objectStore(), deployId, profile }) {
   const prefix = backupPrefix({ deployId, profile });
@@ -399,7 +386,6 @@ const readJson = async (store, key) => {
  * @param {{store?:Object, deployId:string, profile:string, backupId:string}} params
  * @returns {Promise<Object>}
  * @throws {Error} When the backup is not available, or its manifest is not this one.
- * @memberof UnderpostBackup
  */
 export async function readBackupManifest({ store = objectStore(), deployId, profile, backupId }) {
   const prefix = backupPrefix({ deployId, profile, backupId });
@@ -425,7 +411,6 @@ export async function readBackupManifest({ store = objectStore(), deployId, prof
  * The manifest of the newest available backup of a profile, or null.
  * @param {{store?:Object, deployId:string, profile:string}} params
  * @returns {Promise<Object|null>}
- * @memberof UnderpostBackup
  */
 export async function latestBackup({ store = objectStore(), deployId, profile }) {
   const available = (await listBackups({ store, deployId, profile })).find(({ status }) => status === 'available');
@@ -436,7 +421,6 @@ export async function latestBackup({ store = objectStore(), deployId, profile })
  * The verification records of one backup, oldest first.
  * @param {{store?:Object, manifest:Object}} params
  * @returns {Promise<Object[]>}
- * @memberof UnderpostBackup
  */
 export async function readVerifications({ store = objectStore(), manifest }) {
   const prefix = `${backupPrefix(manifest)}verifications/`;
@@ -451,7 +435,6 @@ export async function readVerifications({ store = objectStore(), manifest }) {
  * @param {{store?:Object, manifest:Object, name:string, keyMaterial?:{key:Buffer,keyId:string}}} params
  * @returns {AsyncGenerator<Buffer>}
  * @throws {Error} On a missing, altered or foreign part, or another key.
- * @memberof UnderpostBackup
  */
 export async function* readBackupStream({ store = objectStore(), manifest, name, keyMaterial = backupKeyMaterial() }) {
   const entry = manifest.streams.find((stream) => stream.name === name);
@@ -485,7 +468,6 @@ export async function* readBackupStream({ store = objectStore(), manifest, name,
  * {@link readBackupStream} as a Node stream, to pipe into a restore.
  * @param {Object} params - As {@link readBackupStream}.
  * @returns {Readable}
- * @memberof UnderpostBackup
  */
 export const backupStreamReadable = (params) => Readable.from(readBackupStream(params), { objectMode: false });
 
@@ -501,7 +483,6 @@ export const backupStreamReadable = (params) => Readable.from(readBackupStream(p
  *   Reads one stream and returns its defects.
  * @returns {Promise<{backupId:string, ok:boolean, deep:boolean, checkedAt:Date, durationMs:number,
  *   checks:Array<{name:string, ok:boolean, detail:string}>}>}
- * @memberof UnderpostBackup
  */
 export async function verifyBackup({ store = objectStore(), manifest, deep = false, keyMaterial, inspect }) {
   const started = Date.now();
@@ -552,7 +533,6 @@ const drain = async (plaintext) => {
  * Stores a verification report beside the manifest, which stays as it was written.
  * @param {{store?:Object, manifest:Object, report:Object}} params
  * @returns {Promise<string>} The key of the record.
- * @memberof UnderpostBackup
  */
 export async function recordVerification({ store = objectStore(), manifest, report }) {
   const key = `${backupPrefix(manifest)}verifications/${new Date(report.checkedAt).toISOString().replace(/[-:.]/g, '')}.json`;
@@ -576,7 +556,6 @@ export async function recordVerification({ store = objectStore(), manifest, repo
  * @param {Set<string>} [params.protect] - Backup ids no prune removes.
  * @param {number} [params.now=Date.now()]
  * @returns {Promise<{removed:Object[], kept:Object[], dryRun:boolean}>}
- * @memberof UnderpostBackup
  */
 export async function pruneBackups({
   store = objectStore(),
@@ -613,136 +592,3 @@ export async function pruneBackups({
     dryRun,
   };
 }
-
-/**
- * Publishes the outcome of a backup operation as node-exporter textfile gauges. Each kind has a
- * file of its own, so a failure never erases the time of the last success. An alert reads
- * `time() - underpost_backup_last_success_timestamp_seconds`.
- * @param {Object} params
- * @param {string} params.deployId
- * @param {string} params.profile
- * @param {'export'|'failure'|'verify'} params.kind
- * @param {Object} [params.manifest]
- * @param {Object} [params.report] - {@link verifyBackup} output, for `verify`.
- * @param {string} [params.directory] - The textfile directory.
- * @returns {boolean} True when the file was written.
- * @memberof UnderpostBackup
- */
-export function publishBackupMetrics({
-  deployId,
-  profile,
-  kind,
-  manifest,
-  report,
-  directory = UNDERPOST_MONITORING.nodeExporter.textfileDirectory,
-}) {
-  const labels = `{deploy_id="${deployId}",profile="${profile}"}`;
-  const now = Math.floor(Date.now() / 1000);
-  const gauges = {
-    export: () => ({
-      underpost_backup_last_success_timestamp_seconds: now,
-      underpost_backup_last_bytes: manifest.totals.bytes,
-      underpost_backup_last_plain_bytes: manifest.totals.plainBytes,
-      underpost_backup_last_parts: manifest.totals.parts,
-      underpost_backup_last_duration_seconds: Math.round(manifest.durationMs / 1000),
-    }),
-    failure: () => ({ underpost_backup_last_failure_timestamp_seconds: now }),
-    verify: () => ({
-      underpost_backup_last_verification_timestamp_seconds: now,
-      underpost_backup_last_verification_ok: report.ok ? 1 : 0,
-      underpost_backup_last_verification_duration_seconds: Math.round(report.durationMs / 1000),
-      ...(report.restoreTest
-        ? {
-            underpost_backup_last_restore_test_ok: report.restoreTest.ok ? 1 : 0,
-            underpost_backup_last_restore_test_duration_seconds: Math.round(report.restoreTest.restoreMs / 1000),
-          }
-        : {}),
-    }),
-  }[kind]();
-  const target = nodePath.join(directory, `underpost_backup_${deployId}_${profile}_${kind}.prom`.replace(/-/g, '_'));
-  const content = Object.entries(gauges)
-    .map(([name, value]) => `# TYPE ${name} gauge\n${name}${labels} ${value}\n`)
-    .join('');
-  try {
-    fs.mkdirpSync(directory);
-    fs.writeFileSync(`${target}.tmp`, content, 'utf8');
-    fs.renameSync(`${target}.tmp`, target);
-    return true;
-  } catch (error) {
-    logger.warn('Backup metrics not published to the host collector', { target, error: error.message });
-    return false;
-  }
-}
-
-/**
- * The scheduled backup job: one `node bin db <deploy-id> --export --prune` per deployment, on the
- * host node. The CronJob container has no cluster access, so the command runs over SSH. The host
- * reads the object store credentials and the backup key from its own configuration: no credential
- * travels in the command.
- * @memberof UnderpostBackup
- */
-class BackUp {
-  /**
-   * @param {string} deployList - Comma-separated deployment ids; `dd` or empty selects every routed one.
-   * @param {Object} [options]
-   * @param {boolean} [options.k3s] - Use the k3s cluster context.
-   * @param {boolean} [options.kind] - Use the kind cluster context.
-   * @param {boolean} [options.kubeadm] - Use the kubeadm cluster context.
-   * @returns {Promise<void>}
-   * @memberof UnderpostBackup
-   */
-  static callback = async function (deployList, options = {}) {
-    loadCronDeployEnv();
-    if (!deployList || deployList === 'dd') deployList = readDeployRoutes().join(',');
-
-    logger.info('init backups callback', deployList);
-    await logger.setUpInfo();
-
-    const clusterFlag = options.k3s ? ' --k3s' : options.kind ? ' --kind' : options.kubeadm ? ' --kubeadm' : '';
-    const failures = [];
-
-    for (const _deployId of deployList.split(',')) {
-      const deployId = _deployId.trim();
-      if (!deployId) continue;
-      try {
-        logger.info('Executing database backup via SSH for', deployId);
-        await Underpost.ssh.sshRemoteRunner(`node bin db ${deployId} --export --prune${clusterFlag}`, {
-          remote: true,
-          useSudo: true,
-          cd: '/home/dd/engine',
-        });
-      } catch (err) {
-        failures.push({ deployId, error: err.message });
-        logger.error(`Error during database backup for ${deployId}`, { error: err.message });
-      }
-    }
-
-    // One deployment failing must not stop the others; this summary is the outcome of the run.
-    if (failures.length > 0) logger.error('Backup completed with failures', { count: failures.length, failures });
-    else logger.info('Backup completed for all deploy-ids', { deployList });
-  };
-}
-
-/**
- * Backup API: the scheduled job and the engine.
- * @memberof UnderpostBackup
- */
-class UnderpostBackup {
-  static API = Object.assign(BackUp, {
-    writeBackup,
-    listBackups,
-    readBackupManifest,
-    latestBackup,
-    readBackupStream,
-    backupStreamReadable,
-    verifyBackup,
-    recordVerification,
-    readVerifications,
-    pruneBackups,
-    publishBackupMetrics,
-  });
-}
-
-export default UnderpostBackup;
-
-export { BackUp, UnderpostBackup };

@@ -4,7 +4,7 @@
  *
  * Single source of truth for the Underpost runtime readiness signal (Phase 2 of
  * the two-phase deployment monitor). The runtime publishes its lifecycle here;
- * the CD-side monitor (`src/cli/monitor.js`) reads it over HTTP via
+ * the CD-side monitor (`packages/underpost-cli/src/cli/monitor.js`) reads it over HTTP via
  * `kubectl port-forward`. Kubernetes pod readiness (Phase 1) is owned by kubelet
  * and is intentionally not modeled in this module.
  *
@@ -25,7 +25,7 @@
  *     Neither payload is ever built from `process.env` wholesale — each field is
  *     named, so a new environment variable can never widen what is published.
  *
- * @module @underpost/runtime/status
+ * @module @underpostnet/runtime/status
  */
 
 import http from 'node:http';
@@ -64,6 +64,8 @@ const INTERNAL_STATUS_PATH = '/_internal/status';
 const INTERNAL_READY_PATH = '/_internal/ready';
 const INTERNAL_HEALTH_PATH = '/_internal/health';
 const INTERNAL_TELEMETRY_PATH = '/_internal/telemetry';
+/** The process that serves the internal status endpoint of a container; its child processes serve none. */
+const STATUS_OWNER_ENV = 'UNDERPOST_STATUS_OWNER';
 
 /**
  * Resolves the internal status port. Defaults to the deployment base `PORT`
@@ -326,6 +328,11 @@ let internalServer;
  */
 const startInternalStatusServer = (port = resolveInternalStatusPort()) => {
   if (internalServer) return internalServer;
+  const owner = process.env[STATUS_OWNER_ENV];
+  if (owner && owner !== `${process.pid}`) {
+    logger.info(`Internal status endpoint: process ${owner} serves it`);
+    return undefined;
+  }
   if (!port) {
     logger.warn('Internal status server not started: no resolvable port');
     return undefined;
@@ -355,6 +362,7 @@ const startInternalStatusServer = (port = resolveInternalStatusPort()) => {
   server.on('error', (error) => logger.error('internal status server error', error?.message ?? error));
   server.listen(port, () => logger.info(`Internal status endpoint listening on :${port}${INTERNAL_STATUS_PATH}`));
   internalServer = server;
+  process.env[STATUS_OWNER_ENV] = `${process.pid}`;
   return internalServer;
 };
 
@@ -368,6 +376,7 @@ const stopInternalStatusServer = () =>
     if (!internalServer) return resolve();
     const server = internalServer;
     internalServer = undefined;
+    delete process.env[STATUS_OWNER_ENV];
     server.close(() => resolve());
   });
 
@@ -381,6 +390,7 @@ export {
   INTERNAL_READY_PATH,
   INTERNAL_HEALTH_PATH,
   INTERNAL_TELEMETRY_PATH,
+  STATUS_OWNER_ENV,
   resolveInternalStatusPort,
   deployStatusPort,
   containerStatusValue,

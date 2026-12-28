@@ -5,7 +5,7 @@ import {
   retryAfterMs,
   retryDelayMs,
   withRetry,
-} from '../../../src/server/runtime/retry.js';
+} from '@underpostnet/runtime/retry';
 
 describe('retry policy', () => {
   it('retries what never reached a decision and nothing else', () => {

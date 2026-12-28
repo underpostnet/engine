@@ -1,12 +1,14 @@
 /**
  * The configuration reader of a runtime: the deploy configuration files, their `env:` references, replicas and
  * instance context. It imports no CLI module.
- * @module @underpost/runtime/config
+ * @module @underpostnet/runtime/config
  */
 'use strict';
 
 import fs from 'fs-extra';
+import dotenv from 'dotenv';
 import { loggerFactory } from './logging.js';
+import { isOciRuntime } from './status.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -23,10 +25,79 @@ const logger = loggerFactory(import.meta);
 const ENV_REF_PREFIX = 'env:';
 
 /**
+ * Renders the rejection of a configuration source without the value that caused it.
+ * @param {object} params
+ * @param {string} params.domain - The domain that rejects it.
+ * @param {string} [params.deployId] - The deploy the source belongs to.
+ * @param {string} [params.env] - The environment.
+ * @param {string} params.key - The rejected key.
+ * @param {string} params.reason - Why the domain rejects it.
+ * @returns {string} One diagnostic line, with no value.
+ */
+const configRejectionFactory = ({ domain, deployId = '', env = '', key, reason }) =>
+  [
+    'configuration source rejected:',
+    `domain=${domain}`,
+    deployId ? `deploy=${deployId}` : '',
+    env ? `env=${env}` : '',
+    `key=${key}`,
+    `reason=${reason}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+/**
+Expands the compact `multiInstance.variants` path list into the
+ * descriptors used by deploy tooling. `/` is always the default and keeps the
+ * template workload id. `/FOREST` produces code `FOREST`, slug `/forest`, and
+ * path `/FOREST`. A missing root entry is prepended automatically.
+ * @param {{variants?: Array<string>}} spec - Multi-instance specification.
+ * @param {string} [context] - Configuration location used in validation errors.
+ * @returns {{variants: Array<{code:string,slug:string,path:string,isDefault:boolean}>}}
+ */
+const normalizeInstanceTopology = (spec, context = 'multiInstance') => {
+  const declaredPaths = spec?.variants;
+  if (!Array.isArray(declaredPaths) || declaredPaths.length === 0) return { variants: [] };
+  if (declaredPaths.some((path) => typeof path !== 'string'))
+    throw new Error(`${context}: multiInstance.variants must contain only path strings`);
+  if (new Set(declaredPaths).size !== declaredPaths.length)
+    throw new Error(`${context}: multiInstance.variants contains a duplicate path`);
+  const paths = ['/', ...declaredPaths.filter((path) => path !== '/')];
+
+  const variants = paths.map((path) => {
+    if (path !== '/' && !/^\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path))
+      throw new Error(`${context}: invalid instance variant path "${path}"`);
+    const code = path.slice(1);
+    return { code, slug: path === '/' ? '' : path.toLowerCase(), path, isDefault: path === '/' };
+  });
+
+  const seen = new Set();
+  for (const variant of variants) {
+    if (seen.has(variant.slug)) throw new Error(`${context}: duplicate instance variant "${variant.path}"`);
+    seen.add(variant.slug);
+  }
+  return { variants };
+};
+
+/**
  * Default deploy ID used when no deploy ID is specified.
  * @constant {string}
  */
 const DEFAULT_DEPLOY_ID = 'dd-default';
+
+/**
+ * The PascalCase name of a kebab-case id (`my-app` → `MyApp`): the name of its client files and its key in
+ * `conf.ssr.json`.
+ * @param {string} [value='default']
+ * @returns {string}
+ */
+const getCapVariableName = (value = 'default') =>
+  value
+    .replaceAll('-', ' ')
+    .toLowerCase()
+    .split(' ')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('');
 
 /**
  * The private configuration directory of an application: `<root>/engine-private`. The root is the `root` argument,
@@ -333,15 +404,277 @@ const loadConfServerJson = (jsonPath, options) => {
   return options && options.resolve === true ? resolveConfSecrets(raw) : raw;
 };
 
+/**
+ * @method deepReplaceToken
+ * @description Recursively replaces every occurrence of `from` with `to` in all
+ * string leaves of a JSON-shaped value, returning a new structure.
+ * @param {*} value - Any JSON-serialisable value.
+ * @param {string} from - Token to replace.
+ * @param {string} to - Replacement token.
+ * @returns {*} A structurally identical value with the token replaced.
+ */
+const deepReplaceToken = (value, from, to) => {
+  if (typeof value === 'string') return value.split(from).join(to);
+  if (Array.isArray(value)) return value.map((entry) => deepReplaceToken(entry, from, to));
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, deepReplaceToken(v, from, to)]));
+  return value;
+};
+
+/**
+ * @method readConfInstances
+ * @description Reads `conf.instances.json` and returns the bare array of instance
+ * entries. The canonical shape is a plain array; the historical `{ instances }`
+ * object wrapper is still unwrapped for backward compatibility. Multi-instance is
+ * declared per entry under `entry.multiInstance` (not deploy-wide).
+ * @param {string} deployId - Deployment identifier (e.g. `dd-cyberia`).
+ * @returns {Array<object>} Instance entries.
+ */
+const readConfInstances = (deployId) => {
+  const raw = JSON.parse(fs.readFileSync(`./engine-private/conf/${deployId}/conf.instances.json`, 'utf8'));
+  return Array.isArray(raw) ? raw : raw.instances || [];
+};
+
+/**
+ * @method loadConfInstances
+ * @description Loads `conf.instances.json` and expands every entry carrying a
+ * `multiInstance` block into one concrete instance per declared variant.
+ *
+ * A template entry is never deployed as-is once variants exist: each variant
+ * produces its own entry whose id, env file path, volume mount and
+ * container-status strings are derived by replacing the template id token
+ * throughout. The `/` variant keeps the template id verbatim, so pre-existing
+ * deployments, PVCs and env directories survive multi-instance expansion.
+ *
+ * Nothing here is application-specific: variants preserve their public path
+ * through the ingress and the runtime owns that base-path contract.
+ * Project-specific env behavior is delegated through
+ * {@link dispatchBuildInstanceEnv} rather than encoded in topology configuration.
+ *
+ * Every expanded entry carries normalized metadata consumed by deploy runners:
+ * `instanceCode`, `instanceSlug`, `isDefaultInstance`, and `templateId`.
+ *
+ * @param {string} deployId - Deployment identifier (e.g. `dd-cyberia`).
+ * @returns {Array<object>} Expanded instance entries.
+ */
+const loadConfInstances = (deployId) => {
+  const expanded = [];
+  for (const entry of readConfInstances(deployId)) {
+    const spec = entry.multiInstance;
+    if (!Array.isArray(spec?.variants) || spec.variants.length === 0) {
+      expanded.push(entry.path ? entry : { ...entry, path: '/' });
+      continue;
+    }
+    if (Object.hasOwn(spec, 'env'))
+      throw new Error(
+        `loadConfInstances: ${deployId}/${entry.id} uses removed multiInstance.env; ` +
+          'move project-specific env logic to a dispatch env builder',
+      );
+    const topology = normalizeInstanceTopology(spec, `${deployId}/${entry.id}`);
+    const variants = topology.variants;
+    for (const variant of variants) {
+      const id = variant.isDefault ? entry.id : `${entry.id}-${variant.slug.slice(1)}`;
+      const instance = variant.isDefault ? JSON.parse(JSON.stringify(entry)) : deepReplaceToken(entry, entry.id, id);
+      delete instance.multiInstance;
+      instance.id = id;
+      instance.path = variant.path;
+      instance.instanceCode = variant.code;
+      instance.instanceSlug = variant.slug;
+      instance.isDefaultInstance = variant.isDefault;
+      instance.templateId = entry.id;
+      expanded.push(instance);
+    }
+  }
+  return expanded;
+};
+
+/**
+ * @method sortInstancesByPath
+ * @description Orders instances longest sub-path first, so a specific instance
+ * path (`/FOREST`) is never shadowed by the default instance's catch-all (`/`).
+ * @param {Array<object>} instances - Expanded instance entries.
+ * @returns {Array<object>} A new ordered array.
+ */
+const sortInstancesByPath = (instances) =>
+  [...instances].sort((a, b) => (b.path || '/').length - (a.path || '/').length);
+
+/**
+ * Resolves a custom instance's env file for an environment.
+ *
+ * An instance's runtime environment is its own file, not a sub-configuration of the parent
+ * deployment's: `instance-build-manifest` writes it, the instance container sources it at boot,
+ * and {@link UnderpostApp} addresses it from the CLI through `--args instance-id=`. Single
+ * source of that path, so the three can never disagree.
+ * @param {string} deployId - Parent deployment id.
+ * @param {string} instanceId - Instance id, as declared in `conf.instances.json`.
+ * @param {string} [env='production'] - Environment selector.
+ * @returns {string} Path to the instance env file.
+ */
+const instanceEnvFilePath = (deployId, instanceId, env = 'production') =>
+  `${getConfFolder(deployId)}/instances/${instanceId}/env/${env || 'production'}.env`;
+
+/**
+ * @method deployEnvFilePath
+ * @description Resolves a deployment's env file for an environment.
+ *
+ * A named sub-configuration selects `.env.<env>.<subConf>` when that file exists and degrades to
+ * the plain `.env.<env>` when it does not. Single source of this precedence: the CLI materializes the working
+ * tree from it and addresses it, so both agree on which file is in effect.
+ * @param {string} deployId - Deployment id.
+ * @param {string} [env='production'] - Environment selector.
+ * @param {string} [subConf] - Sub-configuration name.
+ * @returns {string} Path to the deployment env file.
+ */
+const deployEnvFilePath = (deployId, env = 'production', subConf = '') => {
+  const base = `${getConfFolder(deployId)}/.env.${env || 'production'}`;
+  const name = `${subConf ?? ''}`.trim();
+  if (!name) return base;
+  const scoped = `${base}.${name}`;
+  return fs.existsSync(scoped) ? scoped : base;
+};
+
+/**
+ * Suffix marking a deployment env file's OCI (container) runtime overlay.
+ * @constant {string}
+ */
+const OCI_ENV_SUFFIX = '.oci';
+
+/**
+ * @method deployOciEnvFilePath
+ * @description Resolves a deployment's OCI runtime env overlay for an environment.
+ *
+ * The overlay is per environment, not per sub-configuration: it carries the values that only
+ * hold when the deployment runs as a container image (cluster-internal service names, in-cluster
+ * database endpoints), which are the same whichever host sub-configuration is in effect.
+ * @param {string} deployId - Deployment id.
+ * @param {string} [env='production'] - Environment selector.
+ * @returns {string} Path to the deployment's OCI env overlay.
+ */
+const deployOciEnvFilePath = (deployId, env = 'production') =>
+  `${getConfFolder(deployId)}/.env.${env || 'production'}${OCI_ENV_SUFFIX}`;
+
+/**
+ * @method envLineKey
+ * @description The variable name a dotenv line declares, or `''` for blanks and comments.
+ * @param {string} line - One dotenv line.
+ * @returns {string} Declared key, or `''`.
+ */
+const envLineKey = (line) => {
+  const trimmed = `${line}`.trimStart();
+  if (!trimmed || trimmed.startsWith('#')) return '';
+  const assign = trimmed.indexOf('=');
+  return assign === -1 ? '' : trimmed.slice(0, assign).trim();
+};
+
+/**
+ * @method ociEnvContentFactory
+ * @description Applies an OCI overlay onto base env contents.
+ *
+ * Textual rather than parse-and-render: base lines the overlay does not redeclare survive
+ * verbatim — comments, ordering, and value quoting included — and the overlay is appended whole,
+ * so an overridden key appears exactly once with the container value.
+ * @param {string} baseContent - The deployment's `.env.<env>` contents.
+ * @param {string} overlayContent - The matching `.env.<env>.oci` contents.
+ * @returns {string} Overlay-applied env contents.
+ */
+const ociEnvContentFactory = (baseContent, overlayContent) => {
+  const overlay = `${overlayContent ?? ''}`.trim();
+  if (!overlay) return baseContent;
+  const overridden = new Set(overlay.split('\n').map(envLineKey).filter(Boolean));
+  const kept = `${baseContent ?? ''}`
+    .split('\n')
+    .filter((line) => {
+      const key = envLineKey(line);
+      return !key || !overridden.has(key);
+    })
+    .join('\n')
+    .trimEnd();
+  return `${kept}${kept ? '\n' : ''}${overlay}\n`;
+};
+
+/**
+ * @method deployEnvContentFactory
+ * @description Reads a deployment's env file for an environment, with its OCI overlay applied
+ * when one exists and the caller is resolving for a container runtime.
+ *
+ * Single source of the overlay precedence: the CLI materializes the working tree and projects the cluster Secret
+ * from it, so the file a container reads and the Secret injected into it carry the same values. Outside a container the base
+ * file is returned untouched, which is what keeps a developer host on its local endpoints.
+ * @param {string} deployId - Deployment id.
+ * @param {string} [env='production'] - Environment selector.
+ * @param {string} [subConf=''] - Sub-configuration name.
+ * @param {object} [options] - Resolution options.
+ * @param {boolean} [options.oci] - Force the overlay on or off; defaults to container detection.
+ * @returns {{source: string, overlay: string|null, content: string, values: Object<string,string>}}
+ *   The base file used, the overlay applied (or `null`), and the resulting contents and values.
+ */
+const deployEnvContentFactory = (deployId, env = 'production', subConf = '', options = {}) => {
+  const source = deployEnvFilePath(deployId, env, subConf);
+  const baseContent = fs.readFileSync(source, 'utf8');
+  const overlayPath = deployOciEnvFilePath(deployId, env);
+  const applyOverlay = (options.oci ?? isOciRuntime()) && fs.existsSync(overlayPath);
+  if (!applyOverlay) return { source, overlay: null, content: baseContent, values: dotenv.parse(baseContent) };
+  const content = ociEnvContentFactory(baseContent, fs.readFileSync(overlayPath, 'utf8'));
+  return { source, overlay: overlayPath, content, values: dotenv.parse(content) };
+};
+
+/**
+ * @method deployBasePortFactory
+ * @description The base port of a deployment in an environment: the `PORT` of its env file.
+ * `client --sync-env-port` sets it from the order of the route table. Each host path listens from
+ * `PORT + 1` upward.
+ * @param {string} deployId - Deployment id.
+ * @param {string} env - Environment selector.
+ * @returns {number} The base port.
+ * @throws {Error} When the env file sets no port.
+ */
+const deployBasePortFactory = (deployId, env) => {
+  const { source, values } = deployEnvContentFactory(deployId, env);
+  const port = Number(values.PORT);
+  if (!Number.isInteger(port) || port <= 0)
+    throw new Error(`${source} sets no PORT: run underpost client --sync-env-port`);
+  return port;
+};
+
+/**
+ * @method instanceProjectPathFactory
+ * @description Where an instance's own project sits in this checkout. A
+ * `customStatusPages` entry declares `hostPath` relative to that project
+ * (`./public/404/index.html`), not to the engine root, because the document is
+ * built and versioned by the project the instance runs.
+ *
+ * The directory is the repository's own name — the same name `underpost clone`
+ * checks it out under — falling back to the runtime and then the instance id.
+ * @param {object} instance - Expanded instance entry.
+ * @returns {string} Project root, relative to the engine root.
+ */
+const instanceProjectPathFactory = (instance) =>
+  `./${`${instance?.metadata?.repository || instance?.runtime || instance?.id || ''}`.split('/').pop()}`;
+
 export {
   DEFAULT_DEPLOY_ID,
   ENV_REF_PREFIX,
+  OCI_ENV_SUFFIX,
   buildReplicaId,
+  configRejectionFactory,
+  deepReplaceToken,
+  deployBasePortFactory,
+  deployEnvContentFactory,
+  deployEnvFilePath,
+  deployOciEnvFilePath,
+  getCapVariableName,
   getConfFilePath,
   getConfFolder,
   getInstanceContext,
+  instanceEnvFilePath,
+  instanceProjectPathFactory,
+  loadConfInstances,
   loadConfServerJson,
   loadReplicas,
+  normalizeInstanceTopology,
+  ociEnvContentFactory,
+  readConfInstances,
   readConfJson,
   resolveConfSecrets,
+  sortInstancesByPath,
 };

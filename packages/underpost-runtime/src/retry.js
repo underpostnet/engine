@@ -6,9 +6,9 @@
  * invalid content, a refusal, a conflict. Only a transient failure is retried. The delay grows
  * exponentially with full jitter, stays under a ceiling, and never comes before a `Retry-After`.
  *
- * @module src/server/runtime/retry.js
- * @namespace Retry
+ * @module @underpostnet/runtime/retry
  */
+'use strict';
 
 /** HTTP statuses that never reached a decision. */
 const TRANSIENT_STATUS = new Set([408, 425, 429, 499, 500, 502, 503, 504, 420]);
@@ -46,7 +46,6 @@ const MAX_WAIT_MS = 10 * 60 * 1000;
  * The HTTP status an error carries, under any of the names the transports use.
  * @param {Error} error
  * @returns {number|undefined}
- * @memberof Retry
  */
 export const errorStatus = (error) => {
   const status = error?.status ?? error?.statusCode ?? error?.http_code ?? error?.response?.status;
@@ -57,7 +56,6 @@ export const errorStatus = (error) => {
  * Whether a failure is transient. An error that states `retryable` decides for itself.
  * @param {Error} error
  * @returns {boolean}
- * @memberof Retry
  */
 export const isTransientError = (error) => {
   if (!error) return false;
@@ -75,7 +73,6 @@ export const isTransientError = (error) => {
  * @param {string|number|null|undefined} value
  * @param {number} [now=Date.now()]
  * @returns {number|undefined} Milliseconds, or undefined when the header is absent or invalid.
- * @memberof Retry
  */
 export const retryAfterMs = (value, now = Date.now()) => {
   if (value === null || value === undefined || value === '') return undefined;
@@ -95,7 +92,6 @@ export const retryAfterMs = (value, now = Date.now()) => {
  * @param {number} [params.retryAfter] - Milliseconds the dependency asked for.
  * @param {() => number} [params.random=Math.random]
  * @returns {number} Milliseconds.
- * @memberof Retry
  */
 export const retryDelayMs = ({ attempt, baseDelayMs = 500, maxDelayMs = 30000, retryAfter, random = Math.random }) => {
   const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.max(0, attempt - 1));
@@ -118,7 +114,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @param {(ms:number) => Promise<void>} [policy.wait]
  * @returns {Promise<T>}
  * @throws {Error} The last failure; `attempts` on it counts the attempts made.
- * @memberof Retry
  */
 export async function withRetry(
   fn,
@@ -142,7 +137,6 @@ export async function withRetry(
 /**
  * Stops calls to a dependency that keeps failing: after `threshold` transient failures in a row it
  * opens for `cooldownMs`, and one success closes it.
- * @memberof Retry
  */
 export class CircuitBreaker {
   /**

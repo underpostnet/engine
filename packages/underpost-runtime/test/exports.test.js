@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 const PACKAGE = fs.readJsonSync(new URL('../package.json', import.meta.url));
 const SOURCE = new URL('../src/', import.meta.url);
 
-describe('@underpost/runtime public API', () => {
+describe('@underpostnet/runtime public API', () => {
   it('loads every exported subpath by its package name', async () => {
     for (const subpath of Object.keys(PACKAGE.exports)) {
-      const module = await import(`@underpost/runtime/${subpath.slice(2)}`);
+      const module = await import(`@underpostnet/runtime/${subpath.slice(2)}`);
       expect(Object.keys(module), subpath).to.not.be.empty;
     }
   });
@@ -21,15 +21,15 @@ describe('@underpost/runtime public API', () => {
   it('exports no other path', () => {
     const { stderr, status } = spawnSync(
       process.execPath,
-      ['--input-type=module', '-e', "await import('@underpost/runtime/src/state.js')"],
+      ['--input-type=module', '-e', "await import('@underpostnet/runtime/src/state.js')"],
       { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' },
     );
     expect(status).to.not.equal(0);
     expect(stderr).to.include('ERR_PACKAGE_PATH_NOT_EXPORTED');
   });
 
-  it('imports only its own modules, Node built-ins and its declared dependencies', () => {
-    const allowed = new Set([...builtinModules, ...Object.keys(PACKAGE.dependencies)]);
+  it('imports only its own modules, Node built-ins, its dependencies and its optional peers', () => {
+    const allowed = new Set([...builtinModules, ...Object.keys(PACKAGE.dependencies), ...Object.keys(PACKAGE.peerDependencies)]);
     const offenders = [];
     for (const name of fs.readdirSync(SOURCE)) {
       const text = fs.readFileSync(new URL(name, SOURCE), 'utf8');

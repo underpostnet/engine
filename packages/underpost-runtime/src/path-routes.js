@@ -12,13 +12,19 @@
  * destination port and precedence. The gateway compiles the plan, and the runtime forwards by it
  * where no gateway routes first. It is pure: it reads only the configuration it is given.
  *
- * @module src/server/network/path-routes.js
- * @namespace PathRoutes
+ * @module @underpostnet/runtime/path-routes
  */
+'use strict';
 
-import { apiPathOf, socketPathOf } from '../domain/api-contract.js';
-import { staticContextRoutesFactory, statusPageRoutesFactory } from './view-routes.js';
-import { clientPublicTreesFactory, getCapVariableName, publicClientIdFactory } from '../runtime/conf.js';
+import { getCapVariableName } from './config.js';
+import {
+  apiPathOf,
+  clientPublicTreesFactory,
+  publicClientIdFactory,
+  socketPathOf,
+  staticContextRoutesFactory,
+  statusPageRoutesFactory,
+} from './routes.js';
 
 /**
  * The match kinds of a path route. `Exact` and `PathPrefix` take a `path`; the other kinds derive
@@ -28,7 +34,6 @@ import { clientPublicTreesFactory, getCapVariableName, publicClientIdFactory } f
  * - `client-apis`: the APIs of the destination that its client calls, and the ones `include` names.
  * - `api`: the API path of the destination.
  * - `ws`: the Socket.IO path of the destination.
- * @memberof PathRoutes
  */
 const PATH_ROUTE_KINDS = Object.freeze([
   'Exact',
@@ -42,7 +47,6 @@ const PATH_ROUTE_KINDS = Object.freeze([
 
 /**
  * The most matches one route resolves to: Gateway API admits 64 matches in one HTTPRoute rule.
- * @memberof PathRoutes
  */
 const MAX_ROUTE_MATCHES = 64;
 
@@ -70,7 +74,6 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
  * @param {{type: string, path: string}} match
  * @param {string} path
  * @returns {boolean}
- * @memberof PathRoutes
  */
 const capturesPath = ({ type, path: value }, path) =>
   type === 'Exact' ? path === value : value === '/' || path === value || path.startsWith(`${value}/`);
@@ -200,7 +203,6 @@ const selectorPaths = ({ kind, include = [], confClient, confSSR, entry, path })
  *   matches: Array<{type: 'Exact'|'PathPrefix', path: string, service: boolean}>}>} One entry per route,
  *   in declaration order; matches sorted by path.
  * @throws {Error} With every defect, one per line.
- * @memberof PathRoutes
  */
 const resolvePathRoutes = ({ confServer, confClient = {}, confSSR = {}, host, path }) => {
   const declared = confServer?.[host]?.[path]?.pathRoutes;
@@ -341,7 +343,6 @@ const precedence = (a, b) =>
  * @returns {Array<{route: string, kind: string, match: {type: 'Exact'|'PathPrefix', path: string}, service: boolean,
  *   redirect: boolean, protocol: 'http'|'websocket', destination: {host: string, path: string, port: number}}>}
  * @throws {Error} When a route is invalid, or its destination has no port.
- * @memberof PathRoutes
  */
 const pathRoutePlan = ({ ports, ...conf }) =>
   resolvePathRoutes(conf)
@@ -369,7 +370,6 @@ const pathRoutePlan = ({ ports, ...conf }) =>
  * @param {ReturnType<typeof pathRoutePlan>} plan
  * @param {string} url - Request URL, absolute or relative to its host.
  * @returns {ReturnType<typeof pathRoutePlan>[number]|undefined}
- * @memberof PathRoutes
  */
 const matchPathRoute = (plan, url) => {
   const { pathname } = new URL(url, 'http://route.invalid');
@@ -382,7 +382,6 @@ const matchPathRoute = (plan, url) => {
  * @param {ReturnType<typeof pathRoutePlan>} plan
  * @returns {Object<string, string>} Route id → `<kind> → <host><path>:<port> <matches>`, or
  *   `<kind> → 308 <host> <matches>`.
- * @memberof PathRoutes
  */
 const pathRouteSummary = (plan) =>
   Object.fromEntries(
@@ -407,7 +406,6 @@ const pathRouteSummary = (plan) =>
  * @param {string} params.host - Destination host.
  * @param {string} [params.path='/'] - Destination host path.
  * @returns {string[]} Source hosts, once each.
- * @memberof PathRoutes
  */
 const routingHostsOf = ({ confServer, confClient, confSSR, host, path = '/' }) =>
   Object.keys(confServer).filter((source) =>

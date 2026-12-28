@@ -12,17 +12,16 @@
  * it sent, refuses to replace an object with other bytes unless asked, and answers a missing object
  * with null. Transient failures are retried by the platform retry policy.
  *
- * @module src/server/storage/object-store.js
+ * @module @underpostnet/runtime/object-store
  * @namespace ObjectStore
  */
 import crypto from 'node:crypto';
 import os from 'node:os';
 import nodePath from 'node:path';
 import fs from 'fs-extra';
-import { v2 as cloudinary } from 'cloudinary';
-import Downloader from './downloader.js';
 import { readZipEntry } from './zip.js';
-import { errorStatus, withRetry } from '../runtime/retry.js';
+import { downloadToFile } from './http.js';
+import { errorStatus, withRetry } from './retry.js';
 
 /** The Cloudinary delivery type of every object: delivered only through a signed URL. */
 export const CLOUDINARY_DELIVERY_TYPE = 'private';
@@ -66,13 +65,8 @@ const conflict = (key, detail) =>
     retryable: false,
   });
 
-/**
- * Configures the Cloudinary client from the environment.
- * @returns {typeof cloudinary}
- * @throws {Error} When a credential is missing.
- * @memberof ObjectStore
- */
-export function cloudinaryClient() {
+/** The Cloudinary credentials of the environment. */
+const cloudinaryConfig = () => {
   const config = {
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
@@ -80,8 +74,31 @@ export function cloudinaryClient() {
   };
   if (Object.values(config).some((value) => !value))
     throw new Error('Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in the environment.');
-  cloudinary.config(config);
-  return cloudinary;
+  return config;
+};
+
+let cloudinarySdk;
+
+/**
+ * The Cloudinary client, configured from the environment. The SDK is the object storage provider: an optional
+ * dependency, loaded with the first Cloudinary operation.
+ * @returns {Promise<object>}
+ * @throws {Error} When a credential is missing, or the provider is not installed.
+ * @memberof ObjectStore
+ */
+export async function cloudinaryClient() {
+  const config = cloudinaryConfig();
+  if (!cloudinarySdk)
+    try {
+      cloudinarySdk = (await import('cloudinary')).v2;
+    } catch (error) {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+      throw Object.assign(new Error('The Cloudinary object store needs its provider: npm install cloudinary jszip'), {
+        expected: true,
+      });
+    }
+  cloudinarySdk.config(config);
+  return cloudinarySdk;
 }
 
 /**
@@ -95,12 +112,12 @@ export function cloudinaryClient() {
  * @memberof ObjectStore
  */
 export async function downloadCloudinaryAsset({ key, type = CLOUDINARY_DELIVERY_TYPE, archive }) {
-  const url = cloudinary.utils.download_archive_url({
+  const url = (await cloudinaryClient()).utils.download_archive_url({
     public_ids: [key],
     resource_type: CLOUDINARY_RESOURCE_TYPE,
     type,
   });
-  await Downloader.downloadFile(url, archive);
+  await downloadToFile(url, archive);
   const content = await readZipEntry(archive, nodePath.basename(key));
   if (!content) throw new Error(`Downloaded archive has no asset: ${key}`);
   return content;
@@ -118,12 +135,13 @@ const cloudinaryError = (error) =>
  * @memberof ObjectStore
  */
 function cloudinaryStore() {
-  const client = cloudinaryClient();
+  cloudinaryConfig();
   const scope = { resource_type: CLOUDINARY_RESOURCE_TYPE, type: CLOUDINARY_DELIVERY_TYPE };
   const retry = (fn) => withRetry(fn, RETRY_POLICY);
 
-  const upload = (key, bytes, overwrite) =>
-    new Promise((resolve, reject) => {
+  const upload = async (key, bytes, overwrite) => {
+    const client = await cloudinaryClient();
+    return new Promise((resolve, reject) => {
       const stream = client.uploader.upload_stream(
         { public_id: key, ...scope, access_control: CLOUDINARY_ACCESS_CONTROL, overwrite },
         (error, result) => (error ? reject(cloudinaryError(error)) : resolve(result)),
@@ -131,11 +149,12 @@ function cloudinaryStore() {
       stream.on('error', (error) => reject(cloudinaryError(error)));
       stream.end(bytes);
     });
+  };
 
   const head = async (key) => {
     assertObjectKey(key);
     try {
-      const resource = await retry(() => client.api.resource(key, scope));
+      const resource = await retry(async () => (await cloudinaryClient()).api.resource(key, scope));
       return { key, bytes: resource.bytes, md5: resource.etag ?? '', createdAt: resource.created_at };
     } catch (error) {
       if (errorStatus(cloudinaryError(error)) === 404) return null;
@@ -178,8 +197,13 @@ function cloudinaryStore() {
       const objects = [];
       let cursor;
       do {
-        const page = await retry(() =>
-          client.api.resources({ ...scope, prefix, max_results: 500, ...(cursor ? { next_cursor: cursor } : {}) }),
+        const page = await retry(async () =>
+          (await cloudinaryClient()).api.resources({
+            ...scope,
+            prefix,
+            max_results: 500,
+            ...(cursor ? { next_cursor: cursor } : {}),
+          }),
         );
         for (const resource of page?.resources ?? [])
           objects.push({ key: resource.public_id, bytes: resource.bytes, createdAt: resource.created_at });
@@ -191,7 +215,7 @@ function cloudinaryStore() {
       let removed = 0;
       for (let index = 0; index < keys.length; index += CLOUDINARY_DELETE_BATCH) {
         const batch = keys.slice(index, index + CLOUDINARY_DELETE_BATCH).map(assertObjectKey);
-        const result = await retry(() => client.api.delete_resources(batch, scope));
+        const result = await retry(async () => (await cloudinaryClient()).api.delete_resources(batch, scope));
         for (const key of batch) {
           const status = result?.deleted?.[key];
           if (status === 'deleted') removed++;
