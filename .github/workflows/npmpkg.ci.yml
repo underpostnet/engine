@@ -1,7 +1,8 @@
 name: CI | Publish npm repository package
-# The publication pipeline: pwa-microservices-template first, then every engine-* CI. A push to master
-# publishes what a merged pull request brought; template-deploy and release --deploy dispatch it for
-# any other update. A CD runs after it only for the deploy_id a dispatch names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
+# The public chain, in one run: pwa-microservices-template, then each engine-*, its package repository and the
+# organization mirror. Each step needs the success of the one before it. A push to master publishes what a merged pull
+# request brought; template-deploy and release --deploy dispatch it for any other update. A CD runs only for the
+# deploy_id a dispatch names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
 on:
   push:
     branches: ['master']
@@ -12,27 +13,17 @@ on:
         required: false
         default: ''
       deploy_id:
-        description: 'Runtime deployment whose CD runs after its engine build; empty requests no CD'
+        description: 'dd-<id> requests the CD of engine-<id> after its build; empty requests no CD'
         required: false
         default: ''
-      deploy_conf_id:
-        description: 'Engine configuration that builds deploy_id'
+      release_branch:
+        description: 'CD: the branch channel of the private sources the release plan pins'
         required: false
-        default: ''
-      deploy_operation:
-        description: 'CD operation of deploy_id'
-        required: false
-        default: deploy
-        type: choice
-        options:
-          - deploy
-          - sync-and-deploy
-          - init
+        default: main
 permissions: {}
 jobs:
   merged-pull-request:
-    if: >-
-      github.repository_owner == 'underpostnet' && (github.event_name == 'push' && (github.repository == 'underpostnet/engine'))
+    if: github.repository == 'underpostnet/engine' && github.event_name == 'push'
     name: Find the merged pull request of the push
     runs-on: ubuntu-latest
     permissions:
@@ -63,32 +54,19 @@ jobs:
   pwa-microservices-template:
     needs: merged-pull-request
     if: >-
-      github.repository_owner == 'underpostnet' && (!cancelled() && (github.repository == 'underpostnet/engine') && (github.event_name == 'workflow_dispatch' || needs.merged-pull-request.outputs.merged == 'true'))
+      !cancelled() && github.repository == 'underpostnet/engine' &&
+      (github.event_name == 'workflow_dispatch' || needs.merged-pull-request.outputs.merged == 'true')
     name: Update npm repo package Jobs
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
-    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
+    # The push runs with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
       contents: read
+    outputs:
+      engines: ${{ steps.engines.outputs.engines }}
+      change_summary: ${{ steps.engines.outputs.change_summary }}
     steps:
-      # Before any build: a dispatch names one deployment with its engine configuration and one operation, or
-      # no deployment. The pairs are the targets the engine CD workflows declare.
-      - name: Validate the dispatch inputs
-        env:
-          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
-          DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
-          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
-        run: |
-          case "$DEPLOY_ID:$DEPLOY_CONF_ID" in
-            ':' | dd-core:engine-core | dd-cyberia:engine-cyberia | dd-prototype:engine-prototype | dd-static:engine-static | dd-test:engine-test) ;;
-            *) echo "::error::deploy_id '$DEPLOY_ID' is not a deployment of deploy_conf_id '$DEPLOY_CONF_ID'."; exit 1 ;;
-          esac
-          case "$DEPLOY_OPERATION" in
-            '' | deploy | sync-and-deploy | init) ;;
-            *) echo "::error::deploy_operation '$DEPLOY_OPERATION' is not deploy, sync-and-deploy or init."; exit 1 ;;
-          esac
-
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
@@ -106,6 +84,19 @@ jobs:
       - name: Trust the checkout in git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # Before any build. The CD workflows of the checkout are the only list of the engines.
+      - name: List the engines and check the CD request
+        env:
+          DEPLOY_ID: ${{ inputs.deploy_id }}
+        run: |
+          set -euo pipefail
+          engines=$(basename -a -s .cd.yml .github/workflows/engine-*.cd.yml)
+          if [ -n "$DEPLOY_ID" ] && ! sed 's/^engine-/dd-/' <<< "$engines" | grep -qxF -- "$DEPLOY_ID"; then
+            echo "::error::No engine of this checkout deploys '$DEPLOY_ID': $(echo $engines)."
+            exit 1
+          fi
+          echo "ENGINES=[$(printf '"%s"\n' $engines | paste -sd,)]" >> "$GITHUB_ENV"
+
       - name: Install Node.js
         run: |
           curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
@@ -122,7 +113,7 @@ jobs:
         env:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
-          CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
+          CHANGE_SUMMARY: ${{ inputs.change_summary }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: node bin release --change-summary --since "$PUSH_BEFORE" --fallback "Update repository" --github-env
 
@@ -136,16 +127,17 @@ jobs:
           git config --global user.name "$GITHUB_USERNAME"
           git config --global user.email "$GITHUB_EMAIL"
 
-      - name: Clone github package repository
+      - name: Build and push the template
         env:
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
         run: |
-          cd .. && node engine/bin clone underpostnet/pwa-microservices-template
+          set -euo pipefail
+          cd ..
+          node engine/bin clone underpostnet/pwa-microservices-template
           cd engine
           npm run build:template
           cd ../pwa-microservices-template
-          git remote set-url origin git@github.com:underpostnet/pwa-microservices-template.git
           git add .
           if git diff --cached --quiet; then
             echo "[INFO] No template changes to publish; skipping commit and push."
@@ -154,23 +146,46 @@ jobs:
             node ../engine/bin push . underpostnet/pwa-microservices-template
           fi
 
-      - name: Dispatch all engine CIs
-        env:
-          # Never interpolated into the script: a dispatch input is free text.
-          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
-          DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
-          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
-          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      - name: Hand the engines and the change summary to the next jobs
+        id: engines
         run: |
-          for ENGINE in engine-core engine-prototype engine-cyberia engine-static engine-test; do
-            # Only the engine CI of deploy_conf_id receives the CD request, unchanged.
-            TARGET=""
-            if [ "$ENGINE" = "$DEPLOY_CONF_ID" ]; then
-              TARGET="$DEPLOY_ID"
-            fi
-            echo "[INFO] Dispatching ${ENGINE}.ci.yml (deploy_id=${TARGET:-none}, deploy_operation=${DEPLOY_OPERATION:-deploy})"
-            # Every engine-* repo commits the same change summary.
-            node bin github dispatch underpostnet/engine "${ENGINE}.ci.yml" --ref master \
-              --input deploy_id="$TARGET" --input deploy_operation="$DEPLOY_OPERATION" \
-              --input change_summary="$CHANGE_SUMMARY"
-          done
+          echo "engines=$ENGINES" >> "$GITHUB_OUTPUT"
+          echo "change_summary=$CHANGE_SUMMARY" >> "$GITHUB_OUTPUT"
+
+  template-package:
+    needs: pwa-microservices-template
+    if: ${{ !cancelled() && needs.pwa-microservices-template.result == 'success' }}
+    name: Template package
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ghpkg.ci.yml
+    with:
+      source: pwa-microservices-template
+      change_summary: ${{ needs.pwa-microservices-template.outputs.change_summary }}
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      GIT_EMAIL: ${{ secrets.GIT_EMAIL }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+
+  engines:
+    needs: pwa-microservices-template
+    # The merge gate is skipped on a dispatch, so the success of the template is named here.
+    if: ${{ !cancelled() && needs.pwa-microservices-template.result == 'success' }}
+    name: ${{ matrix.engine }}
+    # One engine that fails stops only its own package, mirror and CD.
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(needs.pwa-microservices-template.outputs.engines) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/engine.ci.yml
+    with:
+      engine: ${{ matrix.engine }}
+      change_summary: ${{ needs.pwa-microservices-template.outputs.change_summary }}
+      deploy_id: ${{ inputs.deploy_id }}
+      release_branch: ${{ inputs.release_branch }}
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      GIT_EMAIL: ${{ secrets.GIT_EMAIL }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}

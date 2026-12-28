@@ -196,7 +196,6 @@ const buildDeployTemplate = async (confName, { force = false, channel }) => {
       overwrite: true,
     });
 
-  fs.copyFileSync(`./.github/workflows/${repoName}.ci.yml`, `${basePath}/.github/workflows/${repoName}.ci.yml`);
   if (fs.existsSync(`./.github/workflows/docker-image.${repoName}.ci.yml`))
     fs.copyFileSync(
       `./.github/workflows/docker-image.${repoName}.ci.yml`,

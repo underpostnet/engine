@@ -1,0 +1,196 @@
+name: CI | Engine repository
+# One engine of the public chain: build it from this checkout, push it, publish its package repository, then request
+# its CD when the caller names it. npmpkg.ci.yml calls it for each engine; a dispatch builds one engine again.
+on:
+  workflow_call:
+    inputs:
+      engine:
+        type: string
+        required: true
+      change_summary:
+        type: string
+        default: ''
+      deploy_id:
+        type: string
+        default: ''
+      release_branch:
+        type: string
+        default: ''
+    secrets:
+      GIT_AUTH_TOKEN:
+        required: true
+      GIT_EMAIL:
+        required: true
+      MIRROR_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: 'Engine repository to build, engine-<id>'
+        type: string
+        required: true
+      change_summary:
+        description: 'Change summary to commit and forward: its JSON, or a plain message'
+        required: false
+        default: ''
+      deploy_id:
+        description: 'dd-<id> requests the CD of this engine after its build; empty requests no CD'
+        required: false
+        default: ''
+      release_branch:
+        description: 'CD: the branch channel of the private sources the release plan pins'
+        required: false
+        default: main
+permissions: {}
+jobs:
+  configuration:
+    if: github.repository == 'underpostnet/engine'
+    name: Resolve ${{ inputs.engine }}
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.engine.outputs.id }}
+      configured: ${{ steps.engine.outputs.configured }}
+    steps:
+      - name: Check the engine name and its repository
+        id: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ENGINE" =~ ^engine-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+            echo "::error::'$ENGINE' is not engine-<id>."
+            exit 1
+          fi
+          configured=true
+          if ! gh api "repos/$GITHUB_REPOSITORY_OWNER/$ENGINE" --silent 2>/dev/null; then
+            configured=false
+            echo "::notice::$GITHUB_REPOSITORY_OWNER/$ENGINE does not exist: its build is skipped. Create the repository to add it."
+          fi
+          echo "id=${ENGINE#engine-}" >> "$GITHUB_OUTPUT"
+          echo "configured=$configured" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: configuration
+    if: needs.configuration.outputs.configured == 'true'
+    name: Build and push ${{ inputs.engine }}
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/rockylinux/rockylinux:9
+    # Pushes run with GIT_AUTH_TOKEN; the job token only reads this repository.
+    permissions:
+      contents: read
+    steps:
+      # Install git first. Checkout without git downloads an archive that has no .git.
+      - name: Install required packages
+        run: |
+          dnf install -y sudo tar gzip bzip2 git diffutils acl unzip
+          dnf install -y curl --allowerasing
+
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout belongs to another user than the container root. Git trusts that path only.
+      - name: Trust the checkout in git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Node.js
+        run: |
+          curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
+          dnf install nodejs -y
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve the change summary
+        env:
+          # Never interpolated into the script: a change summary is free text, which a shell
+          # expansion would corrupt or execute.
+          CHANGE_SUMMARY: ${{ inputs.change_summary }}
+        run: node bin release --change-summary --fallback "Update engine repository" --github-env
+
+      - name: Set git global credentials
+        env:
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          GITHUB_EMAIL: ${{ secrets.GIT_EMAIL }}
+        run: |
+          : "${GITHUB_EMAIL:?the GIT_EMAIL Actions secret is not set}"
+          git config --global user.name "$GITHUB_USERNAME"
+          git config --global user.email "$GITHUB_EMAIL"
+
+      - name: Read the configuration of the deployment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          DEPLOY_ID: dd-${{ needs.configuration.outputs.id }}
+        run: |
+          set -euo pipefail
+          node bin clone underpostnet/engine-private ./engine-private --depth 1 --sparse "conf/$DEPLOY_ID"
+          # GitHub masks only its own secrets: mask each private value before a build can print it.
+          find engine-private -type f \( -name '.env*' -o -name '*.env' -o -name env \) -exec cat {} + |
+            sed -nE '/^NODE_ENV=/d; s/^[A-Za-z_][A-Za-z0-9_]*=//; s/^["'"'"']|["'"'"']$//g; /^.{6,}$/p' |
+            sort -u | sed 's/%/%25/g; s/^/::add-mask::/'
+
+      - name: Build and push the engine repository
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          ENGINE: engine-${{ needs.configuration.outputs.id }}
+          DEPLOY_ID: dd-${{ needs.configuration.outputs.id }}
+        run: |
+          set -euo pipefail
+          cd ..
+          node engine/bin clone underpostnet/pwa-microservices-template
+          node engine/bin clone --bare "underpostnet/$ENGINE"
+          cd engine
+          node bin/build "$DEPLOY_ID" development --coverage
+          cd ../pwa-microservices-template
+          rm -rf ./.git
+          mv "../$ENGINE.git" ./.git
+          mv ../engine/engine-private ./engine-private
+          # The assembled product has a new manifest: this install resolves its lockfile.
+          npm install
+          node bin new --default-conf --deploy-id "$DEPLOY_ID"
+          mv "./underpost.config.$DEPLOY_ID.js" ./underpost.config.js
+          rm -rf ./engine-private
+          git init
+          git add .
+          if git diff --cached --quiet; then
+            echo "[INFO] No changes to publish; skipping commit and push."
+          else
+            git commit -m "$CHANGE_MESSAGE"
+            node ../engine/bin push . "underpostnet/$ENGINE"
+          fi
+
+  package:
+    needs: build
+    name: Package repository
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ghpkg.ci.yml
+    with:
+      source: ${{ inputs.engine }}
+      change_summary: ${{ inputs.change_summary }}
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      GIT_EMAIL: ${{ secrets.GIT_EMAIL }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+
+  cd:
+    needs: [configuration, build]
+    if: inputs.deploy_id != '' && inputs.deploy_id == format('dd-{0}', needs.configuration.outputs.id)
+    name: Request the CD of ${{ inputs.deploy_id }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch the CD workflow of the engine repository
+        env:
+          GH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          ENGINE: engine-${{ needs.configuration.outputs.id }}
+          DEPLOY_ID: ${{ inputs.deploy_id }}
+          RELEASE_BRANCH: ${{ inputs.release_branch || 'main' }}
+        run: |
+          if ! gh workflow run "$ENGINE.cd.yml" --repo "$GITHUB_REPOSITORY_OWNER/$ENGINE" \
+            -f deploy_id="$DEPLOY_ID" -f release_branch="$RELEASE_BRANCH"; then
+            echo "::error::$ENGINE is published. Its CD request failed: send it again with ssh-deploy --deploy-id $DEPLOY_ID."
+            exit 1
+          fi

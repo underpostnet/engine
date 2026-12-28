@@ -33,7 +33,7 @@ describe.each(PROJECTS)('the projection of the engine in %s', (project) => {
       for (const name of filesOf(source))
         if (!fs.readFileSync(nodePath.join(source, name)).equals(fs.readFileSync(nodePath.join(copy, name))))
           differs.push(nodePath.join(copy, name));
-    for (const name of [`${project}.cd.yml`, `docker-image.${project}.ci.yml`, `docker-image.${project}.dev.ci.yml`]) {
+    for (const name of [`docker-image.${project}.ci.yml`, `docker-image.${project}.dev.ci.yml`]) {
       const workflow = `.github/workflows/${name}`;
       if (!fs.readFileSync(workflow).equals(fs.readFileSync(`${project}/${workflow}`)))
         differs.push(`${project}/${workflow}`);
