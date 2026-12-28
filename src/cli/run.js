@@ -9,14 +9,13 @@ import {
   daemonProcess,
   hostOwner,
   makeHostDirectory,
-  pbcopy,
   removeHostPath,
   shellArgumentFactory,
-  shellCd,
   shellExec,
   shellSpawn,
 } from '../server/runtime/process.js';
-import { cli, withExecutionProfile } from '../server/build/execution.js';
+import { pbcopy } from '../server/ops/clipboard.js';
+import { activeExecutionTarget, cli, withExecutionProfile } from '../server/build/execution.js';
 import { syncDeployPackages } from '../server/build/package.js';
 import { RUNTIME_STATUS } from '../server/runtime/runtime-status.js';
 import { admissionRefusals, HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
@@ -49,28 +48,16 @@ import {
   selectConfInstances,
   undeclaredInstanceBuildsFactory,
   clusterInstancesFactory,
-  deployTrafficEntriesFactory,
-  publicIngressProbeFactory,
-  hostIngressFactsFactory,
   hostRenderInstancesFactory,
   instanceTrafficPlanFactory,
-  trafficTableRowsFactory,
   isTrafficServingFactory,
   nextTrafficFactory,
   redeployPlanFactory,
   stopPlanFactory,
-  trafficFromRoutingInfoFactory,
 } from '../server/runtime/conf.js';
 import { buildKindPorts, deployRoutesExists, readDeployRoutes, resolveDeployList } from '../server/network/router.js';
-import {
-  clientBundleHostFilter,
-  pruneClientBundles,
-  pullClientBundle,
-  pushClientBundle,
-  verifyServedClientBundle,
-} from '../client-builder/client-bundle.js';
 import { cronDeployIdResolve, loadCronDeployEnv } from '../server/ops/cron.js';
-import { deployEnvFactory, getNpmRootPath, writeEnv } from '../server/runtime/environment.js';
+import { deployEnvFactory, resourceRootFactory, writeEnv } from '../server/runtime/environment.js';
 import {
   currentBranch,
   discardChanges,
@@ -82,8 +69,29 @@ import {
 import { dispatchWorkflow, repositoryMetadata } from '../server/github/github-client.js';
 import { publishPullRequest, rootRepository } from '../server/github/development-lifecycle.js';
 import { changeMessage, changeSummaryFactory, serializeChangeSummary } from '../server/release/change-summary.js';
+import {
+  assertLifecycleScope,
+  assertPlanFresh,
+  collectLifecycleInputs,
+  configuredDeployIds,
+  executeLifecyclePlan,
+  lifecyclePlanFactory,
+  lifecycleRuns,
+  readLifecyclePlan,
+  saveLifecyclePlan,
+  validationDeployGate,
+} from '../server/release/lifecycle.js';
 import { actionInitLog, loggerFactory } from '../server/ops/logger.js';
 import { controlHostService, installHostTool, updateHostPackages } from '../server/ops/host-tooling.js';
+import {
+  TRAFFIC_PROBE_DEFAULTS,
+  TRAFFIC_REPORT_SCHEMA_VERSION,
+  probeTrafficRows,
+  probeUrlsFactory,
+  readFailuresFactory,
+  readTrafficInventory,
+  renderTrafficTables,
+} from '../server/ops/traffic-report.js';
 
 import fs from 'fs-extra';
 import { range, s4, setPad, timer } from '../client/components/core/CommonJs.js';
@@ -113,6 +121,18 @@ import {
 const logger = loggerFactory(import.meta);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
+
+/** The client bundle module, loaded only by the runners that build or restore a bundle. */
+const clientBundle = () => import('../client-builder/client-bundle.js');
+
+/** A whole-number option at or above its minimum; the fallback when absent. */
+const wholeNumberOption = (value, name, minimum, fallback = undefined) => {
+  if (value === undefined || value === '') return fallback;
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < minimum)
+    throw refusal(`--${name} takes a whole number from ${minimum}: ${value}`);
+  return number;
+};
 
 /** Scans the engine checkout with gitleaks and stops on a finding, before anything is published. */
 const assertNoSecretLeaks = () => {
@@ -250,11 +270,16 @@ const PLAYWRIGHT_TIMEOUT_MS = 10 * 60 * 1000;
  * @property {boolean} pullBundle - Whether to pull the bundle before running. Use together with --skip-full-build to skip the local build entirely (supported by: sync, template-deploy).
  * @property {boolean} remove - Whether to remove/teardown resources instead of creating them.
  * @property {boolean} test - Whether to enable test/generic-purpose mode (e.g. resolve no runtime repository of its own).
+ * @property {boolean} json - get-traffic: print the report as one JSON document.
+ * @property {boolean} probe - get-traffic: probe the public URLs; `--no-probe` sets false.
+ * @property {string} probeConcurrency - get-traffic: public URLs probed at once.
+ * @property {string} probeTimeout - get-traffic: limit of each public probe, in seconds.
+ * @property {string} maxProbes - get-traffic: URLs probed at most; 0 probes every URL.
+ * @property {string} probeBudget - get-traffic: limit of the whole probe phase, in seconds; 0 sets none.
  * @property {string} hostAliases - Pod `/etc/hosts` entries, as semicolon-separated `ip=host1,host2` groups.
  * @property {string} args - Comma-separated arguments forwarded to the runner's own command.
  * @property {boolean} instanceOnly - Act on the one instance id given, without expanding its variant family.
  * @property {string} labels - Comma-separated `key=value` pairs applied to the created resources.
- * @property {string} npmRoot - Resolved npm global root, cached on the options once looked up.
  * @property {object} on - Lifecycle hooks (`{ init }`) a programmatic caller supplies; unused from the CLI.
  * @property {string} traffic - Blue/green colour to bake into generated manifests (default: `blue`).
  * @property {boolean} gatewayBootstrapComplete - Internal marker: a parent orchestration already proved the static gateway fallback.
@@ -265,6 +290,14 @@ const PLAYWRIGHT_TIMEOUT_MS = 10 * 60 * 1000;
  * @property {boolean} pr - For template-deploy: publish the development branch and its pull request instead of the default branch.
  * @property {string} issue - For template-deploy --pr: the Issue the development records (`123`, `owner/repo#123` or its URL).
  * @property {boolean} keepIssueOpen - For template-deploy --pr: the pull request references the Issue (`Refs`) instead of closing it.
+ * @property {boolean} plan - For template-deploy: writes the read-only lifecycle plan and its record only.
+ * @property {boolean} execute - For template-deploy: runs the local stages of a stored plan (`--plan-id`).
+ * @property {boolean} deploy - For template-deploy: checks a validation deployment of one deploy id of a plan.
+ * @property {string} planId - For template-deploy --execute and --deploy: the plan id.
+ * @property {string} channel - For template-deploy --plan: the source channel, `public` or `private`.
+ * @property {string} environment - For template-deploy: `validation`, `development` or `production`.
+ * @property {boolean} allConfigs - For template-deploy --plan: every deploy id of the private configuration.
+ * @property {boolean} buildImages - For template-deploy --execute: builds the product images in local storage.
  * @memberof UnderpostRun
  */
 const DEFAULT_OPTION = {
@@ -351,17 +384,30 @@ const DEFAULT_OPTION = {
   pullBundle: false,
   remove: false,
   test: false,
+  json: false,
+  probe: true,
+  probeConcurrency: '',
+  probeTimeout: '',
+  maxProbes: '',
+  probeBudget: '',
   branch: '',
   pr: false,
   issue: '',
   keepIssueOpen: false,
+  plan: false,
+  execute: false,
+  deploy: false,
+  planId: '',
+  channel: '',
+  environment: '',
+  allConfigs: false,
+  buildImages: false,
   args: '',
   instanceOnly: false,
   gatewayBootstrapComplete: false,
   noBackendCheckpoint: false,
   targetTrafficById: {},
   labels: '',
-  npmRoot: '',
   on: undefined,
   traffic: '',
   volumeType: '',
@@ -461,13 +507,13 @@ class UnderpostRun {
         logger.info('', deployment);
       }
 
-      const interfaceName = Underpost.dns.getDefaultNetworkInterface();
+      const interfaceName = Underpost.ip.getDefaultNetworkInterface();
       const machine = {
         hostname: os.hostname(),
         arch: Underpost.baremetal.getHostArch(),
         clusterType: clusterTypeFactory(options),
-        ipv4Public: await Underpost.dns.getPublicIp(),
-        ipv4Local: Underpost.dns.getLocalIPv4Address(),
+        ipv4Public: await Underpost.ip.getPublicIp(),
+        ipv4Local: Underpost.ip.getLocalIPv4Address(),
         resources: Underpost.cluster.getResourcesCapacity(options.nodeName),
         defaultInterfaceName: interfaceName,
         defaultInterfaceInfo: os.networkInterfaces()[interfaceName],
@@ -864,6 +910,18 @@ class UnderpostRun {
       if (packageJson.name !== 'underpost-engine')
         throw refusal(`Invalid package name: expected 'underpost-engine', but found '${packageJson.name}'`);
 
+      const lifecycleModes = ['plan', 'execute', 'deploy'].filter((mode) => options[mode]);
+      if (lifecycleModes.length > 1) throw refusal(`--${lifecycleModes.join(' and --')}: give one lifecycle mode`);
+      if (lifecycleModes.length === 1) {
+        if (path || options.pr || options.build)
+          throw refusal('a lifecycle mode takes no deploy path, no --pr and no --build');
+        return UnderpostRun.API.lifecycle(lifecycleModes[0], options);
+      }
+      if (options.channel || options.environment || options.planId || options.allConfigs || options.buildImages)
+        throw refusal(
+          '--channel, --environment, --plan-id, --all-configs and --build-images take --plan, --execute or --deploy',
+        );
+
       if (options.pr) {
         if (path || options.build)
           throw refusal(
@@ -919,7 +977,6 @@ class UnderpostRun {
       }
       // --force replaces a remote branch only while it holds what this checkout last fetched.
       pushRepository({ path: './engine-private', forceWithLease: options.force === true });
-      shellCd('/home/dd/engine');
       // The engine goes too, so workflow YAML changes reach GitHub before the dispatch.
       pushRepository({ path: '.', forceWithLease: options.force === true });
 
@@ -1078,34 +1135,6 @@ class UnderpostRun {
         workflow: `${confId}.cd.yml`,
         inputs: { job },
       });
-    },
-    /**
-     * @method ide
-     * @description Opens a Visual Studio Code (VS Code) session for the specified path using `node ${underpostRoot}/bin/zed ${path}`,
-     * or installs Zed and sublime-text IDE if `path` is 'install'.
-     * @param {string} path - The input value, identifier, or path for the operation (used as the path to the directory to open in the IDE).
-     * @param {UnderpostRunDefaultOptions} options - The default underpost runner options for customizing workflow
-     * @memberof UnderpostRun
-     */
-    ide: (path = '', options = DEFAULT_OPTION) => {
-      const underpostRoot = options.dev ? '.' : options.underpostRoot;
-      const [projectPath, customIde] = path.split(',');
-      if (projectPath === 'install') {
-        if (customIde === 'zed') shellExec(`sudo curl -f https://zed.dev/install.sh | sh`);
-        else if (customIde === 'subl') {
-          shellExec(
-            `sudo dnf config-manager --add-repo https://download.sublimetext.com/rpm/stable/x86_64/sublime-text.repo`,
-          );
-          shellExec(`sudo dnf install -y sublime-text`);
-        } else {
-          shellExec(`sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc &&
-echo -e "[code]\nname=Visual Studio Code\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\nenabled=1\nautorefresh=1\ntype=rpm-md\ngpgcheck=1\ngpgkey=https://packages.microsoft.com/keys/microsoft.asc" | sudo tee /etc/yum.repos.d/vscode.repo > /dev/null`);
-          shellExec(`sudo dnf install -y code`);
-        }
-        return;
-      }
-      if (customIde === 'zed') shellExec(`node ${underpostRoot}/bin/zed ${projectPath}`);
-      else shellExec(`node ${underpostRoot}/bin/vs ${projectPath}`);
     },
     /**
      * @method crypto-policy
@@ -1475,23 +1504,22 @@ sudo nft list table ip nat | awk '
 
     /**
      * @method get-traffic
-     * @description Prints the live blue/green colour of every routable
-     * deployment, of both kinds, as a table.
+     * @description Reports the live blue/green colour of every routable deployment, of both kinds. The
+     * inventory prints first. The public probes then run in a bounded pool, each URL once, and the report
+     * prints again. Ctrl+C stops the probes, prints what finished and exits 130. A cluster read that failed
+     * sets exit code 3.
      * @param {string} [path] - Comma-separated hosts to report on; empty reports every host.
-     * @param {UnderpostRunDefaultOptions} options - The default underpost runner options for customizing workflow
+     * @param {UnderpostRunDefaultOptions} options - `json`, `probe`, `probeConcurrency`, `probeTimeout`, `maxProbes`.
+     * @returns {Promise<object>} The report: environments, rows, cluster reads and the probe summary.
      * @memberof UnderpostRun
      */
     'get-traffic': async (path = '', options = DEFAULT_OPTION) => {
-      // A report answers "what is live", so it cannot pick one environment from a
-      // flag and call the other absent: a cluster running `development` would be
-      // reported as entirely unrouted. Both are scanned and the environment is a
-      // column; `--dev` narrows to development when only that is wanted.
+      // A report answers "what is live": production by default, development with --dev, both with --test.
       const envs = options.dev ? ['development'] : options.test ? ['development', 'production'] : ['production'];
       const hosts = `${path || ''}`
         .split(',')
         .map((host) => host.trim())
         .filter(Boolean);
-
       const confRoot = './engine-private/conf';
       const deployList = options.deployId
         ? resolveDeployList(options.deployId)
@@ -1501,235 +1529,110 @@ sudo nft list table ip nat | awk '
               .filter((deployId) => fs.existsSync(`${confRoot}/${deployId}/conf.server.json`))
               .sort()
           : [];
-
-      const deployments = Underpost.kubectl.get('', 'deployment', namespaceOf(options));
-      const deployedNames = deployments.map((entry) => entry.NAME);
-
-      // Four cluster-wide reads, correlated once: which kind describes a host,
-      // whether its listener terminates TLS, and whether QUIC is enabled on it.
-      // A missing CRD is an empty list, so a single-stack cluster reads the same
-      // way as one running both.
-      const listResources = (kind) => {
-        const raw = shellExec(`kubectl get ${kind} -A -o json`, {
-          stdout: true,
-          silent: true,
-          silentOnError: true,
-        });
-        try {
-          const parsed = JSON.parse(`${raw || ''}`);
-          return Array.isArray(parsed?.items) ? parsed.items : [];
-        } catch {
-          return [];
-        }
-      };
-      const ingressFacts = hostIngressFactsFactory({
-        httpRoutes: listResources('httproute'),
-        httpProxies: listResources('httpproxy'),
-        gateways: listResources('gateway'),
-        clientTrafficPolicies: listResources('clienttrafficpolicy'),
-      });
-      const trafficServiceSelectors = Object.fromEntries(
-        listResources('service')
-          .filter((service) => service?.metadata?.labels?.['underpost.net/traffic-service'] === 'true')
-          .map((service) => [
-            `${service.metadata.namespace}/${service.metadata.name}`,
-            service?.spec?.selector?.app || '',
-          ]),
+      const namespace = namespaceOf(options);
+      const concurrency = wholeNumberOption(
+        options.probeConcurrency,
+        'probe-concurrency',
+        1,
+        TRAFFIC_PROBE_DEFAULTS.concurrency,
       );
-
-      // One read per host, reused across every deployment and environment that
-      // shares it — the colour match is pure, only the fetch is expensive.
-      const routingInfo = {};
-      const hostRoutingInfo = (host) => {
-        if (routingInfo[host] === undefined)
-          routingInfo[host] = Underpost.deploy.readHostRoutingInfo({ host, options });
-        return routingInfo[host];
-      };
-      const trafficState = {};
-      const liveTrafficStateOf = (entry, env) => {
-        const key = `${entry.id}/${env}`;
-        if (trafficState[key]) return trafficState[key];
-        const stableService = Underpost.deploy.trafficServiceNameFactory({ deployId: entry.id, env });
-        const selector = trafficServiceSelectors[`${namespaceOf(options)}/${stableService}`] || '';
-        const stableTraffic = trafficFromRoutingInfoFactory({ info: selector, deployId: entry.id, env });
-        if (stableTraffic)
-          return (trafficState[key] = {
-            colour: stableTraffic,
-            service: stableService,
-          });
-        const legacyTraffic = trafficFromRoutingInfoFactory({
-          info: hostRoutingInfo(entry.host),
-          deployId: entry.id,
-          env,
-        });
-        return (trafficState[key] = {
-          colour: legacyTraffic,
-          service: legacyTraffic ? `${entry.deployment}-${legacyTraffic}-service` : '',
-        });
-      };
-      const servingState = {};
-      const servesTraffic = (entry, env) => {
-        const service = liveTrafficStateOf(entry, env).service;
-        if (!service) return false;
-        const key = `${namespaceOf(options)}/${service}`;
-        if (servingState[key] === undefined)
-          servingState[key] = Underpost.deploy.serviceHasReadyEndpoints({
-            service,
-            namespace: namespaceOf(options),
-          });
-        return servingState[key];
-      };
-
-      const rows = envs.flatMap((env) =>
-        trafficTableRowsFactory({
-          entries: deployList
-            .flatMap((deployId) => deployTrafficEntriesFactory({ deployId, env }))
-            .map((entry) => ({ ...entry, env })),
-          hosts,
-          liveTrafficOf: (entry) => liveTrafficStateOf(entry, env).colour,
-          servesTraffic: (entry) => servesTraffic(entry, env),
-        }),
+      const timeoutSeconds = wholeNumberOption(
+        options.probeTimeout,
+        'probe-timeout',
+        1,
+        TRAFFIC_PROBE_DEFAULTS.timeoutSeconds,
       );
-
-      if (rows.length === 0) {
-        logger.warn('No configured hosts matched the requested traffic report', {
-          hosts,
-          envs,
-          deployList,
-          namespace: namespaceOf(options),
-        });
-        return rows;
-      }
-
-      // Probe the exact public URL represented by each host/path row. PWA rows
-      // can carry several configured paths in one cell, while instance rows
-      // carry one; cache by URL so shared rows never repeat network work.
-      const probeCache = new Map();
-      const probePath = (host, routePath, tls) => {
-        const normalizedPath = `${routePath || '/'}`.startsWith('/') ? `${routePath || '/'}` : `/${routePath}`;
-        let url;
-        try {
-          url = new URL(normalizedPath, `${tls ? 'https' : 'http'}://${host}`).href;
-        } catch {
-          return { path: normalizedPath, url: '', statuses: ['000'] };
-        }
-        // Cache by URL so rows that share one never repeat network work.
-        if (!probeCache.has(url)) probeCache.set(url, publicIngressProbeFactory(url));
-        return { path: normalizedPath, url, statuses: probeCache.get(url) };
+      const maxProbes = wholeNumberOption(options.maxProbes, 'max-probes', 0, 0);
+      const budgetSeconds = wholeNumberOption(options.probeBudget, 'probe-budget', 0, 0);
+      const progress = (line) => process.stderr.write(`${line}\n`);
+      const report = {
+        schemaVersion: TRAFFIC_REPORT_SCHEMA_VERSION,
+        observedAt: new Date().toISOString(),
+        target: activeExecutionTarget(),
+        envs,
+        hosts,
+        namespace,
+        deployList,
+        inventory: 'complete',
+        rows: [],
+        reads: {},
+        probes: null,
+        canceled: false,
       };
 
-      const deploymentByName = new Map(deployments.map((deployment) => [deployment.NAME, deployment]));
-      const readinessOf = (deployment) => {
-        const replicas = deployment?.READY || '-';
-        const [ready, desired] = `${replicas}`.split('/').map(Number);
-        return {
-          replicas,
-          exists: Boolean(deployment),
-          ready: Number.isFinite(ready) && Number.isFinite(desired) && desired > 0 && ready === desired,
-        };
-      };
-      const deploymentStatusOf = (row, traffic) => {
-        if (!traffic) return null;
-        const deployment = `${row.deployment}-${traffic}`;
-        return {
-          deployment,
-          traffic,
-          ...readinessOf(deploymentByName.get(deployment)),
-        };
-      };
-      const reportRows = rows.map((row) => {
-        const facts = ingressFacts[row.host] || {};
-        const probes = [...new Set(`${row.path || '/'}`.split(/\s+/).filter(Boolean))].map((routePath) =>
-          probePath(row.host, routePath, facts.tls),
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once('SIGINT', cancel);
+      try {
+        Object.assign(
+          report,
+          await readTrafficInventory({
+            envs,
+            hosts,
+            deployList,
+            namespace,
+            probe: options.probe !== false,
+            signal: controller.signal,
+            stableServiceOf: ({ deployId, env }) => Underpost.deploy.trafficServiceNameFactory({ deployId, env }),
+            legacyRoutingTextOf: (host, routeObjectOf) =>
+              Underpost.deploy.readHostRoutingInfo({
+                host,
+                options,
+                routeObjectOf: (kind) => routeObjectOf(kind, host),
+              }),
+          }),
         );
-        const oppositeTraffic = row.traffic ? nextTrafficFactory(row.traffic) : '';
-        const current = deploymentStatusOf(row, row.traffic);
-        const opposite = deploymentStatusOf(row, oppositeTraffic);
-        return {
-          ...row,
-          probes,
-          current: current ? { ...current, serving: row.serving } : null,
-          opposite,
-        };
-      });
-
-      // Padded on the raw values, coloured afterwards: an ANSI escape counts
-      // toward String.length and would skew every column right of it.
-      const columns = ['#', 'HOST', 'PATH', 'KIND', 'ROUTE', 'TLS', 'HTTP3', 'CURRENT', 'OPPOSITE'];
-      const deploymentStatus = (status, includeServing = false) => {
-        if (!status) return `unrouted - missing${includeServing ? ' not-serving' : ''}`;
-        return [
-          status.deployment,
-          status.replicas,
-          status.exists ? (status.ready ? 'ready' : 'not-ready') : 'missing',
-          ...(includeServing ? [status.serving ? 'serving' : 'not-serving'] : []),
-        ].join(' ');
-      };
-      const cellOf = (row, index) => {
-        const facts = ingressFacts[row.host] || {};
-        const pathStatus = row.probes.map((probe) => `${probe.path} [${probe.statuses.join('→')}]`).join(' ');
-        return [
-          `${index + 1}(${row.probes.length})`,
-          row.host,
-          pathStatus,
-          row.kind,
-          facts.route || 'none',
-          facts.tls ? 'yes' : 'no',
-          facts.http3 ? 'yes' : 'no',
-          deploymentStatus(row.current, true),
-          deploymentStatus(row.opposite),
-        ];
-      };
-      const paint = (value, i) => {
-        if (columns[i] === 'PATH')
-          return value.replace(/\b(?:000|[1-5][0-9]{2})\b/g, (status) => {
-            if (/^1/.test(status)) return status.cyan;
-            if (/^2/.test(status)) return status.green;
-            if (/^3/.test(status)) return status.cyan;
-            if (/^4/.test(status)) return status.yellow;
-            return status.red;
+        if (controller.signal.aborted) report.rows = [];
+        else if (report.rows.length === 0 && !options.json)
+          logger.warn('No configured hosts matched the requested traffic report', {
+            hosts,
+            envs,
+            deployList,
+            namespace,
           });
-        if (columns[i] === 'CURRENT' || columns[i] === 'OPPOSITE') {
-          if (value === '-') return value;
-          const [deployment, replicas, status, serving] = value.split(' ');
-          const deploymentDisplay = deployment.replace(
-            /-(blue|green)$/,
-            (_, traffic) => `-${traffic === 'blue' ? traffic.bgBlue.bold.black : traffic.bgGreen.bold.black}`,
+        else if (!options.json) console.log(renderTrafficTables(report.rows, envs));
+        const failures = readFailuresFactory(report.reads);
+        for (const failure of failures) progress(`cluster read failed: ${failure}`);
+        report.inventory = controller.signal.aborted ? 'canceled' : failures.length > 0 ? 'partial' : 'complete';
+
+        if (options.probe !== false && report.rows.length > 0 && !controller.signal.aborted) {
+          const total = probeUrlsFactory(report.rows).length;
+          progress(
+            `Probing ${maxProbes > 0 && maxProbes < total ? `${maxProbes} of ${total}` : total} public URLs, ` +
+              `${concurrency} at once, ${timeoutSeconds}s each${budgetSeconds ? `, ${budgetSeconds}s in all` : ''}. ` +
+              'Narrow with a host list or --deploy-id; Ctrl+C prints what finished.',
           );
-          const replicasDisplay = readinessOf({ READY: replicas }).ready ? replicas.green : replicas.red;
-          const statusDisplay = status === 'ready' ? status.green : status.red;
-          const servingDisplay = serving ? (serving === 'serving' ? serving.green : serving.red) : '';
-          return [deploymentDisplay, replicasDisplay, statusDisplay, servingDisplay].filter(Boolean).join(' ');
+          report.probes = await probeTrafficRows(report.rows, {
+            concurrency,
+            timeoutSeconds,
+            maxProbes,
+            budgetSeconds,
+            signal: controller.signal,
+            onProbe: (url, { state, statuses, ms, message }, done, count) =>
+              progress(
+                `  [${done}/${count}] ${state === 'done' ? statuses.join('→') : state} ${url} ${ms}ms` +
+                  (message ? ` (${message.split('\n')[0]})` : ''),
+              ),
+          });
+          if (report.probes.skipped > 0)
+            progress(`${report.probes.skipped} URLs past --max-probes were not probed: they show as skipped.`);
+          if (report.probes.overBudget)
+            progress(`The probe budget of ${budgetSeconds}s ended: the probes it stopped show as over-budget.`);
+          if (!options.json) console.log(renderTrafficTables(report.rows, envs));
         }
-        // TLS and HTTP/3 being off is a normal development state, not a fault, so
-        // only the affirmative is highlighted.
-        if (columns[i] === 'TLS' || columns[i] === 'HTTP3') return value === 'yes' ? value.green : value;
-        if (columns[i] === 'ROUTE') return value === 'none' ? value.red : value;
-        return value;
-      };
-      // A shared table renderer, called once per environment when both are
-      // scanned: mixing development and production rows into one table is what
-      // made an unrouted production host look like a duplicate of the same,
-      // live development host.
-      const printTable = (cells, heading) => {
-        const widths = columns.map((column, i) => Math.max(column.length, ...cells.map((cell) => `${cell[i]}`.length)));
-        const line = (values, painted) =>
-          values
-            .map(
-              (value, i) => (painted ? paint(`${value}`, i) : `${value}`) + ' '.repeat(widths[i] - `${value}`.length),
-            )
-            .join('  ');
-        console.log(heading ? `\n${heading.bold}\n${line(columns, false).bold}` : `\n${line(columns, false).bold}`);
-        console.log(widths.map((width) => '-'.repeat(width)).join('  '));
-        for (const cell of cells) console.log(line(cell, true));
-      };
-      for (const env of envs) {
-        const envRows = reportRows.filter((row) => row.env === env);
-        const envCells = envRows.map((row, index) => cellOf(row, index));
-        if (envCells.length > 0) printTable(envCells, `[${env.toUpperCase()}]`);
+      } finally {
+        process.removeListener('SIGINT', cancel);
       }
-      console.log('');
-      return reportRows;
+
+      report.canceled = controller.signal.aborted;
+      if (options.json) console.log(JSON.stringify(report, null, 2));
+      else console.log('');
+      if (report.canceled) {
+        progress('get-traffic canceled: the report holds what finished before Ctrl+C.');
+        process.exit(130);
+      }
+      if (report.inventory === 'partial') process.exitCode = 3;
+      return report;
     },
 
     /**
@@ -2984,7 +2887,6 @@ EOF
       const baseCommand = cli('underpost', { local: true });
       const baseClusterCommand = options.dev ? ' --dev' : '';
       const clusterType = clusterTypeFactory(options, 'kubeadm');
-      shellCd(`/home/dd/engine`);
       shellExec(`${baseCommand} cluster${baseClusterCommand} --reset --${clusterType}`);
       await timer(5000);
       shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType}`);
@@ -3784,7 +3686,6 @@ EOF
       const env = options.dev ? 'development' : 'production';
       const baseCommand = cli('underpost', { local: true });
       const baseClusterCommand = options.dev ? ' --dev' : '';
-      shellCd(`/home/dd/engine`);
       let [deployId, serviceId, host, _path, replicas, image, node] = path.split(',');
       if (!replicas) replicas = options.replicas;
       // const confClient = JSON.parse(fs.readFileSync(`./engine-private/conf/${deployId}/conf.client.json`, 'utf8'));
@@ -4147,20 +4048,13 @@ EOF
     'spark-template': (path, options = DEFAULT_OPTION) => {
       const dir = '/home/dd/spark-template';
       removeHostPath(dir, { reason: 'removes the previous Spark template checkout' });
-      shellCd('/home/dd');
-
-      // pbcopy(`cd /home/dd && sbt new ${process.env.GITHUB_USERNAME}/spark-template.g8`);
-      // await read({ prompt: 'Command copy to clipboard, press enter to continue.\n' });
-      shellExec(`cd /home/dd && sbt new ${process.env.GITHUB_USERNAME}/spark-template.g8 '--name=spark-template'`);
-
-      shellCd(dir);
-
+      shellExec(`sbt new ${process.env.GITHUB_USERNAME}/spark-template.g8 '--name=spark-template'`, {
+        cwd: '/home/dd',
+      });
       Underpost.repo.initLocalRepo({ path: dir });
-      shellExec(`git add . && git commit -m "Base implementation"`);
-      shellExec('bash ./replace_params.sh');
-      shellExec('bash ./build.sh');
-
-      shellCd('/home/dd/engine');
+      shellExec(`git add . && git commit -m "Base implementation"`, { cwd: dir });
+      shellExec('bash ./replace_params.sh', { cwd: dir });
+      shellExec('bash ./build.sh', { cwd: dir });
     },
 
     /**
@@ -4448,15 +4342,17 @@ EOF`;
      * @param {boolean} [options.dev] - Use development environment; defaults to production.
      * @memberof UnderpostRun
      */
-    'push-bundle': async (path = '', options = DEFAULT_OPTION) =>
-      await pushClientBundle({
+    'push-bundle': async (path = '', options = DEFAULT_OPTION) => {
+      const { clientBundleHostFilter, pushClientBundle } = await clientBundle();
+      return await pushClientBundle({
         deployId: options.deployId || 'dd-default',
         hosts: clientBundleHostFilter(path),
         split: options.split,
         dev: options.dev,
         releaseId: options.release,
         image: options.image,
-      }),
+      });
+    },
 
     /**
      * @method pull-bundle
@@ -4471,13 +4367,15 @@ EOF`;
      * @param {boolean} [options.dev] - Use development environment; defaults to production.
      * @memberof UnderpostRun
      */
-    'pull-bundle': async (path = '', options = DEFAULT_OPTION) =>
-      await pullClientBundle({
+    'pull-bundle': async (path = '', options = DEFAULT_OPTION) => {
+      const { clientBundleHostFilter, pullClientBundle } = await clientBundle();
+      return await pullClientBundle({
         deployId: options.deployId || 'dd-default',
         hosts: clientBundleHostFilter(path),
         dev: options.dev,
         reference: options.bundle,
-      }),
+      });
+    },
 
     /**
      * @method verify-bundle
@@ -4491,7 +4389,9 @@ EOF`;
      * @memberof UnderpostRun
      */
     'verify-bundle': async (path = '', options = DEFAULT_OPTION) =>
-      await verifyServedClientBundle({
+      await (
+        await clientBundle()
+      ).verifyServedClientBundle({
         deployId: options.deployId || 'dd-default',
         reference: options.bundle,
         dev: options.dev,
@@ -4510,7 +4410,9 @@ EOF`;
      * @memberof UnderpostRun
      */
     'prune-bundles': async (path = '', options = DEFAULT_OPTION) =>
-      await pruneClientBundles({
+      await (
+        await clientBundle()
+      ).pruneClientBundles({
         deployId: options.deployId || 'dd-default',
         protect: `${options.bundle ?? ''}`.split(',').filter(Boolean),
         dev: options.dev,
@@ -4607,7 +4509,7 @@ EOF`;
       shellExec(`sudo usermod -aG ${group} ${user}`);
       const reason = `shares ${dir} with the ${group} group`;
       makeHostDirectory(dir, { reason });
-      chownHostPath(dir, { owner: hostOwner(`${user}:${group}`), modes: { directory: '2775', file: '2775' }, reason });
+      chownHostPath(dir, { owner: hostOwner(`${user}:${group}`), share: true, reason });
       shellExec(`sudo setfacl -d -m g:${group}:rwx ${dir}`);
       shellExec(`sudo setfacl -m g:${group}:rwx ${dir}`);
 
@@ -4677,6 +4579,87 @@ EOF`;
     },
 
     /**
+     * @method lifecycle
+     * @description The lifecycle modes of `template-deploy`. `plan` reads every input and stores only the plan record
+     * in the state root. `execute` runs the local stages of a stored, fresh plan into a run directory of the state
+     * root. `deploy` checks a validation deployment of one deploy id and records it; it applies nothing.
+     * @param {'plan'|'execute'|'deploy'} mode
+     * @param {UnderpostRunDefaultOptions} options
+     * @memberof UnderpostRun
+     * @returns {Promise<object>} The plan, the run, or the deployment record.
+     */
+    async lifecycle(mode, options = DEFAULT_OPTION) {
+      const root = process.cwd();
+      const print = (value, lines) => console.log(options.json ? JSON.stringify(value, null, 2) : lines().join('\n'));
+      if (mode === 'plan') {
+        const scope = assertLifecycleScope({ channel: options.channel, environment: options.environment });
+        if (!options.allConfigs && !options.deployId) throw refusal('--plan takes --all-configs or --deploy-id');
+        const deployIds = options.allConfigs ? configuredDeployIds(root) : resolveDeployList(options.deployId);
+        const inputs = await collectLifecycleInputs({ root, deployIds });
+        const plan = lifecyclePlanFactory({ inputs, ...scope, actor: os.userInfo().username });
+        const record = saveLifecyclePlan(plan);
+        const { canonical } = plan.source;
+        print(plan, () => [
+          `Plan ${plan.planId}  channel ${plan.channel}  environment ${plan.environment}`,
+          `Source ${canonical.repository}@${canonical.revision} (${canonical.branch || 'detached'}, ${plan.source.uncommitted} uncommitted)`,
+          'Deploys:',
+          ...plan.deploys.map(
+            ({ deployId, plan: dependencies, image, manifest, engineSource }) =>
+              `  ${deployId.padEnd(14)} plan ${dependencies.complete ? 'complete' : 'INCOMPLETE'}, ` +
+              `${dependencies.counts.direct} direct; image ${image ? (image.lockMatchesPlan ? 'locked' : 'LOCK STALE') : 'none'}; ` +
+              `manifest +${manifest.diff.added.length} -${manifest.diff.removed.length}; source ${engineSource.repository}`,
+          ),
+          'Sources:',
+          ...plan.sources.map(
+            ({ name, channelRepository, revision }) => `  ${name.padEnd(18)} ${channelRepository}@${revision || '?'}`,
+          ),
+          'Packages:',
+          ...plan.packages.map(
+            ({ id, channelRepository, workspace, version }) =>
+              `  ${id.padEnd(12)} ${channelRepository} ${workspace ? version : '(no workspace)'}`,
+          ),
+          'Stages:',
+          ...plan.stages.map(({ id, kind, runs }) => `  ${id.padEnd(20)} ${kind.padEnd(12)} ${runs}`),
+          ...(plan.blocked.length > 0 ? ['Blocked:', ...plan.blocked.map((reason) => `  ${reason}`)] : []),
+          `Record ${record}`,
+          'Nothing was written but the plan record. Nothing was pushed, published or deployed.',
+        ]);
+        return plan;
+      }
+      if (!options.planId) throw refusal(`--${mode} takes --plan-id`);
+      const plan = readLifecyclePlan(options.planId);
+      if (mode === 'execute') {
+        assertPlanFresh(
+          plan,
+          await collectLifecycleInputs({ root, deployIds: plan.deploys.map(({ deployId }) => deployId) }),
+        );
+        const run = await executeLifecyclePlan({ plan, root, buildImages: options.buildImages === true });
+        print(run, () => [
+          `Run ${run.runId} of ${plan.planId}: ${run.state}`,
+          ...Object.entries(run.stages).map(
+            ([id, stage]) => `  ${id.padEnd(20)} ${stage.state}${stage.reason ? `: ${stage.reason}` : ''}`,
+          ),
+          `Directory ${run.directory}`,
+          'Nothing was pushed, published or deployed; engine-private/conf was not written.',
+        ]);
+        return run;
+      }
+      if (!options.deployId) throw refusal('--deploy takes --deploy-id');
+      const record = validationDeployGate({
+        plan,
+        runs: lifecycleRuns(plan.planId),
+        deployId: options.deployId,
+        environment: options.environment,
+        target: process.env.UNDERPOST_VALIDATION_CONTEXT || '',
+      });
+      print(record, () => [
+        `Validation deployment of ${record.deployId}: ${record.image.tag} (${record.image.digest}) to ${record.target}`,
+        'Checked only: nothing was applied.',
+      ]);
+      return record;
+    },
+
+    /**
      * @method callback
      * @description Initiates the execution of a specified CLI command (runner) with the given input value (`path`) and processed options.
      * @param {string} runner - The name of the runner to execute.
@@ -4687,14 +4670,13 @@ EOF`;
      */
     async callback(runner, path, options = DEFAULT_OPTION) {
       try {
-        const npmRoot = getNpmRootPath();
-        const underpostRoot = options?.dev === true ? '.' : `${npmRoot}/underpost`;
+        const underpostRoot = resourceRootFactory(options?.dev);
         if (options.cmd) options.cmd = options.cmd.split(',');
         if (options.args) options.args = options.args.split(',');
         if (!options.underpostRoot) options.underpostRoot = underpostRoot;
         options.replicas = resolveReplicaCount(options.replicas);
-        options.npmRoot = npmRoot;
-        logger.info(`Executing runner`, { runner, namespace: namespaceOf(options) });
+        // A JSON report owns stdout.
+        if (!options.json) logger.info(`Executing runner`, { runner, namespace: namespaceOf(options) });
         if (!Underpost.run.RUNNERS.includes(runner)) throw new Error(`Runner not found: ${runner}`);
         const result = await Underpost.run.CALL(runner, path, options);
         return result;

@@ -10,14 +10,8 @@
  * @namespace UnderpostRepository
  */
 
-import {
-  chownHostPath,
-  hostOwner,
-  pbcopy,
-  shellArgumentFactory,
-  shellCd,
-  shellExec,
-} from '../server/runtime/process.js';
+import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 import { actionInitLog, loggerFactory } from '../server/ops/logger.js';
 import path from 'path';
 import fs from 'fs-extra';
@@ -40,10 +34,11 @@ import {
   sitePathFactory,
 } from '../server/site/site-conf.js';
 import { readDeployRoutes, registerDeployRoute } from '../server/network/router.js';
-import { assertSourceChannel } from '../server/release/source-release.js';
-import { environmentValueFactory, getNpmRootPath } from '../server/runtime/environment.js';
-import { githubCredential, isGithubHttpsUrl } from '../server/github/github-credential.js';
+import { assertSourceChannel, channelRepository } from '../server/release/source-release.js';
+import { getNpmRootPath } from '../server/runtime/environment.js';
+import { githubCredential } from '../server/github/github-credential.js';
 import { repositoryIdentityFactory } from '../server/storage/repository.js';
+import { gitIdentity, initLocalRepo, provisionSiteRoot } from '../server/git/site-root.js';
 import {
   cloneRepository,
   commitChanges,
@@ -60,7 +55,6 @@ import {
   pushRepository,
   remoteUrl,
   remoteUrlFactory,
-  runGit,
   syncRepository,
   undoCommits,
   unpushedCommits,
@@ -652,7 +646,6 @@ class UnderpostRepository {
      * @memberof UnderpostRepository
      */
     privateConfUpdate(deployId) {
-      shellCd(`/home/dd/engine`);
       const privateRepoName = Underpost.repo.privateRepoFactory(deployId);
       cloneRepository({
         repository: `${process.env.GITHUB_USERNAME}/${privateRepoName}`,
@@ -820,12 +813,7 @@ Prevent build private config repo.`,
      * @memberof UnderpostRepository
      */
     sourceRepoFactory(repository, channel = 'public') {
-      if (!['public', 'private'].includes(channel))
-        throw new Error(`[repo] unknown source channel '${channel}': use public or private`);
-      const slug = Underpost.repo.repoSlugFactory(repository);
-      if (slug.endsWith('-private'))
-        throw new Error(`[repo] '${repository}' is a private mirror; give the public repository`);
-      return channel === 'private' ? `${slug}-private` : slug;
+      return channelRepository(Underpost.repo.repoSlugFactory(repository), channel);
     },
 
     /**
@@ -934,12 +922,7 @@ Prevent build private config repo.`,
      * @returns {Array<[string, string]>} Git configuration keys and values.
      * @memberof UnderpostRepository
      */
-    gitIdentity() {
-      return Object.entries({
-        'user.name': repositoryIdentityFactory().owner,
-        'user.email': environmentValueFactory('GITHUB_EMAIL'),
-      }).filter(([, value]) => value);
-    },
+    gitIdentity,
 
     /**
      * @method gitIdentityCommands
@@ -959,22 +942,7 @@ Prevent build private config repo.`,
      * @param {string} [opts.origin] - `owner/repo` or a clone URL `origin` points at.
      * @memberof UnderpostRepository
      */
-    initLocalRepo({ path: repoPath, origin }) {
-      const dir = path.resolve(repoPath);
-      // Runtime document roots are chowned to the web server user, and git refuses to operate on
-      // a tree owned by someone else until it is declared safe.
-      declareSafeDirectory(dir);
-      if (!fs.existsSync(`${dir}/.git`)) {
-        fs.mkdirpSync(dir);
-        runGit(['init', '--quiet', dir]);
-      }
-      for (const [key, value] of Underpost.repo.gitIdentity()) runGit(['config', key, value], { cwd: dir });
-      runGit(['config', 'core.filemode', 'false'], { cwd: dir });
-      if (!origin) return;
-      const url = remoteUrlFactory(origin);
-      const current = remoteUrl(dir);
-      if (current !== url) runGit(['remote', current ? 'set-url' : 'add', 'origin', url], { cwd: dir });
-    },
+    initLocalRepo,
 
     /**
      * Materializes a runtime's document root from the repository its conf route declares.
@@ -995,54 +963,7 @@ Prevent build private config repo.`,
      *   this call created the checkout.
      * @memberof UnderpostRepository
      */
-    provisionSiteRoot({ host, siteRoot, repository, owner = 'daemon:daemon' }) {
-      // An `env:` reference to a variable the process never received resolves to an empty string,
-      // so a conf fault and an unreachable remote arrive here as the same falsy value. Reported
-      // together they read as a GitHub problem and send the search to the wrong place.
-      const reference = `${repository ?? ''}`.trim();
-      if (!reference) {
-        logger.error(
-          `${host}: no repository resolved for ${siteRoot} — the conf route's reference is empty, ` +
-            `so its 'env:' variable is missing from this process's environment`,
-        );
-        return { accessible: false, cloned: false };
-      }
-
-      if (!githubCredential() && isGithubHttpsUrl(remoteUrlFactory(reference)))
-        logger.warn(`${host}: no GitHub credential — git operations will fail for private repositories`);
-
-      if (!isReachable(reference)) {
-        logger.warn(`${host}: remote repository not accessible (${reference})`);
-        return { accessible: false, cloned: false };
-      }
-      // Provisioned means a checkout is there, not merely that the path is. The runtime image
-      // ships the document-root directories, so an existence test calls every fresh pod already
-      // provisioned, skips the clone, and leaves Apache serving 403 from a directory nothing
-      // populates. `.git` is the only mark that the declared repository actually landed here.
-      if (fs.existsSync(`${siteRoot}/.git`)) {
-        logger.info(`${host}: repo already present at ${siteRoot}`);
-        return { accessible: true, cloned: false };
-      }
-      const populateInPlace = fs.existsSync(siteRoot);
-      if (populateInPlace) logger.warn(`${host}: ${siteRoot} holds no checkout; provisioning ${reference} into it`);
-
-      logger.info(`${host}: cloning ${reference} → ${siteRoot}`);
-      const tmp = `${siteRoot}.tmp`;
-      fs.removeSync(tmp);
-      cloneRepository({ repository: reference, destination: tmp });
-      // Copied into a directory that already exists rather than renamed over it: that directory
-      // can be image-provided or a mount point, and a rename onto one fails where a copy works.
-      if (populateInPlace) {
-        fs.copySync(tmp, siteRoot, { overwrite: true, preserveTimestamps: true });
-        fs.removeSync(tmp);
-      } else fs.moveSync(tmp, siteRoot);
-      chownHostPath(siteRoot, {
-        owner: hostOwner(owner),
-        modes: { directory: '0755', file: '0755' },
-        reason: 'gives the document root to the web server user',
-      });
-      return { accessible: true, cloned: true };
-    },
+    provisionSiteRoot,
 
     /**
      * Resolves the in-pod site-root directory where a conf route's repository lives.
