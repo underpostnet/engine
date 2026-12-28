@@ -28,6 +28,23 @@ describe('@underpostnet/runtime/process', () => {
     expect(JSON.parse(stdout)).to.deep.equal(['/', 'yes', null]);
   });
 
+  it('appends both output streams to a file, and the result holds no output', async () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'runtime-output-'));
+    const outputFile = nodePath.join(root, 'run.log');
+    const script = "process.stdout.write('out\\n'); process.stderr.write('err\\n')";
+    try {
+      const result = await runCommand(node, print(script), { outputFile, disableLog: true });
+      expect([result.code, result.stdout, result.stderr]).to.deep.equal([0, '', '']);
+      const failure = await runCommand(node, print('process.exit(3)'), { outputFile, disableLog: true }).catch(
+        (e) => e,
+      );
+      expect(failure.message).to.match(/exit=3/);
+      expect(fs.readFileSync(outputFile, 'utf8').split('\n').sort()).to.deep.equal(['', 'err', 'out']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('stops a command whose output passes the bound', async () => {
     const script = "process.stdout.write('x'.repeat(4096)); setTimeout(() => {}, 10000)";
     const failure = await runCommand(node, print(script), { maxOutputBytes: 1024, disableLog: true }).catch((e) => e);
@@ -98,6 +115,20 @@ describe('@underpostnet/runtime/process', () => {
     expect(runCommandSync(node, exit, { silentOnError: true, disableLog: true }).code).to.equal(3);
     const failure = await runCommand(node, exit, { disableLog: true }).catch((e) => e);
     expect(failure.code).to.equal(3);
+  });
+
+  it('appends both streams of a child to a file, and returns the exit code', () => {
+    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'runtime-process-output-'));
+    const outputFile = nodePath.join(dir, 'step.log');
+    try {
+      fs.writeFileSync(outputFile, 'before\n');
+      const script = print("console.log('out'); console.error('err'); process.exit(4)");
+      const result = runCommandSync(node, script, { outputFile, silentOnError: true, disableLog: true });
+      expect(result).to.deep.equal({ code: 4, stdout: '', stderr: '' });
+      expect(fs.readFileSync(outputFile, 'utf8')).to.equal('before\nout\nerr\n');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   describe('a process group', () => {

@@ -248,8 +248,8 @@ winston.addColors({
 const loggerFormatFactory = (meta) =>
   winston.format.combine(
     // winston.format.errors({ stack: true }),
-    // Add the message timestamp with the preferred format
-    winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss:ms' }),
+    // The time of each line is UTC, in ISO 8601.
+    winston.format.timestamp(),
     ...(terminalColors ? [winston.format.colorize({ all: true })] : []),
     // Define the format of the message showing the timestamp, the level and the message
     winston.format.printf((info) => {
@@ -357,6 +357,12 @@ const loggerFactory = (
    * }} underpostLogger
    */
   logger.setUpInfo = () => setUpInfo(logger);
+  // Winston writes its record into a lone Error: it gets a child of the error, so the caller's error stays as it was.
+  for (const name of Object.keys(levels)) {
+    const write = logger[name];
+    logger[name] = (...args) =>
+      write.apply(logger, args.length === 1 && args[0] instanceof Error ? [Object.create(args[0])] : args);
+  }
 
   return logger;
 };

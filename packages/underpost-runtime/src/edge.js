@@ -26,7 +26,10 @@ import os from 'node:os';
  * - `kubernetes-node`: runs the kubelet and routes pod traffic into the tunnel.
  * - `kubernetes-administration`, `cluster-secret-administration`, `cron-publication`: cluster authority.
  * - `event-service`: the event dispatcher.
- * - `baremetal-provisioning`: the MAAS controller and machine commissioning on the host LAN.
+ * - `release-execution`: plans, acquires, builds and transfers a private release.
+ * - `baremetal-provisioning`: the MAAS provisioning controller of the host LAN. No role holds it: a node document
+ *   assigns it ({@link ASSIGNED_CAPABILITIES}).
+ * - `private-release-build`: builds the images of a private release for its coordinator. A node document assigns it.
  * - `node-metrics`: a host metrics collector that Prometheus scrapes.
  */
 const NODE_CAPABILITIES = Object.freeze({
@@ -48,7 +51,7 @@ const NODE_CAPABILITIES = Object.freeze({
     'cluster-secret-administration',
     'cron-publication',
     'event-service',
-    'baremetal-provisioning',
+    'release-execution',
     'node-metrics',
   ]),
   worker: Object.freeze(['host-configuration', 'wireguard-spoke', 'fleet-member', 'kubernetes-node', 'node-metrics']),
@@ -67,6 +70,48 @@ const CLUSTER_ADMIN_CAPABILITIES = Object.freeze([
   'cluster-secret-administration',
   'cron-publication',
 ]);
+
+/**
+ * Capabilities that no role holds, each with the roles a node document can assign it to. A Kubernetes control plane
+ * holds one only when its document names it. A hub is assigned none; a workstation never builds a release.
+ */
+const ASSIGNED_CAPABILITIES = Object.freeze({
+  'baremetal-provisioning': Object.freeze(['control', 'worker', 'workstation']),
+  'private-release-build': Object.freeze(['control', 'worker']),
+});
+
+/**
+ * The capabilities a node document assigns that its role can hold.
+ * @param {{role?: string, capabilities?: string[]}} node - The node document.
+ * @returns {string[]}
+ */
+const assignedCapabilitiesOf = ({ role = '', capabilities = [] } = {}) =>
+  Object.entries(ASSIGNED_CAPABILITIES)
+    .filter(([capability, roles]) => roles.includes(role) && (capabilities ?? []).includes(capability))
+    .map(([capability]) => capability);
+
+/**
+ * The capabilities of a node: those of its role and those of {@link ASSIGNED_CAPABILITIES} its document assigns.
+ * @param {{role?: string, capabilities?: string[]}} node - The node document.
+ * @returns {string[]}
+ */
+const nodeCapabilitiesOf = (node = {}) => [...(NODE_CAPABILITIES[node.role] ?? []), ...assignedCapabilitiesOf(node)];
+
+/**
+ * Refuses an operation on a node that does not hold the capability.
+ * @param {{node: {nodeName?: string, role?: string, capabilities?: string[]}, capability: string, operation: string}}
+ *   params
+ * @throws {Error} When the node does not hold the capability.
+ */
+const assertNodeCapability = ({ node, capability, operation }) => {
+  if (nodeCapabilitiesOf(node).includes(capability)) return;
+  throw new Error(
+    `[capability] ${operation} requires '${capability}', which node ${node.nodeName || '(unset)'} does not hold` +
+      (Object.hasOwn(ASSIGNED_CAPABILITIES, capability)
+        ? `: its node document must name it in "capabilities"`
+        : `: the '${node.role || '(unset)'}' role lacks it`),
+  );
+};
 
 /**
  * Whether a role holds a capability.
@@ -150,12 +195,16 @@ const hostAddressesFactory = () =>
 const tunnelAddressFactory = (address) => `${address || ''}`.trim().split('/')[0];
 
 export {
+  ASSIGNED_CAPABILITIES,
+  assignedCapabilitiesOf,
   CLUSTER_ADMIN_CAPABILITIES,
   NODE_CAPABILITIES,
   NODE_ROLES,
   UNDERPOST_EDGE,
+  assertNodeCapability,
   assertRoleCapability,
   hostAddressesFactory,
+  nodeCapabilitiesOf,
   roleHasCapability,
   tunnelAddressFactory,
 };

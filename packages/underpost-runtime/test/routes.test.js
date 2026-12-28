@@ -9,7 +9,6 @@ import {
   apiPathOf,
   clientPublicTreesFactory,
   instanceOriginsFactory,
-  metricsPathFactory,
   publicClientIdFactory,
   socketPathOf,
   staticContextRoutesFactory,
@@ -19,14 +18,12 @@ import {
 } from '@underpostnet/runtime/routes';
 
 describe('@underpostnet/runtime/routes', () => {
-  it('places the API, socket and metrics routes below a host path', () => {
+  it('places the API and socket routes below a host path', () => {
     expect(API_BASE_PATH).to.equal('api/v1');
     expect(apiPathOf('/')).to.equal('/api/v1');
     expect(apiPathOf('/peer')).to.equal('/peer/api/v1');
     expect(socketPathOf('/')).to.equal('/socket.io/');
     expect(socketPathOf('/peer')).to.equal('/peer/socket.io/');
-    expect(metricsPathFactory()).to.equal('/metrics');
-    expect(metricsPathFactory('/api')).to.equal('/api/metrics');
   });
 
   it('builds the status pages and the intercepted documents where the edge serves them', () => {

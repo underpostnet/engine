@@ -35,7 +35,7 @@ import {
   terminalHandlersFactory,
 } from './network/middlewares.js';
 import { publicRouteRenderersFactory } from './network/public-route-renderers.js';
-import { apiPathOf, metricsPathFactory } from '@underpostnet/runtime/routes';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 import { pathRouteForwarderFactory } from './network/path-route-forwarder.js';
 import { pathRoutePlan, pathRouteSummary, routingHostsOf } from '@underpostnet/runtime/path-routes';
 import {
@@ -46,7 +46,7 @@ import {
 } from './domain/api-document.js';
 import { apiExtensionUrl, consumedApisOf } from './domain/consumed-api.js';
 import { buildApiModule } from './domain/api-module.js';
-import { latchRuntimeError } from '@underpostnet/runtime/status';
+import { latchRuntimeError, publishRuntimeMetrics } from '@underpostnet/runtime/status';
 
 const logger = loggerFactory(import.meta);
 
@@ -58,15 +58,18 @@ const listen = async (server, port, metadata) => {
 
 let requestCounter = null;
 
-/** The request counter of this process, shared by every host path; the default metrics start with it. */
+/** The request counter of this process, shared by every host path; the metrics of the process start with it. */
 const requestCounterOf = () => {
   if (requestCounter) return requestCounter;
+  const deployId = `${process.env.DEPLOY_ID}`;
+  promClient.register.setDefaultLabels({ deploy_id: deployId });
   promClient.collectDefaultMetrics();
   requestCounter = new promClient.Counter({
-    name: `${`${process.env.DEPLOY_ID}`.replaceAll('-', '_')}_http_requests_total`,
+    name: 'underpost_http_requests_total',
     help: 'Total number of HTTP requests',
-    labelNames: ['instance', 'method', 'status_code'],
+    labelNames: ['host', 'path', 'method', 'status_code'],
   });
+  publishRuntimeMetrics(deployId, () => promClient.register.metrics());
   return requestCounter;
 };
 
@@ -146,7 +149,7 @@ class ExpressService {
     const runningData = {
       host,
       path,
-      runtime: 'nodejs',
+      runtime: 'express',
       client,
       meta: import.meta,
       apis,
@@ -163,20 +166,9 @@ class ExpressService {
     const promRequestCounter = requestCounterOf();
     app.use((req, res, next) => {
       res.on('finish', () => {
-        promRequestCounter.inc({
-          instance: `${host}:${port}${path}`,
-          method: req.method,
-          status_code: res.statusCode,
-        });
+        promRequestCounter.inc({ host, path, method: req.method, status_code: res.statusCode });
       });
       return next();
-    });
-
-    // Metrics endpoint. The route is shared with the Prometheus scrape config
-    // so a target can never point at a path this server does not serve.
-    app.get(metricsPathFactory(path), async (req, res) => {
-      res.set('Content-Type', promClient.register.contentType);
-      return res.end(await promClient.register.metrics());
     });
 
     // Logging, Compression, and Body Parsers
@@ -343,7 +335,7 @@ class ExpressService {
 
         // Listen on the main port for the WS server
         await listen(ioServer, port, {
-          runtime: 'nodejs',
+          runtime: 'express',
           client: null,
           host,
           path: options.path,
@@ -361,7 +353,7 @@ class ExpressService {
           path,
         });
         await listen(peerServer, peerPort, {
-          runtime: 'nodejs',
+          runtime: 'express',
           client: null,
           host,
           path: options.path,

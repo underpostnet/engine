@@ -71,9 +71,15 @@ const CATALOG_CAPABILITIES = Object.freeze({
   hooks: 'The module of the product directory that gives each hook: `{ [hook]: file }`. See {@link PRODUCT_HOOKS}.',
   build:
     'The image of the workload, by strategy. `framework-default` and `project-hook` build a staged image on the ' +
-    'control host: `{ strategy, image, dockerfile, sources }`, with the release repositories the context carries ' +
-    'beside the workload source. `prebuilt` runs an image by digest: `{ strategy, image, digest }`. A catalog ' +
-    'that declares none takes the `framework-default` build of the platform.',
+    'control host: `{ strategy, image, dockerfile, sources, endpoints? }`, with the release repositories the context ' +
+    'carries beside the workload source, and the public endpoints its dependency reads may reach ' +
+    '(`[{ host, category }]`, see DEPENDENCY_CATEGORIES). `client: "image"`: the Dockerfile builds the client, so a ' +
+    'production pod builds and restores no client bundle. `routes: "image"`: the image holds the content of every ' +
+    'route and serves it itself; the context carries the repositories the server configuration names, and the pod ' +
+    'starts the image entry with no engine. `resources: { [component]: { memory?, cpus?, disk?, ' +
+    'timeoutMinutes? } }` sizes the build of each image of a release over BUILD_RESOURCES. `prebuilt` runs an image ' +
+    'by digest: ' +
+    '`{ strategy, image, digest }`. A catalog that declares none takes the `framework-default` build of the platform.',
   rollout:
     'The rollout profile of the workload: `{ baselineReplicas, replicas?, timeoutResponse?, cronJobs? }`. ' +
     '`baselineReplicas` is the pod count of a first deployment, `replicas` the pod count of ' +
@@ -81,6 +87,18 @@ const CATALOG_CAPABILITIES = Object.freeze({
     'no cron job. A production pod runs the image of `build` by digest.',
   cdWorkflow:
     'The CD workflow the product owns in place of the generic one: its path, `.github/workflows/<conf>.cd.yml`.',
+  releaseGroup:
+    'The release group a private release of the workload runs: `{ components }`, the step components it carries ' +
+    'beside the images of the release, e.g. `data` and `content`. `deploy/target.sh <deploy-id> release-group` ' +
+    'runs it. A deploy without one runs no private release.',
+  commands:
+    'The operation of the platform catalog each command of the product CLI is: ' +
+    '`{ "<command words>[ --<option>[ <value>]]": "<operation id>" }`. See {@link commandOperation}.',
+  hostOperations:
+    'The commands of the product CLI a private release runs on its control node, in an isolated execution context: ' +
+    '`{ [name]: { command, component, values?, presence? } }`. `command` is the command line after the CLI name, a ' +
+    '`product.local` one; `component` the release component whose stage needs it; `values` the environment keys it ' +
+    'reads; `presence` the secret keys it only checks for, given without their value.',
 });
 
 /**
@@ -90,6 +108,66 @@ const CATALOG_CAPABILITIES = Object.freeze({
  * @constant {Readonly<string[]>}
  */
 const BUILD_STRATEGIES = Object.freeze(['framework-default', 'project-hook', 'prebuilt']);
+
+/**
+ * The resources of one image build that the catalog does not size: the memory limit of its container, its CPUs, the
+ * free storage the build node needs, and its longest run. `memory` and `disk` are whole MiB (`m`) or GiB (`g`).
+ * @constant
+ */
+const BUILD_RESOURCES = Object.freeze({ memory: '4g', cpus: 2, disk: '10g', timeoutMinutes: 90 });
+
+const BUILD_SIZE = /^[1-9]\d*[mg]$/;
+const BUILD_COMPONENT = /^[a-z][a-z0-9-]*$/;
+
+/** The problems of the `build.resources` of a catalog. */
+const buildResourceProblems = (resources) => {
+  if (!isRecord(resources)) return ['build.resources is not an object'];
+  const problems = [];
+  for (const [component, declared] of Object.entries(resources)) {
+    const at = `build.resources.${component}`;
+    if (!BUILD_COMPONENT.test(component)) problems.push(`${at} is not a component name`);
+    if (!isRecord(declared)) {
+      problems.push(`${at} is not an object`);
+      continue;
+    }
+    for (const key of Object.keys(declared).filter((name) => !Object.hasOwn(BUILD_RESOURCES, name)))
+      problems.push(`${at}.${key} is not one of ${Object.keys(BUILD_RESOURCES).join(', ')}`);
+    for (const key of ['memory', 'disk'])
+      if (declared[key] !== undefined && !BUILD_SIZE.test(`${declared[key]}`))
+        problems.push(`${at}.${key} is not a size such as 512m or 5g`);
+    if (declared.cpus !== undefined && !(Number.isFinite(declared.cpus) && declared.cpus > 0))
+      problems.push(`${at}.cpus is not a positive number`);
+    if (
+      declared.timeoutMinutes !== undefined &&
+      !(Number.isInteger(declared.timeoutMinutes) && declared.timeoutMinutes > 0)
+    )
+      problems.push(`${at}.timeoutMinutes is not a positive integer`);
+  }
+  return problems;
+};
+
+/**
+ * The resources one image build runs with: what the catalog declares for it over {@link BUILD_RESOURCES}.
+ * @param {object} [declared] - One entry of `build.resources`.
+ * @returns {{memoryBytes: number, cpus: number, diskBytes: number, timeoutMs: number}}
+ */
+const buildResourcesOf = (declared = {}) => {
+  const { memory, cpus, disk, timeoutMinutes } = { ...BUILD_RESOURCES, ...declared };
+  const bytes = (size) => Number(size.slice(0, -1)) * 1024 ** (size.endsWith('g') ? 3 : 2);
+  return { memoryBytes: bytes(memory), cpus, diskBytes: bytes(disk), timeoutMs: timeoutMinutes * 60 * 1000 };
+};
+
+/** The categories of a public endpoint the dependency reads of a staged build may reach. */
+const DEPENDENCY_CATEGORIES = Object.freeze([
+  'oci-registry',
+  'npm-registry',
+  'go-proxy',
+  'go-checksum',
+  'rpm-repository',
+  'tool-archive',
+]);
+
+const ENDPOINT_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /** The keys of a rollout profile. */
 const ROLLOUT_KEYS = Object.freeze(['baselineReplicas', 'replicas', 'timeoutResponse', 'cronJobs']);
@@ -121,13 +199,80 @@ const PRODUCT_HOOKS = Object.freeze({
 
 const ENVIRONMENTS = ['development', 'test', 'production'];
 const IMAGE_NAME = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/;
-const IMAGE_REFERENCE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*:[\w][\w.-]*$/;
 const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
 const ROUTE_TIMEOUT = /^\d+(ms|s|m|h)$/;
 const DATABASE_KEY = /^DB_NAME_[A-Z0-9_]+$/;
 const ENVIRONMENT_KEY = /^[A-Z][A-Z0-9_]*$/;
 const INSTANCE_RUNTIME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const HOST_COMMAND_WORD = /^[a-z0-9-][a-z0-9:._-]*$/;
 const isRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** A declaration of the `commands` capability: command words, then the options that qualify it. */
+const COMMAND_DECLARATION = /^[a-z][a-z0-9:-]*( [a-z][a-z0-9:-]*)*( --[a-z][a-z0-9-]*( [a-z0-9][a-z0-9-]*)?)*$/;
+
+/** An operation id of the platform catalog. */
+const OPERATION_ID = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$/;
+
+/** The `camelCase` key of a parsed `--kebab-case` option. */
+const optionKey = (flag) => flag.replace(/-([a-z0-9])/g, (_, letter) => letter.toUpperCase());
+
+/**
+ * The operation one product command is: the declaration whose words begin the command and whose options the command
+ * holds. More words win, then more options, then the first declaration. An option with a value holds only that value.
+ * @param {Object<string, string>} commands - The `commands` capability of a catalog.
+ * @param {string[]} words - The command words, then any argument.
+ * @param {object} [options] - The parsed options, by `camelCase` key.
+ * @returns {string} The operation id; '' when no declaration matches.
+ */
+const commandOperation = (commands = {}, words = [], options = {}) => {
+  let best = null;
+  for (const [declaration, operation] of Object.entries(commands)) {
+    const [path, ...qualifiers] = declaration.split(/ (?=--)/);
+    const prefix = path.split(' ');
+    if (prefix.some((word, index) => words[index] !== word)) continue;
+    const holds = qualifiers.every((qualifier) => {
+      const [flag, value] = qualifier.slice(2).split(' ');
+      const held = options[optionKey(flag)];
+      return value === undefined ? held !== undefined && held !== false : `${held}` === value;
+    });
+    if (!holds) continue;
+    const rank = prefix.length * 100 + qualifiers.length;
+    if (!best || rank > best.rank) best = { operation, rank };
+  }
+  return best?.operation ?? '';
+};
+/**
+ * The options of a command line, by `camelCase` key: the next word is the value of an option that takes one.
+ * @param {string[]} tokens
+ * @returns {object}
+ */
+const commandLineOptions = (tokens = []) => {
+  const options = {};
+  tokens.forEach((token, index) => {
+    if (!token.startsWith('--')) return;
+    const [flag, value] = token.slice(2).split('=');
+    const next = tokens[index + 1];
+    options[optionKey(flag)] = value ?? (next && !next.startsWith('--') ? next : true);
+  });
+  return options;
+};
+
+/**
+ * The command and the operation of one product command line: the words before the first option, then its options.
+ * @param {Object<string, string>} commands - The `commands` capability of a catalog.
+ * @param {string[]} argv - The command line after the CLI name.
+ * @returns {{command: string[], operation: string}} The longest declared command path the line begins with, and its
+ *   operation id; '' when no declaration matches.
+ */
+const commandLineOperation = (commands = {}, argv = []) => {
+  const end = argv.findIndex((token) => token.startsWith('-'));
+  const words = end < 0 ? [...argv] : argv.slice(0, end);
+  const command = Object.keys(commands)
+    .map((declaration) => declaration.split(/ (?=--)/)[0].split(' '))
+    .filter((path) => path.every((word, index) => words[index] === word))
+    .reduce((longest, path) => (path.length > longest.length ? path : longest), []);
+  return { command, operation: commandOperation(commands, words, commandLineOptions(argv)) };
+};
 const isRelativeFile = (file) =>
   typeof file === 'string' &&
   file !== '' &&
@@ -162,6 +307,20 @@ const catalogCapabilityProblems = (capabilities = {}) => {
       if (!isRelativeFile(build?.dockerfile)) problems.push('build.dockerfile is not a relative path');
       if (!Array.isArray(build?.sources) || build.sources.some((name) => !INSTANCE_RUNTIME.test(`${name}`)))
         problems.push('build.sources is not a list of repository names');
+      if (build?.client !== undefined && build.client !== 'image') problems.push('build.client is not "image"');
+      if (build?.routes !== undefined && build.routes !== 'image') problems.push('build.routes is not "image"');
+      if (build?.resources !== undefined) problems.push(...buildResourceProblems(build.resources));
+      if (
+        build?.endpoints !== undefined &&
+        (!Array.isArray(build.endpoints) ||
+          build.endpoints.some(
+            (endpoint) =>
+              !ENDPOINT_HOST.test(`${endpoint?.host}`) || !DEPENDENCY_CATEGORIES.includes(endpoint?.category),
+          ))
+      )
+        problems.push(
+          `build.endpoints is not a list of { host, category } with a category of ${DEPENDENCY_CATEGORIES.join(', ')}`,
+        );
     }
   }
   if (rollout !== undefined) {
@@ -235,6 +394,37 @@ const catalogCapabilityProblems = (capabilities = {}) => {
         problems.push(...keyListProblems(keys, `environment.instances.${runtime}`));
       }
   }
+  if (capabilities.hostOperations !== undefined) {
+    if (!isRecord(capabilities.hostOperations)) problems.push('hostOperations is not an object');
+    else
+      for (const [name, declared] of Object.entries(capabilities.hostOperations)) {
+        const at = `hostOperations.${name}`;
+        const { command, component, values, presence } = isRecord(declared) ? declared : {};
+        if (!INSTANCE_RUNTIME.test(name)) problems.push(`${at} is not an operation name`);
+        if (!INSTANCE_RUNTIME.test(`${component}`)) problems.push(`${at}.component is not a component name`);
+        if (!Array.isArray(command) || !command.length || command.some((word) => !HOST_COMMAND_WORD.test(`${word}`)))
+          problems.push(`${at}.command is not a list of command words`);
+        else if (commandLineOperation(capabilities.commands, command).operation !== 'product.local')
+          problems.push(`${at}.command is no product.local command of the catalog`);
+        for (const [list, keys] of Object.entries({ values, presence }))
+          if (keys !== undefined) problems.push(...keyListProblems(keys, `${at}.${list}`));
+      }
+  }
+  if (capabilities.commands !== undefined) {
+    if (!isRecord(capabilities.commands)) problems.push('commands is not an object');
+    else
+      for (const [declaration, operation] of Object.entries(capabilities.commands)) {
+        if (!COMMAND_DECLARATION.test(declaration)) problems.push(`commands "${declaration}" is not a command`);
+        if (!OPERATION_ID.test(`${operation}`)) problems.push(`commands "${declaration}" names no operation id`);
+      }
+  }
+  const { releaseGroup } = capabilities;
+  if (releaseGroup !== undefined) {
+    const components = releaseGroup?.components;
+    if (!Array.isArray(components) || components.some((name) => !INSTANCE_RUNTIME.test(`${name}`)))
+      problems.push('releaseGroup.components is not a list of component names');
+    else for (const name of duplicatesOf(components)) problems.push(`releaseGroup.components declares ${name} twice`);
+  }
   if (hooks !== undefined) {
     if (!isRecord(hooks)) problems.push('hooks is not an object');
     else
@@ -274,16 +464,21 @@ const checkedProduct = (product, label) => {
 };
 
 /**
- * The catalog of each runtime the platform owns, relative to the application root.
- * @constant {Object<string, string>}
+ * The runtimes the platform owns, relative to the application root: the catalog of each one, and the module of each one
+ * the launcher starts. A product catalog registers its own runtimes in `runtimes`.
+ * @constant {Readonly<Object<string, {catalog: string, module?: string}>>}
  */
-const PLATFORM_RUNTIME_CATALOGS = Object.freeze({
-  nodejs: 'src/runtime/express/catalog-express.js',
-  'core-job': 'src/runtime/core-job/catalog-core-job.js',
+const PLATFORM_RUNTIMES = Object.freeze({
+  express: Object.freeze({
+    catalog: 'src/runtime/express/catalog-express.js',
+    module: 'src/runtime/express/express.js',
+  }),
+  'core-job': Object.freeze({ catalog: 'src/runtime/core-job/catalog-core-job.js' }),
 });
 
 const platformRuntimeCatalog = async (runtime, root) => {
-  const path = PLATFORM_RUNTIME_CATALOGS[runtime] && nodePath.resolve(root, PLATFORM_RUNTIME_CATALOGS[runtime]);
+  const declared = PLATFORM_RUNTIMES[runtime]?.catalog;
+  const path = declared && nodePath.resolve(root, declared);
   return path && fs.existsSync(path) ? ((await import(pathToFileURL(path).href)).default ?? {}) : {};
 };
 
@@ -300,22 +495,22 @@ const listedDeployIds = (root, file) => {
 
 /**
  * The platform runtime of a deploy with no product catalog: the runtime whose `deployList` file names the deploy id,
- * else `nodejs`.
+ * else `express`.
  * @param {string} deployId
  * @param {string} root - The application root.
  * @returns {Promise<string>}
  */
 const platformRuntimeOf = async (deployId, root) => {
-  for (const runtime of Object.keys(PLATFORM_RUNTIME_CATALOGS)) {
+  for (const runtime of Object.keys(PLATFORM_RUNTIMES)) {
     const { deployList } = await platformRuntimeCatalog(runtime, root);
     if (deployList && listedDeployIds(root, deployList).includes(deployId)) return runtime;
   }
-  return 'nodejs';
+  return 'express';
 };
 
 /** The capabilities every deploy has unless its catalog declares its own: the image build and the rollout profile. */
 const frameworkCapabilities = async (root) => {
-  const { build, rollout } = (await platformRuntimeCatalog('nodejs', root)).capabilities ?? {};
+  const { build, rollout } = (await platformRuntimeCatalog('express', root)).capabilities ?? {};
   return { ...(build ? { build } : {}), ...(rollout ? { rollout } : {}) };
 };
 
@@ -334,13 +529,19 @@ const loadDeployCatalog = async (deployId, { root = '.' } = {}) => {
   const { default: declared } = await import(pathToFileURL(catalogPath(root, suffix)).href);
   const product = declared ? checkedProduct(declared, deployId) : {};
   // A product catalog that names no runtime runs the platform runtime.
-  const platform = await platformRuntimeCatalog(product.runtime || 'nodejs', root);
+  const platform = await platformRuntimeCatalog(product.runtime || 'express', root);
   return {
     ...EMPTY_CATALOG,
     ...(product.runtime ? {} : platform),
     ...product,
     computedImports: { ...platform.computedImports, ...product.computedImports },
     image: { ...platform.image, ...product.image },
+    // The pinned downloads of the platform runtime, each of which the product does not pin itself.
+    artifacts: {
+      ...platform.artifacts,
+      ...product.artifacts,
+      files: { ...platform.artifacts?.files, ...product.artifacts?.files },
+    },
     // A product capability replaces the capability of that name of the platform runtime it runs.
     capabilities: {
       ...(await frameworkCapabilities(root)),
@@ -394,15 +595,21 @@ const loadProductCatalogs = async (root) => {
 };
 
 export {
+  BUILD_RESOURCES,
   BUILD_STRATEGIES,
+  DEPENDENCY_CATEGORIES,
   CATALOG_CAPABILITIES,
   CATALOG_SCHEMA_VERSION,
   CLUSTER_DATASTORES,
   EMPTY_CATALOG,
-  PLATFORM_RUNTIME_CATALOGS,
+  PLATFORM_RUNTIMES,
   PRODUCT_HOOKS,
+  buildResourcesOf,
   catalogCapabilityProblems,
   catalogDeclarationProblems,
+  commandLineOperation,
+  commandLineOptions,
+  commandOperation,
   loadDeployCatalog,
   loadProductCatalogs,
   loadProductHook,

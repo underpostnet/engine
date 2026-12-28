@@ -55,7 +55,8 @@ export const cgroupPathOf = (pid = 'self') => {
 };
 
 /**
- * The tightest memory and CPU limits of a cgroup and of every ancestor.
+ * The tightest memory and CPU limits of a cgroup and of every ancestor, up to the root of the mount: in a cgroup
+ * namespace the path is `/`, and the root holds the limits of the container.
  * @param {string} cgroupPath
  * @param {string} [root] - The cgroup v2 mount.
  * @returns {{memoryBytes: number|null, cpus: number|null}} Limits, null where none applies.
@@ -64,9 +65,11 @@ export const cgroupPathOf = (pid = 'self') => {
 export const cgroupLimits = (cgroupPath, root = CGROUP_ROOT) => {
   let memoryBytes = Infinity;
   let cpus = Infinity;
-  for (let path = cgroupPath; path && path !== '/'; path = nodePath.posix.dirname(path)) {
-    memoryBytes = Math.min(memoryBytes, numberOf(read(`${root}${path}/memory.max`)) ?? Infinity);
-    const [quota, period] = read(`${root}${path}/cpu.max`).trim().split(' ');
+  for (let path = cgroupPath; path; path = path === '/' ? '' : nodePath.posix.dirname(path)) {
+    memoryBytes = Math.min(memoryBytes, numberOf(read(nodePath.posix.join(root, path, 'memory.max'))) ?? Infinity);
+    const [quota, period] = read(nodePath.posix.join(root, path, 'cpu.max'))
+      .trim()
+      .split(' ');
     if (numberOf(quota) && numberOf(period)) cpus = Math.min(cpus, numberOf(quota) / numberOf(period));
   }
   return {

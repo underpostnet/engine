@@ -3,42 +3,59 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  PLATFORM_RUNTIME_CATALOGS,
+  BUILD_RESOURCES,
+  PLATFORM_RUNTIMES,
+  buildResourcesOf,
   catalogCapabilityProblems,
   catalogDeclarationProblems,
+  commandLineOperation,
+  commandOperation,
   loadDeployCatalog,
   loadProductCatalogs,
   loadProductHook,
   platformRuntimeOf,
 } from '@underpostnet/runtime/catalog';
 
+describe('the resources of an image build', () => {
+  it('takes what the catalog declares over the defaults, in bytes and milliseconds', () => {
+    const GiB = 1024 ** 3;
+    expect(buildResourcesOf()).toEqual({ memoryBytes: 4 * GiB, cpus: 2, diskBytes: 10 * GiB, timeoutMs: 90 * 60000 });
+    expect(buildResourcesOf({ memory: '5g', disk: '512m', cpus: 1 })).toEqual({
+      memoryBytes: 5 * GiB,
+      cpus: 1,
+      diskBytes: 512 * 1024 ** 2,
+      timeoutMs: BUILD_RESOURCES.timeoutMinutes * 60000,
+    });
+  });
+});
+
 describe('the runtime of a deploy', () => {
   let root;
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-catalog-'));
     fs.outputFileSync(
-      path.join(root, PLATFORM_RUNTIME_CATALOGS.nodejs),
-      "export default { runtime: 'nodejs', entryPoints: ['src/runtime/express/server.js'], image: { name: '<deploy-id>' } };\n",
+      path.join(root, PLATFORM_RUNTIMES.express.catalog),
+      "export default { runtime: 'express', entryPoints: ['src/runtime/express/server.js'], image: { name: '<deploy-id>' }, artifacts: { files: { node: { version: '24' } } } };\n",
     );
     fs.outputFileSync(
-      path.join(root, PLATFORM_RUNTIME_CATALOGS['core-job']),
+      path.join(root, PLATFORM_RUNTIMES['core-job'].catalog),
       "export default { runtime: 'core-job', deployList: 'private/dd.cron', entryPoints: ['job.js'], jobs: { backup: {} } };\n",
     );
     fs.outputFileSync(path.join(root, 'private/dd.cron'), 'dd-cron\n');
     fs.outputFileSync(
       path.join(root, 'src/projects/shop/catalog-shop.js'),
-      "export default { schemaVersion: 1, displayName: 'Shop', runtime: 'nodejs', entryPoints: ['src/runtime/express/server.js'], image: { directory: 'src/projects/shop/image' } };\n",
+      "export default { schemaVersion: 1, displayName: 'Shop', runtime: 'express', entryPoints: ['src/runtime/express/server.js'], image: { directory: 'src/projects/shop/image' } };\n",
     );
   });
   afterEach(() => fs.removeSync(root));
 
   it('is the platform runtime whose deploy list names it, else the Express runtime', async () => {
     expect(await platformRuntimeOf('dd-cron', root)).toBe('core-job');
-    expect(await platformRuntimeOf('dd-other', root)).toBe('nodejs');
+    expect(await platformRuntimeOf('dd-other', root)).toBe('express');
     fs.outputFileSync(path.join(root, 'private/dd.cron'), 'dd-a, dd-cron');
     expect(await platformRuntimeOf('dd-cron', root)).toBe('core-job');
     fs.removeSync(path.join(root, 'private/dd.cron'));
-    expect(await platformRuntimeOf('dd-cron', root)).toBe('nodejs');
+    expect(await platformRuntimeOf('dd-cron', root)).toBe('express');
   });
 
   it('loads the catalog of that runtime, and a product catalog over the image of its platform runtime', async () => {
@@ -46,13 +63,25 @@ describe('the runtime of a deploy', () => {
     expect(cron).toMatchObject({ runtime: 'core-job', entryPoints: ['job.js'], jobs: { backup: {} } });
     expect(cron.packageDependencies).toEqual({});
     expect(await loadDeployCatalog('dd-other', { root })).toMatchObject({
-      runtime: 'nodejs',
+      runtime: 'express',
       image: { name: '<deploy-id>' },
       jobs: {},
     });
     expect((await loadDeployCatalog('dd-shop', { root })).image).toEqual({
       name: '<deploy-id>',
       directory: 'src/projects/shop/image',
+    });
+  });
+
+  it('gives a product each pinned download of its platform runtime that the product does not pin itself', async () => {
+    expect((await loadDeployCatalog('dd-shop', { root })).artifacts).toEqual({ files: { node: { version: '24' } } });
+    fs.outputFileSync(
+      path.join(root, 'src/projects/store/catalog-store.js'),
+      "export default { schemaVersion: 1, displayName: 'Store', runtime: 'express', artifacts: { files: { node: { version: '22' }, extra: { version: '1' } }, plugins: [] } };\n",
+    );
+    expect((await loadDeployCatalog('dd-store', { root })).artifacts).toEqual({
+      plugins: [],
+      files: { node: { version: '22' }, extra: { version: '1' } },
     });
   });
 });
@@ -62,7 +91,7 @@ describe('the capabilities of a product catalog', () => {
   const product = (capabilities) =>
     fs.outputFileSync(
       path.join(root, 'src/projects/shop/catalog-shop.js'),
-      `export default { schemaVersion: 1, displayName: 'Shop', runtime: 'nodejs', capabilities: ${JSON.stringify(capabilities)} };\n`,
+      `export default { schemaVersion: 1, displayName: 'Shop', runtime: 'express', capabilities: ${JSON.stringify(capabilities)} };\n`,
     );
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-capabilities-'));
@@ -80,6 +109,20 @@ describe('the capabilities of a product catalog', () => {
     expect((await loadDeployCatalog('dd-shop', { root })).capabilities).toEqual(capabilities);
     expect((await loadDeployCatalog('dd-other', { root })).capabilities).toEqual({});
     expect((await loadProductCatalogs(root)).map(({ deployId }) => deployId)).toEqual(['dd-shop']);
+  });
+
+  it('takes a release group with a list of component names, and names each wrong one', () => {
+    expect(catalogCapabilityProblems({ releaseGroup: { components: [] } })).toEqual([]);
+    expect(catalogCapabilityProblems({ releaseGroup: { components: ['data', 'content'] } })).toEqual([]);
+    expect(catalogCapabilityProblems({ releaseGroup: {} })).toEqual([
+      'releaseGroup.components is not a list of component names',
+    ]);
+    expect(catalogCapabilityProblems({ releaseGroup: { components: ['Data'] } })).toEqual([
+      'releaseGroup.components is not a list of component names',
+    ]);
+    expect(catalogCapabilityProblems({ releaseGroup: { components: ['data', 'data'] } })).toEqual([
+      'releaseGroup.components declares data twice',
+    ]);
   });
 
   it('names each unknown capability and each value of the wrong shape', () => {
@@ -102,6 +145,42 @@ describe('the capabilities of a product catalog', () => {
       'build.image is not an image name',
       'build.dockerfile is not a relative path',
       'build.sources is not a list of repository names',
+    ]);
+    const staged = { strategy: 'project-hook', image: 'example/shop', dockerfile: 'Dockerfile', sources: [] };
+    expect(
+      catalogCapabilityProblems({
+        build: { ...staged, endpoints: [{ host: 'registry.npmjs.org', category: 'npm-registry' }] },
+      }),
+    ).toEqual([]);
+    for (const endpoints of [
+      [{ host: 'registry.npmjs.org', category: 'git' }],
+      [{ host: 'localhost', category: 'npm-registry' }],
+      'x',
+    ])
+      expect(catalogCapabilityProblems({ build: { ...staged, endpoints } })).toEqual([
+        'build.endpoints is not a list of { host, category } with a category of oci-registry, npm-registry, go-proxy, go-checksum, rpm-repository, tool-archive',
+      ]);
+    expect(catalogCapabilityProblems({ build: { ...staged, client: 'image' } })).toEqual([]);
+    expect(catalogCapabilityProblems({ build: { ...staged, client: 'bundle' } })).toEqual([
+      'build.client is not "image"',
+    ]);
+    expect(
+      catalogCapabilityProblems({ build: { ...staged, resources: { engine: { memory: '5g', cpus: 1.5 } } } }),
+    ).toEqual([]);
+    expect(
+      catalogCapabilityProblems({
+        build: {
+          ...staged,
+          resources: { Engine: {}, server: { memory: '5G', disk: 10, cpus: 0, timeoutMinutes: 1.5, swap: '1g' } },
+        },
+      }),
+    ).toEqual([
+      'build.resources.Engine is not a component name',
+      'build.resources.server.swap is not one of memory, cpus, disk, timeoutMinutes',
+      'build.resources.server.memory is not a size such as 512m or 5g',
+      'build.resources.server.disk is not a size such as 512m or 5g',
+      'build.resources.server.cpus is not a positive number',
+      'build.resources.server.timeoutMinutes is not a positive integer',
     ]);
     const digest = `sha256:${'a'.repeat(64)}`;
     expect(catalogCapabilityProblems({ build: { strategy: 'prebuilt', image: 'example/shop', digest } })).toEqual([]);
@@ -198,12 +277,26 @@ describe('the capabilities of a product catalog', () => {
       ]);
   });
 
+  it('checks that each product command names one operation id', () => {
+    expect(
+      catalogCapabilityProblems({ commands: { 'a b': 'db.read', 'a b --apply': 'db.change', 'run x:y': 'p.q' } }),
+    ).toEqual([]);
+    expect(catalogCapabilityProblems({ commands: [] })).toEqual(['commands is not an object']);
+    expect(
+      catalogCapabilityProblems({ commands: { 'A b': 'db.read', 'a --b c d': 'db.read', 'a b': 'read' } }),
+    ).toEqual([
+      'commands "A b" is not a command',
+      'commands "a --b c d" is not a command',
+      'commands "a b" names no operation id',
+    ]);
+  });
+
   it('keeps each platform capability a product without a runtime does not replace', async () => {
     const build = { strategy: 'framework-default', image: 'example/base', dockerfile: 'Dockerfile', sources: [] };
     const rollout = { baselineReplicas: 1 };
     fs.outputFileSync(
-      path.join(root, PLATFORM_RUNTIME_CATALOGS.nodejs),
-      `export default { runtime: 'nodejs', capabilities: ${JSON.stringify({ build, rollout, ipfs: { replicas: 1 } })} };\n`,
+      path.join(root, PLATFORM_RUNTIMES.express.catalog),
+      `export default { runtime: 'express', capabilities: ${JSON.stringify({ build, rollout, ipfs: { replicas: 1 } })} };\n`,
     );
     fs.outputFileSync(
       path.join(root, 'src/projects/shop/catalog-shop.js'),
@@ -218,7 +311,7 @@ describe('the capabilities of a product catalog', () => {
     // A product that names its runtime takes the framework build and rollout profile, and no other platform capability.
     fs.outputFileSync(
       path.join(root, 'src/projects/store/catalog-store.js'),
-      "export default { schemaVersion: 1, displayName: 'Store', runtime: 'nodejs', capabilities: { datastores: ['mariadb'] } };\n",
+      "export default { schemaVersion: 1, displayName: 'Store', runtime: 'express', capabilities: { datastores: ['mariadb'] } };\n",
     );
     expect((await loadDeployCatalog('dd-store', { root })).capabilities).toEqual({
       build,
@@ -323,5 +416,58 @@ describe('the hooks of a product', () => {
       'hooks.ssrData is not a relative .js file',
       'hooks.instanceEnv is not a relative .js file',
     ]);
+  });
+});
+
+describe('the operation of a product command', () => {
+  const commands = {
+    'content release build': 'db.change',
+    'content release status': 'db.read',
+    'release publish --dry-run': 'repository.fetch',
+    'release publish --channel private': 'repository.push-private',
+    'release publish --channel public': 'repository.push-public-source',
+    'saga sync': 'db.read',
+    'saga sync --apply': 'db.change',
+  };
+
+  it('takes the declaration whose words begin the command, arguments aside', () => {
+    expect(commandOperation(commands, ['content', 'release', 'build', 'v1'])).toBe('db.change');
+    expect(commandOperation(commands, ['content', 'release', 'status'])).toBe('db.read');
+    expect(commandOperation(commands, ['content', 'release'])).toBe('');
+    expect(commandOperation(commands, ['content', 'baseline', 'capture'])).toBe('');
+  });
+
+  it('takes the declaration of the options the command holds, an option value only when it matches', () => {
+    expect(commandOperation(commands, ['saga', 'sync'])).toBe('db.read');
+    expect(commandOperation(commands, ['saga', 'sync'], { apply: true })).toBe('db.change');
+    expect(commandOperation(commands, ['saga', 'sync'], { apply: false })).toBe('db.read');
+    expect(commandOperation(commands, ['release', 'publish'], { channel: 'private' })).toBe('repository.push-private');
+    expect(commandOperation(commands, ['release', 'publish'], { channel: 'public' })).toBe(
+      'repository.push-public-source',
+    );
+    expect(commandOperation(commands, ['release', 'publish'], { channel: 'other' })).toBe('');
+    expect(commandOperation(commands, ['release', 'publish'], { channel: 'private', dryRun: true })).toBe(
+      'repository.fetch',
+    );
+  });
+
+  it('reads a command line: the words before the first option, then its options with their values', () => {
+    expect(commandLineOperation(commands, ['saga', 'sync', 'x1', '--apply'])).toEqual({
+      command: ['saga', 'sync'],
+      operation: 'db.change',
+    });
+    expect(commandLineOperation(commands, ['release', 'publish', '--channel=public'])).toEqual({
+      command: ['release', 'publish'],
+      operation: 'repository.push-public-source',
+    });
+    expect(commandLineOperation(commands, ['release', 'publish', '--channel', 'other'])).toEqual({
+      command: ['release', 'publish'],
+      operation: '',
+    });
+    // An option before a command word ends the command: the line names no declaration.
+    expect(commandLineOperation(commands, ['content', '--dev', 'release', 'build'])).toEqual({
+      command: [],
+      operation: '',
+    });
   });
 });

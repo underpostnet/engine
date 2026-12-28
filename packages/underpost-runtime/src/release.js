@@ -39,11 +39,41 @@ export function assertReleaseId(releaseId) {
   return id;
 }
 
+/** The variable that names the product checkouts of the private release a control host deploys. */
+export const RELEASE_SOURCES_VARIABLE = 'UNDERPOST_RELEASE_SOURCES';
+
+/**
+ * The checkout of a product repository: in the product checkouts of the private release a control host deploys, else
+ * nested in `root`.
+ * @param {string} name - The repository directory name.
+ * @param {string} [root='.'] - Where the nested checkouts sit.
+ * @returns {string}
+ */
+export const productCheckoutPath = (name, root = '.') =>
+  `${(process.env[RELEASE_SOURCES_VARIABLE] || root).replace(/\/+$/, '')}/${name}`;
+
 /** The file name of the Underpost CLI package that an image build context carries: its Dockerfile copies it. */
 export const STAGED_CLI_PACKAGE = 'underpost-cli.tgz';
 
 /** The release store of a node: `UNDERPOST_RELEASE_STORE`, else `/home/dd/release-store`. */
 export const RELEASE_STORE_ROOT = process.env.UNDERPOST_RELEASE_STORE || '/home/dd/release-store';
+
+/**
+ * The record of a content release workspace: what the release is built from.
+ * @param {{repository: string, revision: string, digest: string, channel: string, sourceRepository: string,
+ *   sources: Array<{name: string, repository: string, sourceRevision: string}>}} params - `repository`: the public name
+ *   of the source; `sourceRepository`: where its channel keeps it; `digest`: its locked artifact; `sources`: every
+ *   source the deploy resolved.
+ * @returns {object}
+ */
+export const workspaceRecordFactory = ({ repository, revision, digest, channel, sourceRepository, sources }) => ({
+  repository,
+  sourceRevision: revision,
+  digest,
+  channel,
+  sourceRepository,
+  sources,
+});
 
 /**
  * One release workspace of a release store, read only: `underpost source-release workspace` creates it.

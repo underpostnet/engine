@@ -7,16 +7,24 @@
 #   engine/             the workload source at the commit of the deployment
 # The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
 # The image holds no configuration: the pod mounts the immutable configuration of its deployment.
+#
+# Connected profile: every download goes through the egress proxy of the dependency policy (the HTTP(S)_PROXY build
+# arguments). The OS packages come from dl.rockylinux.org; Node is the pinned archive, checked against NODE_SHA256;
+# npm installs only from the committed lockfile (`npm ci`), which the build never changes.
 
 # ---------------------------------------------------------------------------
 # Stage 1 — builder: the pinned Node toolchain, the CLI and the installed workload.
 # ---------------------------------------------------------------------------
 FROM rockylinux/rockylinux:9 AS builder
 ARG UNDERPOST_VERSION
-ARG NODE_VERSION=24.15.0
+# The pinned Node archive of the dependency policy, for the platform of the build.
+ARG NODE_VERSION
+ARG NODE_SHA256
 ENV NODE_ENV=production
 
 RUN set -eux; \
+    sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+      /etc/yum.repos.d/rocky*.repo; \
     dnf install -y openssl tar xz sudo; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -24,8 +32,11 @@ RUN set -eux; \
       aarch64) node_arch=arm64 ;; \
       *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
-      | tar -xJ -C /usr/local --strip-components=1; \
+    curl -fsSL -o /tmp/node.tar.xz \
+      "https://nodejs.org/dist/v${NODE_VERSION:?}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    echo "${NODE_SHA256:?}  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+    rm -f /tmp/node.tar.xz; \
     node --version; npm --version; \
     dnf clean all; rm -rf /var/cache/dnf; \
     npm cache clean --force
@@ -47,7 +58,8 @@ RUN set -eu; \
     printf '{"repository":"%s","commit":"%s"}\n' "${WORKLOAD_REPOSITORY:?}" "${WORKLOAD_COMMIT:?}" \
       > /home/dd/engine/.underpost-image.json; \
     rm -rf /home/dd/engine/engine-private; \
-    npm install; \
+    test -f package-lock.json || { echo 'the workload source holds no package-lock.json' >&2; exit 1; }; \
+    npm ci; \
     npm cache clean --force; \
     rm -rf /home/dd/engine/.npm /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
 
@@ -58,7 +70,9 @@ FROM rockylinux/rockylinux:9 AS runtime
 ENV NODE_ENV=production
 
 COPY --from=builder /usr/local/ /usr/local/
-RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
+RUN sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+      /etc/yum.repos.d/rocky*.repo && \
+    dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
     useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
     # `underpost start --build` runs `sudo cp` and `sudo rm` as `dd`, without a TTY.
     printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \

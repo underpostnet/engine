@@ -24,12 +24,17 @@
  *     contract phase) and never exposes secrets, env dumps, or configuration.
  *     Neither payload is ever built from `process.env` wholesale — each field is
  *     named, so a new environment variable can never widen what is published.
+ *   - The Prometheus metrics of the container are on the same server, at `/metrics`.
+ *     Each runtime process gives its own through {@link publishRuntimeMetrics}. No
+ *     Service and no route publishes the port.
  *
  * @module @underpostnet/runtime/status
  */
 
 import http from 'node:http';
 import os from 'node:os';
+import nodePath from 'node:path';
+import { text } from 'node:stream/consumers';
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
 import { containerStateStore } from './state.js';
@@ -64,8 +69,15 @@ const INTERNAL_STATUS_PATH = '/_internal/status';
 const INTERNAL_READY_PATH = '/_internal/ready';
 const INTERNAL_HEALTH_PATH = '/_internal/health';
 const INTERNAL_TELEMETRY_PATH = '/_internal/telemetry';
+const INTERNAL_METRICS_PATH = '/metrics';
+/** The name of the internal port in a pod: Prometheus discovers a workload by it. */
+const INTERNAL_PORT_NAME = 'internal';
 /** The process that serves the internal status endpoint of a container; its child processes serve none. */
 const STATUS_OWNER_ENV = 'UNDERPOST_STATUS_OWNER';
+/** The directory of the metrics sockets of a container; the status owner makes it and its child processes inherit it. */
+const METRICS_DIRECTORY_ENV = 'UNDERPOST_METRICS_DIRECTORY';
+const METRICS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8';
+const METRICS_READ_TIMEOUT_MS = 5_000;
 
 /**
  * Resolves the internal status port. Defaults to the deployment base `PORT`
@@ -311,17 +323,81 @@ const setStartContainerStatus = (deployId, env) => {
   containerStateStore.set(START_CONTAINER_STATUS_KEY, containerStatusValue(deployId, env, RUNTIME_STATUS.RUNNING));
 };
 
+/**
+ * Gives the metrics of this process to the internal endpoint of its container, over a local socket: a container can
+ * run one runtime process for each replica deployment, and one process serves the internal port.
+ * @param {string} name - The deployment id of the process.
+ * @param {() => Promise<string>} read - The metrics in the Prometheus text format, one blank line between two metrics.
+ * @returns {import('node:http').Server|undefined} Undefined where no internal endpoint runs.
+ */
+const publishRuntimeMetrics = (name, read) => {
+  const directory = process.env[METRICS_DIRECTORY_ENV];
+  if (!directory) return undefined;
+  const socketPath = nodePath.join(directory, `${name}.sock`);
+  // A process that starts again takes the socket of the process it replaces.
+  fs.removeSync(socketPath);
+  const server = http.createServer(async (req, res) => {
+    try {
+      res.end(await read());
+    } catch (error) {
+      logger.error('Metrics not readable', { name, message: error.message });
+      res.writeHead(500).end();
+    }
+  });
+  server.on('error', (error) => logger.error('metrics socket error', { name, message: error.message }));
+  server.listen(socketPath);
+  return server.unref();
+};
+
+const readMetricsSocket = (socketPath) =>
+  new Promise((resolve, reject) => {
+    const request = http.get(
+      { socketPath, path: INTERNAL_METRICS_PATH, timeout: METRICS_READ_TIMEOUT_MS },
+      (response) =>
+        response.statusCode === 200
+          ? text(response).then(resolve, reject)
+          : reject(new Error(`${socketPath} answers ${response.statusCode}`)),
+    );
+    request.on('timeout', () => request.destroy(new Error(`${socketPath} does not answer`)));
+    request.on('error', reject);
+  });
+
+/** Joins metrics of several processes: the text format takes each metric name one time, with all its samples. */
+const mergeMetrics = (documents) => {
+  const metrics = new Map();
+  for (const block of documents.flatMap((document) => document.trim().split('\n\n'))) {
+    const [help, type, ...samples] = block.split('\n');
+    if (!metrics.has(help)) metrics.set(help, [help, type]);
+    metrics.get(help).push(...samples);
+  }
+  return `${[...metrics.values()].map((lines) => lines.join('\n')).join('\n\n')}\n`;
+};
+
+/**
+ * The metrics of every runtime process of this container that answers.
+ * @returns {Promise<string>} Empty when none answers.
+ */
+const containerMetrics = async () => {
+  const directory = process.env[METRICS_DIRECTORY_ENV];
+  const answers = await Promise.allSettled(
+    fs.readdirSync(directory).map((socket) => readMetricsSocket(nodePath.join(directory, socket))),
+  );
+  const documents = answers.filter(({ status }) => status === 'fulfilled').map(({ value }) => value);
+  return documents.length ? mergeMetrics(documents) : '';
+};
+
 let internalServer;
 
 /**
  * Starts the in-pod internal status server. Idempotent: repeated calls return
- * the already-listening server. Exposes only the three internal endpoints and
+ * the already-listening server. Exposes only the internal endpoints and
  * never serves secrets or configuration.
  *
  *   GET /_internal/status    → 200, `{status, deployId, env}` (monitor transport)
  *   GET /_internal/ready     → 200 iff running-deployment, else 503 (readinessProbe)
  *   GET /_internal/health    → 200 while the process is alive (livenessProbe)
  *   GET /_internal/telemetry → 200, state + health + metrics (telemetry agent)
+ *   GET /metrics             → 200, Prometheus text; 503 while no runtime process answers
  *
  * @param {number} [port]
  * @returns {import('node:http').Server|undefined}
@@ -355,6 +431,14 @@ const startInternalStatusServer = (port = resolveInternalStatusPort()) => {
         return sendJson(200, runtimeStatusPayload());
       case INTERNAL_TELEMETRY_PATH:
         return sendJson(200, runtimeTelemetryPayload());
+      case INTERNAL_METRICS_PATH:
+        return containerMetrics()
+          .catch(() => '')
+          .then((metrics) => {
+            if (!metrics) return sendJson(503, { error: 'no_metrics' });
+            res.writeHead(200, { 'Content-Type': METRICS_CONTENT_TYPE });
+            res.end(metrics);
+          });
       default:
         return sendJson(404, { error: 'not_found' });
     }
@@ -363,6 +447,9 @@ const startInternalStatusServer = (port = resolveInternalStatusPort()) => {
   server.listen(port, () => logger.info(`Internal status endpoint listening on :${port}${INTERNAL_STATUS_PATH}`));
   internalServer = server;
   process.env[STATUS_OWNER_ENV] = `${process.pid}`;
+  const metricsDirectory = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-metrics-'));
+  process.once('exit', () => fs.removeSync(metricsDirectory));
+  process.env[METRICS_DIRECTORY_ENV] = metricsDirectory;
   return internalServer;
 };
 
@@ -377,6 +464,8 @@ const stopInternalStatusServer = () =>
     const server = internalServer;
     internalServer = undefined;
     delete process.env[STATUS_OWNER_ENV];
+    fs.removeSync(process.env[METRICS_DIRECTORY_ENV]);
+    delete process.env[METRICS_DIRECTORY_ENV];
     server.close(() => resolve());
   });
 
@@ -390,6 +479,8 @@ export {
   INTERNAL_READY_PATH,
   INTERNAL_HEALTH_PATH,
   INTERNAL_TELEMETRY_PATH,
+  INTERNAL_METRICS_PATH,
+  INTERNAL_PORT_NAME,
   STATUS_OWNER_ENV,
   resolveInternalStatusPort,
   deployStatusPort,
@@ -409,6 +500,7 @@ export {
   setStartContainerStatus,
   runtimeStatusPayload,
   runtimeTelemetryPayload,
+  publishRuntimeMetrics,
   setRuntimeStatus,
   startInternalStatusServer,
   stopInternalStatusServer,
