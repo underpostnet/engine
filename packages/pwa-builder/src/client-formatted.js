@@ -1,6 +1,6 @@
 /**
  * Module for formatting client-side code using esbuild for import rewriting and minification.
- * @module @underpost/pwa-builder/formatted
+ * @module @underpostnet/pwa-builder/formatted
  * @namespace clientFormatted
  */
 

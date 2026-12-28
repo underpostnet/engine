@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 const PACKAGE = fs.readJsonSync(new URL('../package.json', import.meta.url));
 const SOURCE = new URL('../src/', import.meta.url);
 
-describe('@underpost/pwa-builder public API', () => {
+describe('@underpostnet/pwa-builder public API', () => {
   it('loads every exported subpath by its package name', async () => {
     for (const subpath of Object.keys(PACKAGE.exports)) {
-      const module = await import(`@underpost/pwa-builder/${subpath.slice(2)}`);
+      const module = await import(`@underpostnet/pwa-builder/${subpath.slice(2)}`);
       expect(Object.keys(module), subpath).to.not.be.empty;
     }
   });
@@ -21,7 +21,7 @@ describe('@underpost/pwa-builder public API', () => {
   it('exports no other path', () => {
     const { stderr, status } = spawnSync(
       process.execPath,
-      ['--input-type=module', '-e', "await import('@underpost/pwa-builder/src/ssr.js')"],
+      ['--input-type=module', '-e', "await import('@underpostnet/pwa-builder/src/ssr.js')"],
       { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' },
     );
     expect(status).to.not.equal(0);
@@ -46,7 +46,8 @@ describe('@underpost/pwa-builder public API', () => {
     expect(offenders).to.deep.equal([]);
   });
 
-  it('ships its source, README and license only', () => {
-    expect(PACKAGE.files).to.deep.equal(['src/', 'README.md', 'LICENSE']);
+  it('ships its binary, source, README and license only', () => {
+    expect(PACKAGE.files).to.deep.equal(['bin/', 'src/', 'README.md', 'LICENSE']);
+    expect(PACKAGE.bin).to.deep.equal({ 'pwa-builder': 'bin/pwa-builder.js' });
   });
 });

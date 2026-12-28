@@ -2,14 +2,14 @@
  * The Underpost Build Manifest producer: the one place that builds the manifest of a client build,
  * its head tags, its file and its service worker prelude.
  *
- * @module @underpost/pwa-builder/manifest
+ * @module @underpostnet/pwa-builder/manifest
  * @namespace BuildManifest
  */
 
 import crypto from 'crypto';
 import fs from 'fs-extra';
 import { JSONweb } from './client-formatted.js';
-import { appContract, hostServices } from './builder-host.js';
+import { appContract, hostCapability } from './builder-host.js';
 
 /**
  * The prefix of every cache the worker of an application opens.
@@ -100,11 +100,11 @@ const buildManifestFactory = ({
   const content = {
     schema: appContract.BUILD_MANIFEST_SCHEMA,
     application,
-    version: hostServices.version,
+    version: hostCapability('identity').version,
     build: { mode: development ? 'development' : 'production' },
     runtime: {
       basePath,
-      apiBasePath: hostServices.API_BASE_PATH,
+      apiBasePath: appContract.API_BASE_PATH,
       ...(apiBaseProxyPath ? { apiBaseProxyPath } : undefined),
       ...(apiBaseHost ? { apiBaseHost } : undefined),
       ...(apiHosts && Object.keys(apiHosts).length ? { apiHosts: { ...apiHosts } } : undefined),

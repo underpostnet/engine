@@ -1,6 +1,6 @@
 /**
  * Manages the client-side build process, including full builds and incremental builds.
- * @module @underpost/pwa-builder/build
+ * @module @underpostnet/pwa-builder/build
  * @namespace clientBuild
  */
 
@@ -21,9 +21,9 @@ import * as dir from 'path';
 import { SitemapStream, streamToPromise } from 'sitemap';
 import { Readable } from 'stream';
 import { buildIcons, rebaseIconManifests } from './client-icons.js';
-import { buildDocs, runTypedoc } from './client-build-docs.js';
+import { TYPEDOC_DIRECTORY, TYPEDOC_PREVIEW, buildDocs, docsPlanFactory, runTypedoc } from './client-build-docs.js';
 import { ssrFactory } from './ssr.js';
-import { appContract, builderLogger, hostServices } from './builder-host.js';
+import { appContract, assertOperation, builderLogger, hasCapability, hostCapability } from './builder-host.js';
 
 /** TypeDoc outcomes that leave a site unpublished. */
 const UNPUBLISHED_TYPEDOC = ['failed', 'rejected'];
@@ -273,11 +273,11 @@ const mergeClientBuildZip = async ({ buildPrefix, logger }) => {
   // extract the inner entry rather than using the wrapper bytes.
   const readPartBytes = async (partPath) => {
     const rawBytes = fs.readFileSync(partPath);
-    if (!hostServices.isZipBuffer(rawBytes)) return rawBytes;
+    if (!hostCapability('archive').isZipBuffer(rawBytes)) return rawBytes;
 
     let wrapper;
     try {
-      wrapper = await hostServices.loadZip(rawBytes);
+      wrapper = await hostCapability('archive').loadZip(rawBytes);
     } catch (_) {
       // A raw split part carries the zip signature but no central directory, so failing to load
       // is how a part that was never wrapped identifies itself.
@@ -287,7 +287,7 @@ const mergeClientBuildZip = async ({ buildPrefix, logger }) => {
     // A part pulled from storage arrives inside the archive the download produced. Falling back
     // to that wrapper's own bytes merges compressed data into the bundle and surfaces much later
     // as a corrupt archive, so a wrapper whose part cannot be found fails here and names itself.
-    const entry = hostServices.findZipEntry(wrapper, dir.basename(partPath).replace(/\.zip$/i, ''));
+    const entry = hostCapability('archive').findZipEntry(wrapper, dir.basename(partPath).replace(/\.zip$/i, ''));
     if (!entry) throw new Error(`Bundle part wrapper holds no matching entry: ${partPath}`);
     return await entry.async('nodebuffer');
   };
@@ -323,7 +323,7 @@ const unzipClientBuild = async ({ buildPrefix, logger }) => {
 
   fs.removeSync(outputPath);
 
-  await hostServices.extractZipTo(
+  await hostCapability('archive').extractZipTo(
     partPaths.length > 0 ? Buffer.concat(partPaths.map((partPath) => fs.readFileSync(partPath))) : zipPath,
     outputPath,
   );
@@ -548,14 +548,21 @@ const buildClient = async (
   // resolved which sub-configuration this build is for, and a build that reads a different
   // conf.server than the one its caller loaded renders the wrong set of hosts.
   const subConf = `${options.subConf ?? ''}`.trim();
-  const confClient = hostServices.readConfJson(deployId, 'client', { subConf });
-  const confServer = hostServices.readConfJson(deployId, 'server', { subConf, loadReplicas: true });
-  const confSSR = hostServices.readConfJson(deployId, 'ssr', { subConf });
+  const project = hostCapability('project');
+  const confClient = project.readConf(deployId, 'client', { subConf });
+  const confServer = project.readConf(deployId, 'server', { subConf, loadReplicas: true });
+  const confSSR = project.readConf(deployId, 'ssr', { subConf });
   const packageData = JSON.parse(fs.readFileSync(`./package.json`, 'utf8'));
   const acmeChallengePath = `/.well-known/acme-challenge`;
   const publicPath = `./public`;
   const ssrOnly = options.ssrOnly === true;
-  const docsPlan = options.docs ?? hostServices.docsPlanFactory({ docs: 'skip' }, process.env.NODE_ENV);
+  const docsPlan = options.docs ?? docsPlanFactory({ docs: 'skip' }, process.env.NODE_ENV);
+  const docsCapabilities = ['documentation', 'publication', 'tasks'];
+  assertOperation('build', [
+    ...(docsPlan.typedoc !== 'skip' ? docsCapabilities : []),
+    ...(options.buildZip ? ['archive'] : []),
+  ]);
+  const documented = docsCapabilities.every(hasCapability);
   const buildRunId = options.buildId || clientBuildIdFactory();
   const buildStarted = performance.now();
   const cpuStarted = process.cpuUsage();
@@ -617,7 +624,7 @@ const buildClient = async (
 
     buildAcmeChallengePath(acmeChallengeFullPath);
 
-    clearDirectory(rootClientPath, [hostServices.TYPEDOC_DIRECTORY, ...nestedRoots]);
+    clearDirectory(rootClientPath, [TYPEDOC_DIRECTORY, ...nestedRoots]);
 
     if (fs.existsSync(`./src/client/public/${publicClientId}`)) {
       if (iconsBuild === true) await buildIcons({ publicClientId, metadata });
@@ -660,14 +667,9 @@ const buildClient = async (
     options && options.liveClientBuildPaths && options.liveClientBuildPaths.length > 0 ? true : false;
   const isDevelopment = process.env.NODE_ENV === 'development';
   // The custom instances every client of the deploy links to, on the origins of this build mode.
-  const instanceOrigins = hostServices.instanceOriginsFactory(
-    fs.existsSync(`./engine-private/conf/${deployId}/conf.instances.json`)
-      ? hostServices.readConfInstances(deployId)
-      : [],
-    isDevelopment,
-  );
+  const instanceOrigins = appContract.instanceOriginsFactory(project.readInstances(deployId), isDevelopment);
   // Build-time data the deploy project gives the SSR components of a client: `{ data, files }`.
-  const ssrDataFactory = await hostServices.loadProjectExport(deployId, 'instance-data.js', 'ssrData');
+  const ssrDataFactory = await project.loadHook(deployId, 'ssrData');
   const recordTypedoc = (host, path, result) => {
     typedocResults.push({ host, path, ...result });
     if (result.status === 'cancelled') throw new Error(`TypeDoc of ${host}${path} ${result.reason}`);
@@ -703,8 +705,11 @@ const buildClient = async (
         } = confServer[host][path];
         if (singleReplica) continue;
         if (!confClient[client]) confClient[client] = {};
-        const { components, dists, views, services, metadata, publicCopyNonExistingFiles, docs, apiHosts } =
+        const { components, dists, views, services, metadata, publicCopyNonExistingFiles, apiHosts } =
           confClient[client];
+        const docs = documented ? confClient[client].docs : undefined;
+        if (confClient[client].docs && !documented)
+          logger.warn('Documentation skipped: no documentation capability', { host, path, client });
         let backgroundImage;
         if (metadata) {
           backgroundImage = metadata.backgroundImage;
@@ -717,11 +722,11 @@ const buildClient = async (
             dir.relative(rootClientPath, confServer[host][other].directory || `${publicPath}/${host}${other}`),
           )
           .filter((relative) => relative && !relative.startsWith('..') && !dir.isAbsolute(relative));
-        hostLock = await hostServices.acquireHostLock({
-          name: hostServices.hostLockName('client', rootClientPath),
+        hostLock = await hostCapability('locks').acquire({
+          name: hostCapability('locks').lockName('client', rootClientPath),
           onWait: (holders) => logger.warn('Waiting for another build of this client', { rootClientPath, holders }),
         });
-        const publicClientId = hostServices.publicClientIdFactory(client, confClient[client]);
+        const publicClientId = appContract.publicClientIdFactory(client, confClient[client]);
         const fullBuildEnabled = options.fullBuild && !enableLiveRebuild;
         const minifyBuild = process.env.NODE_ENV === 'production';
         // Services another domain owns, endpoint → host: the client reads them at their owner. A
@@ -729,7 +734,7 @@ const buildClient = async (
         const endpointHosts = Object.fromEntries(
           Object.entries(apiHosts ?? {}).map(([endpoint, owner]) => [
             endpoint,
-            isDevelopment ? hostServices.localHostAddress(confServer, owner) || owner : owner,
+            isDevelopment ? project.localAddress(confServer, owner) || owner : owner,
           ]),
         );
 
@@ -836,7 +841,7 @@ const buildClient = async (
         }
 
         const buildId = `${client}.index`;
-        const bundled = (views ?? []).some(hostServices.viewShipsBundle);
+        const bundled = (views ?? []).some((view) => appContract.viewShipsBundle(view, '.'));
         const siteMapLinks = [];
         const ssrPath = path === '/' ? path : `${path}/`;
         // The SSR views of the client: its status pages, and the offline and maintenance fallbacks.
@@ -857,14 +862,13 @@ const buildClient = async (
             // The name page titles end with (`<view> | <site>`), the same one the server ends an
             // entry's rendered title with.
             siteName: metadata?.siteName || metadata?.title,
-            documentation: {
-              // The deploy's package repository, `engine-ghpkg-<conf-id>`, cuts its releases.
-              repository: hostServices.repositoryIdentityFactory({
-                deployPackage: hostServices.ghpkgRepoFactory(deployId),
-              }),
-              // The reports the docs menu offers, each published at /docs/coverage/<id>.
-              coverage: hostServices.coverageReportsFactory(docs),
-            },
+            documentation: documented
+              ? {
+                  repository: hostCapability('documentation').repositoryIdentity(deployId),
+                  // The reports the docs menu offers, each published at /docs/coverage/<id>.
+                  coverage: hostCapability('documentation').coverageReportsFactory(docs),
+                }
+              : undefined,
             ...(bundled
               ? {
                   serviceWorker: serviceWorkerManifest({
@@ -919,7 +923,7 @@ const buildClient = async (
 
               logger.info('View build', buildPath);
 
-              const viewBundled = hostServices.viewShipsBundle(view);
+              const viewBundled = appContract.viewShipsBundle(view, '.');
               if (viewBundled)
                 fs.writeFileSync(
                   `${buildPath}${buildId}.js`,
@@ -1042,7 +1046,7 @@ const buildClient = async (
                     host,
                     path,
                     ttiLoadTimeLimit,
-                    version: hostServices.version,
+                    version: hostCapability('identity').version,
                     backgroundImage: backgroundImage ? (path === '/' ? path : `${path}/`) + backgroundImage : undefined,
                     data: ssrData,
                   });
@@ -1115,7 +1119,7 @@ const buildClient = async (
             `${rootClientPath}/robots.txt`,
             [
               'User-agent: *',
-              `Disallow: ${hostServices.apiPathOf(path)}/`,
+              `Disallow: ${appContract.apiPathOf(path)}/`,
               ...(siteMapLinks.length > 0 ? [`Sitemap: https://${host}${path === '/' ? '' : path}/sitemap.xml`] : []),
               '',
             ].join('\n'),
@@ -1141,7 +1145,7 @@ const buildClient = async (
 
         if (client) {
           const proxyPrefix = path === '/' ? '' : path;
-          const statusPageRoutes = hostServices.statusPageRoutesFactory({ views: ssrViews, proxyPath: path });
+          const statusPageRoutes = appContract.statusPageRoutesFactory({ views: ssrViews, proxyPath: path });
           if (statusPageRoutes.length > 0) logger.info('ssr status page routes', statusPageRoutes);
           for (const view of ssrViews) {
             const SsrComponent = await ssrFactory(`./src/client/ssr/views/${view.client}.js`);
@@ -1164,7 +1168,7 @@ const buildClient = async (
             const clientRoot =
               rootClientPath[rootClientPath.length - 1] === '/' ? rootClientPath.slice(0, -1) : rootClientPath;
             const buildPath = statusCode
-              ? `${clientRoot}/${dir.dirname(hostServices.statusPageBuildSegment(statusCode))}/`
+              ? `${clientRoot}/${dir.dirname(appContract.statusPageBuildSegment(statusCode))}/`
               : `${clientRoot}${view.path === '/' ? view.path : `${view.path}/`}`;
 
             if (!fs.existsSync(buildPath)) fs.mkdirSync(buildPath, { recursive: true });
@@ -1207,7 +1211,7 @@ ${swTransformedJs}`,
 
           for (const relativePath of files) {
             // The TypeDoc preview is a development artifact.
-            if (relativePath.startsWith(`${hostServices.TYPEDOC_DIRECTORY}/${hostServices.TYPEDOC_PREVIEW}`)) continue;
+            if (relativePath.startsWith(`${TYPEDOC_DIRECTORY}/${TYPEDOC_PREVIEW}`)) continue;
             const filePath = dir.resolve(`${rootClientPath}/${relativePath}`);
             if (!fs.lstatSync(filePath).isDirectory()) {
               const folder = dir.relative(`public/${host}${path}`, dir.dirname(filePath));
@@ -1222,7 +1226,7 @@ ${swTransformedJs}`,
 
           logger.warn('write zip', zipPath);
 
-          fs.writeFileSync(zipPath, await hostServices.zipFromLocalFiles(zipEntries));
+          fs.writeFileSync(zipPath, await hostCapability('archive').zipFromLocalFiles(zipEntries));
 
           if (options.split) {
             splitFileByMb({
@@ -1245,7 +1249,7 @@ ${swTransformedJs}`,
         );
       const [{ host, path, metadata, docs }] = watchCandidates;
       logger.warn('TypeDoc preview', {
-        url: `${path === '/' ? '' : path}/${hostServices.TYPEDOC_DIRECTORY}/${hostServices.TYPEDOC_PREVIEW}/`,
+        url: `${path === '/' ? '' : path}/${TYPEDOC_DIRECTORY}/${TYPEDOC_PREVIEW}/`,
         host,
       });
       recordTypedoc(
