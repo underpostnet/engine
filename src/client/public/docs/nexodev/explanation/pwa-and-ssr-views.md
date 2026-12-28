@@ -159,7 +159,7 @@ A file named by its content digest (`<name>.<16 hex>.<ext>`) is served with
 
 ## Service worker lifecycle
 
-The SW source lives at `src/client/sw/CoreServiceWorker.js`. The client build (`src/client-builder/client-build.js`) bundles it via esbuild and writes the [build manifest](../reference/build-manifest.md#service-worker) of the instance before the bundle, as `self.buildManifest`. The worker reads its `serviceWorker` section, resolved from the `views` array:
+The SW source lives at `src/client/sw/CoreServiceWorker.js`. The client build (`packages/pwa-builder/src/client-build.js`) bundles it via esbuild and writes the [build manifest](../reference/build-manifest.md#service-worker) of the instance before the bundle, as `self.buildManifest`. The worker reads its `serviceWorker` section, resolved from the `views` array:
 
 | Manifest field              | Source                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------- |
