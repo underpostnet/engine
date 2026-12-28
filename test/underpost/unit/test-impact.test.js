@@ -14,6 +14,7 @@ describe('test impact', () => {
     expect(impactedDomains(['src/api/item-ledger/item-ledger.indexer.js'])).to.deep.equal(['item-ledger']);
     expect(impactedDomains(['src/client/components/wallet/EmbeddedWallet.js'])).to.deep.equal(['cryptokoyn']);
     expect(impactedDomains(['src/server/network/underpost-gateway.js'])).to.deep.equal(['underpost']);
+    expect(impactedDomains(['src/projects/lampp/runtime/wp.js'])).to.deep.equal(['lampp']);
   });
 
   it('selects every consumer of a shared protocol, not only its owner', () => {

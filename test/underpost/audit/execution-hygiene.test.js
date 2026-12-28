@@ -18,7 +18,7 @@ const PRIVILEGE_BOUNDARY = 'src/server/runtime/process.js';
  */
 const HOST_ADMINISTRATION = Object.freeze({
   'src/cli/wireguard.js': 'configures the WireGuard interfaces of the host',
-  'src/server/network/dns.js': 'configures the network and the DNS of the host',
+  'src/server/network/ip.js': 'pins the IPv4 binding of the host',
   'src/cli/ssh.js': 'manages the SSH users and keys of the host, and elevates on the hosts it reaches',
   'src/cli/image.js': 'builds and loads images in the container storage of root',
   'src/cli/system.js': 'renders the provisioning commands of an image',
@@ -29,13 +29,14 @@ const HOST_ADMINISTRATION = Object.freeze({
   'src/cli/event.js': 'installs the event dispatcher service and its firewall port',
   'src/cli/monitor.js': 'installs Cockpit and the node-exporter host service',
   'src/server/ops/monitoring.js': 'renders the node-exporter install script of a hub, which elevates on the hub',
-  'src/runtime/lampp/lampp.js': 'installs the system packages of the LAMPP runtime',
+  'src/projects/lampp/runtime/lampp.js': 'installs the system packages of the LAMPP runtime',
 });
 
 /** The modules that start a process themselves, and why the process boundary does not run it. */
 const DIRECT_PROCESS_MODULES = Object.freeze({
   'src/server/runtime/process.js': 'is the process boundary',
   'src/server/runtime/environment.js': 'resolves the npm root before any execution profile exists',
+  'src/server/runtime/storage-roots.js': 'resolves the home of the sudo caller before any execution profile exists',
   'src/server/runtime/linux-resources.js': 'probes and holds the systemd scopes of the resource governor',
   'src/server/runtime/managed-process.js': 'supervises long-running children with their own signals',
   'src/server/runtime/watch-runner.js': 'restarts a detached watcher process group',

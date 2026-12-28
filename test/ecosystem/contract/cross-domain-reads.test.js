@@ -28,8 +28,8 @@ const { resolveLedgerBindings, resolveObjectLayer, resolveRegisteredCids, resolv
   await objectLayerModule('../../../src/server/domain/object-layer-resolver.js');
 const { clearDomainCache, domainHost, domainOrigin } = await import('../../../src/server/domain/domain-client.js');
 const { loadApiExtension } = await import('../../../src/server/domain/consumed-api.js');
-const { developmentOrigins, hostPortsFactory, localHostAddress } =
-  await import('../../../src/server/network/router.js');
+const { developmentOrigins, localHostAddress } = await import('../../../src/server/network/router.js');
+const { hostPortsFactory } = await import('../../../src/server/runtime/listen.js');
 const { isServiceKey, servicePrincipal } = await import('../../../src/server/security/auth.js');
 const { cacheCanonical, isObjectLayerAuthority, publishDefinition } = await objectLayerModule(
   '../../../src/api/object-layer/object-layer.publication.js',

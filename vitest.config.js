@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import nodePath from 'node:path';
 import { defineConfig } from 'vitest/config';
 import {
   UNDERPOST_TESTING,
@@ -20,9 +23,19 @@ const productContexts = await loadProductContexts();
 const coverageInclude = coverageIncludeFactory(process.argv, productContexts);
 const coverageReportDirectory = coverageReportKey(vitestProjectSelector(process.argv));
 
+// The storage roots of a run: no test reads or writes the XDG directories of the operator.
+const storageRoots = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-test-roots-'));
+const storageEnv = Object.fromEntries(
+  ['XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'].map((key) => [
+    key,
+    nodePath.join(storageRoots, key.toLowerCase()),
+  ]),
+);
+
 // Spread into every tier: a Vitest project inherits nothing from the root
 // `test` block, and only `coverage` and `reporters` are read from it.
 const projectDefaults = {
+  env: storageEnv,
   // Mocha's `describe`/`it` and the hooks stay global, so the suites read the
   // same either side of the migration and carry no runner import.
   globals: true,
