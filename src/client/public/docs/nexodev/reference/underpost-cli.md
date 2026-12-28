@@ -4,6 +4,17 @@
 
 **Usage:** `underpost [options] [command]`
 
+## Distribution
+
+| Name | What it is |
+| --- | --- |
+| `underpost` | The published operator CLI: the package of packages/underpost-cli. Install it with npm install -g underpost. It holds no application runtime. |
+| `bin/index.js of the engine checkout` | The development shim: npm link makes it underpost, and it runs the CLI of the Core workspace of the checkout. It is never published. |
+| `pwa-builder` | The command of @underpostnet/pwa-builder. An application declares the Builder; after underpost install, npm exec -- pwa-builder runs the version of its lockfile. |
+| `@underpostnet/runtime` | The runtime library of Core, the Builder host and the product images. It has no command. |
+| `Product image entry points` | Each image starts its own entry point, never the global CLI. underpost package --runtime-map lists the entry point, image and lockfile of each deploy id from the catalogs. |
+| `dd-<id>` | A deploy id: one configuration of engine-private/conf. Its catalog selects its runtime and image. |
+
 ## Global options
 
 | Option | Description |
@@ -11,7 +22,7 @@
 | `-V, --version` | output the version number |
 | `--profile <profile>` | Execution profile. One of: LIVE_CLUSTER, HERMETIC_BUILD, OFFLINE_DRY_RUN. LIVE_CLUSTER Full access: cluster and host mutation permitted. HERMETIC_BUILD Build outputs only: no cluster, host or network side effects. OFFLINE_DRY_RUN Nothing executes; every command is reported as intent. |
 | `--config-dir <path>` | The host configuration root: the directory of the host configuration store (.env). Default: UNDERPOST_CONFIG_DIR, else the global installation of underpost, else the user configuration root. |
-| `--project-dir <path>` | The workspace root of this command. Default: UNDERPOST_PROJECT_DIR of the shell, then the nearest workspace at or above the working directory, then UNDERPOST_PROJECT_DIR of the host configuration (underpost host set). A project command runs from the workspace root, so its relative paths resolve from there. The repository commands (new, clone, fetch, pull, push, sync, discard, init, status, cmt, merge-dependabot, github dispatch, github repo, github pr-check, root) act on the working directory. |
+| `--project-dir <path>` | The workspace root of this command. Default: UNDERPOST_PROJECT_DIR of the shell, then the nearest workspace at or above the working directory, then UNDERPOST_PROJECT_DIR of the host configuration (underpost host set). A project command runs from the workspace root, so its relative paths resolve from there. The repository commands (new, clone, fetch, pull, push, sync, discard, init, status, cmt, merge-dependabot, github dispatch, github repo, github repos observed, github repos validate, github repos reconcile, github repos plan, github pr-check, root) act on the working directory. |
 | `--context <context>` | The kubeconfig context this command and each command it starts reach, instead of environments.<env>.context of conf.cluster.json. No kubeconfig changes. |
 | `--current-context` | Reach the current kubeconfig context when conf.cluster.json names no context for the environment. The first change verifies the cluster against environments.<env>.cluster and prints it. |
 | `-h, --help` | display help for command |
@@ -36,6 +47,7 @@
 | [`merge-dependabot`](#underpost-merge-dependabot) | Fetches origin and merges each origin/dependabot/* branch into the base branch, one at a time, and prints ok or failed for each. Local changes are stashed and come back, with the branch you were on; nothing is pushed. |
 | [`github`](#underpost-github) | GitHub automation: workflows, repository metadata and pull request checks. |
 | [`static`](#underpost-static) | Manages static build of page, bundles, and documentation with comprehensive customization options. |
+| [`pwa`](#underpost-pwa) | The PWA Builder (@underpostnet/pwa-builder) with the capabilities of the CLI: build, static and bundle. The standalone `pwa-builder` binary runs the same Builder without the CLI. |
 | [`permissions`](#underpost-permissions) | Audits and repairs the permissions of the private trees of a workspace: engine-private, .underpost and the .env files of its root. A file is classified by its content; a repair only removes permissions. |
 | [`root`](#underpost-root) | Displays the root path of the npm installation. |
 | [`ip`](#underpost-ip) | Displays the current public machine IP addresses. |
@@ -46,7 +58,7 @@
 | [`app`](#underpost-app) | Application environment: one deployment's runtime configuration. |
 | [`state`](#underpost-state) | Runtime state: live container execution state, health and metrics, exported off-cluster. |
 | [`image`](#underpost-image) | Manages Docker images, including building, saving, and loading into Kubernetes clusters. |
-| [`install`](#underpost-install) | Quickly imports Underpost npm dependencies by copying them. |
+| [`install`](#underpost-install) | Installs the dependencies of the application in the working directory from its own lockfile, with npm ci. It refuses an application with no lockfile or a lockfile that does not match its manifest. |
 | [`db`](#underpost-db) | Manages MariaDB and MongoDB databases: sealed backups in the object store, restores, verification and restore drills, retention, statistics, and collection operations. |
 | [`metadata`](#underpost-metadata) | Manages cluster metadata operations, including import and export. |
 | [`cron`](#underpost-cron) | Manages cron jobs: execute jobs directly or generate and apply K8s CronJob manifests. |
@@ -61,16 +73,18 @@
 | [`namespace`](#underpost-namespace) | Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, the DNS domain and the namespace of each resource, the live cluster against it, and its migration. Capture is not a backup. Only migrate moves a resource: it deletes the source installation, installs it again in its destination and restarts its consumers, one unit at a time; until a unit is ready in its destination every command reaches its source. Nothing here deletes a namespace or rewrites an environment file. |
 | [`tls`](#underpost-tls) | TLS lifecycle: the ACME ClusterIssuer, the cert-manager Certificates, the TLS Secrets and self-signed TLS of the hosts the deployments declare. environments.<env>.tls of conf.cluster.json sets the mode. It never deletes a Certificate or a TLS Secret to renew it, and never changes a workload. |
 | [`ingress`](#underpost-ingress) | Routing: which deployment declares each host, the Gateway or HTTPProxy that serves it, and the routing objects a deployment leaves where it no longer runs. It never removes a shared object or one it cannot prove it owns. |
-| [`run`](#underpost-run) | Runs specified scripts using various runners. |
+| [`run`](#underpost-run) | Runs one operation of the deployment lifecycle. Each runner takes the options of its contract only; `--dry-run` prints the plan of a runner that changes a cluster or a host. |
 | [`test`](#underpost-test) | Runs the test projects locally, inside deployment pods, or as a cluster Job with Allure reporting. |
 | [`docker-compose`](#underpost-docker-compose) | General-purpose Docker Compose development pipeline (mirrors the Kubernetes dev stack). |
 | [`lxd`](#underpost-lxd) | Manages LXD virtual machines as K3s nodes (control plane or workers). |
 | [`baremetal`](#underpost-baremetal) | Manages baremetal server operations, including installation, database setup, commissioning, and user management. |
+| [`contract`](#underpost-contract) | The machine contract of this CLI: its name, its major version and its capabilities. Another program reads it before it runs a capability. |
 | [`package`](#underpost-package) | Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins. |
 | [`socketsecurity`](#underpost-socketsecurity) | Security audit through the Socket.dev free plan: dependency security (advisories, supply chain alerts, free security patches in .socket/manifest.json) and source code risk (alerts on this project's own code). |
-| [`graphify`](#underpost-graphify) | Builds the code graph of this checkout with the pinned Graphify release, code only. It commits GRAPH_REPORT.md and its stamp in docs/graphify-out. |
-| [`release`](#underpost-release) | Release orchestrator for building new versions and deploying releases of the Underpost CLI. |
+| [`graphify`](#underpost-graphify) | Builds the code graph of a checkout with the pinned Graphify release, code only, and stamps it. The graph directory is --out, else ENGINE_GRAPH of the workspace catalog. |
+| [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle. |
 | [`source-release`](#underpost-source-release) | Source channels, the Release Job and the release store. |
+| [`deployment`](#underpost-deployment) | The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub. |
 
 ## Command reference
 
@@ -102,6 +116,8 @@ Initializes a new Underpost project, service, or configuration.
 | `--dev` | Sets the development cli context |
 | `--default-conf` | Write the conf manifest of --deploy-id (underpost.config.<deploy-id>.js) or of --conf-workflow-id (underpost.config.js). |
 | `--conf-workflow-id <workflow-id>` | Set custom configuration workflow ID for conf generation |
+| `--template <archive>` | With [app-name]: the application template archive, a path or a URL; the project goes into an empty directory. |
+| `--template-digest <digest>` | With --template: the pinned sha256:<hex> of the archive; the manifest beside a local archive by default. |
 | `-h, --help` | display help for command |
 
 ### Commands
@@ -319,7 +335,7 @@ Registers a client component in the component lists of the deployment and its re
 
 Builds client assets, single replicas, and/or syncs environment ports.
 
-**Usage:** `underpost client [options] [deploy-id] [sub-conf] [host] [path]`
+**Usage:** `underpost client [options] [command] [deploy-id] [sub-conf] [host] [path]`
 
 ### Arguments
 
@@ -350,6 +366,26 @@ Builds client assets, single replicas, and/or syncs environment ports.
 | `--build-id <build-id>` | Names the build in its logs and TypeDoc events (push-bundle sets it). |
 | `-h, --help` | display help for command |
 
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `sync-data-deploy` | Rebuilds the single-replica folders of every deployment, then syncs the environment ports of all deployments. It exits non-zero when a step fails. |
+
+---
+
+## underpost client sync-data-deploy
+
+Rebuilds the single-replica folders of every deployment, then syncs the environment ports of all deployments. It exits non-zero when a step fails.
+
+**Usage:** `underpost client sync-data-deploy [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
 ---
 
 ## underpost start
@@ -375,9 +411,9 @@ Initiates application servers, build pipelines, or other defined services based 
 | `--skip-pull-repo-base` | Skips cloning the engine source repository, uses current workspace code directly. |
 | `--skip-pull-private-repo` | Skips cloning the private configuration repository, uses the engine-private already in the workspace. |
 | `--skip-full-build` | Skips the full client bundle build during deployment. |
-| `--pull-bundle` | Restores the client bundle the deployment conf names instead of building the client (run pull-bundle). |
+| `--pull-bundle` | Restores the client bundle the deployment conf names instead of building the client (pwa bundle pull). |
 | `--bundle <reference>` | Restores this exact client bundle instead of building the client: <release-id>/<build-id>@sha256:<digest>. |
-| `--private-test-repo` | During --build, clone the private test source repo (engine-test-<id>) instead of the production engine-<id> repo. |
+| `--channel <channel>` | During --build, the source channel the engine source is cloned from: public (engine-<id>) or private (engine-<id>-private). (choices: "public", "private", default: "public") |
 | `-h, --help` | display help for command |
 
 ---
@@ -521,6 +557,7 @@ Lists the staged, unstaged and untracked changes under each path, with its repos
 | --- | --- |
 | `--force` | Discards the listed changes; without it nothing changes. |
 | `--ignored` | Discards ignored files too. |
+| `--root` | Refuses a path that is not the root of its repository. |
 | `-h, --help` | display help for command |
 
 ---
@@ -648,6 +685,7 @@ GitHub automation: workflows, repository metadata and pull request checks.
 | --- | --- |
 | `dispatch [options] <repository> <workflow>` | Dispatches a workflow_dispatch workflow and prints the run GitHub created. Accepted is not completed: follow the run. |
 | `repo [repository]` | Prints the metadata of a repository: default branch, visibility and the permissions of the credential. |
+| `repos` | The repositories of the ecosystem: the observed state of an owner, and the desired catalog with its validation, reconciliation and public creation plan. Every command reads only. |
 | `pr-check [options]` | Checks a pull request against the development lifecycle: branch, title and Issue keyword. Exits 1 when one fails. |
 | `help [command]` | display help for command |
 
@@ -693,6 +731,30 @@ Prints the metadata of a repository: default branch, visibility and the permissi
 | Option | Description |
 | --- | --- |
 | `-h, --help` | display help for command |
+
+---
+
+## underpost github repos
+
+The repositories of the ecosystem: the observed state of an owner, and the desired catalog with its validation, reconciliation and public creation plan. Every command reads only.
+
+**Usage:** `underpost github repos [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `observed [options] <owner>` | Lists every repository of an owner that the credential can read: visibility, archived state and default branch. Private repositories appear only to the user or to an organization member; the last line says whether the listing is complete. |
+| `validate [options]` | Checks the desired catalog: its fields, each name against the naming resolver, and the creation, publication and mirror policies. Exits non-zero on a problem. |
+| `reconcile [options]` | Compares the desired catalog with the observed repositories of its owners and with the repository references of the working directory: missing, unexpected, visibility, renames, mirrors, unconsumed sources, workflow guards, the private repository list and the public creation plan. Exits non-zero on a problem. |
+| `plan [options]` | Prints a repository plan. A plan only: it creates nothing, and a private repository is never in it. |
+| `help [command]` | display help for command |
 
 ---
 
@@ -753,7 +815,140 @@ Manages static build of page, bundles, and documentation with comprehensive cust
 | `--lang <lang>` | HTML lang attribute (default: en). |
 | `--dir <dir>` | HTML dir attribute (default: ltr). |
 | `--dev` | Sets the development cli context |
-| `--run-sv [port]` | Start a standalone Express static server to preview the static build (default port: 5000). |
+| `--run-sv [port]` | Serves the output directory to preview the static build (default port: 5000). |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost pwa
+
+The PWA Builder (@underpostnet/pwa-builder) with the capabilities of the CLI: build, static and bundle. The standalone `pwa-builder` binary runs the same Builder without the CLI.
+
+**Usage:** `underpost pwa [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `build [options] [deploy-id] [sub-conf] [host] [path]` | Prepares a deployment and builds its clients with the Builder, as `client` does. |
+| `static [options]` | Generates one static page and the build manifest of its site. |
+| `bundle [options] <action> [hosts]` | Writes the local bundle of the built clients of a deployment, or builds and pushes, pulls, verifies or prunes its release bundles. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost pwa build
+
+Prepares a deployment and builds its clients with the Builder, as `client` does.
+
+**Usage:** `underpost pwa build [options] [deploy-id] [sub-conf] [host] [path]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `deploy-id` | The deployment ID to build. (default: "dd-default") |
+| `sub-conf` | The sub-configuration for the build. (default: "") |
+| `host` | Comma-separated hosts to filter the build. (default: "") |
+| `path` | Comma-separated paths to filter the build. (default: "") |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--sync-env-port` | Sync environment port assignments across all deploy IDs |
+| `--single-replica` | Build single replica folders instead of full client |
+| `--build-zip` | Create zip files of the builds |
+| `--split <mb>` | Split generated zip files into parts of the specified size in MB |
+| `--unzip <build-prefix>` | Extract a built client zip or split zip parts using the given build prefix |
+| `--merge-zip <build-prefix>` | Merge split ZIP parts back into a single ZIP file for the given build prefix |
+| `--lite-build` | Skip full build (default is full build) |
+| `--icons-build` | Build icons |
+| `--ssr` | Rebuild only SSR views defined in conf.ssr.json, leaving client assets untouched |
+| `--env <env>` | Target environment for the build (e.g. "production", "development"). Falls back to --dev, then NODE_ENV. |
+| `--dev` | Sets the development cli context (shorthand for --env development). |
+| `--docs <mode>` | TypeDoc site policy: auto (build in a full production build, keep the published site otherwise), skip, build, or watch (development preview of one client). (default: "auto") |
+| `--docs-only` | Builds the documentation of the selected clients without their client assets. |
+| `--build-id <build-id>` | Names the build in its logs and TypeDoc events (push-bundle sets it). |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost pwa static
+
+Generates one static page and the build manifest of its site.
+
+**Usage:** `underpost pwa static [options]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--page <ssr-component-path>` | Build custom static pages. |
+| `--title <title>` | Sets a custom title for the static page (deprecated: use --config-file). |
+| `--output-path <output-path>` | Sets the output path for the generated static page. |
+| `--description <description>` | Page description for SEO. |
+| `--keywords <keywords>` | Comma-separated keywords for SEO. |
+| `--author <author>` | Page author. |
+| `--theme-color <color>` | Theme color for mobile browsers. |
+| `--canonical-url <url>` | Canonical URL for SEO. |
+| `--thumbnail <url>` | Open Graph thumbnail image URL. |
+| `--locale <locale>` | Page locale (default: en-US). |
+| `--site-name <name>` | Site name for Open Graph. |
+| `--head-scripts <paths>` | Comma-separated paths to scripts for head section. |
+| `--body-scripts <paths>` | Comma-separated paths to scripts for body section. |
+| `--styles <paths>` | Comma-separated paths to stylesheets. |
+| `--favicon <path>` | Favicon path. |
+| `--apple-touch-icon <path>` | Apple touch icon path. |
+| `--manifest <path>` | Web manifest path. |
+| `--head-components <paths>` | Comma-separated SSR head component paths. |
+| `--body-components <paths>` | Comma-separated SSR body component paths. |
+| `--build-path <build-path>` | Sets a custom build path for static documents or assets. |
+| `--site-root <dir>` | Sets the directory the site serves at the build path, where the build writes the underpost.manifest the page links (default: the output directory). |
+| `--application <name>` | Sets the application the build manifest names (default: the page component name). Pages of one site share it. |
+| `--env <env>` | Sets the environment for the static build (e.g., "development", "production"). |
+| `--minify` | Minify HTML output (default: true for production). |
+| `--no-minify` | Disable HTML minification. |
+| `--config-file <path>` | Path to JSON configuration file. |
+| `--generate-config [path]` | Generate a template configuration file. |
+| `--lang <lang>` | HTML lang attribute (default: en). |
+| `--dir <dir>` | HTML dir attribute (default: ltr). |
+| `--dev` | Sets the development cli context |
+| `--run-sv [port]` | Serves the output directory to preview the static build (default port: 5000). |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost pwa bundle
+
+Writes the local bundle of the built clients of a deployment, or builds and pushes, pulls, verifies or prunes its release bundles.
+
+**Usage:** `underpost pwa bundle [options] <action> [hosts]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `action` | One of local, push, pull, verify, prune. |
+| `hosts` | Comma-separated hosts; every host of the deployment by default. (default: "") |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--deploy-id <deploy-id>` | The deployment. (default: "dd-default") |
+| `--split <mb>` | push: the part size in MB, or none. |
+| `--release <release-id>` | push: the deploy release; v<version>-<engine commit> by default. |
+| `--image <image>` | push: the runtime image the release deploys. |
+| `--bundle <reference>` | pull and verify: the exact bundle; the one the deployment conf names by default. prune: the comma-separated bundles to keep. |
+| `--out <dir>` | local: the bundle directory, from the working directory; build/bundles by default. |
+| `--dev` | Uses the development environment. |
 | `-h, --help` | display help for command |
 
 ---
@@ -774,6 +969,7 @@ Manages static build of page, bundles, and documentation with comprehensive cust
 | --- | --- |
 | `audit [options] [paths...]` | Reports each entry whose mode or ACL allows more than its class needs. Reads only; exits 3 on a finding. |
 | `repair [options] [paths...]` | Prints the repair plan. With --apply: one transaction under the state root (lock, backup, record, checkpoints), removes the permissions the plan names, audits again and prints the rollback command. |
+| `share [options] <dir>` | Shares a directory with a group of host users: group, owner and default ACL. Changes host files. |
 | `rollback [options] <backup-directory>` | Restores the owners, modes, flags and ACLs of a repair from its backup, then compares them with it. |
 | `help [command]` | display help for command |
 
@@ -820,6 +1016,30 @@ Prints the repair plan. With --apply: one transaction under the state root (lock
 | `--json` | Prints JSON. |
 | `--shared <paths>` | Comma-separated directories approved as group collaboration roots: they keep group write, the set-group-ID bit and default ACL entries. A secret in them stays owner-only. Default: none. |
 | `--apply` | Applies the plan after the backup. Changes host files. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost permissions share
+
+Shares a directory with a group of host users: group, owner and default ACL. Changes host files.
+
+**Usage:** `underpost permissions share [options] <dir>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `dir` | The directory to share. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--user <user>` | The user that joins the group, or that --add-user adds; admin by default. |
+| `--group <group>` | The group that shares the directory; engine-dev by default. |
+| `--add-user` | Gives the user access to an existing share; changes no owner and no group. |
+| `--dry-run` | Prints the commands and changes nothing. |
 | `-h, --help` | display help for command |
 
 ---
@@ -895,6 +1115,7 @@ Displays the current public machine IP addresses.
 | `--block-ingress-port <ports>` | Blocks new inbound traffic on comma-separated TCP ports, leaving the management path reachable. |
 | `--unblock-ingress-port <ports>` | Withdraws the port rules --block-ingress-port installed. |
 | `--mac` | Prints the MAC address of the main network interface. |
+| `--tables` | Prints the network tables of the host: links, addresses, routes and active NAT flows. A table it cannot read gets a warning and exit code 3. |
 | `--static-ipv4` | Pins the default interface's current IPv4 address, gateway and DNS as a static NetworkManager profile. A timer restores the previous profile after 5 minutes unless the new binding is verified. |
 | `--dry-run` | With --static-ipv4, prints the commands without applying them. |
 | `-h, --help` | display help for command |
@@ -930,7 +1151,10 @@ Manages Kubernetes clusters, defaulting to Kind cluster initialization.
 | `--namespace-ipfs <namespace>` | The namespace of IPFS Cluster; overrides conf.cluster.json. |
 | `--namespace-envoy-gateway <namespace>` | The namespace of Envoy Gateway; overrides conf.cluster.json. |
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
-| `--reset` | Deletes all clusters and prunes all related data and caches. |
+| `--calico-node-internal-ip` | Sets the Calico node address of a kubeadm cluster to the Kubernetes node InternalIP and restarts calico-node. |
+| `--info-capacity` | Prints the allocatable CPU and memory of --node-name, or of this node. It changes nothing. |
+| `--reset` | Removes the cluster runtime of this host: the kubeadm or K3s state, or with --kind the one Kind cluster --kind-cluster names. |
+| `--kind-cluster <name>` | For --reset --kind: the one Kind cluster to delete. The current context must be kind-<name> and reach its API server; no other Kind cluster changes. |
 | `--reset-mongodb` | Performs a hard cleanup of only MongoDB-related resources (StatefulSet, PVCs/PVs, Secrets, ConfigMaps, caches) without restarting the whole node. Combined with --mongodb it instead wipes the retained hostPath volumes as part of that deploy, so the replica set starts from empty data. |
 | `--mariadb` | Initializes the cluster with a MariaDB statefulset. |
 | `--mysql` | Initializes the cluster with a MySQL statefulset. |
@@ -1037,6 +1261,7 @@ Manages application deployments, defaulting to deploying development pods.
 | `--skip-full-build` | Skip client bundle rebuild; container will pull pre-built bundle via pull-bundle instead. |
 | `--pull-bundle` | Explicitly pull the pre-built client bundle from Cloudinary inside the container. Use together with --skip-full-build. |
 | `--image-pull-policy <policy>` | Override container imagePullPolicy in the generated deployment manifest (Always, IfNotPresent, Never). Defaults to Never for localhost/ images and IfNotPresent otherwise. |
+| `--deployment <deployment-id>` | The deployment descriptor of the manifest: its image digest, immutable ConfigMap and Secret, and pod command. Required for production. |
 | `-h, --help` | display help for command |
 
 ---
@@ -1168,8 +1393,11 @@ Manages Docker images, including building, saving, and loading into Kubernetes c
 | `--image-name [image-name]` | Sets a custom name for the Docker image. |
 | `--image-out-path [image-out-path]` | Sets the output path for the tar image archive. |
 | `--dockerfile-name [dockerfile-name]` | Sets a custom name for the Dockerfile. |
+| `--target <stage>` | With --build: the build stage to stop at, for a multi-stage Dockerfile. |
+| `--build-arg <key=value>` | With --build or --release --path: a build argument; repeat for each. It stays in the image metadata: never a credential. |
+| `--build-secret-env <id=variable>` | With --build: a build secret whose value the CLI reads from this environment variable; repeat for each. It reaches the build as a 0600 file and never the image. A --release build gets none. |
 | `--podman-save` | Exports the built image as a tar file using Podman. |
-| `--pull-base` | Pulls the base image prerequisites (rockylinux:9) on the host; combine with --build. |
+| `--pull-base` | Ensures the baseline images (rockylinux/rockylinux:9) on the host; --build ensures them too. |
 | `--spec` | Get current cached list of container images used by all pods |
 | `--namespace <namespace>` | Kubernetes namespace for image operations (defaults to "default"). |
 | `--kind` | Set kind cluster env image context management. |
@@ -1191,7 +1419,7 @@ Manages Docker images, including building, saving, and loading into Kubernetes c
 
 ## underpost install
 
-Quickly imports Underpost npm dependencies by copying them.
+Installs the dependencies of the application in the working directory from its own lockfile, with npm ci. It refuses an application with no lockfile or a lockfile that does not match its manifest.
 
 **Usage:** `underpost install [options]`
 
@@ -1199,6 +1427,7 @@ Quickly imports Underpost npm dependencies by copying them.
 
 | Option | Description |
 | --- | --- |
+| `--omit-dev` | Installs the runtime dependencies only, as a runtime image does. |
 | `-h, --help` | display help for command |
 
 ---
@@ -1237,7 +1466,7 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 | `--backup <backup-id>` | Selects the backup that --import, --verify or --inspect reads. |
 | `--list` | Lists the backups of each deployment, newest first, with the UTC time each one started. |
 | `--inspect` | Prints one backup from its manifest, without reading its data: when it was taken, its last verification, and each stream with the collections, documents and indexes it holds. Reads --backup, or the newest available backup; --hosts and --paths keep the streams of those databases. |
-| `--rename-database <from:to>` | With --import or --inspect, restores each database whose name is <from>, or starts with <from>-, under <to>: example-cyberia:cyberia restores example-cyberia-content as cyberia-content. A renamed collection gets a new UUID. Comma-separated pairs. |
+| `--rename-database <from:to>` | With --import or --inspect, restores each database whose name is <from>, or starts with <from>-, under <to>: example-shop:shop restores example-shop-content as shop-content. A renamed collection gets a new UUID. Comma-separated pairs. |
 | `--verify` | Reads every part of a backup and checks its checksums, seal and archive inventory. |
 | `--restore-test` | With --verify, restores the backup into an isolated mongod and compares it with its manifest. |
 | `--prune` | Removes the backups that the retention policy no longer keeps. |
@@ -1254,6 +1483,10 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 | `--preserveUUID` | Preserves collection UUIDs on restore (requires --drop). |
 | `--hosts <hosts>` | Comma-separated list of database hosts to filter operations. |
 | `--paths <paths>` | Comma-separated list of paths to filter database operations. |
+| `--forward-primary` | Holds a forward to the MongoDB primary of one deployment until SIGINT or SIGTERM. Needs --endpoint-file. |
+| `--endpoint-file <file>` | With --forward-primary: receives {"host":"127.0.0.1:<port>"} (mode 0600) once the forward listens, and goes when it ends. |
+| `--snapshot <database>` | Captures one MongoDB database of one deployment from its primary, in a client pod: prints one JSON document with the replica set identity, the dbHash and the mongodump archive (gzip) it writes into --out-path. |
+| `--db-hash <database>` | Prints the dbHash of one MongoDB database of one deployment, read from its primary, as one JSON document. |
 | `--namespace <namespace>` | The namespace of the workloads; without it, engine-private/deploy/conf.cluster.json places them. Each database takes its --namespace-<resource> option. |
 | `--clean-fs-collection` | Cleans orphaned File documents from collections that are not referenced by any models. |
 | `--clean-fs-dry-run` | Dry run mode - shows what would be deleted without actually deleting (use with --clean-fs-collection). |
@@ -1262,6 +1495,7 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 | `--kubeadm` | Enables the kubeadm context for database operations. |
 | `--kind` | Enables the kind context for database operations. |
 | `--k3s` | Enables the k3s context for database operations. |
+| `--init-replica-set` | Initializes the MongoDB replica set of the cluster and keeps its data; takes no deploy list. |
 | `-h, --help` | display help for command |
 
 ### Commands
@@ -1426,7 +1660,7 @@ Manages health server monitoring, the cluster observability stack, and host dash
 | `--ms-interval <ms-interval>` | Sets a custom millisecond interval for monitoring checks. |
 | `--now` | Executes the monitor script immediately. |
 | `--single` | Disables recurrence, running the monitor script only once. |
-| `--replicas <replicas>` | Sets a custom number of replicas for monitoring. Defaults to 1. |
+| `--replicas <replicas>` | Sets the replicas of the manifest a promotion renders. Defaults to the replicas of the colour it routes to. |
 | `--type <type>` | Sets a custom monitor type. |
 | `--sync` | Synchronizes with current proxy deployments and traffic configurations. |
 | `--namespace <namespace>` | Sets the Kubernetes namespace for the deployment. Defaults to "default". |
@@ -1434,7 +1668,6 @@ Manages health server monitoring, the cluster observability stack, and host dash
 | `--timeout-idle <duration>` | Sets HTTPProxy per-route idle timeout (e.g., "10s", "infinity"). |
 | `--retry-count <count>` | Sets HTTPProxy per-route retry count (e.g., 3). |
 | `--retry-per-try-timeout <duration>` | Sets HTTPProxy retry per-try timeout (e.g., "150ms"). |
-| `--disable-private-conf-update` | Disables updates to private configuration during execution. |
 | `--versions <deployment-versions>` | Specifies the deployment versions to monitor. eg. "blue,green", "green" |
 | `--ready-deployment` | Run in ready deployment monitor mode. |
 | `--promote` | Promotes the deployment after monitoring. |
@@ -1485,7 +1718,7 @@ Dispatches operational events and provisions the monitoring rules that trigger t
 | `--serve` | Runs the Alertmanager webhook receiver in the foreground (use --service to supervise it). |
 | `--service` | Installs the receiver on a WireGuard control node as the underpost-event systemd unit. It remains available while the tunnel is down. |
 | `--service-stop` | Stops, disables and removes the underpost-event systemd unit. |
-| `--service-status` | Reports whether the underpost-event unit is active and enabled. |
+| `--service-status` | Reports whether the underpost-event unit is active and enabled, and its latest dispatches and notification outcomes. |
 | `--list` | Lists the registered events with their resolved probe targets. |
 | `--port <port>` | Listening port for --serve and the generated unit (default: 39099). |
 | `--cooldown-ms <ms>` | Minimum interval between two dispatches of one event in --serve (default: 10000). |
@@ -1698,7 +1931,7 @@ The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed o
 
 | Argument | Description |
 | --- | --- |
-| `operation` | up: create the Kind cluster when it is missing, provision MongoDB and Valkey when they are missing, and hold their loopback forwards until Ctrl+C; status: the identity, session and service checks (JSON); down: stop the session. |
+| `operation` | up: create the Kind cluster when it is missing, provision MongoDB and Valkey when they are missing, and hold their loopback forwards until Ctrl+C; dev: up, then the API, client and path proxy development servers of --deploy-id; status: the identity, session and service checks (JSON); down: stop the session. |
 | `cluster-name` | The Kind cluster of the Development Sandbox. (default: "kind") |
 
 ### Options
@@ -1720,6 +1953,14 @@ The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed o
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
 | `--namespace <namespace>` | The namespace of the sandbox services; without it, the development section of conf.cluster.json places each one. |
 | `--ipfs` | For up: also provision and expose the IPFS Cluster (API 5001, Cluster API 9094, gateway 8080). |
+| `--deploy-id <deploy-id>` | For dev: the deployment (default dd-default). |
+| `--sub-conf <sub-conf>` | For dev: the server sub-configuration (default local). |
+| `--host <host>` | For dev: the host (default default.net). |
+| `--path <path>` | For dev: the route path (default /). |
+| `--client-host-port <host:port>` | For dev: the client development server (default localhost:4004). |
+| `--conf-server-path <file>` | For dev: writes the sub-configuration of --host and --path from this conf. |
+| `--dev-proxy-port-offset <offset>` | For dev: writes DEV_PROXY_PORT_OFFSET to the development env file. |
+| `--tls` | For dev: serves the path proxy over TLS. |
 | `-h, --help` | display help for command |
 
 ---
@@ -1829,7 +2070,7 @@ Routing: which deployment declares each host, the Gateway or HTTPProxy that serv
 
 | Argument | Description |
 | --- | --- |
-| `operation` | status: the routing object of each deployment and the listeners and routes of each host; audit: the findings (exit 3 on an error); reconcile: remove the stale routing of the deployments. |
+| `operation` | status: the routing object of each deployment and the listeners and routes of each host; audit: the findings (exit 3 on an error); reconcile: remove the stale routing of the deployments; gateway: whether the Gateway API data plane serves (exit 3 when not); refresh: the shared host-network ingress, with --apply; hosts: the /etc/hosts entries of the hosts, written with --apply. |
 
 ### Options
 
@@ -1855,13 +2096,14 @@ Routing: which deployment declares each host, the Gateway or HTTPProxy that serv
 | `--dry-run` | Previews each change as a server dry run. The default. |
 | `--apply` | Makes the changes, then reads the cluster again to verify them. |
 | `--json` | Prints JSON. |
+| `--ingress-node <node-name>` | For refresh: the node of the shared host-network ingress. |
 | `-h, --help` | display help for command |
 
 ---
 
 ## underpost run
 
-Runs specified scripts using various runners.
+Runs one operation of the deployment lifecycle. Each runner takes the options of its contract only; `--dry-run` prints the plan of a runner that changes a cluster or a host.
 
 **Usage:** `underpost run [options] <runner-id> [path]`
 
@@ -1869,7 +2111,7 @@ Runs specified scripts using various runners.
 
 | Argument | Description |
 | --- | --- |
-| `runner-id` | The runner ID to run. Options: status,expose,metadata,svc-ls,svc-rm,node-move,cluster-build,template-deploy,template-deploy-local,docker-image,clean,pull,ssh-deploy,crypto-policy,set-inotify,sync,net-tables,stop,tz,get-traffic,restore-mongo,ingress-refresh,instance-promote,instance,deploy-key,instance-build-manifest,ls-deployments,host-update,install-crio,dd-container,ip-info,db-client,git-conf,promote,cluster,gateway-status,deploy,disk-clean,disk-devices,disk-usage,dev,service,etc-hosts,log,ps,pid-info,background,ports,deploy-test,tf-vae-test,spark-template,kill,generate-pass,gpu-env,tf-gpu-test,playwright,deploy-job,push-bundle,pull-bundle,verify-bundle,prune-bundles,kubeadm-wireguard,build-cluster-deployment-manifests,monitor-ui,shared-dir,shared-dir-add-user. |
+| `runner-id` | The runner ID to run. Options: deploy-state,sync,deploy,promote,instance,instance-promote,stop,instance-build-manifest,template-deploy,ssh-deploy,pull,cluster,get-traffic,expose,deploy-job. |
 | `path` | The input value, identifier, or path for the operation. |
 
 ### Options
@@ -1889,16 +2131,15 @@ Runs specified scripts using various runners.
 | `--namespace-ipfs <namespace>` | The namespace of IPFS Cluster; overrides conf.cluster.json. |
 | `--namespace-envoy-gateway <namespace>` | The namespace of Envoy Gateway; overrides conf.cluster.json. |
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
-| `--cmd <command-list>` | Comma-separated list of commands to execute. |
-| `--args <args-array>` | Array of arguments to pass to the command. |
-| `--dev` | Sets the development context environment for the script. |
-| `--build` | Set builder context runner |
-| `--replicas <replicas>` | Sets a custom number of replicas for deployment. |
+| `--cmd <command-list>` | For sync: the container command; for deploy-job: the comma-separated container command. |
+| `--args <lines>` | For deploy-job: the comma-separated script lines the command runs. |
+| `--dev` | Refused: every runner names its environment with --env. |
+| `--env <environment>` | The environment of the target: production, development or test (deploy-state, promote, instance-promote, sync, instance). For template-deploy: validation, development or production: where a deployment applies. |
+| `--build` | For instance-build-manifest: builds the image of the project and loads it into the cluster. |
+| `--replicas <replicas>` | Pods of each workload. sync keeps the count of the colour that serves without it; instance needs it; promote takes none. |
 | `--pod-name <pod-name>` | Optional: Specifies the pod name for execution. |
 | `--node-name <node-name>` | Optional: Specifies the node name for execution. |
-| `--ingress-node <node-name>` | Dedicated node for the host-network underpost-ingress listener. Workload --node-name never relocates it. |
 | `--ssh-key-path <path>` | Optional: replaces the registered SSH key of each remote workload node, for volume shipping, image releases and pre-pulls. |
-| `--port <port>` | Optional: Specifies the port for execution. |
 | `--expose-container-ports <ports>` | Comma-separated Service/container ports; multiple matched resources consume values by resource index. |
 | `--expose-host-ports <ports>` | Comma-separated host ports paired with container ports by resource/port index. |
 | `--local-proxy` | Starts the development path proxy after the expose runner creates its port-forwards. |
@@ -1909,9 +2150,9 @@ Runs specified scripts using various runners.
 | `--image-name <image-name>` | Optional: Specifies the image name for test execution. |
 | `--source-revision <sha>` | For instance: run the image released for this exact source revision, by digest (CI image latest, or a build from --build-path). |
 | `--build-path <dir>` | For instance with --source-revision: build that image from this checkout on the host. |
-| `--image <image>` | Container image the deployment pulls and runs (sync). |
-| `--runtime-image <name>` | src/runtime/<name> image family the cluster runner brings up (default "express"). |
-| `--versions <deployment-versions>` | Comma-separated blue/green deployment versions (sync); unset resolves the next colour. |
+| `--image <image>` | Container image a development sync or a deploy runs. A deployment names its own. |
+| `--runtime-image <name>` | Refused: the catalog of each deployment declares the datastores of cluster. |
+| `--versions <deployment-versions>` | Refused: sync and cluster deploy the colour their plan selects. |
 | `--container-name <container-name>` | Optional: Specifies the container name for test execution. |
 | `--namespace <namespace>` | Optional: Specifies the namespace for test execution. |
 | `--tty` | Enables TTY for the container in deploy-job. |
@@ -1925,33 +2166,27 @@ Runs specified scripts using various runners.
 | `--kind-type <kind-type>` | Specifies the kind of Kubernetes resource (e.g., Job, Deployment) for deploy-job. |
 | `--force` | Forces operation, overriding any warnings or conflicts. |
 | `--tls` | Enables TLS for the runner execution. |
-| `--reset` | Resets the runner state before execution. |
-| `--dev-proxy-port-offset <port-offset>` | Sets a custom port offset for development proxy. |
+| `--reset` | For cluster: plans the removal of the cluster runtime of this host; it runs no data operation and takes --confirm-reset. For instance-build-manifest --build: removes the earlier image first. |
+| `--confirm-reset <token>` | For cluster --reset: the token of the cluster and plan the reset removes; --dry-run prints it. |
+| `--allow-production-reset` | For cluster --reset: the second approval a production reset needs. |
 | `--host-network` | Enables host network mode for the runner execution. |
 | `--requests-memory <requests-memory>` | Requests memory limit for the runner execution. |
 | `--requests-cpu <requests-cpu>` | Requests CPU limit for the runner execution. |
 | `--limits-memory <limits-memory>` | Sets memory limit for the runner execution. |
 | `--limits-cpu <limits-cpu>` | Sets CPU limit for the runner execution. |
 | `--resource-template-id <resource-template-id >` | Specifies a resource template ID for the runner execution. |
-| `--expose` | Enables exposure-only behavior in compatible runners; the expose runner itself does not require this flag. |
-| `--conf-server-path <conf-server-path>` | Sets a custom configuration server path. |
-| `--underpost-root <underpost-root>` | Sets a custom Underpost root path. |
+| `--expose` | For instance: prints the hosts of the instances and deploys nothing. The expose runner does not take it. |
 | `--cmd-cron-jobs <cmd-cron-jobs>` | For sync: the pre-script commands each CronJob runs before its jobs (passed to cron --setup-start as --cmd). |
 | `--deploy-id-cron-jobs <deploy-id-cron-jobs>` | Cron deploy-id to set up during sync; defaults to dd.cron, "none" skips cron setup entirely. |
 | `--timezone <timezone>` | Sets the timezone for the runner execution. |
 | `--kubeadm` | Sets the kubeadm cluster context for the runner execution. |
 | `--k3s` | Sets the k3s cluster context for the runner execution. |
 | `--kind` | Sets the kind cluster context for the runner execution. |
-| `--traffic <traffic>` | Blue/green traffic colour to bake into generated manifests (default: blue); the colour `promote`, `instance` and `instance-promote` route to. `stop` accepts a comma list, e.g. blue,green. |
+| `--traffic <traffic>` | Blue/green colour. promote and instance-promote route to it and never select one; instance deploys it, and without it deploys the colour that takes no traffic. `stop` accepts a comma list, e.g. blue,green. |
 | `--git-clean` | Runs git clean on volume mount paths before copying. |
-| `--deploy-id <deploy-id>` | Sets deploy id context for the runner execution. |
-| `--user <user>` | Sets user context for the runner execution. |
+| `--deploy-id <deploy-id>` | The runtime deployment the runner acts on, such as dd-core. It is never a repository or a configuration id. |
 | `--hosts <hosts>` | Comma-separated list of hosts for the runner execution. |
-| `--split <mb>` | Zip part size in MB for push-bundle, or "none" to upload a single zip. Defaults to 8. |
-| `--release <release-id>` | For push-bundle: the deploy release the client bundle belongs to. |
-| `--bundle <reference>` | For pull-bundle and verify-bundle: the exact client bundle, <release-id>/<build-id>@sha256:<digest>. For prune-bundles: the comma-separated bundles to keep. |
 | `--instance-id <instance-id>` | Sets instance id context for the runner execution. |
-| `--pid <process-id>` | Sets process id context for the runner execution. |
 | `--timeout-response <duration>` | Sets HTTPProxy per-route response timeout (e.g., "1s", "300ms", "infinity"). |
 | `--timeout-idle <duration>` | Sets HTTPProxy per-route idle timeout (e.g., "10s", "infinity"). |
 | `--retry-count <count>` | Sets HTTPProxy per-route retry count (e.g., 3). |
@@ -1960,39 +2195,46 @@ Runs specified scripts using various runners.
 | `--disable-http3` | Omits the QUIC/HTTP3 listener config and the Alt-Svc advertisement from Gateway API manifests. |
 | `--quic-port <port>` | UDP port advertised for QUIC/HTTP3 in generated Gateway API manifests (default 443). |
 | `--repo-engine-private <repo>` | Private configuration repository the pull runner checks out, as owner/repo or a clone URL. Defaults to the private repo derived from the engine source. |
-| `--disable-private-conf-update` | Disables updates to private configuration during execution. |
+| `--deployment <deployment-id>` | For sync, instance, promote and instance-promote: the deployment descriptor the workload or instance family runs, with its image digest, immutable configuration and colours. A production target needs one. |
 | `--logs` | Streams logs during the runner execution. |
 | `--monitor-status <status>` | Sets the status to monitor for pod/resource (default: "Running"). |
 | `--monitor-status-kind-type <kind-type>` | Sets the Kubernetes resource kind type to monitor (default: "pods"). |
 | `--monitor-status-delta-ms <milliseconds>` | Sets the polling interval in milliseconds for status monitoring (default: 1000). |
 | `--monitor-status-max-attempts <attempts>` | Sets the maximum number of status check attempts (default: 600). |
-| `--dry-run` | Preview operations without executing them. |
-| `--json` | For get-traffic: prints the report as one JSON document on stdout; progress goes to stderr. |
+| `--dry-run` | Preview operations without executing them. For template-deploy and ssh-deploy: prints each push and each dispatch, and sends none. For promote, instance-promote, sync and instance: prints the plan and changes nothing. |
+| `--json` | Prints the result as one JSON document on stdout (every runner but expose and deploy-job). |
 | `--no-probe` | For get-traffic: prints the cluster inventory and probes no public URL. |
 | `--probe-concurrency <n>` | For get-traffic: public URLs probed at once (default: 8). Each URL is probed once per run. |
 | `--probe-timeout <seconds>` | For get-traffic: limit of each public probe, redirects included (default: 12). |
 | `--probe-budget <seconds>` | For get-traffic: limit of the whole probe phase; the probes it stops show as over-budget (default: 0, none). |
 | `--max-probes <n>` | For get-traffic: probes at most this many URLs and reports the rest as skipped (default: 0, every URL). |
-| `--from-n-commit <n>` | Number of commits back to use for message propagation in template-deploy (default: 1, last commit only). |
-| `--create-job-now` | After applying cron manifests, immediately create a Job from each CronJob (forwarded to cron runner). |
+| `--from-n-commit <n>` | For template-deploy: the number of latest commits the change summary covers (default: 1). |
 | `--host-aliases <host-aliases>` | Adds entries to the Pod /etc/hosts via hostAliases. Format: semicolon-separated entries of "ip=hostname1,hostname2" (e.g., "127.0.0.1=foo.local,bar.local;10.1.2.3=foo.remote,bar.remote"). |
-| `--copy` | Copies the runner output to the clipboard (supported by: generate-pass, template-deploy-local). |
-| `--skip-full-build` | Skip client bundle rebuild; triggers pull-bundle in container startup (supported by: sync, template-deploy). |
-| `--pull-bundle` | Explicitly download the pre-built client bundle from Cloudinary inside the container (supported by: sync, template-deploy). Use together with --skip-full-build. |
-| `--remove` | Remove/teardown resources |
-| `--test` | Enables test/generic-purpose mode for the runner (e.g. resolve no runtime repository of its own). |
-| `--branch <branch>` | Sets the branch for git operations (default: current branch). |
+| `--skip-full-build` | For sync: the container restores the client bundle of the release and builds no client. |
+| `--pull-bundle` | Explicitly download the pre-built client bundle from Cloudinary inside the container (supported by: sync). Use together with --skip-full-build. |
+| `--test` | Refused by ssh-deploy: use --engine-workflow. |
+| `--engine-workflow` | For ssh-deploy: dispatches the CD workflow of the engine monorepo, not of the workload source repository. |
+| `--cd` | For template-deploy: after the build pipeline, the engine CI of --deploy-id dispatches its CD. Without it the pipeline requests no CD. |
+| `--sync` | For template-deploy --cd, ssh-deploy and deploy-state: the sync-and-deploy operation. It pins the approved source and configuration, reconciles them on the target, then deploys. Not with --init. |
+| `--init` | For template-deploy --cd, ssh-deploy and deploy-state: the init operation, the first deployment of a target that has none. Not with --sync. Without --sync and --init the operation is deploy: the published state, deployed again. |
+| `--build-bundle` | For template-deploy --cd: builds the client bundle of --deploy-id on this host and publishes it before the dispatch. |
 | `--pr` | For template-deploy: publishes the checked out development branch and opens or updates its pull request into the default branch, and dispatches no workflow. Needs --issue; --force replaces a diverged branch with a lease. |
 | `--issue <reference>` | For template-deploy --pr: the open Issue the development records: 123, owner/repo#123 or its URL. |
 | `--keep-issue-open` | For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes). |
-| `--plan` | For template-deploy: reads every input and stores only the lifecycle plan record; pushes, publishes and deploys nothing. |
-| `--execute` | For template-deploy: runs the local stages of a stored plan (--plan-id) into a run directory. |
-| `--deploy` | For template-deploy: checks a validation deployment of one deploy id of a plan; applies nothing. |
-| `--plan-id <plan-id>` | For template-deploy --execute and --deploy: the plan id. |
-| `--channel <channel>` | For template-deploy --plan: the source channel, public or private. |
-| `--environment <environment>` | For template-deploy: validation, development or production. |
+| `--plan` | For template-deploy: reads every input and stores only the lifecycle plan record, with the dry-run validation of the package, image and deployment layers; pushes, publishes and deploys nothing. |
+| `--execute` | For template-deploy: runs the local stages of a stored plan (--plan-id) into a run directory. A signal stops the stage that runs and its child processes; a run that skips a requested stage is not a release. |
+| `--deploy-plan` | For template-deploy: the deployment stage of a stored plan. It checks a validation deployment of one deploy id (--plan-id, --deploy-id) and applies nothing. It selects no deployment operation. |
+| `--plan-id <plan-id>` | For template-deploy --execute and --deploy-plan: the plan id. |
+| `--channel <channel>` | For template-deploy --plan: the source channel, public or private: where sources and configuration come from. It never selects a registry or a package visibility (UNDERPOST_PACKAGE_REGISTRY, UNDERPOST_PACKAGE_VISIBILITY) or an environment. |
 | `--all-configs` | For template-deploy --plan: every deploy id of the private configuration. |
 | `--build-images` | For template-deploy --execute: builds the product images in local container storage. |
+| `--resume <id>` | For template-deploy --execute: runs again each stage of a run that did not succeed, or whose inputs or artifacts changed, and keeps the others. An external stage that stopped while it ran is queried, not repeated. For cluster: the operation of an earlier bootstrap with the same plan; its finished stages do not run again. |
+| `--rollback` | For template-deploy --deploy-plan: names the digest a rollback of --deploy-id returns to: the newest earlier ready one. For promote and instance-promote with --deployment: routes back to the previous colour of the deployment. |
+| `--all` | For promote: every deployment of the route table, in place of --deploy-id. |
+| `--instance-only` | For instance and instance-promote: acts on the one instance --instance-id names, not on its family. |
+| `--render-only` | For sync: writes the manifests and the router table of the deployment, and reaches no host and no cluster. |
+| `--recover` | For deploy-state, promote, instance-promote, sync and instance: also starts from an inconsistent target, and closes the operations that stopped when it succeeds. Examine the target first. |
+| `--apply` | For template-deploy --deploy-plan: applies the checked validation deployment and records it. Absent by default. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2007,7 +2249,7 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 
 | Argument | Description |
 | --- | --- |
-| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, runtime, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, runtime:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
+| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, runtime, pwa-builder, cli, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, runtime:unit, pwa-builder:unit, cli:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
 
 ### Options
 
@@ -2019,6 +2261,7 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 | `--print` | Prints the resolved selector on stdout and exits, for a CI step to read. |
 | `--deploy-list <deploy-list>` | A comma-separated list of deployment IDs to run the suite inside. |
 | `--grep <pattern>` | Runs only tests whose name matches the pattern. |
+| `--product-context <deploy-ids>` | Runs the projects of these products too. The checkout must hold each package their catalogs pin; the manifest stays unchanged. |
 | `--watch` | Keeps the runner open and re-runs affected suites on change. |
 | `--no-coverage` | Skips coverage instrumentation and reporters. |
 | `--footprint <footprint>` | How much of the machine the run can use. One of: safe, balanced, ci. safe One project per fresh process, one worker, one file and one test at a time, inside a host budget. The default. balanced One project per fresh process, two workers, parallel files where the project permits, inside a host budget. ci The whole selection in one process, on the Vitest default workers. For a runner that owns its machine. |
@@ -2035,6 +2278,8 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 | `--pod-name <pod-name>` | Waits for this cluster object to reach --pod-status instead of running tests. |
 | `--pod-status <pod-status>` | Status --pod-name waits for (default: "Running"). |
 | `--kind-type <kind-type>` | Kind --pod-name queries (default: "pods"). |
+| `--playwright <script>` | Runs this Playwright script in the cluster and copies the file it writes to the host, instead of running tests. |
+| `--artifact <pod-path[,host-path]>` | For --playwright: the file the script writes, and its host copy. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2058,8 +2303,8 @@ General-purpose Docker Compose development pipeline (mirrors the Kubernetes dev 
 | `--install` | Install Docker Engine and the Compose v2 plugin on RHEL/Rocky hosts. |
 | `--reset` | Comprehensive teardown (equivalent to cluster --reset): removes all stack containers, the network, named volumes (destroys data), orphans, and generated artifacts. |
 | `--force` | Force reinstall (--install), remove volumes (--down), or also drop the env-file (--reset). |
-| `--deploy-id <deploy-id>` | Deployment to run as the app container (default: dd-default). 'dd-default' self-bootstraps a fresh engine; any other id runs the standard 'underpost start' command (mirrors src/cli/deploy.js). |
-| `--docker-compose-id <docker-compose-id>` | Selects a custom-workflow stack at engine-private/conf/<deploy-id>/docker-compose/<docker-compose-id>/. Its compose.env is operator-owned; docker-compose.yml and nginx.conf are rendered from the stack the project declares in src/projects/<project>/compose-stack.js, else used as-is. e.g. --deploy-id dd-cyberia --docker-compose-id cyberia for the Cyberia MMO ecosystem. |
+| `--deploy-id <deploy-id>` | Deployment to run as the app container (default: dd-default). 'dd-default' self-bootstraps a fresh engine; any other id runs the standard 'underpost start' command (mirrors packages/underpost-cli/src/cli/deploy.js). |
+| `--docker-compose-id <docker-compose-id>` | Selects a custom-workflow stack at engine-private/conf/<deploy-id>/docker-compose/<docker-compose-id>/. Its compose.env is operator-owned; docker-compose.yml and nginx.conf are rendered from the stack the project declares in the composeStacks hook of its catalog, else used as-is. e.g. --deploy-id dd-shop --docker-compose-id shop. |
 | `--env <env>` | Deployment environment of a non-default deploy id or a custom stack (default: development). |
 | `--generate` | Render dynamic supporting files (nginx router config, env-file, app-command override). |
 | `--up` | Start the full stack detached (regenerates config first). |
@@ -2206,6 +2451,49 @@ Manages baremetal server operations, including installation, database setup, com
 
 ---
 
+## underpost contract
+
+The machine contract of this CLI: its name, its major version and its capabilities. Another program reads it before it runs a capability.
+
+**Usage:** `underpost contract [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--json` | Prints the contract as one JSON document. |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `run [options] <capability>` | Runs one capability of the contract: reads one JSON request on stdin ({ schemaVersion: 1, requestId, capability, input }), prints one JSON envelope on stdout ({ schemaVersion, requestId, ok, capability, data } or { ..., ok: false, error: { code, message } }) and logs on stderr. Exit code 0 is success, 1 a capability that failed, 2 a request refused before it ran. It ends when its caller ends. |
+
+---
+
+## underpost contract run
+
+Runs one capability of the contract: reads one JSON request on stdin ({ schemaVersion: 1, requestId, capability, input }), prints one JSON envelope on stdout ({ schemaVersion, requestId, ok, capability, data } or { ..., ok: false, error: { code, message } }) and logs on stderr. Exit code 0 is success, 1 a capability that failed, 2 a request refused before it ran. It ends when its caller ends.
+
+**Usage:** `underpost contract run [options] <capability>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `capability` | The capability to run: one name of `underpost contract`. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--input <json>` | The input of the capability alone, instead of a request on stdin. |
+| `--major <major>` | The contract major the caller supports: another major is refused before it runs. |
+| `-h, --help` | display help for command |
+
+---
+
 ## underpost package
 
 Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins.
@@ -2232,10 +2520,17 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 | `--lock` | With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its complete plan. npm resolves the lockfile without install scripts; nothing else changes. |
 | `--image-context <dir>` | With --plan: writes the build context of the product image into an empty directory: the modules of the plan, the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. |
 | `--boundary <package>` | Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move with it, become a dependency or load through a workspace contract before the sources move. Reads only. |
+| `--edges` | Lists the import edges between the owners of the checkout (each workspace package, each product, the application and the engine): direction, phase, kind and policy, with the totals by direction. Reads only. |
 | `--export <package>` | Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git repository with no remote and no commit. |
 | `--out <dir>` | For --export: an absent or empty directory outside the checkout. |
 | `--lock-package <package>` | Writes the lockfile of a package projection (underpost-runtime, underpost or pwa-builder): npm resolves its manifest alone, with no install script. |
-| `--json` | With --dependency-inventory, --plan, --boundary or --export: prints JSON. |
+| `--application-template <dir>` | Writes the application template archive and its manifest (version, digest, project schema, file digests) into a directory: the base application by its allowlist, with no secret, private tree or dependency. |
+| `--template-version <version>` | For --application-template: the template version; the catalog one by default. |
+| `--stage-cli <dir>` | Packs the Underpost CLI package into a directory as underpost-cli.tgz, the archive an image build context carries, and prints its path. |
+| `--write-manifest <file>` | Writes the package manifest of one deploy id under its product identity (the bin map of its catalog) to a file; nothing else changes. |
+| `--runtime-map` | Prints the runtime map of the deploy ids (every configured one by default), generated from their catalogs: runtime family, image target, entry points, image lockfile, system tools and artifacts, beside the image the current workload manifests start. Reads only. |
+| `--switch-plan <dir>` | Writes the manifest switch plan of the deploy ids into an absent or empty directory outside the checkout: for each workload manifest, the current one, the one that starts the product image, their diff and the checks. Reads the generated manifests; writes nothing else and applies nothing. |
+| `--json` | With --dependency-inventory, --plan, --boundary, --edges, --export, --stage-cli, --runtime-map or --switch-plan: prints JSON. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2266,23 +2561,31 @@ Security audit through the Socket.dev free plan: dependency security (advisories
 
 ## underpost graphify
 
-Builds the code graph of this checkout with the pinned Graphify release, code only. It commits GRAPH_REPORT.md and its stamp in docs/graphify-out.
+Builds the code graph of a checkout with the pinned Graphify release, code only, and stamps it. The graph directory is --out, else ENGINE_GRAPH of the workspace catalog.
 
-**Usage:** `underpost graphify [options]`
+**Usage:** `underpost graphify [options] [path]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `path` | The checkout. (default: ".") |
 
 ### Options
 
 | Option | Description |
 | --- | --- |
+| `--out <dir>` | The graph directory, relative to the checkout; ENGINE_GRAPH of the workspace catalog by default. |
 | `--check` | Checks the code graph against the work tree, without Graphify and without a write; fails when it is stale. |
 | `--revision <revision>` | Checks the code graph that this commit holds, instead of the work tree. |
+| `--json` | Prints the result as one JSON document on stdout; a stale graph is then a result ({"fresh":false}), not a failure. |
 | `-h, --help` | display help for command |
 
 ---
 
 ## underpost release
 
-Release orchestrator for building new versions and deploying releases of the Underpost CLI.
+Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle.
 
 **Usage:** `underpost release [options] [version]`
 
@@ -2296,12 +2599,12 @@ Release orchestrator for building new versions and deploying releases of the Und
 
 | Option | Description |
 | --- | --- |
-| `--build` | Builds a new version: tests template, bumps versions, rebuilds manifests and configs. |
-| `--deploy` | Deploys the release: syncs secrets, commits, and pushes to remote repositories. |
-| `--ci-push <deploy-id>` | Local equivalent of engine-*.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. Accepts the suffix (e.g., "cyberia"), "dd-cyberia", or "engine-cyberia". |
+| `--build` | Deprecated legacy flow: tests the template, bumps versions, rebuilds manifests and configs. The release authority is `underpost run template-deploy`. |
+| `--deploy` | Deprecated legacy flow: syncs secrets, commits and pushes to remote repositories. It is not the release authority: use `underpost run template-deploy`, whose publication and production stages are gated. |
+| `--ci-push <deploy-id>` | Local equivalent of engine-*.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop". |
 | `--message <message>` | Commit message for --ci-push or --pwa-build (defaults to last commit of the engine repository). |
 | `--pwa-build` | Runs the pwa-microservices-template update flow: always re-clones, syncs engine sources, installs, builds, and pushes. |
-| `--dry-run` | For --build: previews version-bump changes (per-file substitution counts) without writing files or running downstream commands. |
+| `--dry-run` | For --build: previews version-bump changes (per-file substitution counts) without writing files or running downstream commands. For --generic-target: prints the plan and writes nothing. |
 | `--mongo-host <host>` | For --build: override DB_HOST in the template .env.example for the smoke test (e.g., "192.168.1.82:27017"). |
 | `--mongo-user <user>` | For --build: override DB_USER in the template .env.example for the smoke test. |
 | `--mongo-password <password>` | For --build: override DB_PASSWORD in the template .env.example for the smoke test. |
@@ -2316,6 +2619,9 @@ Release orchestrator for building new versions and deploying releases of the Und
 | `--fallback <message>` | For --change-summary: the only entry of the summary when none is received and the latest commits hold none. |
 | `--format <format>` | For --change-summary: json (to forward), message (to commit: one line per entry, then the trailer) or markdown. (default: "json") |
 | `--github-env` | For --change-summary: also append CHANGE_SUMMARY (json) and CHANGE_MESSAGE (message) to the file GITHUB_ENV names. |
+| `--cluster-manifests` | Writes the deployment manifests of dd for both environments; reads no cluster. |
+| `--generic-target <deploy-id>` | Writes the CD workflow of a generic target from the template of deploy/lib/generic: create, update or unchanged. It refuses a target whose product owns its workflow or a lifecycle script. |
+| `--check-workflows` | Refuses a CD workflow that breaks the contract of its deployment, a member of the cluster with no workflow and a generic target that owns a lifecycle script. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2330,8 +2636,8 @@ Source channels, the Release Job and the release store.
 
 | Argument | Description |
 | --- | --- |
-| `operation` | repository: the repository of a source channel; job: run a Release Job; prune: remove the release workspaces of the store. |
-| `subject` | The public repository (repository), the release id (job), or the release to keep (prune). |
+| `operation` | repository: the repository of a source channel; job: run a Release Job; workspace: fetch the exact source revision of a release into the release store; prune: remove the release workspaces of the store. |
+| `subject` | The public repository (repository), the release id (job, workspace), or the release to keep (prune). |
 
 ### Options
 
@@ -2342,14 +2648,71 @@ Source channels, the Release Job and the release store.
 | `--image <image>` | For job: the container image the Job runs. |
 | `--cmd <command>` | For job: the shell command line the Job runs. |
 | `--env <env>` | For job: the deployment environment. (default: "production") |
-| `--scope <scope>` | For job: the configuration scope whose `app apply` Secret the Job reads, e.g. data-release. |
+| `--scope <scope>` | For job: the configuration scope of its Secret, e.g. data-release. Outside production: its `app apply` Secret. |
+| `--deployment <deployment-id>` | For job: the engine deployment whose immutable data-release Secret the Job reads; in production the newest verified one otherwise. |
+| `--group <group-id>` | For job: the release group that records the step of the Job. |
+| `--step <step>` | For job, with --group: the release step the Job is, e.g. data.runtime-indexes. |
 | `--set-env <list>` | For job: plain environment values, as KEY=value,KEY=value. |
 | `--node-name <node-name>` | For job: pins the Job to the node that holds the release store. |
 | `--namespace <namespace>` | For job: the namespace of the Job; without it, conf.cluster.json places release Jobs. |
-| `--store <path>` | For job and prune: the release store path on the node. |
+| `--record <json>` | For workspace: what the release is built from, a JSON object that names sourceRepository and sourceRevision. |
+| `--fetch-from <repository>` | For workspace: where the source is fetched from (owner/repo, a URL or a path); sourceRepository by default. |
+| `--store <path>` | For job, workspace and prune: the release store path on the node. |
 | `--timeout <seconds>` | For job: the deadline of the Job, in seconds. (default: "3600") |
 | `--image-pull-policy <policy>` | For job: Always, IfNotPresent or Never. (default: "IfNotPresent") |
 | `--dry-run` | For job: print the Job manifest and run nothing. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost deployment
+
+The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub.
+
+**Usage:** `underpost deployment [options] <operation> <subject>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `operation` | plan: create the descriptor of a deployment and print its id (immutable in production, ephemeral elsewhere); build: build its image from a staged context of exact commits, with its SBOM and provenance, and put it on its nodes; record: record a state and what it produced; configure: create the immutable ConfigMaps and Secrets of an immutable deployment, or record the image and start of an ephemeral one; verify: compare the pods with the descriptor; recover: close a deployment whose run stopped, printing its rollback inputs; check-pod: inside a production pod, check its mount, Secret, image and credentials before it starts; show: print a descriptor; rollback-target: print the newest verified deployment; group-plan, group-step, group-check, group-restore-point, group-show, group-recover: the release group of one coordinated release; prune-plan: the read-only retention plan of the immutable objects of a workload; prune-apply: delete the eligible objects of a reviewed plan. |
+| `subject` | The deploy id (plan, show, rollback-target, group-plan, group-show, prune-*), the deployment id (build, record, configure, verify, recover, show), the release group id (group-*), or the configuration mount (check-pod). |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--env <env>` | For plan, show, rollback-target and the group operations: the environment. (default: "production") |
+| `--channel <channel>` | For plan: the source channel, public or private. (default: "private") |
+| `--instances <list>` | For plan: the instances the deployment carries, comma-separated. |
+| `--nodes <list>` | For plan: the workload nodes, comma-separated. |
+| `--replicas <n>` | For plan: the replicas its rollout resolved; a later rollout of it keeps the count. |
+| `--state <state>` | For record and verify: the state the deployment moves to. |
+| `--image <reference>` | For record: the image reference with its digest, <name>@sha256:<hex>. |
+| `--node-digests <list>` | For record: the digest each workload node holds, <node>=sha256:<hex>,... |
+| `--bundle <reference>` | For record: the client bundle reference the pods restore. |
+| `--content-release <id>` | For record: the content release the deployment promotes. |
+| `--colour <colour>` | For record and verify: the candidate colour. |
+| `--previous-colour <colour>` | For record: the colour that served before the deployment. |
+| `--previous-content-release <id>` | For record: the content release that served before the promotion started; a recovery restores it. |
+| `--error <message>` | For record: the failure of the state, stored redacted. |
+| `--intent <kind>` | For record: the side effect about to start, distribute or configure; its completing state records its result. |
+| `--config-commit <commit>` | For configure: the configuration repository commit; its default head otherwise. |
+| `--except <deployment-id>` | For rollback-target: a deployment that is not its own target. |
+| `--field <path>` | For show and group-show: print one value, e.g. sources.workload.commit. |
+| `--instance <family>` | For plan: the instance family the deployment deploys, e.g. mmo-server. |
+| `--group <group-id>` | For plan: the release group the deployment belongs to. |
+| `--ssh-key-path <path>` | For build: replaces the registered SSH key of each workload node. |
+| `--step <step>` | For group-step: the release step, e.g. engine.built. |
+| `--begin` | For group-step: record the intent of the step before its side effect. |
+| `--done` | For group-step: record that the step ended. |
+| `--failed` | For group-step: record that the step failed; --error says why. |
+| `--result <list>` | For group-step: the result of the step, key=value,...; names and digests only. |
+| `--retention-days <days>` | For prune-plan and prune-apply: the retention period; nothing is eligible without it. |
+| `--plan <digest>` | For prune-apply: the digest of the reviewed retention plan. |
+| `--reference <backup>` | For group-restore-point: the backup that restores the data of the release. |
+| `--verified-by <operator>` | For group-restore-point: the operator who verified the restore point. |
+| `--dry-run` | For configure: resolve and check, create nothing. For verify: report, record nothing. |
 | `-h, --help` | display help for command |
 
 ---

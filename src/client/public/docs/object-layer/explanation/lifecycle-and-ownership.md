@@ -33,7 +33,7 @@ immutable document per definition:
 Reads are public. A write names its actor from the session (`req.auth.user`), never from the
 body: the owner of a copy is the principal that stored it, an admin overrides, and everyone
 else is refused with `403` before anything is written. Route guards (`moderatorGuard`,
-`adminGuard`) say who may call; `assertOwnerOrAdmin` in `src/server/security/auth.js` says who
+`adminGuard`) say who may call; `assertOwnerOrAdmin` in `src/runtime/express/security/auth.js` says who
 may act on one resource.
 
 ## Purge
@@ -73,7 +73,7 @@ definition unbinds it on its next reconciliation (`cyberia content catalog recon
 ## Cache
 
 Every host caches what it serves in Valkey through the platform cache
-(`src/server/storage/cache.js`), never as its source of truth. A list or a definition by key is
+(`src/runtime/express/storage/cache.js`), never as its source of truth. A list or a definition by key is
 kept for the registry policy (5 min) and invalidated by every write to the host's `ObjectLayer`
 collection: publication, a cache copy, a lifecycle change, a delete, a catalog binding. What is
 derived from a render (metadata, upscaled render, idle preview, animation) is addressed by the

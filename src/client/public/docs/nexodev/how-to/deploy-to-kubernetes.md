@@ -165,7 +165,7 @@ kubectl rollout status deployment/dd-cyberia-development-blue -n default
 node bin deploy dd-cyberia development --sync-static --kubeadm
 ```
 
-Anything found in neither place falls through to the shared default page, which answers 404 and is never cached. `node bin run cluster --dev` runs both passes for you; see [Main cluster lifecycle commands](../reference/cluster-lifecycle.md).
+Anything found in neither place falls through to the shared default page, which answers 404 and is never cached. `node bin run cluster --env development` runs both passes for you; see [Main cluster lifecycle commands](../reference/cluster-lifecycle.md).
 
 Every traffic switch runs the same pass from the colour it now routes to, once that colour serves: `run sync`, `run promote`, a revert and a monitor failover. The volume holds the build of the serving colour, never the build of the colour it replaced. A document the new colour lacks keeps the copy the volume already holds; a document in neither place fails the switch.
 
@@ -451,15 +451,15 @@ node bin deploy dd-old-service production --restore-hosts
 
 ```bash
 # Match every Service containing "dd-api" and expose remote port 8080.
-node bin run expose dd-api --dev --kind --expose-container-ports 8080 --expose-host-ports 8080
+node bin run expose dd-api --env development --expose-container-ports 8080 --expose-host-ports 8080
 
 # Multiple literal partial names are comma-separated. If no Service matches,
 # the runner falls back to matching Pod names and their declared container ports.
-node bin run expose mongo,valkey --dev --kind --namespace default
+node bin run expose mongo,valkey --env development --namespace default
 
 # Two matched Services consume ports by the same index:
 # mongo -> 27017:27017, valkey -> 6379:6379
-node bin run expose mongo,valkey --dev --kind \
+node bin run expose mongo,valkey --env development \
   --expose-container-ports 27017,6379 --expose-host-ports 27017,6379
 
 # In another terminal, access the service
@@ -586,11 +586,14 @@ ls -la /home/dd/engine/volume/
 # View router configuration
 node bin deploy dd-app development --info-router
 
-# Check production deployment status
-node bin run status dd-app --namespace default --kubeadm
+# Check the live colour and the public URLs of a production deployment
+node bin run get-traffic --deploy-id dd-app --env production
 
-# Check development status (`dd` expands engine-private/deploy/dd.routes)
-node bin run status dd --dev --namespace default --kind
+# Check every deployment of engine-private/deploy/dd.routes in development
+node bin run get-traffic --env development
+
+# Check the namespaces and the workloads of the cluster
+node bin namespace status
 
 # View all resources for deployment
 kubectl get all -l app=dd-app -n default

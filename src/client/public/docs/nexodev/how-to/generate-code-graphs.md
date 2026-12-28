@@ -4,12 +4,13 @@ A code graph is an architecture report of one repository. [Graphify](https://pyp
 builds it from the code alone: no model, no API key and no network. A release builds the graph of each
 repository that declares one, and the later stages check it against the revision they ship.
 
-`src/server/release/graphify.js` is the adapter. A product CLI calls it from its release commands, and
-`underpost graphify` calls it for the engine.
+`packages/underpost-cli/src/server/release/graphify.js` is the adapter, and `underpost graphify` is its only entry. A product
+CLI runs `underpost graphify <checkout> --out <dir>` from its release commands; without `--out` the command builds the engine
+graph.
 
 ## Install Graphify
 
-The platform pins one Graphify release: `GRAPHIFY_VERSION` in `src/server/release/graphify.js`. Every
+The platform pins one Graphify release: `GRAPHIFY_VERSION` in `packages/underpost-cli/src/server/release/graphify.js`. Every
 host and runner that builds a graph uses this version. Graphify needs Python 3.10 or later. Rocky Linux 9
 and RHEL 9 have Python 3.9 as `python3`, so install Python 3.11 from AppStream:
 
@@ -45,7 +46,7 @@ again. A graph that another version built is stale.
 | `.graphifyignore`             | The root of a repository | What Graphify scans, in `.gitignore` syntax               |
 | `.graphifyrc`                 | The root of a repository | Graphify options, such as language mappings; optional     |
 
-The platform default is off: `graphify: false` in `EMPTY_CATALOG` of `src/server/build/catalog.js`.
+The platform default is off: `graphify: false` in `EMPTY_CATALOG` of `packages/underpost-cli/src/server/build/catalog.js`.
 Cyberia sets `graphify: true` in `src/projects/cyberia/catalog-cyberia.js`, and declares a graph
 directory for each code repository:
 
@@ -84,7 +85,7 @@ Each stage reads the flag again. To release without code graphs, give `--no-grap
 ```bash
 cyberia release build --commit --no-graphify
 cyberia release lock --commit --no-graphify
-cyberia release publish --private --no-graphify
+cyberia release publish --channel private --no-graphify
 ```
 
 A stage never builds a graph that an earlier stage skipped. When the graphs are on, `lock` and `publish`
@@ -157,13 +158,15 @@ The engine declares its graph in `ENGINE_GRAPH` of `src/projects/underpost/catal
 commits only two files of `docs/graphify-out`: `GRAPH_REPORT.md` and `graph.stamp.json`. The engine
 `graph.json` is large, so it stays local with the other Graphify files.
 
-| Command                                   | Does                                                             |
-| ----------------------------------------- | ---------------------------------------------------------------- |
-| `underpost graphify`                      | Builds the graph of the checkout, unless it is fresh             |
-| `underpost graphify --check`              | Checks the graph against the work tree; exits 1 when it is stale |
-| `underpost graphify --revision <rev>`     | Checks the graph that a commit holds                             |
-| `underpost release --build`               | Builds the graph as its last step, after all other regenerations |
-| `underpost release --build --no-graphify` | Builds the release without the graph                             |
+| Command                                   | Does                                                                  |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `underpost graphify`                      | Builds the graph of the checkout, unless it is fresh                  |
+| `underpost graphify --check`              | Checks the graph against the work tree; exits 1 when it is stale      |
+| `underpost graphify --revision <rev>`     | Checks the graph that a commit holds                                  |
+| `underpost graphify <path> --out <dir>`   | Builds the graph of another checkout in the directory `--out` names   |
+| `underpost graphify ... --check --json`   | Prints `{"fresh":true}` or `{"fresh":false,"reason":...}` and exits 0 |
+| `underpost release --build`               | Builds the graph as its last step, after all other regenerations      |
+| `underpost release --build --no-graphify` | Builds the release without the graph                                  |
 
 `release --build --dry-run` does not touch the graph. `release --deploy` commits the graph files with
 the release.

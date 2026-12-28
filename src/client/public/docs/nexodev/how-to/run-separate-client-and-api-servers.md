@@ -64,7 +64,7 @@ both of them. Starting the client first fails with a message naming the missing 
       as the CORS origin of the `local-dev-api` configuration, and then loads that configuration —
       passing no origin here leaves the API on its base `local` configuration instead.
     - The API server will run on `http://localhost:4001` (`PORT + 1` from your `.env.development`).
-    - `src/dev.js` restarts the API server when a `.js`, `.mjs`, `.cjs` or `.json` file under `src/`
+    - `packages/underpost-cli/src/dev/watch.js` restarts the API server when a `.js`, `.mjs`, `.cjs` or `.json` file under `src/`
       changes, except under `src/client/`. It stops the server with `SIGINT`, and with `SIGKILL` after
       5 seconds, so a restart never waits for a process that ignores the signal. The output is never
       cleared. Ctrl+C stops the watcher and the server.
@@ -76,7 +76,7 @@ both of them. Starting the client first fails with a message naming the missing 
     npm run dev:client dd-default local default.net /
     ```
 
-    - This command starts the client development server using `src/client.dev.js`.
+    - This command starts the client development server using `packages/underpost-cli/src/dev/client-dev.js`.
     - `buildClientStaticConf()` derives the `local-dev-client` configuration from the API server's:
       `apiBaseHost` points at the API port, and the client's own port comes from the origin you gave
       the API server.
@@ -93,19 +93,20 @@ You should now have the API running on port 4001 and the client on port 4004, wi
 
 ## Run Behind the Dev Proxy With a Real Domain
 
-`node bin run dev` starts the same two servers behind a local dev proxy. A browser on this machine
+`node bin sandbox dev` starts the same two servers behind a local dev proxy. A browser on this machine
 then opens the real domain, for example `https://www.nexodev.org`, with a trusted local certificate.
 
 ```bash
-node bin run dev dd-core,nexodev,www.nexodev.org,/,localhost:3333 --tls
+node bin sandbox dev --deploy-id dd-core --sub-conf nexodev --host www.nexodev.org --path / \
+  --client-host-port localhost:3333 --tls
 ```
 
-The argument is `deployId,subConf,host,path,client-host:port`. The runner does these steps in order:
+Each value is a flag. The command does these steps in order:
 
 1. It opens a [Development Sandbox](run-a-development-sandbox.md) session: the MongoDB primary and
    Valkey of the local Kind cluster on `127.0.0.1:27017` and `127.0.0.1:6379`. The API server uses
-   this database. The runner refuses `--kubeadm` and `--k3s`: a fleet cluster is never a development
-   database.
+   this database. The session uses the Kind cluster of the sandbox only: a fleet cluster is never a
+   development database.
 2. It starts the API server, and waits until it is ready.
 3. It starts the client server, and waits until it is ready.
 4. It starts the dev proxy (`node src/proxy proxy ...`). The proxy sends `/api` and `/socket.io` to
@@ -119,7 +120,7 @@ The client configuration and the API CORS origins use the same port.
 The dev proxy serves a certificate this machine issues for itself, from `<tlsRoot>/<host>/`. It
 never reads or changes the stored certificates of the domain in `engine-private/ssl/`. When no
 certificate covers the host, or the certificate expires within 7 days, the proxy issues a new one with
-`scripts/ssl.sh`. The script uses mkcert `v1.4.4`, verifies the download against its pinned SHA-256,
+`packages/underpost-cli/scripts/ssl.sh`. The script uses mkcert `v1.4.4`, verifies the download against its pinned SHA-256,
 and installs the mkcert root CA in the system trust store of this machine, which `curl` and the RHEL
 browsers read. A browser on another machine must import `<tlsRoot>/<host>/rootCA.pem`. `underpost root --json`
 prints `tlsRoot`.

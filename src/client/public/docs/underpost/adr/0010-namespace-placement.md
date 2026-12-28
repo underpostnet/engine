@@ -53,7 +53,7 @@ resource ran. More defects shared the cause:
    scheduler. Each environment names its `routing` and `tls`, and `context` and `cluster` are `null` until
    an adoption writes them. A rerun keeps an existing file and refuses an invalid or older one. The package
    and the base template carry the same generator, so both write this file.
-5. **One resource catalog.** `NAMESPACE_RESOURCES` in `src/cli/namespace.js` names each resource: its
+5. **One resource catalog.** `NAMESPACE_RESOURCES` in `packages/underpost-cli/src/cli/namespace.js` names each resource: its
    role (workload, release, platform, operations, observability, datastore, addon, system), whether it
    is optional, the namespace its manifest fixes, the controllers, Services and cluster-scoped objects
    that identify it, and the endpoint keys and database providers that address it. Underpost owns the
@@ -86,7 +86,7 @@ resource ran. More defects shared the cause:
    profile. A container is the cluster of its service account: it declares nothing and verifies nothing.
    `HERMETIC_BUILD` and `OFFLINE_DRY_RUN` elide each cluster command before the target applies, so a
    local build needs no context.
-8. **One DNS rule.** `serviceDnsName` in `src/server/network/service-dns.js` builds
+8. **One DNS rule.** `serviceDnsName` in `packages/underpost-runtime/src/service-dns.js` builds
    `[<member>.]<service>.<namespace>.svc.<cluster domain>[:<port>]` for every module. `serviceHost` gives
    the short name only where the workloads and the release Jobs share the namespace of the Service.
 9. **Cross-namespace routes.** The Gateway admits routes of its own namespace, so the HTTPRoutes stay

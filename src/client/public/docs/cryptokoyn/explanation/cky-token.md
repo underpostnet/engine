@@ -14,7 +14,7 @@ cryptokoyn.net client                  provider choice, vault, sign-in
   │  POST /api/v1/wallet-account/challenge   → ERC-4361 message + single-use nonce
   │  POST /api/v1/wallet-account/sign-in     → signature verified, session token issued
   ▼
-engine (cryptokoyn.net host)           src/api/wallet-account, src/server/security/siwe.js
+engine (cryptokoyn.net host)           src/api/wallet-account, src/runtime/express/security/siwe.js
   │  WalletAccount: accountId, address, chainId, walletType, providerType, derivationPath
   ▼
 MongoDB (cryptokoyn.net)               public account metadata only

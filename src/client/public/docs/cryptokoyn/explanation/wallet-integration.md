@@ -15,8 +15,8 @@ which one signs (`src/client/components/wallet/WalletProvider.js`).
 | External wallets     | EIP-1193 + EIP-6963 discovery                 | `discoverExternalWallets`, `externalWalletProvider` |
 | Embedded wallet      | BIP-39 / BIP-32 / BIP-44 (`m/44'/60'/0'/0/x`) | `EmbeddedWallet.js`                                 |
 | Vault                | Web3 Secret Storage keystore in IndexedDB     | `EmbeddedWallet.save` / `unlock` / `exportKeystore` |
-| Sign-in              | ERC-4361 (SIWE)                               | `src/server/security/siwe.js`                       |
-| Action signing       | EIP-712 typed data with a deadline            | `src/server/security/typed-data.js`                 |
+| Sign-in              | ERC-4361 (SIWE)                               | `src/runtime/express/security/siwe.js`                       |
+| Action signing       | EIP-712 typed data with a deadline            | `src/runtime/express/security/typed-data.js`                 |
 | Account record       | CAIP-10 public metadata                       | `src/api/wallet-account/`                           |
 | View                 | provider choice, sign-in, vault               | `WalletView.js`                                     |
 

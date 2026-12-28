@@ -101,7 +101,7 @@ The filename is the node name, so it is not repeated in the document.
 { "role": "worker", "hubHost": "64.176.25.136", "peerId": "homelab-a-hp-envy-iso-ram-rocky9" }
 ```
 
-Roles are exactly `hub`, `control`, `worker` and `workstation`; `src/server/network/node-capability.js` gives each its capabilities. A hub has no `peerId`; every other role references one peer of its hub. A node document keeps its peer: `--node-config` refuses to move it to another peer or hub. The hostname selects the document, so a second machine with the same hostname needs its own hostname. `--wireguard-setup` refuses a document whose peer is registered at the `managementHost` of another machine.
+Roles are exactly `hub`, `control`, `worker` and `workstation`; `packages/underpost-runtime/src/edge.js` gives each its capabilities. A hub has no `peerId`; every other role references one peer of its hub. A node document keeps its peer: `--node-config` refuses to move it to another peer or hub. The hostname selects the document, so a second machine with the same hostname needs its own hostname. `--wireguard-setup` refuses a document whose peer is registered at the `managementHost` of another machine.
 
 ### Node records for each machine
 
@@ -620,7 +620,7 @@ The `:443` path is encrypted end to end from the client to the cluster's own ing
 
 `underpost-gateway` is where nearly all of it is recovered. Every host that declares a status page is routed through it for its whole site path — not only for the intercepted documents — so the HTML, CSS and JS of those hosts already pass through the one hop that holds them in the clear. API sub-paths are routed straight to the workload and are compressed by the runtime instead.
 
-Both Nginx configs are rendered from one policy in `src/server/network/underpost-compression.js`: `gzip_vary` is always on, `gzip_proxied any` is set (Nginx's default of `off` would otherwise skip exactly the proxied responses these workloads forward), and the type list excludes already-compressed media, along with `text/html`, which Nginx compresses whether it is listed or not.
+Both Nginx configs are rendered from one policy in `packages/underpost-cli/src/server/network/underpost-compression.js`: `gzip_vary` is always on, `gzip_proxied any` is set (Nginx's default of `off` would otherwise skip exactly the proxied responses these workloads forward), and the type list excludes already-compressed media, along with `text/html`, which Nginx compresses whether it is listed or not.
 
 Three environment variables control it, read wherever the manifests are rendered:
 

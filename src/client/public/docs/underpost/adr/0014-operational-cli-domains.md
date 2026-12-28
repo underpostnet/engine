@@ -3,7 +3,12 @@
 ## Status
 
 Accepted. [ADR 0015](0015-tls-lifecycle-and-the-acme-issuer.md) records the TLS lifecycle and the ACME
-issuer.
+issuer. [ADR 0026](0026-deployment-runner-contracts-and-rollout-services.md) records the input contracts of the
+deployment runners of `run` and the rollout services they call. Amended on 2026-12-06: `run node-move` is withdrawn
+([ADR 0011](0011-cluster-topology-and-node-group-scheduling.md), decision 10), so the node operations stay in
+`namespace` only.
+Amended on 2026-12-07: [ADR 0027](0027-run-facade-cluster-bootstrap-and-generic-targets.md) reduces `run` to 15
+runners and moves each other runner to its owner command (`run ingress-refresh` is `ingress refresh`).
 
 ## Context
 
@@ -98,8 +103,8 @@ Certificates that renew them, and only a new deploy with `--cert --cert-hosts` c
 - `run cluster` runs one TLS reconcile after the ingress tier; `run promote` and `run instance-promote`
   create no Certificate.
 - `Underpost.tls` is the TLS domain. The HTTPS server of the runtime imports its helpers from
-  `src/server/network/tls.js`.
-- `src/cli/namespace-routing.js` is split between `src/cli/tls.js` and `src/cli/ingress.js`.
+  `packages/underpost-cli/src/server/network/tls.js`.
+- `packages/underpost-cli/src/cli/namespace-routing.js` is split between `packages/underpost-cli/src/cli/tls.js` and `packages/underpost-cli/src/cli/ingress.js`.
 - `--gateway-api` of `deploy` and `run`, and `--disable-gateway-api`, are gone. The deploy scripts pass
   neither.
 - `ingress audit` separates an object that exists from one the controller accepts and programs: each host
@@ -109,9 +114,8 @@ Certificates that renew them, and only a new deploy with `--cert --cert-hosts` c
 
 ## Design decisions
 
-- `namespace nodes`, `nodes audit` and `nodes identify` stay in `namespace`, and `run node-move` in `run`;
-  no `node` command exists for symmetry. Each uses the cluster target, and `node-move` the storage planner
-  of [ADR 0011](0011-cluster-topology-and-node-group-scheduling.md).
+- `namespace nodes`, `nodes audit` and `nodes identify` stay in `namespace`; no `node` command exists for
+  symmetry. Each uses the cluster target.
 - The host inventory names the deployment of each host, not its instance or its paths, until an operation
   needs them. A path a platform component publishes (`monitor --grafana-host`) is a path of that host, not
   a second owner.

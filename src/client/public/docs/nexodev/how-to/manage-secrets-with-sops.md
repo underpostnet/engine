@@ -58,7 +58,7 @@ A domain says _who owns_ a value. It does not say _who may see it_, and the host
 source answers to several unrelated concerns at once — the edge, machine provisioning, the package
 registries, the scheduled jobs. Projecting that file to a workload handed it all of them.
 
-`src/server/runtime/config-scope.js` answers two separate questions, and only the first by pattern.
+`packages/underpost-cli/src/server/runtime/config-scope.js` answers two separate questions, and only the first by pattern.
 
 **Ownership** — `CONFIG_OWNERSHIP` says where a key lives. A family pattern is right here: a new
 `MAAS_` key is a provisioning key wherever it came from.
@@ -98,7 +98,7 @@ reason=no ownership rule matches; declare it in CONFIG_OWNERSHIP
 ### Node Roles and Capability Boundaries
 
 The topology defines exactly three roles — `hub`, `control`, `worker` — and there is no
-`control-plane`, `edge`, `gateway`, `master` or `server` role. `src/server/network/node-capability.js`
+`control-plane`, `edge`, `gateway`, `master` or `server` role. `packages/underpost-runtime/src/edge.js`
 holds what each may do, derived from the gates the platform already enforces.
 
 | Capability                    |  hub   | control | worker |
@@ -195,7 +195,7 @@ second. There is no third command over either file.
 
 `state` is the runtime monitoring / telemetry layer: an agent that observes a workload's live
 container execution state, health indicators and performance metrics, and exports them
-off-cluster. Its base module is `src/server/runtime/runtime-status.js`, which defines the
+off-cluster. Its base module is `packages/underpost-cli/src/server/runtime/runtime-status.js`, which defines the
 observation contract and serves it in-pod on `/_internal/status`, `/_internal/ready`,
 `/_internal/health` and `/_internal/telemetry`.
 
@@ -258,7 +258,7 @@ A manifest is keyed by what it is, never by where it runs:
   environment shares, or `external` for a credential Underpost distributes outside the cluster (the
   `GIT_AUTH_TOKEN` mirror). Each environment keeps its own credentials.
 - **The resource and the id** come from the resource catalog, `NAMESPACE_RESOURCES` in
-  `src/cli/namespace.js`: `mongodb/credentials` is the Secret `mongodb-secret`, `mongodb/keyfile` is
+  `packages/underpost-cli/src/cli/namespace.js`: `mongodb/credentials` is the Secret `mongodb-secret`, `mongodb/keyfile` is
   `mongodb-keyfile`. The catalog is the only list of workload Secrets.
 - **No manifest names a namespace.** At apply time, the placement of the environment names the namespace
   of the resource, and `kubectl apply -n` receives it. A move of MongoDB from `default` to
@@ -364,7 +364,7 @@ sops --version
 age --version
 ```
 
-This is implemented as `UnderpostSecret.API.installTooling()` in `src/cli/secrets.js`, which owns the `SOPS_VERSION` / `AGE_VERSION` pins — verify them against current upstream releases before a fresh host build. `UnderpostCluster.API.initHost()` calls it alongside the existing Helm/Kind installs rather than carrying a second copy, and it reuses `Underpost.baremetal.getHostArch()` instead of a second `uname` parse. Idempotent either way: an already-resolvable binary is left untouched.
+This is implemented as `UnderpostSecret.API.installTooling()` in `packages/underpost-cli/src/cli/secrets.js`, which owns the `SOPS_VERSION` / `AGE_VERSION` pins — verify them against current upstream releases before a fresh host build. `UnderpostCluster.API.initHost()` calls it alongside the existing Helm/Kind installs rather than carrying a second copy, and it reuses `Underpost.baremetal.getHostArch()` instead of a second `uname` parse. Idempotent either way: an already-resolvable binary is left untouched.
 
 ```bash
 # Tooling, keypair, creation rules, encrypt, and apply — idempotent, so this is also the
@@ -500,7 +500,7 @@ stringData:
   POSTGRES_DB: postgresdb
 ```
 
-> Key contract: `manifests/postgresql/statefulset.yaml` consumes `secretKeyRef.key: password` for `POSTGRES_PASSWORD`; `POSTGRES_DB` and `POSTGRES_USER` come from the `postgres-config` ConfigMap. Adding `username`/`POSTGRES_DB` here is forward-compatible — moving the StatefulSet onto them is a separate, deliberate change.
+> Key contract: `packages/underpost-cli/manifests/postgresql/statefulset.yaml` consumes `secretKeyRef.key: password` for `POSTGRES_PASSWORD`; `POSTGRES_DB` and `POSTGRES_USER` come from the `postgres-config` ConfigMap. Adding `username`/`POSTGRES_DB` here is forward-compatible — moving the StatefulSet onto them is a separate, deliberate change.
 
 ### 2.3 Encrypt
 
@@ -617,7 +617,7 @@ git -C engine-private push
 
 ### 3.1 `UnderpostSecret` domain
 
-`secret` is one of the configuration domains, registered from the shared factory in `src/cli/domains.js` so its seven actions and five flags are the same as `host`'s and `app`'s. The SOPS/Age implementation behind them is `src/cli/secrets.js` as `UnderpostSecret.API` — read that file for the authoritative behavior; it is not duplicated here.
+`secret` is one of the configuration domains, registered from the shared factory in `packages/underpost-cli/src/cli/domains.js` so its seven actions and five flags are the same as `host`'s and `app`'s. The SOPS/Age implementation behind them is `packages/underpost-cli/src/cli/secrets.js` as `UnderpostSecret.API` — read that file for the authoritative behavior; it is not duplicated here.
 
 Each action is one direction of travel, identically on all three domains:
 
@@ -738,13 +738,13 @@ The `GIT_AUTH_TOKEN` mirror lives in the `external` scope. GitHub holds the cred
 Secrets must exist before the workloads that mount them, so every installer calls `provide` first:
 
 ```js
-// src/cli/cluster.js — UnderpostCluster.API.init()
+// packages/underpost-cli/src/cli/cluster.js — UnderpostCluster.API.init()
 if (options.postgresql) {
   const namespace = await placed('postgresql');
   if (options.pullImage) Underpost.cluster.pullImage('postgres:latest', options);
   Underpost.secret.provide({ resource: 'postgresql', namespace, options });
   Underpost.cluster.ensureContainerStorageContexts({ extraPaths: ['/data/postgresql'] });
-  applyScheduled('postgresql', 'manifests/postgresql', namespace);
+  applyScheduled('postgresql', 'packages/underpost-cli/manifests/postgresql', namespace);
 }
 ```
 
@@ -826,8 +826,8 @@ age-keygen -y "$SOPS_AGE_KEY_FILE"
 ### Step 2 — Clone the encrypted manifests from Git
 
 ```bash
-node bin clone <github-user>/engine-<conf-id>-private
-mv engine-<conf-id>-private /home/dd/engine/engine-private
+node bin clone <github-user>/engine-<conf-id>-config-private
+mv engine-<conf-id>-config-private /home/dd/engine/engine-private
 
 # Confirm the recipient of the restored key matches a recipient in the manifests.
 node bin secret status
@@ -1072,7 +1072,7 @@ node bin secret rotate --args "secret=NPM_TOKEN,source=host,target=org,owner=und
 `deploy-id=dd` is the meta id every runner reads as "all of `engine-private/deploy/dd.routes`",
 resolved through the same reader the cluster deploys from — so a rotation covers exactly the fleet
 that is running, and cannot drift from it by parsing the route table a second time. Each deploy
-contributes its triple (private conf, production source, test source); the union is deduplicated,
+contributes its triple (private conf, public source, private source); the union is deduplicated,
 so a repository two deploys share is rotated once.
 
 ```bash
@@ -1089,27 +1089,27 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd-cyberia|dd-lam
 
 ```
 dd.routes: dd-lampp,dd-cyberia,dd-core,dd-prototype,dd-test
-   -> engine-lampp-private     engine-lampp       engine-test-lampp
-      engine-cyberia-private   engine-cyberia     engine-test-cyberia
-      engine-core-private      engine-core        engine-test-core
-      engine-prototype-private engine-prototype   engine-test-prototype
-      engine-test-private      engine-test        engine-test-test
+   -> engine-lampp-config-private     engine-lampp       engine-lampp-private
+      engine-cyberia-config-private   engine-cyberia     engine-cyberia-private
+      engine-core-config-private      engine-core        engine-core-private
+      engine-prototype-config-private engine-prototype   engine-prototype-private
+      engine-test-config-private      engine-test        engine-test-private
 ```
 
-A derived name that does not exist on GitHub — a deploy with no test source repo, say — is
+A derived name that does not exist on GitHub — a deploy with no private source repo, say — is
 reported and skipped, so the fan-out stays safe to run across a fleet whose deploys do not all own
 the same repositories. Without a checked-out `engine-private` there is no route table, and `dd`
 falls back to the single default deploy with a warning rather than silently rotating nothing.
 
 The targets are resolved from the deploy id through the same naming `deploy/lib/host.sh` uses, so
-`dd-cyberia`, `engine-cyberia`, `engine-test-cyberia` and `engine-cyberia-private` all name the
+`dd-cyberia`, `engine-cyberia`, `engine-cyberia-private` and `engine-cyberia-config-private` all name the
 same set. Each deploy contributes:
 
 | Target                             | Source                                                                |
 | ---------------------------------- | --------------------------------------------------------------------- |
-| `engine-<conf-id>-private`         | The private configuration repository.                                 |
-| `engine-<conf-id>`                 | The production engine source.                                         |
-| `engine-test-<conf-id>`            | The test engine source.                                               |
+| `engine-<conf-id>-config-private`  | The private configuration repository.                                 |
+| `engine-<conf-id>`                 | The public engine source.                                             |
+| `engine-<conf-id>-private`         | The private engine source: production deploys from it.                |
 | `engine-ghpkg-<conf-id>`           | The package mirror `.github/workflows/ghpkg.ci.yml` publishes.        |
 | `metadata.repository` per instance | Every entry in `engine-private/conf/<deploy-id>/conf.instances.json`. |
 
@@ -1120,7 +1120,7 @@ a user target an instance keeps the owner its `metadata.repository` declares, wh
 `owner=`; under an organization target it is re-owned like every other name.
 
 Derived names that do not exist on GitHub are dropped by the reachability probe, so there is no
-separate existence check: a deploy with no ghpkg mirror or no test source simply contributes
+separate existence check: a deploy with no ghpkg mirror or no private source simply contributes
 fewer targets. `owner=` overrides the GitHub owner for the derived names, and
 `repos=owner/one|owner/two` adds targets, taken as written — with `|`, `;` or whitespace, because
 `--args` splits on commas.
@@ -1163,7 +1163,7 @@ Behaviour worth knowing before you run it:
   converges on the next run. Every write is idempotent, so a partially failed rotation is
   re-runnable with the same values.
 - **An unreachable target is skipped, not fatal.** A deploy does not necessarily own every
-  repository its naming implies — a test source repo often does not exist — and a missing one must
+  repository its naming implies — a private source repo often does not exist — and a missing one must
   not leave the private conf repo un-rotated. Targets that resolve but fail to write are collected
   and raised at the end, after the successful ones are on record. If _nothing_ rotated, the store
   is left untouched so it keeps recording the credential GitHub is actually running on.
@@ -1294,4 +1294,4 @@ Add to `.gitignore` before the first `git add`:
 .sops-plaintext/
 ```
 
-Post-deploy filesystem cleanup already exists as `UnderpostSecret.API.globalSecretClean()` in `src/cli/secrets.js` — it clears `engine-private`, `.env`, and the conf cache. It intentionally does **not** touch `~/.config/sops/age/keys.txt`: the key must survive so the node can re-apply secrets on restart. Container images must never receive it — pods consume the resulting Kubernetes Secret, never the Age key.
+Post-deploy filesystem cleanup already exists as `UnderpostSecret.API.globalSecretClean()` in `packages/underpost-cli/src/cli/secrets.js` — it clears `engine-private`, `.env`, and the conf cache. It intentionally does **not** touch `~/.config/sops/age/keys.txt`: the key must survive so the node can re-apply secrets on restart. Container images must never receive it — pods consume the resulting Kubernetes Secret, never the Age key.

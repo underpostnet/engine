@@ -65,13 +65,13 @@ node bin image [options]
 
 ### Core Operations
 
-| Option                     | Description                                      | Example                         |
-| -------------------------- | ------------------------------------------------ | ------------------------------- |
-| `--build`                  | Build Docker image using Podman                  | `--build`                       |
-| `--ls`                     | List available images in cluster                 | `--ls`                          |
-| `--rm <image-id>`          | Remove specified image                           | `--rm my-app:1.0`               |
-| `--pull-base`              | Pull base images and build rockylinux9-underpost | `--pull-base`                   |
-| `--pull-dockerhub <image>` | Pull image from Docker Hub                       | `--pull-dockerhub nginx:latest` |
+| Option                     | Description                            | Example                         |
+| -------------------------- | -------------------------------------- | ------------------------------- |
+| `--build`                  | Build Docker image using Podman        | `--build`                       |
+| `--ls`                     | List available images in cluster       | `--ls`                          |
+| `--rm <image-id>`          | Remove specified image                 | `--rm my-app:1.0`               |
+| `--pull-base`              | Ensure the baseline images on the host | `--pull-base`                   |
+| `--pull-dockerhub <image>` | Pull image from Docker Hub             | `--pull-dockerhub nginx:latest` |
 
 ### Build Options
 
@@ -167,25 +167,22 @@ node bin image --build --reset --path ./my-app --image-name my-app:latest
 
 ## Pulling Base Images
 
-### Pull Base Rocky Linux Image
+### Base Image Guard
 
-Pull the base Rocky Linux 9 image and build the underpost base image:
+Every `image --build` makes its base images available on the host before the build. The set is the
+project baseline, `rockylinux/rockylinux:9`, and each `FROM` image of the Dockerfile, once each.
+Podman pulls only an image it does not hold. The build runs with `--pull=never`, so the guard also tags
+each pulled image under the short name the Dockerfile writes. A private-channel container release
+builds through the same guard.
 
-```bash
-# Pull and build for Kind
-node bin image --pull-base --kind
-
-# Pull and build for Kubeadm
-node bin image --pull-base --kubeadm
-
-# Pull and build for K3s
-node bin image --pull-base --k3s
-```
-
-### Pull Base with Custom Path
+`--pull-base` runs the guard for the baseline only:
 
 ```bash
-node bin image --pull-base --kind --path /custom/path
+# Ensure the baseline on the host
+node bin image --pull-base
+
+# Build an image from a context and load it into Kind
+node bin image --build --kind --path /custom/path
 ```
 
 ---

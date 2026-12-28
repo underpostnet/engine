@@ -108,7 +108,7 @@ Every runtime Dockerfile must:
 - Expose the port that `fromPort` references.
 - Ship a useful default `ENTRYPOINT` / `CMD` for `docker run` direct invocations; K8S deploys override this with `cmd[env]`.
 
-The archive is a build input, never a checkout file. CI stages it with `node bin/cyberia run-workflow stage-cli --output-path <context>`. A private-channel `run instance --source-revision <sha> --build-path <checkout>` stages it from the host engine checkout before the build and removes it after.
+The archive is a build input, never a checkout file. CI stages it with `node bin package --stage-cli <context>`. A private-channel `run instance --source-revision <sha> --build-path <checkout>` stages it from the host engine checkout before the build and removes it after.
 
 ### Lifecycle, readiness, and liveness — moving status hooks out of `cmd`
 
@@ -325,8 +325,8 @@ CYBERIA_WS_ORIGIN=wss://server.cyberiaonline.com
 CYBERIA_DATA_SERVER_URL=https://services.cyberiaonline.com
 ```
 
-The generic `dispatchBuildInstanceEnv` hook in `src/server/runtime/conf.js` selects a
-builder by deploy id: the `buildInstanceEnv` export of `src/projects/<project>/instance-data.js`.
+The generic `dispatchBuildInstanceEnv` hook in `packages/underpost-cli/src/server/runtime/conf.js` selects a
+builder by deploy id: the `instanceEnv` hook that the product catalog declares under `capabilities.hooks`.
 Cyberia takes each code from its release content, `src/projects/cyberia/content/release-content.js`:
 the code of the world the variant path serves. It takes the origins of each environment from
 `conf.server.json` and `conf.instances.json`, `src/projects/cyberia/runtime/game-origins.js`.
@@ -401,10 +401,10 @@ acts on one instance:
 
 ```bash
 # All variants
-node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server --kubeadm
+node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server --env production --kubeadm
 
 # Just one
-node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server-forest --kubeadm
+node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server-forest --env production --kubeadm
 ```
 
 Where the artifacts land is not an argument. The project directory is derived from the conf entry
@@ -433,22 +433,30 @@ preserved.
 Deploy a custom instance to Kubernetes:
 
 ```bash
-# Development mode (using Kind cluster)
-node bin run --dev instance --deploy-id <deploy-id> --instance-id <instance-id> [--replicas <replicas>]
+# Development (Kind cluster)
+node bin run instance --deploy-id <deploy-id> --instance-id <instance-id> --env development --kind [--replicas <n>]
 
-# Production mode (using Kubeadm cluster)
-underpost run instance --deploy-id <deploy-id> --instance-id <instance-id> [--replicas <replicas>]
+# Production: the deployment descriptor names the image, the colours and the immutable Secret
+underpost run instance --deploy-id <deploy-id> --instance-id <instance-id> --deployment <deployment-id> --kubeadm
 
-# With specific options
-underpost run --namespace production --node-name worker-01 instance --deploy-id myapp --instance-id app-1 --replicas 3
+# A namespace and a node
+underpost run instance --deploy-id myapp --instance-id app-1 --env test --kubeadm --namespace apps --node-name worker-01 --replicas 3
 ```
 
 **Example:**
 
 ```bash
-# Deploy instance 'api-v1' from 'myapp' deployment with 2 replicas
-underpost run instance --deploy-id myapp --instance-id api-v1 --replicas 2
+# Print the plan, then deploy instance 'api-v1' of the 'myapp' deployment with 2 pods
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind --replicas 2 --dry-run
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind --replicas 2
 ```
+
+The pod count is `--replicas <n>`, else the pod count of the colour that serves. An instance that has no serving
+colour needs `--replicas`. The plan names the colour each instance deploys, its image source and its pods before the
+first change. The run refuses to replace a colour that serves traffic, and a family whose last operation stopped
+(see [Deployment state](../reference/cluster-lifecycle.md#deployment-state)): examine it, then run again with
+`--recover`. A production run takes `--deployment`; it stops at `ready`, and `instance-promote --deployment`
+promotes it.
 
 A direct `run instance` resolves the next blue/green colour before creating anything. When the selected entries declare `customStatusPages`, it first copies those project-owned documents into `underpost-gateway`, installs the Nginx host block, and routes the hostname to that exact target colour while its Service is absent. It then verifies over the gateway that the unavailable upstream keeps a 502/503/504 status and returns the configured custom document byte-for-byte. Only after the probe passes does it render and apply `deployment.yaml`. The route remains on that colour, so the fallback automatically becomes live application traffic when Kubernetes marks the pod Ready; no second colour toggle occurs.
 
@@ -457,7 +465,7 @@ A direct `run instance` resolves the next blue/green colour before creating anyt
 `run cluster` takes the same instance ids through `--instance-id` and deploys them itself, so a whole environment comes up in one command:
 
 ```bash
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server --dev
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server
 ```
 
 Each id is resolved against every deploy in the list and runs only where that deploy's `conf.instances.json` declares it. Instances start after their deploy's default workload has rolled out, and their hosts are folded into the run's existing TLS and `/etc/hosts` pass: `node bin tls reconcile` covers every host the deploy declares, self-signed in development and cert-manager in production. See [Main cluster lifecycle commands → Custom instances](../reference/cluster-lifecycle.md).
@@ -467,19 +475,29 @@ Each id is resolved against every deploy in the list and runs only where that de
 Switch traffic from one deployment version to another:
 
 ```bash
-# Development mode
-node bin run --dev instance-promote <deploy-id>,<instance-id>
+# Route a family to the colour you name
+node bin run instance-promote --deploy-id <deploy-id> --instance-id <instance-id> --env development --traffic green --kind
 
-# Production mode with TLS
-underpost run --tls --namespace production instance-promote myapp,api-v1
+# One variant only
+underpost run instance-promote --deploy-id myapp --instance-id api-v1-test --instance-only --env test --traffic green --kubeadm
+
+# The candidate colours of a deployment descriptor, or its previous colours
+underpost run instance-promote --deployment <deployment-id>
+underpost run instance-promote --deployment <deployment-id> --rollback --recover
 ```
 
 **What it does:**
 
-- Detects current traffic routing (blue or green)
-- Switches to the alternate version
-- Updates HTTPProxy configuration
-- Manages TLS certificates if `--tls` is specified
+- It never selects a colour: the same command again changes nothing (`already-serving`).
+- It renders the server block and the route of each host from all the instances of that host. The selected instances
+  take the target colour; the others keep the colour they serve.
+- It checks the readiness of each target colour, writes the server block, applies the route and the stable Services,
+  then verifies that the Gateway accepts each route.
+- On a failure, it restores the routes it changed (`rolled-back`), or it keeps the operation record open
+  (`recovery-required`).
+
+The certificates of every instance host come from `node bin tls reconcile` of the deployment. The instance runners
+take no `--tls`.
 
 ### 3. Get Traffic Colours
 
@@ -491,10 +509,10 @@ PWA workload and each custom instance — as a table:
 underpost run get-traffic
 
 # Narrow to a comma-separated host list
-underpost run --namespace production get-traffic myapp.example.com,api.example.com
+underpost run get-traffic myapp.example.com,api.example.com
 
 # Narrow to development
-underpost run --dev get-traffic
+underpost run get-traffic --env development
 ```
 
 ```
@@ -548,10 +566,10 @@ sit on different colours.
 Display all deployments:
 
 ```bash
-underpost run ls-deployments
+kubectl get deployments -n <namespace>
 
 # Filter by name
-underpost run ls-deployments myapp
+kubectl get deployments -n <namespace> | grep myapp
 ```
 
 ### 5. List Loaded Images
@@ -580,20 +598,17 @@ docker pull underpost/underpost-engine:latest
 # Load image into Kind cluster (development)
 kind load docker-image underpost/underpost-engine:latest
 
-# Or load into Kubeadm node (production)
-underpost run --node-name worker-01 instance myapp,api-v1
-
-# 2. Deploy the instance
-underpost run --namespace production instance myapp,api-v1,3
+# 2. Deploy the instance: outside production the rollout promotes the colour it deployed
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind --replicas 3
 
 # 3. Verify deployment
-underpost run ls-deployments myapp-api-v1
+kubectl get deployment myapp-api-v1 -n <namespace>
 
-# 4. Expose service with /etc/hosts configuration
-underpost run --etc-hosts instance myapp,api-v1
+# 4. Write the hosts of the instances to /etc/hosts
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --expose --etc-hosts
 
-# 5. Test and promote when ready
-underpost run --tls instance-promote myapp,api-v1
+# 5. A production rollout stops at ready: promote its deployment
+underpost run instance-promote --deployment <deployment-id>
 ```
 
 ## Advanced Usage
@@ -601,39 +616,38 @@ underpost run --tls instance-promote myapp,api-v1
 ### Deploy with Custom Node
 
 ```bash
-underpost run --node-name worker-02 instance myapp,api-v1,2
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kubeadm --node-name worker-02 --replicas 2
 ```
 
 ### Deploy with TLS/SSL
 
-```bash
-underpost run --tls --namespace production instance myapp,api-v1
-```
+`node bin tls reconcile --deploy-id myapp --env production --apply` issues the certificate of every host of the
+deployment, the instance hosts included. The instance runners take no `--tls`.
 
 ### Deploy with Custom Namespace
 
 ```bash
-underpost run --namespace staging instance myapp,api-v1
+underpost run instance --deploy-id myapp --instance-id api-v1 --env test --kubeadm --namespace staging --replicas 1
 ```
 
 ### Deploy with /etc/hosts Configuration
 
-Automatically configure local DNS entries for development:
+Write the local DNS entries of the instance hosts for development:
 
 ```bash
-underpost run --dev --etc-hosts instance myapp,api-v1
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --expose --etc-hosts
 ```
 
 ### Expose Services
 
-Deploy and expose the service simultaneously:
+`--expose` prints the hosts of the instances and deploys nothing:
 
 ```bash
 # Deploy first
-underpost run instance --deploy-id myapp --instance-id api-v1 --replicas 2
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind --replicas 2
 
-# Then expose
-underpost run --expose instance --deploy-id myapp --instance-id api-v1
+# Then print the hosts
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --expose
 ```
 
 ### Using Custom Images
@@ -687,20 +701,17 @@ The instance deployment uses a blue-green strategy:
 1. **Initial Deployment**: Traffic goes to `blue` version
 2. **Deploy New Version**: New pods created as `green` version
 3. **Promote**: Switch traffic from `blue` to `green`
-4. **Rollback**: Switch back to `blue` if needed
+4. **Rollback**: Route `blue` again, by name
 
 ```bash
 # Deploy initial version (creates 'blue')
-underpost run instance --deploy-id myapp --instance-id api-v1
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind --replicas 1
 
-# Deploy updated version (creates 'green')
-underpost run instance --deploy-id myapp --instance-id api-v1
+# Deploy updated version (creates 'green', keeps the pod count of 'blue', then routes 'green')
+underpost run instance --deploy-id myapp --instance-id api-v1 --env development --kind
 
-# Promote to green
-underpost run instance-promote myapp,api-v1
-
-# Rollback to blue (promote again toggles back)
-underpost run instance-promote myapp,api-v1
+# Roll back to blue: the promotion takes the colour you name and never toggles
+underpost run instance-promote --deploy-id myapp --instance-id api-v1 --env development --traffic blue --kind
 ```
 
 ### Traffic Routing
@@ -730,27 +741,27 @@ touches routing, so it is the way to reclaim the inactive half of a blue/green
 pair. There are four ways to say what to stop, in precedence order:
 
 ```bash
-# 1. Literal — exactly this Deployment and its Service. Every flag is ignored.
+# 1. Literal — exactly these Deployments and their Services. Every flag is ignored.
 node bin run stop dd-cyberia-mmo-server-forest-development-blue
 
 # 2. The deploy's PWA workload only, inactive colour
-node bin run stop --deploy-id dd-cyberia
+node bin run stop --deploy-id dd-cyberia --env development
 
-# 3. Only every variant of each instance family, inactive colour
-node bin run stop --deploy-id dd-cyberia --instance-id mmo-client,mmo-server
+# 3. Every variant of one instance family, inactive colour
+node bin run stop --deploy-id dd-cyberia --env development --instance-id mmo-server
 
-# 4. Explicit colours — both, wherever they exist
-node bin run stop --deploy-id dd-cyberia --instance-id mmo-server --traffic blue,green
+# 4. One explicit colour
+node bin run stop --deploy-id dd-cyberia --env development --instance-id mmo-server --traffic blue
 ```
 
-| Input                           | Stops                                                                |
-| ------------------------------- | -------------------------------------------------------------------- |
-| literal path                    | only the named Deployments; nothing is derived                       |
-| `--deploy-id`                   | that deploy's PWA workload, never a custom instance                  |
-| `--deploy-id` + `--instance-id` | every variant of each instance family, never the PWA workload        |
-| `--traffic blue,green`          | those colours instead of the inactive one, for every selected target |
-| `--instance-id` alone           | refused — an instance id is only unique inside a deploy              |
-| unknown `--instance-id`         | refused — the id matches no instance of the deploy                   |
+| Input                           | Stops                                                              |
+| ------------------------------- | ------------------------------------------------------------------ |
+| literal path                    | only the named Deployments; nothing is derived                     |
+| `--deploy-id`                   | that deploy's PWA workload, never a custom instance                |
+| `--deploy-id` + `--instance-id` | every variant of that instance family, never the PWA workload      |
+| `--traffic <blue\|green>`       | that colour instead of the inactive one, for every selected target |
+| `--instance-id` alone           | refused — an instance id is only unique inside a deploy            |
+| unknown `--instance-id`         | refused — the id matches no instance of the deploy                 |
 
 Without `--traffic`, each target resolves to the blue/green partner of whatever
 **it** is serving, read per target: a shared host can legitimately have `/` on
@@ -834,11 +845,11 @@ jq '.[].id' ./engine-private/conf/myapp/conf.instances.json
 ### Network Issues
 
 ```bash
-# Test /etc/hosts configuration
-underpost run dev-hosts-expose myapp
+# Print the /etc/hosts entries of the hosts of the deployment
+underpost ingress hosts --deploy-id myapp --env development
 
-# Restore original /etc/hosts
-underpost run dev-hosts-restore
+# Write them to /etc/hosts
+underpost ingress hosts --deploy-id myapp --env development --apply
 ```
 
 ### Pod Not Starting
@@ -871,15 +882,8 @@ See [Run a Development Sandbox](run-a-development-sandbox.md).
 ### Deploy Job (One-off Tasks)
 
 ```bash
-# Run one-time job
-underpost run deploy-job '' --pod-name my-job --args "echo Hello,date"
-```
-
-### Container Development
-
-```bash
-# Start development container
-underpost run --dev dd-container
+# Run one-time job (--dry-run prints the manifest and changes nothing)
+underpost run deploy-job --pod-name my-job --args "echo Hello,date"
 ```
 
 ### Cleanup
@@ -960,26 +964,24 @@ kubectl delete HTTPProxy myapp.example.com -n production
 ### 2. Deploy Instances
 
 ```bash
-# Deploy frontend
-underpost run --namespace production instance mywebapp,frontend,3
-
-# Deploy API
-underpost run --namespace production instance mywebapp,api,5
+# Deploy frontend and API from their deployment descriptors
+underpost run instance --deploy-id mywebapp --instance-id frontend --deployment <frontend-deployment-id> --kubeadm --replicas 3
+underpost run instance --deploy-id mywebapp --instance-id api --deployment <api-deployment-id> --kubeadm --replicas 5
 ```
 
-### 3. Configure TLS
+### 3. Configure TLS and promote
 
 ```bash
-# Promote with TLS certificates
-underpost run --tls --namespace production instance-promote mywebapp,frontend
-underpost run --tls --namespace production instance-promote mywebapp,api
+node bin tls reconcile --deploy-id mywebapp --env production --apply
+underpost run instance-promote --deployment <frontend-deployment-id>
+underpost run instance-promote --deployment <api-deployment-id>
 ```
 
 ### 4. Verify
 
 ```bash
 # Check deployments
-underpost run ls-deployments mywebapp
+kubectl get deployments -n <namespace> | grep mywebapp
 
 # Check the published traffic colours
 underpost run get-traffic app.mycompany.com,api.mycompany.com

@@ -7,8 +7,8 @@
 | **Dependency security** | The external packages the checkout installs: advisories, malware, install scripts, reputation, capabilities.                  | An upgrade, a Socket patch, a replacement.     |
 | **Source code risk**    | Alerts on this project's own code: anomalies, dynamic code, environment, filesystem, shell and network access, embedded URLs. | A change to the code at the reported location. |
 
-The Socket CLI (`@socketsecurity/cli`) executes; `src/server/security/socketsecurity.js` drives
-it, classifies the findings and renders the report; `src/cli/socketsecurity.js` is the command.
+The Socket CLI (`@socketsecurity/cli`) executes; `packages/underpost-cli/src/server/security/socketsecurity.js` drives
+it, classifies the findings and renders the report; `packages/underpost-cli/src/cli/socketsecurity.js` is the command.
 
 The command uses the Socket free plan only. It does not use Tier 1 reachability (an enterprise
 feature), `socket fix`, or paid patches.
@@ -61,7 +61,7 @@ moves the gate threshold for both domains.
 One run collects, in order:
 
 1. Dependency segregation: the static import graph from the runtime entry points
-   (`src/server/build/package.js`, `RUNTIME_ENTRY_POINTS`). Every package it
+   (`packages/underpost-cli/src/server/build/package.js`, `RUNTIME_ENTRY_POINTS`). Every package it
    reaches must be in `dependencies`, or be pinned by a product catalog.
 2. `npm audit --json`.
 3. `socket patch scan`: the free tier only.
@@ -112,7 +112,7 @@ A source finding points at this checkout:
   `src/client/public/app.js`.
 - A path that resolves outside the checkout is refused; the finding keeps only its package.
 - When the analyzed version is the checked-out version, the alert offset becomes a line:
-  `src/cli/deploy.js:212`. An older published version keeps the file without a line.
+  `packages/underpost-cli/src/cli/deploy.js:212`. An older published version keeps the file without a line.
 - A file absent from the checkout is marked `(not in this checkout)`.
 
 Findings group into one **refactoring task** per category, with the most severe severity and every

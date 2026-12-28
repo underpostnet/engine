@@ -58,7 +58,7 @@ node bin sandbox up          # terminal 1
 npm run dev dd-cyberia       # terminal 2
 ```
 
-`node bin run dev` and `node bin run metadata` open the same session in their own process.
+`node bin sandbox dev` opens the same session in its own process, then starts the development servers.
 
 ## The `--dev` flag
 
