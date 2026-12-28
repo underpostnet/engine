@@ -61,6 +61,10 @@ Most data commands resolve the target DB from `DEFAULT_DEPLOY_ID` / `DEFAULT_DEP
 process environment, as in a pod, which receives its environment from a Secret. `--dev` forces the deploy's
 `.env.development` (localhost IPFS, etc.); `--mongo-host` overrides the Mongo host.
 
+`content import`, `content workspace import` and `instance snapshot --import` take `--docker-stack` in a container of
+the Docker stack only: the environment of the container names the database, so the flag excludes `--env-path`,
+`--mongo-host` and `--dev`.
+
 ---
 
 ## `cyberia content object-layer` — object layer

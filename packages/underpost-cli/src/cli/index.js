@@ -2600,8 +2600,8 @@ program
   .option(
     '--docker-compose-id <docker-compose-id>',
     'Selects a custom-workflow stack at engine-private/conf/<deploy-id>/docker-compose/<docker-compose-id>/. ' +
-      'Its compose.env is operator-owned; docker-compose.yml and nginx.conf are rendered from the stack the project ' +
-      'declares in the composeStacks hook of its catalog, else used as-is. ' +
+      'Its compose.env is operator-owned; docker-compose.yml is rendered from the stack the project declares in the ' +
+      'composeStacks hook of its catalog, else used as-is. ' +
       'e.g. --deploy-id dd-shop --docker-compose-id shop.',
   )
   .option('--env <env>', 'Deployment environment of a non-default deploy id or a custom stack (default: development).')

@@ -9,7 +9,6 @@
  * @namespace CyberiaCLI
  */
 
-import { etcHostFactory } from '@underpostnet/runtime/http';
 import dotenv from 'dotenv';
 import { registerStatCommands } from '../src/projects/cyberia/stats/stat-commands.js';
 import { generateStatContract } from '../src/projects/cyberia/stats/stat-contract-generator.js';
@@ -88,11 +87,12 @@ import {
   selectReleaseContent,
   withReleaseVariants,
 } from '../src/projects/cyberia/content/release-content.js';
-import { gatewayHostAliases } from '../src/projects/cyberia/compose-stack.js';
+import { stackAddresses } from '../src/projects/cyberia/compose-stack.js';
 import {
   STACK_BUILDER_STAGE,
   STACK_IMAGE_IDS,
   STACK_WORKDIR,
+  assertDockerStack,
   assertStackImages,
   assertStackSource,
   engineCloneArgs,
@@ -378,6 +378,13 @@ const clusterDbHost = (host, options = {}) =>
 const SANDBOX_DEV_HELP =
   'Uses the development sandbox of this host (underpost sandbox up): its MongoDB, Valkey and IPFS through their ' +
   'forwards, with the development env. Refused when no sandbox runs.';
+
+/** The option of a write into the database of the Docker stack: the environment Compose gives the container names it. */
+const dockerStackOption = () =>
+  new Option(
+    '--docker-stack',
+    'Writes into the database of the Docker stack this container belongs to. Refused outside that stack.',
+  ).conflicts(['envPath', 'mongoHost', 'dev']);
 
 /**
  * The db configuration a command connects with: the `--mongo-host` override, the MongoDB of the
@@ -1358,22 +1365,6 @@ const selectScopedItemIds = async ({ itemId, instance, host, path, action }) => 
   return itemIds;
 };
 
-/** Resolves every name of the compose gateway to this host, in one identified /etc/hosts block. */
-const installCyberiaDockerHostAliases = () => {
-  const aliases = gatewayHostAliases('dd-cyberia');
-  try {
-    const { changed } = etcHostFactory(aliases, {
-      append: true,
-      blockId: 'dd-cyberia-docker-compose',
-    });
-    return { aliases, changed };
-  } catch (error) {
-    if (error?.code === 'EACCES' || error?.code === 'EPERM')
-      throw new Error('Cannot update /etc/hosts for Cyberia Docker aliases. Re-run the workflow as root.');
-    throw error;
-  }
-};
-
 /** The command tree: the one registry of every command, its options and its handler. */
 const program = new Command();
 
@@ -2130,6 +2121,7 @@ try {
     .option('--env-path <env-path>', 'Env path e.g. ./engine-private/conf/dd-cyberia/.env.development')
     .option('--mongo-host <mongo-host>', 'Mongo host override')
     .option('--dev', SANDBOX_DEV_HELP)
+    .addOption(dockerStackOption())
     .option(
       '--sync-entities',
       'Drop the conf references whose entity-type default is gone, rewrite the placed entities by the defaults they resolve to, and report the skills their items trigger',
@@ -4539,7 +4531,7 @@ try {
    * Runs one `cyberia` command line of an artifact import in a child process that reads the artifact
    * of `root`, with the database options of this command. The event loop keeps running meanwhile.
    * @param {string} root - The content root.
-   * @param {Object} options - `envPath`, `mongoHost` and `dev`.
+   * @param {Object} options - `envPath`, `mongoHost`, `dev` and `dockerStack`.
    * @returns {(args:string)=>Promise<void>}
    */
   const artifactImportRunner = (root, options) => {
@@ -4547,6 +4539,7 @@ try {
       ...(options.envPath ? ['--env-path', options.envPath] : []),
       ...(options.mongoHost ? ['--mongo-host', options.mongoHost] : []),
       ...(options.dev ? ['--dev'] : []),
+      ...(options.dockerStack ? ['--docker-stack'] : []),
     ];
     // A command line holds ids and flags: its words hold no space.
     return (args) =>
@@ -5914,6 +5907,7 @@ try {
       .option('--create-instance', 'With --instance: create that world when it does not exist')
       .option('--dry-run', 'Plan only; write nothing')
       .option('--cycle <cycle-id>', 'Record this import in the journal of this content lifecycle')
+      .addOption(dockerStackOption())
       .description(
         'Import the content artifact: Object Layer definitions and their catalog bindings, entity-type ' +
           'defaults, skills, maps, quests, dialogues, markets, actions and economies of the foundation, or of one ' +
@@ -6567,6 +6561,7 @@ try {
     releaseEnvOptions(
       workspace
         .command('import')
+        .addOption(dockerStackOption())
         .description(
           'Import the release content of the artifact into the workspace: its foundation, the release sagas, then ' +
             'the release instances. Adds what is absent and keeps what is stored. Prints JSON',
@@ -7443,7 +7438,7 @@ try {
   };
 
   /**
-   * Sends every probe of the running stack through the gateway names.
+   * Sends every probe of the running stack.
    * @returns {Promise<boolean>} Whether every probe got the answer it expects.
    */
   const probeStack = async () => {
@@ -7464,7 +7459,7 @@ try {
     .option('--channel <channel>', 'The source channel a clone fetches from: public or private', 'private')
     .option('--no-build', 'Run the stack on the dev images already loaded')
     .option('--reset', 'Only tear the stack down: its containers, network and volumes')
-    .option('--test', 'Only probe the gateway routes of the running stack')
+    .option('--test', 'Only probe the localhost addresses of the running stack')
     .description(
       `Reset the Docker stack, build its dev images (${STACK_IMAGE_IDS.join(', ')}; default: all) from one source, ` +
         'then run the stack on them. Nothing is committed or published',
@@ -7484,8 +7479,6 @@ try {
         const channel = assertSourceChannel(options.channel);
         runPackageScript('docker:reset');
         if (options.build) buildStackImages({ ids, source, channel });
-        const { aliases, changed } = installCyberiaDockerHostAliases();
-        logger.info(`Docker host aliases ${changed ? 'installed' : 'already configured'}`, { aliases });
         runPackageScript('docker:up', { ...shellEnvFactory(), ...localImageEnv() });
       } catch (error) {
         logger.error(error.message);
@@ -7512,7 +7505,7 @@ try {
       runUnderpostCommand(['test', 'cyberia', '--grep', 'Cyberia load'], {
         env: {
           ...process.env,
-          CYBERIA_LOAD_WS_URL: 'ws://localhost:8081/ws',
+          CYBERIA_LOAD_WS_URL: `${stackAddresses('dd-cyberia').worlds[0].server.replace(/^http/, 'ws')}/ws`,
           CYBERIA_LOAD_CONNECTIONS: `${options.nCon ?? 40}`,
           CYBERIA_LOAD_TAP_FREQUENCY: `${options.tapFreq ?? 5}`,
           CYBERIA_LOAD_DURATION_MS: `${options.duration ?? 1000 * 60 * 30}`,
@@ -7521,13 +7514,7 @@ try {
     });
 
   for (const cmd of Object.keys(cyberiaCatalog.packageScripts))
-    runner.command(cmd).action(() => {
-      if (cmd === 'docker:up' || cmd === 'docker:up:build' || cmd === 'docker:restart') {
-        const { aliases, changed } = installCyberiaDockerHostAliases();
-        logger.info(`Docker host aliases ${changed ? 'installed' : 'already configured'}`, { aliases });
-      }
-      runPackageScript(cmd);
-    });
+    runner.command(cmd).action(() => runPackageScript(cmd));
 
   // The instance families `release build` sets the release variants of and writes manifests and status
   // pages for. instanceProjectPathFactory reads the checkout each one publishes to off its conf entry.
@@ -8067,7 +8054,11 @@ try {
     });
 
   // The authorization of each command line, before its action: the engine decides it against the signed policy.
-  program.hook('preAction', () => guardCommandLine(program.rawArgs.slice(2)));
+  program.hook('preAction', () => {
+    const argv = program.rawArgs.slice(2);
+    assertDockerStack(argv);
+    guardCommandLine(argv);
+  });
 
   // An unknown command that `underpost` serves names that command, and never runs it.
   program.on('command:*', ([name]) => {

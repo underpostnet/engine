@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { program } from '../../../bin/cyberia.js';
-import { commandOperation } from '@underpostnet/runtime/catalog';
+import { commandLineOperation, commandOperation } from '@underpostnet/runtime/catalog';
 import cyberiaCatalog from '../../../src/projects/cyberia/catalog-cyberia.js';
 
 // The command tree of the Cyberia CLI is its one registry: one name per command, and the overview of
@@ -59,6 +59,29 @@ describe('the Cyberia command registry', () => {
       return flags.some((flag) => !known.includes(flag));
     });
     expect(stale).toEqual([]);
+  });
+
+  it('classes an import into the Docker stack as an operation of the stack, and any other as a database change', () => {
+    const { commands } = cyberiaCatalog.capabilities;
+    const operationOf = (line) => commandLineOperation(commands, line.split(' ')).operation;
+    for (const line of [
+      'content workspace import',
+      'content import',
+      'content import --saga dawn --rebind',
+      'content import --global',
+      'instance snapshot dawn --import',
+    ]) {
+      expect(operationOf(line), line).toBe('db.change');
+      expect(operationOf(`${line} --docker-stack`), line).toBe('docker-compose.run');
+    }
+    for (const path of [
+      ['content', 'workspace', 'import'],
+      ['content', 'import'],
+      ['instance', 'snapshot'],
+    ])
+      expect(resolve(path).options.find(({ long }) => long === '--docker-stack').conflictsWith, path.join(' ')).toEqual(
+        ['envPath', 'mongoHost', 'dev'],
+      );
   });
 
   it('gives each command one name: no alias and no rewritten command line', () => {
