@@ -103,6 +103,14 @@ describeProducts('product contexts', () => {
       expect(fs.existsSync(`./src/projects/${deployId.slice(3)}`), deployId).to.equal(true);
   });
 
+  it.skipIf(!unslicedTree)('keeps the pins of every catalog out of the engine manifest', () => {
+    // Every deploy manifest starts from the engine dependencies.
+    const { dependencies, devDependencies } = fs.readJsonSync('./package.json');
+    for (const { deployId, packageDependencies } of pinned)
+      for (const name of Object.keys(packageDependencies))
+        expect({ ...dependencies, ...devDependencies }, `${name} belongs to ${deployId}`).to.not.have.property(name);
+  });
+
   it('keeps a product context inactive where the manifest lacks its pins', async () => {
     const contexts = await loadProductContexts({ dependencies: {} });
     for (const { deployId, packageDependencies } of pinned) {

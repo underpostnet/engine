@@ -103,12 +103,22 @@ describe('Express runtime entry point', () => {
   });
 
   it('serves a host path from a read-only configuration and stops on SIGTERM', async () => {
-    const runtime = await start({ runtime: 'nodejs', client: null, origins: [`https://${HOST}`] });
+    const runtime = await start({ runtime: 'express', client: null, origins: [`https://${HOST}`] });
     const ready = await until(async () => (await request(`${runtime.status}/_internal/ready`)).status === 200);
     expect(ready, runtime.output()).to.equal(true);
     expect((await request(`${runtime.origin}/`)).body).to.include('<title>fixture</title>');
-    expect((await request(`${runtime.origin}/metrics`)).body).to.include('dd_fixture_http_requests_total');
     expect((await request(`${runtime.origin}/no/such/route`)).status).to.equal(404);
+    // The public listener has no metrics route: the path is one more unknown path.
+    const leaked = await request(`${runtime.origin}/metrics`);
+    expect(leaked.status).to.equal(404);
+    expect(leaked.body).to.not.include('_total');
+    const metrics = await request(`${runtime.status}/metrics`);
+    expect(metrics.status, metrics.body).to.equal(200);
+    const requests = (status) =>
+      `underpost_http_requests_total{host="${HOST}",path="/",method="GET",status_code="${status}",deploy_id="dd-fixture"}`;
+    expect(metrics.body).to.include(`${requests(200)} 1\n`);
+    expect(metrics.body).to.include(`${requests(404)} 2\n`);
+    expect(metrics.body).to.include('process_start_time_seconds{deploy_id="dd-fixture"}');
     expect((await request(`${runtime.status}/_internal/health`)).status).to.equal(200);
 
     runtime.child.kill('SIGTERM');
@@ -118,7 +128,7 @@ describe('Express runtime entry point', () => {
 
   it('reports an error and never ready when a host path does not listen', async () => {
     // A host path with no `client` entry is refused by the listener.
-    const runtime = await start({ runtime: 'nodejs', origins: [`https://${HOST}`] });
+    const runtime = await start({ runtime: 'express', origins: [`https://${HOST}`] });
     const failed = await until(async () =>
       (await request(`${runtime.status}/_internal/status`)).body.includes('"error"'),
     );

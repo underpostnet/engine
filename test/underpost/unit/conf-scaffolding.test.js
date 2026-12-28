@@ -4,9 +4,18 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { addApiConf, addWsConf, buildApiSrc, buildWsSrc, getDataDeploy } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
+import {
+  addApiConf,
+  addWsConf,
+  buildApiSrc,
+  buildWsSrc,
+  getDataDeploy,
+} from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 import { buildReplicaId } from '@underpostnet/runtime/config';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 // The generators read and write paths relative to the engine root, so every case runs in a fixture tree of its own.
 describe('conf scaffolding', () => {

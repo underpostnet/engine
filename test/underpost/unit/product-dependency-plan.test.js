@@ -150,7 +150,7 @@ describe('product dependency plan', () => {
 
   it('names the image of a deploy from its catalog: the product directory, else the runtime target', () => {
     const express = {
-      runtime: 'nodejs',
+      runtime: 'express',
       image: {
         name: '<deploy-id>',
         directory: 'src/runtime/express/image/<deploy-id>',

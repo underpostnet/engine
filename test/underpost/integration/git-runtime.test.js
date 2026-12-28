@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  branchHead,
   cloneRepository,
   commitChanges,
   declareSafeDirectory,
@@ -466,6 +467,19 @@ describe('the Git runtime', () => {
       expect(head(work, 'feature')).to.equal(feature);
     });
 
+    it('lands on another branch from a single-branch clone', () => {
+      git(seed, 'checkout', '-q', '-b', 'release/x');
+      const tip = commit(seed, 'release.txt', 'release\n');
+      git(seed, 'push', '-q', 'origin', 'release/x');
+      git(seed, 'checkout', '-q', 'main');
+      const work = path.join(base, 'narrow');
+      git(base, 'clone', '-q', '--single-branch', '--branch', 'main', url, work);
+
+      expect(syncRepository({ path: work, repository: url, branch: 'release/x' }).revision).to.equal(tip);
+      expect(git(work, 'rev-parse', '--abbrev-ref', '@{upstream}')).to.equal('origin/release/x');
+      expect(git(work, 'config', '--get-all', 'remote.origin.fetch')).to.equal('+refs/heads/*:refs/remotes/origin/*');
+    });
+
     it('refuses a directory that holds files but no checkout', () => {
       const target = path.join(base, 'plain');
       write(target, 'file.txt', 'x');
@@ -590,6 +604,7 @@ describe('the Git runtime', () => {
       ).to.equal('network');
       expect(isReachable(unreachable)).to.equal(false);
       expect(failure(() => defaultBranch(unreachable)).reason).to.equal('network');
+      expect(failure(() => branchHead(unreachable, 'main')).reason).to.equal('network');
     });
 
     it('runs Git itself, never a shell', () => {
@@ -607,6 +622,9 @@ describe('the Git runtime', () => {
       expect(remoteBranchHead({ path: work, branch: 'main' })).to.equal(head(seed));
       expect(remoteBranchHead({ path: work, branch: 'absent' })).to.equal('');
       expect(remoteBranchHead({ path: work, branch: 'main', remote: 'upstream' })).to.equal('');
+      expect(branchHead(url, 'main')).to.equal(head(seed));
+      expect(branchHead(url, 'absent')).to.equal('');
+      expect(() => branchHead(url, 'a..b')).to.throw();
       expect(isReachable(url)).to.equal(true);
       expect(isReachable('engine')).to.equal(false);
     });

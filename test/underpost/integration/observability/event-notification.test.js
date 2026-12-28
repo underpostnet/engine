@@ -9,6 +9,7 @@ import { mailerInterceptorFactory } from '../../../../src/mailer/mailer-intercep
 import {
   EVENT_CONF_PATH,
   assertNotificationRoutes,
+  assertNotificationSecrets,
   deliverEventNotification,
   eventNotificationRoutes,
   readEventConf,
@@ -131,6 +132,32 @@ describe('event notification contract', () => {
     expect(eventNotificationRoutes('x-down', conf({ transport: { host: 'smtp.b.com' } }))[0].error).to.equal(
       "provider 'smtp': mailer provider has no sender.email",
     );
+  });
+
+  it('names each secret of a route this process does not hold, and no value it holds', () => {
+    const routes = eventNotificationRoutes('wireguard-server-down', CONF);
+    const held = {
+      CLUSTER_MAILER_ADMIN_SENDER_EMAIL: 'held-sender',
+      CLUSTER_MAILER_ADMIN_SENDER_NAME: 'held-name',
+      CLUSTER_MAILER_SMTP_HOST: 'held-host',
+      CLUSTER_MAILER_SMTP_PORT: '587',
+      CLUSTER_SMTP_SECURE: 'false',
+      CLUSTER_MAILER_SMTP_AUTH_USER: 'held-user',
+      CLUSTER_MAILER_SMTP_AUTH_PASS: '',
+    };
+    try {
+      for (const [key, value] of Object.entries(held)) vi.stubEnv(key, value);
+      expect(() => assertNotificationSecrets(routes))
+        .to.throw(
+          'notification secrets are not readable here:\n- default-cluster-mailer-provider: CLUSTER_MAILER_SMTP_AUTH_PASS',
+        )
+        .with.property('message')
+        .that.does.not.match(/held-/);
+      vi.stubEnv('CLUSTER_MAILER_SMTP_AUTH_PASS', 'held-pass');
+      expect(assertNotificationSecrets(routes)).to.equal(routes);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

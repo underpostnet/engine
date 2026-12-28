@@ -9,6 +9,9 @@ import UnderpostRepository from '../../../../packages/underpost-cli/src/cli/repo
 import UnderpostState from '../../../../packages/underpost-cli/src/cli/state.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 import { scopeValuesFactory } from '../../../../packages/underpost-cli/src/server/runtime/config-scope.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const sops = () => Underpost.secret;
 const CRON_ID_PATH = './engine-private/deploy/dd.cron';
@@ -243,7 +246,10 @@ describe('application deployment environment', () => {
   it('materializes the working tree and leaves the host configuration store alone', () => {
     // Regression: `app load` used to rebuild the host configuration store, which is host-scoped.
     // Running it after `host load` erased the node's own configuration, container-status included.
-    const appSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/app.js', import.meta.url), 'utf8');
+    const appSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/app.js', import.meta.url),
+      'utf8',
+    );
     const loadBody = appSource.slice(
       appSource.indexOf('    load(context = {}) {'),
       appSource.indexOf('    publish(context = {}) {'),
@@ -926,14 +932,9 @@ describe('secret status report', () => {
   describe('environment-seeded workload secrets', () => {
     // The connection, not the key: the key path names a host location and would shadow the Secret
     // volume a pod actually reads, so it is entitled to no scope.
-    const CRON_ENV_VARS = [
-      'GITHUB_TOKEN',
-      'GITHUB_USERNAME',
-      'DEFAULT_SSH_USER',
-      'DEFAULT_SSH_HOST',
-      'DEFAULT_SSH_PORT',
-    ];
-    const CRON_UNENTITLED = ['DEFAULT_SSH_KEY_PATH', 'VULTR_SSH_KEY_PATH'];
+    const CRON_ENV_VARS = ['VULTR_API_KEY', 'DDNS_USER', 'DEFAULT_SSH_USER', 'VULTR_VPS_IP'];
+    // The node documents give the SSH address of a pod request, with the host key pinned at it.
+    const CRON_UNENTITLED = ['DEFAULT_SSH_KEY_PATH', 'VULTR_SSH_KEY_PATH', 'DEFAULT_SSH_HOST', 'DEFAULT_SSH_PORT'];
 
     // Every cron-entitled variable is pinned, not just the ones a case sets: the key set is derived
     // from the live environment, and the host running the suite exports its own connection.
@@ -975,46 +976,48 @@ describe('secret status report', () => {
         MAAS_API_KEY: 'baremetal-secret',
         NPM_TOKEN: 'publishing-secret',
         GF_SECURITY_ADMIN_PASSWORD: 'host-only-secret',
+        GITHUB_TOKEN: 'host-github-secret',
+        GITHUB_USERNAME: 'host-github-owner',
       };
-      withEnv({ GITHUB_TOKEN: 'token-value', ...foreign }, () => {
+      withEnv({ VULTR_API_KEY: 'token-value', ...foreign }, () => {
         const mapped = sops().seedEnvKeys('underpost-cron-env');
         const values = sops().seedEnvValues('underpost-cron-env');
         for (const key of Object.keys(foreign)) {
           expect(mapped, key).to.not.have.property(key);
           expect(values, key).to.not.have.property(key);
         }
-        expect(values).to.have.property('GITHUB_TOKEN', 'token-value');
+        expect(values).to.have.property('VULTR_API_KEY', 'token-value');
       });
       for (const key of Object.keys(foreign)) delete process.env[key];
     });
 
     it('reads the values out of the environment when no seed file exists', () => {
-      withEnv({ GITHUB_TOKEN: 'token-value', DEFAULT_SSH_HOST: '10.0.0.4' }, () => {
+      withEnv({ VULTR_API_KEY: 'token-value', VULTR_VPS_IP: '10.0.0.4' }, () => {
         const values = sops().seedEnvValues('underpost-cron-env');
-        expect(values).to.include({ GITHUB_TOKEN: 'token-value', DEFAULT_SSH_HOST: '10.0.0.4' });
+        expect(values).to.include({ VULTR_API_KEY: 'token-value', VULTR_VPS_IP: '10.0.0.4' });
       });
     });
 
     it('treats an unset or empty variable as absent rather than projecting a blank credential', () => {
       // The cron deploy env declares DEFAULT_SSH_* with empty values; projecting those would give
       // the pod a configured-looking connection with nothing behind it.
-      withEnv({ GITHUB_TOKEN: 'token-value', GITHUB_USERNAME: '', DEFAULT_SSH_KEY_PATH: '' }, () => {
+      withEnv({ VULTR_API_KEY: 'token-value', DDNS_USER: '', DEFAULT_SSH_KEY_PATH: '' }, () => {
         const values = sops().seedEnvValues('underpost-cron-env');
-        expect(values).to.have.property('GITHUB_TOKEN', 'token-value');
-        expect(values).to.not.have.property('GITHUB_USERNAME');
+        expect(values).to.have.property('VULTR_API_KEY', 'token-value');
+        expect(values).to.not.have.property('DDNS_USER');
         expect(values).to.not.have.property('DEFAULT_SSH_KEY_PATH');
       });
     });
 
     it('projects the Secret from the environment, staged on tmpfs and never as a literal', () => {
       secretFixture({});
-      withEnv({ GITHUB_TOKEN: 'token-value', GITHUB_USERNAME: 'octocat', DEFAULT_SSH_HOST: '10.0.0.4' }, () => {
+      withEnv({ VULTR_API_KEY: 'token-value', DDNS_USER: 'operator', VULTR_VPS_IP: '10.0.0.4' }, () => {
         expect(sops().applyFromOriginSeed('underpost-cron-env', 'default')).to.equal(true);
       });
       const create = harness.calls.find((command) => command.includes('kubectl create secret generic'));
-      expect(create).to.include('--from-file=GITHUB_TOKEN=/dev/shm/');
-      expect(create).to.include('--from-file=GITHUB_USERNAME=/dev/shm/');
-      expect(create).to.include('--from-file=DEFAULT_SSH_HOST=/dev/shm/');
+      expect(create).to.include('--from-file=VULTR_API_KEY=/dev/shm/');
+      expect(create).to.include('--from-file=DDNS_USER=/dev/shm/');
+      expect(create).to.include('--from-file=VULTR_VPS_IP=/dev/shm/');
       expect(create).to.not.include('token-value');
       expect(create).to.not.include('--from-literal');
     });
@@ -1023,18 +1026,18 @@ describe('secret status report', () => {
       // Environment-mapped keys are ambient, not a contract: a partial set still deploys. Only a
       // half-present set of file-mapped keys (a database credential) is an error.
       secretFixture({});
-      withEnv({ GITHUB_TOKEN: 'token-value' }, () => {
+      withEnv({ VULTR_API_KEY: 'token-value' }, () => {
         expect(sops().applyFromOriginSeed('underpost-cron-env', 'default')).to.equal(true);
       });
       const create = harness.calls.find((command) => command.includes('kubectl create secret generic'));
-      expect(create).to.include('--from-file=GITHUB_TOKEN=');
-      expect(create).to.not.include('DEFAULT_SSH_HOST');
-      expect(create).to.not.include('GITHUB_USERNAME');
+      expect(create).to.include('--from-file=VULTR_API_KEY=');
+      expect(create).to.not.include('VULTR_VPS_IP');
+      expect(create).to.not.include('DDNS_USER');
     });
 
     it('projects nothing, rather than a partial Secret, when neither seed nor environment has it', () => {
       secretFixture({});
-      withEnv({ GITHUB_TOKEN: undefined, GITHUB_USERNAME: undefined }, () => {
+      withEnv({}, () => {
         expect(sops().applyFromOriginSeed('underpost-cron-env', 'default')).to.equal(false);
       });
       expect(harness.calls.some((command) => command.includes('kubectl create secret generic'))).to.equal(false);
@@ -1084,11 +1087,11 @@ describe('ssh key resolution', () => {
     vi.restoreAllMocks();
   });
 
-  it('takes the checkout key on a host with no mount and no configured path', () => {
-    expect(Underpost.ssh.keyPathFactory()).to.equal('./engine-private/deploy/id_rsa');
+  it('takes no key on a host with no mount: the account binding of the target names it', () => {
+    expect(Underpost.ssh.keyPathFactory()).to.equal('');
   });
 
-  it('takes the projected Secret inside a pod, where the checkout key does not exist', () => {
+  it('takes the projected Secret inside a pod', () => {
     mounted = true;
     expect(Underpost.ssh.keyPathFactory()).to.equal(SECRET_KEY_PATH);
   });
@@ -1108,6 +1111,6 @@ describe('ssh key resolution', () => {
     mounted = false;
     expect(Underpost.ssh.keyPathFactory('/hub/root-key')).to.equal('/hub/root-key');
     // The ambient value is not a source: it names one key for a fleet that has several.
-    expect(Underpost.ssh.keyPathFactory()).to.equal('./engine-private/deploy/id_rsa');
+    expect(Underpost.ssh.keyPathFactory()).to.equal('');
   });
 });

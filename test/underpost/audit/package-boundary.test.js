@@ -8,6 +8,7 @@ import {
   releaseSetProblems,
   rootPublicationProblems,
 } from '../../../packages/underpost-cli/src/server/release/package-projection.js';
+import { unslicedTree } from '../../support/tree.js';
 import { WORKSPACE_MODULES } from '../../../packages/underpost-cli/src/server/runtime/workspace-contract.js';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
@@ -75,7 +76,8 @@ describe('package projection boundaries', () => {
     expect(offenders).to.deep.equal([]);
   });
 
-  it('keeps the canonical root private, and no projection is the root', () => {
+  // A product repository publishes its root.
+  it.skipIf(!unslicedTree)('keeps the canonical root private, and no projection is the root', () => {
     expect(rootPublicationProblems(ROOT)).to.deep.equal([]);
   });
 

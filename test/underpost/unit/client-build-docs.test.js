@@ -396,7 +396,7 @@ describe('docs build', () => {
     workload.availableBytes = 3 * GB;
     workload.run = ({ params }) => {
       fs.outputFileSync(params.logPath, 'FATAL ERROR: Reached heap limit - JavaScript heap out of memory\n');
-      return { exitCode: null, signal: 'SIGABRT' };
+      return { exitCode: 0, heapExhausted: true };
     };
 
     const exhausted = await runBuildDocs();

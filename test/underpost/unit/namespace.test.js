@@ -13,9 +13,13 @@ import {
   placeResources,
   readClusterConf,
   runtimeOf,
+  writePrivateJson,
 } from '../../../packages/underpost-cli/src/cli/namespace.js';
 import { UNDERPOST_GATEWAY } from '../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
-import { activeExecutionTarget, setExecutionTarget } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import {
+  activeExecutionTarget,
+  setExecutionTarget,
+} from '../../../packages/underpost-cli/src/server/build/execution.js';
 import clusterConfig from '../../../underpost.cluster.config.js';
 import {
   controllerItem,
@@ -25,6 +29,9 @@ import {
   nodeItem,
   serviceItem,
 } from '../../support/kube-cluster.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
 vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
@@ -576,6 +583,14 @@ describe('the resolution of a namespace', () => {
       nodeRecords({ 'worker-n': { role: 'worker' } });
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['worker-n']) })).toThrow(
         'worker-n.json names no Kubernetes node: node bin namespace nodes identify worker-n --kubernetes-node <node>',
+      );
+      // A member in commissioning has no node yet: the others take the pods, and a group of such members refuses.
+      nodeRecords({ 'worker-new': { role: 'worker', lifecycle: 'commissioning', kubernetesNodeName: 'node-new' } });
+      expect(
+        Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['worker-b', 'worker-new']) }),
+      ).toMatchObject({ members: ['worker-b', 'worker-new'], nodes: ['node-b'] });
+      expect(() => Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['worker-new']) })).toThrow(
+        'whose members are all in commissioning: worker-new',
       );
       nodeRecords({ 'worker-twin': { role: 'worker', kubernetesNodeName: 'node-b' } });
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path })).toThrow(
@@ -1355,6 +1370,68 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
     });
   });
 
+  it('adds a node record to a node group and takes it out, and audits a member in commissioning', async () => {
+    nodeRecords({
+      ...RECORDS,
+      'worker-new': { role: 'worker', lifecycle: 'commissioning', kubernetesNodeName: 'node-new' },
+    });
+    const groupsOf = (control, workers) =>
+      write(
+        scheduled({ context: 'underpost-production', profile: 'recommended', nodes: { groups: { control, workers } } }),
+      );
+    const path = groupsOf(['control-a'], ['worker-b']);
+    const workers = (file = path) => fs.readJsonSync(file).environments.production.nodes.groups.workers;
+    const assign = (record, params = {}) =>
+      Underpost.namespace.assignNode({ path, record, group: 'workers', ...params });
+
+    // A preview writes nothing; an apply backs up the file; a second apply changes nothing.
+    expect(assign('worker-new')).toMatchObject({
+      environment: 'production',
+      from: ['worker-b'],
+      to: ['worker-b', 'worker-new'],
+      applied: false,
+    });
+    expect(workers()).toEqual(['worker-b']);
+    const written = assign('worker-new', { apply: true });
+    expect(written.applied).toBe(true);
+    expect(workers(written.backup)).toEqual(['worker-b']);
+    expect(workers()).toEqual(['worker-b', 'worker-new']);
+    expect(assign('worker-new', { apply: true })).toMatchObject({ applied: false, backup: '' });
+
+    // A member in commissioning is no finding: it has no node in the cluster yet.
+    harness = pending({
+      nodes: [nodeItem('node-a', { roles: ['control-plane'] }), nodeItem('node-b', { roles: ['worker'] })],
+    });
+    const report = await Underpost.namespace.nodes({ path });
+    expect(
+      report.groups.find(({ group }) => group === 'workers').members.map(({ record, state }) => [record, state]),
+    ).toEqual([
+      ['worker-b', 'Ready'],
+      ['worker-new', 'commissioning'],
+    ]);
+    expect(report.findings).toEqual([]);
+    expect(
+      (await Underpost.namespace.nodes({ path: groupsOf(['control-a'], ['worker-new']) })).findings,
+    ).toContainEqual({
+      severity: 'error',
+      code: 'group-commissioning',
+      message: 'environments.production.nodes.groups.workers has no member in service: each is in commissioning',
+    });
+
+    expect(assign('worker-new', { remove: true, apply: true })).toMatchObject({
+      from: ['worker-b', 'worker-new'],
+      to: ['worker-b'],
+      applied: true,
+    });
+    expect(workers()).toEqual(['worker-b']);
+    expect(() => assign('worker-b', { remove: true })).toThrow(
+      'the scheduling of production places resources on the node group workers: keep a member',
+    );
+    expect(() => assign('gone')).toThrow('./engine-private/deploy/nodes/gone.json does not exist');
+    expect(() => assign('worker-new', { group: 'Bad Group' })).toThrow('is not a node group name');
+    expect(() => assign('worker-new', { options: { env: 'development' } })).toThrow('has no environment development');
+  });
+
   it('lists the node groups against the records and the cluster, audits them and records a Kubernetes node', async () => {
     nodeRecords({
       ...RECORDS,
@@ -1565,6 +1642,24 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
     } finally {
       process.exitCode = exitCode;
       error.mockRestore();
+    }
+  });
+});
+
+describe('the private configuration writer', () => {
+  it('keeps the mode of a replaced file and writes a new file private', () => {
+    const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-private-json-'));
+    try {
+      const shared = nodePath.join(dir, 'conf.cluster.json');
+      fs.writeFileSync(shared, '{}\n', { mode: 0o660 });
+      fs.chmodSync(shared, 0o660);
+      writePrivateJson(shared, { environments: {} });
+      expect(fs.statSync(shared).mode & 0o777).toBe(0o660);
+      expect(fs.readJsonSync(shared)).toEqual({ environments: {} });
+      const created = writePrivateJson(nodePath.join(dir, 'new.json'), {});
+      expect(fs.statSync(created).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

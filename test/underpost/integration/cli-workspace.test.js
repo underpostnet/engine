@@ -3,6 +3,8 @@ import fs from 'fs-extra';
 import { spawnSync } from 'node:child_process';
 import nodePath from 'node:path';
 import os from 'node:os';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
 
 const BIN = new URL('../../../packages/underpost-cli/bin/index.js', import.meta.url).pathname;
 
@@ -40,19 +42,15 @@ describe('CLI workspace resolution from any directory', () => {
     });
   });
 
+  // `graphify --check` is a local command: the guard lets it run, and its refusal names the graph of the workspace.
   it('runs a project command from the workspace that --project-dir or the shell names', () => {
-    const missingIdentity = `has no identity in ${workspace}/engine-private/deploy/nodes`;
-    const byOption = run(nodePath.join(scratch, 'elsewhere'), [
-      'wireguard',
-      '--connect-uri',
-      '--project-dir',
-      '../engine',
-    ]);
-    expect(byOption.stdout + byOption.stderr).to.include(missingIdentity);
-    const byShell = run(nodePath.join(scratch, 'elsewhere'), ['wireguard', '--connect-uri'], {
+    const noGraph = `The code graph ${workspace}/docs/graphify-out has no graph.stamp.json`;
+    const byOption = run(nodePath.join(scratch, 'elsewhere'), ['graphify', '--check', '--project-dir', '../engine']);
+    expect(byOption.stdout + byOption.stderr).to.include(noGraph);
+    const byShell = run(nodePath.join(scratch, 'elsewhere'), ['graphify', '--check'], {
       UNDERPOST_PROJECT_DIR: workspace,
     });
-    expect(byShell.stdout + byShell.stderr).to.include(missingIdentity);
+    expect(byShell.stdout + byShell.stderr).to.include(noGraph);
   });
 
   it('reads the workspace default from the host configuration that --config-dir names', () => {
@@ -70,13 +68,19 @@ describe('CLI workspace resolution from any directory', () => {
     }
   });
 
+  // The guard decides fleet.connect before the command runs, so this process checks the guidance of the command.
   it('tells the operator how to name the workspace when none resolves', () => {
-    const result = run(nodePath.join(scratch, 'elsewhere'), ['wireguard', '--connect-uri']);
-    expect(result.status).to.equal(1);
-    expect(result.stdout + result.stderr).to.include(
-      `${scratch}/elsewhere/engine-private/deploy does not exist. Run the command inside the workspace, pass ` +
-        '--project-dir <path>, or set the host default: underpost host set UNDERPOST_PROJECT_DIR <path>',
-    );
+    const cwd = process.cwd();
+    authorizeTestProcess();
+    try {
+      process.chdir(nodePath.join(scratch, 'elsewhere'));
+      expect(() => Underpost.wireguard.connectUri({})).to.throw(
+        `${scratch}/elsewhere/engine-private/deploy does not exist. Run the command inside the workspace, pass ` +
+          '--project-dir <path>, or set the host default: underpost host set UNDERPOST_PROJECT_DIR <path>',
+      );
+    } finally {
+      process.chdir(cwd);
+    }
   });
 
   it('refuses a --project-dir that is not a workspace with exit code 3', () => {

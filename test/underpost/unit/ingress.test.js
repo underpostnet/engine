@@ -18,6 +18,9 @@ import {
   routeItem,
 } from '../../support/kube-cluster.js';
 import { shellHarness } from '../../support/shell-harness.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
 vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
@@ -353,6 +356,62 @@ describe('the routing plan', () => {
       [],
     );
     expect(unrouted.stale).toEqual([]);
+  });
+
+  it('gives the Gateway of a retired deployment to the deployment that now serves each of its hosts', () => {
+    const RETIRED = owned('dd-old-production');
+    const policy = (name, labels) => ({
+      kind: 'ClientTrafficPolicy',
+      namespace: WORKLOADS,
+      name: `${name}-http3`,
+      labels,
+      targets: [`Gateway/${name}`],
+    });
+    const plan = ({ hosts = ['a.test', 'b.test'], labels = RETIRED, controllers = [], deployments = ['dd-static'] }) =>
+      routingPlan(
+        {
+          environment: 'production',
+          controllers,
+          routing: {
+            gateways: [
+              gateway('dd-old-production', WORKLOADS, { labels, hosts }),
+              gateway('dd-static-production', WORKLOADS, { labels: STATIC, hosts: ['a.test', 'b.test'] }),
+            ],
+            routes: [],
+            policies: [policy('dd-old-production', RETIRED), policy('dd-static-production', STATIC)],
+          },
+        },
+        deployments,
+      );
+    // The deployment that takes the hosts can still wait for its first pods.
+    expect(plan({}).steps).toEqual([
+      {
+        action: 'retire',
+        object: `ClientTrafficPolicy/${WORKLOADS}/dd-old-production-http3`,
+        deployId: 'dd-static',
+      },
+      { action: 'retire', object: `Gateway/${WORKLOADS}/dd-old-production`, deployId: 'dd-static' },
+    ]);
+    expect(plan({}).findings).toMatchObject([
+      {
+        severity: 'error',
+        code: 'gateway-stale',
+        deployId: 'dd-static',
+        message:
+          `Gateway/${WORKLOADS}/dd-old-production belongs to dd-old-production, which runs no workload in ${WORKLOADS}, ` +
+          `and Gateway/${WORKLOADS}/dd-static-production has its hosts: reconcile removes it with the routes and ` +
+          'policies it owns',
+      },
+    ]);
+    for (const kept of [
+      { hosts: ['a.test', 'other.test'] },
+      { hosts: [] },
+      { labels: {} },
+      { controllers: [workload('default', 'dd-old-production')] },
+      { controllers: [workload('default', 'dd-old-client-production')] },
+      { deployments: ['dd-static', 'dd-old'] },
+    ])
+      expect(plan(kept).steps).toEqual([]);
   });
 
   it('takes an unlabeled Gateway for a copy only when the labeled Gateway serves each of its hosts', () => {

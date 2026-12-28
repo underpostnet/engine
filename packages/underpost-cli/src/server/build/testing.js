@@ -367,6 +367,8 @@ const TEST_PROJECTS = [
       'packages/underpost-cli/src/server/security/selinux.js',
       'packages/underpost-cli/src/server/security/socketsecurity.js',
     ],
+    // The release suites run real Git, OpenSSH and npm processes: a CI runner needs more than the default limit.
+    vitest: { testTimeout: 30000 },
     description:
       'SELinux policy, systemd units, the SOPS secret store, the authorization policy and its trust anchor, and the ' +
       'Socket supply-chain audit.',

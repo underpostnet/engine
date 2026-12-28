@@ -7,11 +7,14 @@ import fs from 'fs-extra';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   HOST_REPOSITORIES,
+  kubernetesRepositoriesOf,
   hostToolsFor,
   installHostTool,
+  packagePinsOf,
   uninstallHostTool,
 } from '../../../packages/underpost-cli/src/server/ops/host-tooling.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
+import { rockyHostPackages } from '../../../packages/underpost-cli/src/server/provisioning/rocky-baseline.js';
 
 const elevated = (call) => /^'?sudo'? /.test(call);
 const hostPath = (path) => /^\/(etc|usr\/local\/bin|bin)\//.test(`${path}`);
@@ -52,6 +55,36 @@ describe('the host tools of a cluster runtime', () => {
     expect(HOST_REPOSITORIES.kubernetes.content).toContain('baseurl=https://pkgs.k8s.io/core:/stable:/v1.33/rpm/');
     expect(HOST_REPOSITORIES.kubernetes.content).toContain('exclude=kubelet kubeadm kubectl cri-tools kubernetes-cni');
     expect(HOST_REPOSITORIES['cri-o'].content).toContain('isv:/cri-o:/stable:/v1.33/rpm/');
+    // A host update moves no cri-o: only an install that disables the exclude takes one.
+    expect(HOST_REPOSITORIES['cri-o'].content).toContain('exclude=cri-o');
+  });
+
+  it('pins the exact kubelet, kubeadm, kubectl and cri-o versions of the cluster a node joins', () => {
+    expect(packagePinsOf({ kubernetesVersion: '1.33.12', crioVersion: '1.33.13' })).toEqual({
+      kubelet: '1.33.12',
+      kubeadm: '1.33.12',
+      kubectl: '1.33.12',
+      'cri-o': '1.33.13',
+    });
+    expect(packagePinsOf({})).toEqual({});
+    expect(() => packagePinsOf({ kubernetesVersion: '1.35.0', crioVersion: '1.34.2' })).toThrow(/not of one minor/);
+    expect(() => packagePinsOf({ crioVersion: 'latest' })).toThrow(/no 1\.<minor>\.<patch> release/);
+    harness = shellHarness();
+    installHostTool('kubernetes', { arch: 'amd64', pins: packagePinsOf({ kubernetesVersion: '1.33.12' }) });
+    expect(harness.calls.map(privilegedCommand)).toContain(
+      "dnf -y install '--disableexcludes=kubernetes' 'kubelet-1.33.12' 'kubeadm-1.33.12' 'kubectl-1.33.12'",
+    );
+  });
+
+  it('takes the repositories of the minor release of the pins', () => {
+    expect(kubernetesRepositoriesOf('v1.35').kubernetes.content).toContain('/core:/stable:/v1.35/rpm/');
+    expect(kubernetesRepositoriesOf('v1.35')['cri-o'].content).toContain('isv:/cri-o:/stable:/v1.35/rpm/');
+    expect(() => kubernetesRepositoriesOf('1.35')).toThrow(/no Kubernetes minor release/);
+    harness = shellHarness();
+    installHostTool('kubernetes', { arch: 'amd64', pins: packagePinsOf({ kubernetesVersion: '1.35.9' }) });
+    expect(harness.calls.map(privilegedCommand)).toContain(
+      "dnf -y install '--disableexcludes=kubernetes' 'kubelet-1.35.9' 'kubeadm-1.35.9' 'kubectl-1.35.9'",
+    );
   });
 
   it('installs repositories, packages, files and services as root, in that order', () => {
@@ -61,7 +94,7 @@ describe('the host tools of a cluster runtime', () => {
     expect(harness.calls.map(privilegedCommand)).toEqual([
       expect.stringMatching(/^install -D -m 0644 -o root -g root '.*' '\/etc\/yum\.repos\.d\/cri-o\.repo'$/),
       expect.stringMatching(/^install -D -m 0644 -o root -g root '.*' '\/etc\/yum\.repos\.d\/kubernetes\.repo'$/),
-      "dnf -y install '--disableexcludes=kubernetes' 'cri-o' 'cri-tools'",
+      "dnf -y install '--disableexcludes=cri-o' '--disableexcludes=kubernetes' 'cri-o' 'cri-tools'",
       expect.stringMatching(/'\/etc\/crio\/crio\.conf\.d\/20-underpost\.conf'$/),
       expect.stringMatching(/'\/etc\/crictl\.yaml'$/),
       "systemctl enable --now 'crio'",
@@ -120,7 +153,9 @@ describe('initHost', () => {
     harness = shellHarness(routes());
     Underpost.cluster.initHost({ underpostRoot: '/opt/underpost', runtime: 'k3s' });
     expect(harness.calls.filter(elevated).map(privilegedCommand)).toEqual([
-      "bash '/opt/underpost/scripts/rocky-setup.sh'",
+      `bash '/opt/underpost/scripts/rocky-setup.sh' -- ${rockyHostPackages()
+        .map((name) => `'${name}'`)
+        .join(' ')}`,
       "dnf -y install 'podman'",
       "dnf -y install 'snapd'",
       "systemctl enable --now 'snapd.socket'",
@@ -131,7 +166,7 @@ describe('initHost', () => {
   it('runs the same commands as they are in a root process', () => {
     harness = shellHarness(routes(), { uid: 0 });
     Underpost.cluster.initHost({ underpostRoot: '/opt/underpost', runtime: 'k3s' });
-    expect(harness.calls.some((call) => call.includes('sudo'))).toBe(false);
+    expect(harness.calls.some(elevated)).toBe(false);
     expect(harness.calls).toContain("dnf -y install 'podman'");
   });
 
@@ -141,5 +176,35 @@ describe('initHost', () => {
       /shellExec failed/,
     );
     expect(harness.ran("install 'snapd'")).toBe(false);
+  });
+});
+
+describe('the host configuration of a cluster node', () => {
+  /** Runs the configuration on a host that joined a cluster, or not. */
+  const configure = (joined) => {
+    const existsSync = fs.existsSync;
+    fs.readFileSync.mockImplementation((path, ...rest) => (hostPath(path) ? '' : readFileSync(path, ...rest)));
+    vi.spyOn(fs, 'existsSync').mockImplementation((path) =>
+      path === '/etc/kubernetes/kubelet.conf' ? joined : existsSync(path),
+    );
+    harness = shellHarness();
+    Underpost.cluster.config();
+  };
+
+  it('opens the cluster ports of a kubeadm node: a worker takes the same rules as the control plane', () => {
+    configure(false);
+    expect(harness.count('scripts/nat-iptables.sh')).toBe(1);
+    expect(harness.ran(/restorecon -RF .*\/var\/lib\/kubelet/)).toBe(true);
+    const join = readFileSync('packages/underpost-cli/scripts/kubeadm-node-setup.sh', 'utf8');
+    expect(join).toMatch(/node bin cluster --dev --config\n\s+cluster_join\n/);
+    const rules = readFileSync('packages/underpost-cli/scripts/nat-iptables.sh', 'utf8');
+    for (const port of ['10250/tcp', '4789/udp', '179/tcp']) expect(rules).toContain(`--add-port=${port}`);
+  });
+
+  it('runs again on a node that joined, and leaves the labels of its running pods', () => {
+    configure(true);
+    expect(harness.count('scripts/nat-iptables.sh')).toBe(1);
+    expect(harness.ran('/var/lib/kubelet')).toBe(false);
+    expect(harness.ran(/kubeadm reset|iptables -F|systemctl (restart|stop) '?(crio|kubelet)/)).toBe(false);
   });
 });

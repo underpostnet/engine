@@ -25,8 +25,9 @@ const objectLayerDomain = fs.existsSync('./src/api/object-layer');
 const objectLayerModule = async (path) => (objectLayerDomain ? await import(path) : {});
 
 const { resolveLedgerBindings, resolveObjectLayer, resolveRegisteredCids, resolveTokenSupply, publishObjectLayer } =
-  await objectLayerModule('../../../src/runtime/express/domain/object-layer-resolver.js');
-const { clearDomainCache, domainHost, domainOrigin } = await import('../../../src/runtime/express/domain/domain-client.js');
+  await objectLayerModule('../../../src/api/object-layer/object-layer.resolver.js');
+const { clearDomainCache, domainHost, domainOrigin } =
+  await import('../../../src/runtime/express/domain/domain-client.js');
 const { loadApiExtension } = await import('../../../src/runtime/express/domain/consumed-api.js');
 const { developmentOrigins, localHostAddress } = await import('@underpostnet/runtime/http');
 const { hostPortsFactory } = await import('@underpostnet/runtime/http');
@@ -183,7 +184,7 @@ describe('documentation ownership', () => {
     'documents a consumed API at its owner, and only its extension at the consumer',
     async () => {
       const extension = await loadApiExtension('object-layer', { 'object-layer': 'cyberia' });
-      const { ApiModule } = await import('../../../src/api/object-layer/object-layer.router.js');
+      const { ApiModule } = await objectLayerModule('../../../src/api/object-layer/object-layer.router.js');
       const authenticate = (req, res, next) => next();
       const documented = (consumes) => {
         const context = testApiContext(ApiModule, {

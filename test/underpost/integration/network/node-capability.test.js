@@ -14,10 +14,13 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import {
+  ASSIGNED_CAPABILITIES,
   CLUSTER_ADMIN_CAPABILITIES,
   NODE_CAPABILITIES,
   NODE_ROLES,
+  assertNodeCapability,
   assertRoleCapability,
+  nodeCapabilitiesOf,
   roleHasCapability,
 } from '../../../../packages/underpost-runtime/src/edge.js';
 import { engineMirrorContentsFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
@@ -152,15 +155,51 @@ describe('workstation is a WireGuard peer, not a Kubernetes node', () => {
   });
 });
 
-describe('bare-metal provisioning is a capability of the control node', () => {
-  it('belongs to the control node alone', () => {
-    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'baremetal-provisioning'))).to.deep.equal(['control']);
+describe('bare-metal provisioning is a capability a node document assigns', () => {
+  it('belongs to no role: the Kubernetes control plane holds it only when its document names it', () => {
+    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'baremetal-provisioning'))).to.deep.equal([]);
+    expect(ASSIGNED_CAPABILITIES['baremetal-provisioning']).to.deep.equal(['control', 'worker', 'workstation']);
+    expect(nodeCapabilitiesOf({ role: 'control' })).to.not.include('baremetal-provisioning');
+    for (const role of ['control', 'worker', 'workstation'])
+      expect(nodeCapabilitiesOf({ role, capabilities: ['baremetal-provisioning'] }), role).to.include(
+        'baremetal-provisioning',
+      );
+    expect(nodeCapabilitiesOf({ role: 'hub', capabilities: ['baremetal-provisioning'] })).to.not.include(
+      'baremetal-provisioning',
+    );
+    expect(() =>
+      assertNodeCapability({
+        node: { nodeName: 'localhost.localdomain', role: 'control' },
+        capability: 'baremetal-provisioning',
+        operation: 'baremetal',
+      }),
+    ).to.throw('its node document must name it in "capabilities"');
   });
 
   it('is gated where the command executes, and leaves an unenrolled machine alone', () => {
     const baremetal = readSource('packages/underpost-cli/src/cli/baremetal.js');
-    expect(baremetal).to.include('const role = Underpost.wireguard.localRole();');
-    expect(baremetal).to.include("if (role) assertRoleCapability({ role, capability: 'baremetal-provisioning'");
+    expect(baremetal).to.include('const node = readNodeIdentity();');
+    expect(baremetal).to.include("if (node.role) assertNodeCapability({ node, capability: 'baremetal-provisioning'");
+  });
+});
+
+describe('private release execution is a capability of the control node', () => {
+  it('belongs to the control node alone', () => {
+    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'release-execution'))).to.deep.equal(['control']);
+  });
+});
+
+describe('a private release build node is assigned, never inferred', () => {
+  it('belongs to no role, and a node document gives it to a control or worker node only', () => {
+    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'private-release-build'))).to.deep.equal([]);
+    for (const role of ['control', 'worker'])
+      expect(nodeCapabilitiesOf({ role, capabilities: ['private-release-build'] }), role).to.include(
+        'private-release-build',
+      );
+    for (const role of ['workstation', 'hub'])
+      expect(nodeCapabilitiesOf({ role, capabilities: ['private-release-build'] }), role).to.not.include(
+        'private-release-build',
+      );
   });
 });
 
@@ -197,9 +236,30 @@ describe('provisioning does not administer the cluster from a joining node', () 
   it('initializes the control plane only under the control role', () => {
     const source = readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh');
     expect(source).to.match(/if \[ "\$ROLE" = "control" \];[\s\S]*?cluster --dev --kubeadm/);
-    // The worker path joins; it never initializes and never takes the admin conf.
-    expect(source).to.match(/elif \[ "\$ROLE" = "worker" \][\s\S]*?worker_join/);
+    // A join reads a typed join file; it never initializes and never takes the admin conf.
+    expect(source).to.match(/^else\n[\s\S]*?cluster_join\nfi/m);
     expect(source).to.not.include('/etc/kubernetes/admin.conf');
+  });
+
+  it('joins from a root-only join file, with no raw command, no printed token and no implicit reset', () => {
+    const source = readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh');
+    expect(source).to.include('kubeadm join --config');
+    expect(source).to.include('"0 600"');
+    for (const removed of ['--join-command', '--print-join-command', 'kubeadm reset', '|| log "WARNING'])
+      expect(source, removed).to.not.include(removed);
+    // The endpoint is checked, never hidden: no join writes /etc/hosts.
+    expect(source).to.not.match(/tee -a \/etc\/hosts|sed -i[^\n]*\/etc\/hosts/);
+    expect(source).to.include('resolves to a loopback address');
+    expect(source).to.include('--kubernetes-version=$KUBERNETES_VERSION');
+  });
+
+  it('keeps the kubeadm and K3s memberships apart on one node', () => {
+    expect(readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh')).to.include(
+      'this node is a K3s node: a kubeadm membership refuses it',
+    );
+    expect(readSource('packages/underpost-cli/scripts/k3s-node-setup.sh')).to.include(
+      'this node is a kubeadm cluster member: a K3s membership refuses it',
+    );
   });
 
   it('ships no kubeconfig to the workload mirror', () => {

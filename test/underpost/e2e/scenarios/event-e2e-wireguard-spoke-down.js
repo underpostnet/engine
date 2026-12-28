@@ -5,8 +5,8 @@ import Underpost from '../../../../packages/underpost-cli/src/index.js';
  *
  * Every peer of this node's hub is rehearsed, or those `--nodes` /
  * `--spoke` selects, one at a time. Each is taken down through the same
- * identity chain the remediation resolves — locally for the selected control
- * node, over LAN SSH for a worker — so a spoke that can be broken but not
+ * identity chain the remediation resolves — the executor of the node over LAN
+ * SSH, the control node included — so a spoke that can be broken but not
  * repaired fails the rehearsal rather than an outage.
  *
  * @module test/event-e2e-wireguard-spoke-down.js
@@ -18,7 +18,7 @@ export default {
     const hubAddress = Underpost.event.hubAddress();
     return Underpost.event.subjectSelection('spoke', options).map((spokeId) => {
       const spoke = Underpost.event.spokes().find((entry) => entry.id === spokeId);
-      const target = Underpost.event.spokeTarget(spokeId);
+      const target = Underpost.event.spokeTarget(spokeId, { remote: true });
       return {
         label: `spoke ${spokeId}`,
         // The local spoke is proved through the hub tunnel: its own 10.0.0.x stays
@@ -31,10 +31,10 @@ export default {
   },
 
   async break(context, subject) {
-    return await Underpost.event.runCommand('node bin wireguard --wireguard-stop', subject.remote);
+    return await Underpost.event.runCommand(['wireguard', '--wireguard-stop'], subject.remote);
   },
 
   async restore(context, subject) {
-    return await Underpost.event.runCommand('node bin wireguard --wireguard-start', subject.remote);
+    return await Underpost.event.runCommand(['wireguard', '--wireguard-start'], subject.remote);
   },
 };

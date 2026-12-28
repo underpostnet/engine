@@ -8,6 +8,9 @@ import UnderpostLxd from '../../../packages/underpost-cli/src/cli/lxd.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { CLI_ROOT } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const elevated = (call) => /^'?sudo'? /.test(call);
 const lxcCalls = () => harness.calls.filter((call) => call.startsWith('lxc '));

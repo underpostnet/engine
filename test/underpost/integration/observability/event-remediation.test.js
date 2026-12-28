@@ -77,18 +77,18 @@ describe('event remediation', () => {
 
   it('keeps the last matching log entries of a journal, with their detail lines', () => {
     const journal = [
-      '[event.js] 2026-12-04 10:00:00:0 info Event webhook accepted: {',
+      '[event.js] 2026-12-04T10:00:00.000Z info Event webhook accepted: {',
       '  "alerts": 1',
       '}',
-      '[event.js] 2026-12-04 10:00:01:1 info Dispatching event: {',
+      '[event.js] 2026-12-04T10:00:01.000Z info Dispatching event: {',
       '  "eventId": "public-ingress-down"',
       '}',
-      '[event-notification.js] 2026-12-04 10:00:02:2 error Event notification not delivered: {',
+      '[event-notification.js] 2026-12-04T10:00:02.000Z error Event notification not delivered: {',
       '  "error": "no transport.host"',
       '}',
     ].join('\n');
     expect(journalEntriesFactory(journal, /Dispatching event|Event notification/, 1)).to.deep.equal([
-      '[event-notification.js] 2026-12-04 10:00:02:2 error Event notification not delivered: {\n  "error": "no transport.host"\n}',
+      '[event-notification.js] 2026-12-04T10:00:02.000Z error Event notification not delivered: {\n  "error": "no transport.host"\n}',
     ]);
     expect(journalEntriesFactory(journal, /Dispatching event|Event notification/, 5)).to.have.lengthOf(2);
     expect(journalEntriesFactory('', /./, 5)).to.deep.equal([]);
@@ -143,7 +143,7 @@ describe('event remediation', () => {
             spokeId: 'homelab-a',
             address: '10.0.0.2',
             via: 'local',
-            commands: ['node bin wireguard --wireguard-restart --check'],
+            commands: [['wireguard', '--wireguard-restart', '--check']],
             ok: true,
             output: '[dry-run] local',
           },
@@ -266,7 +266,7 @@ describe('event schedule contract', () => {
   const conf = {
     events: {
       'wireguard-spoke-down': { probeInterval: '30s', alertFor: '2m' },
-      'public-ingress-down': { probeInterval: '10m' },
+      'public-ingress-down': { probeInterval: '10m', repeatInterval: '6h' },
       'node-cpu-limit-exceeded': { probeInterval: '1m', alertFor: '5m', threshold: 85 },
     },
   };
@@ -276,16 +276,24 @@ describe('event schedule contract', () => {
       probeInterval: '30s',
       alertFor: '2m',
       threshold: '',
+      repeatInterval: '',
     });
     expect(eventSchedule('node-cpu-limit-exceeded', conf)).to.deep.equal({
       probeInterval: '1m',
       alertFor: '5m',
       threshold: '85',
+      repeatInterval: '',
     });
+    expect(eventSchedule('public-ingress-down', conf).repeatInterval).to.equal('6h');
   });
 
   it('reports an undeclared event rather than inventing a cadence', () => {
-    expect(eventSchedule('absent', conf)).to.deep.equal({ probeInterval: '', alertFor: '', threshold: '' });
+    expect(eventSchedule('absent', conf)).to.deep.equal({
+      probeInterval: '',
+      alertFor: '',
+      threshold: '',
+      repeatInterval: '',
+    });
   });
 
   it('refuses a rule that compares against a threshold the contract never declared', () => {
@@ -421,6 +429,9 @@ describe('planned-maintenance event suspension', () => {
     expect(syncCalls).to.have.lengthOf(1);
     expect(syncCalls[0].events).to.deep.equal([]);
     expect(syncCalls[0].requireEventReload).to.equal(true);
+    // The namespace of the stack is never the one of the workloads it scrapes.
+    expect(syncCalls[0].namespaceObservability).to.equal(state.namespace);
+    expect(syncCalls[0].namespace).to.equal('default');
   });
 
   it('restores the saved set and removes state only after resync succeeds', async () => {
@@ -538,10 +549,91 @@ describe('node threshold events', () => {
       expect(result.ok).to.equal(true);
       expect(calls).to.have.lengthOf(1);
       expect(calls[0].host).to.equal('192.168.1.191');
-      expect(calls[0].command).to.include('ps aux --sort=-%cpu');
+      expect(calls[0].command).to.deep.equal({ diagnose: 'cpu' });
     } finally {
       UnderpostEvent.API.runCommand = runCommand;
       UnderpostEvent.API.nodeTargets = nodeTargets;
     }
+  });
+});
+
+describe('events that only report', () => {
+  const { EVENTS } = UnderpostEvent.API;
+  const REPORTED = [
+    'public-http-error',
+    'certificate-expiring',
+    'certificate-expiry-critical',
+    'backup-failed',
+    'backup-stale',
+    'datastore-unreachable',
+    'platform-service-unreachable',
+  ];
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('names the subject of each alert, runs no command, and stays silent with no alert', async () => {
+    const runCommand = vi.spyOn(UnderpostEvent.API, 'runCommand');
+    for (const id of REPORTED) {
+      expect(EVENTS[id].remediation(), id).to.deep.equal([]);
+      const result = await EVENTS[id].handler({}, [
+        { labels: { underpost_event: id }, annotations: { summary: 'subject a' } },
+        { labels: { underpost_event: id, instance: 'b:1' } },
+      ]);
+      expect(result, id).to.deep.include({ ok: false, role: EVENTS[id].role, condition: 'subject a\nb:1' });
+      expect((await EVENTS[id].handler({})).silent, id).to.equal(true);
+    }
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('separates an HTTP error of a deployment from an edge that does not answer', () => {
+    expect(EVENTS['public-http-error'].alert.expr).to.include('>= 400');
+    expect(EVENTS['public-ingress-down'].alert.expr).to.match(/unless probe_http_status_code\{[^}]+\} >= 400$/);
+  });
+
+  it('labels no rule with the probes of another event, which would report that event as deployed', () => {
+    for (const [id, { alert }] of Object.entries(EVENTS))
+      for (const [, named] of alert.expr.matchAll(/underpost_event="([^"]+)"/g)) expect(named).to.equal(id);
+  });
+
+  it('probes only the datastores that a routed deployment uses', () => {
+    const cwd = process.cwd();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-datastores-'));
+    const write = (file, content) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), content);
+    };
+    write('engine-private/deploy/dd.routes', 'dd-shop,dd-pages');
+    write(
+      'engine-private/conf/dd-shop/conf.server.json',
+      JSON.stringify({ 'shop.test': { '/': { runtime: 'express', db: { provider: 'mongoose' }, valkey: {} } } }),
+    );
+    write(
+      'engine-private/conf/dd-pages/conf.server.json',
+      JSON.stringify({ 'pages.test': { '/': { runtime: 'express', apis: ['ipfs'] } } }),
+    );
+    process.chdir(root);
+    try {
+      const endpoints = UnderpostEvent.API.datastoreEndpoints();
+      expect(endpoints.map(({ id }) => id)).to.deep.equal(['mongodb', 'valkey', 'ipfs']);
+      expect(endpoints[0].target).to.match(/^mongodb-service\.[a-z0-9-]+\.svc\.cluster\.local:27017$/);
+    } finally {
+      process.chdir(cwd);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('probes the dispatcher on the control plane, and the forward proxy that the host configuration names', () => {
+    vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([
+      { id: 'a', nodeRole: 'worker', managementHost: '192.168.1.2' },
+      { id: 'b', nodeRole: 'control', managementHost: '192.168.1.3' },
+    ]);
+    vi.stubEnv('FORWARD_PROXY_API_KEY', 'key');
+    vi.stubEnv('FORWARD_PROXY_HOST', '10.9.0.1');
+    vi.stubEnv('FORWARD_PROXY_PORT', '1080');
+    expect(UnderpostEvent.API.platformServiceEndpoints().map(({ target }) => target)).to.deep.equal([
+      '192.168.1.3:39099',
+      '10.9.0.1:1080',
+    ]);
+    vi.unstubAllEnvs();
   });
 });

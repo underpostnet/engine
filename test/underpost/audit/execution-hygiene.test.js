@@ -19,26 +19,37 @@ const PRIVILEGE_BOUNDARY = 'packages/underpost-cli/src/server/runtime/process.js
 const HOST_ADMINISTRATION = Object.freeze({
   'packages/underpost-cli/src/cli/wireguard.js': 'configures the WireGuard interfaces of the host',
   'packages/underpost-cli/src/server/network/ip.js': 'pins the IPv4 binding of the host',
-  'packages/underpost-cli/src/cli/ssh.js': 'manages the SSH users and keys of the host, and elevates on the hosts it reaches',
+  'packages/underpost-cli/src/cli/ssh.js':
+    'manages the SSH users and keys of the host, and elevates on the hosts it reaches',
   'packages/underpost-cli/src/cli/image.js': 'builds and loads images in the container storage of root',
-  'packages/underpost-cli/src/cli/system.js': 'renders the provisioning commands of an image',
   'packages/underpost-cli/src/cli/maas-database.js': 'administers the MAAS database',
-  'packages/underpost-cli/src/cli/cloud-init.js': 'writes cloud-init provisioning',
   'packages/underpost-cli/src/server/ops/systemd.js': 'renders systemd unit commands',
   'packages/underpost-cli/src/cli/event.js': 'installs the event dispatcher service and its firewall port',
   'packages/underpost-cli/src/cli/monitor.js': 'installs Cockpit and the node-exporter host service',
-  'packages/underpost-cli/src/server/ops/monitoring.js': 'renders the node-exporter install script of a hub, which elevates on the hub',
+  'packages/underpost-cli/src/server/ops/monitoring.js':
+    'renders the node-exporter install script of a hub, which elevates on the hub',
+  'packages/underpost-cli/src/server/auth/ssh-access.js':
+    'projects the forced command of a service key, which reaches root through its one executor rule',
 });
 
 /** The modules that start a process themselves, and why the process boundary does not run it. */
 const DIRECT_PROCESS_MODULES = Object.freeze({
   'packages/underpost-cli/src/server/runtime/process.js': 'is the process boundary',
-  'packages/underpost-cli/src/server/runtime/environment.js': 'resolves the npm root before any execution profile exists',
-  'packages/underpost-cli/src/server/runtime/linux-resources.js': 'probes and holds the systemd scopes of the resource governor',
-  'packages/underpost-cli/src/server/runtime/managed-process.js': 'supervises long-running children with their own signals',
+  'packages/underpost-cli/src/server/runtime/environment.js':
+    'resolves the npm root before any execution profile exists',
+  'packages/underpost-cli/src/server/runtime/linux-resources.js':
+    'probes and holds the systemd scopes of the resource governor',
+  'packages/underpost-cli/src/server/runtime/managed-process.js':
+    'supervises long-running children with their own signals',
   'packages/underpost-cli/src/server/runtime/watch-runner.js': 'restarts a detached watcher process group',
   'packages/underpost-runtime/src/process.js': 'is the process boundary of the runtime package',
   'packages/underpost-runtime/src/storage.js': 'reads the account of the sudo caller with getent',
+  'packages/underpost-cli/src/server/auth/request-client.js':
+    'sends executor requests with ssh and ssh-keygen, and imports no package, so a CI runner sends them',
+  'packages/underpost-cli/src/server/release/release-build.js':
+    'streams a source pack between a file and git, without holding the pack in memory',
+  'packages/underpost-cli/src/server/release/rootless-builder.js':
+    'starts the egress forwarder of a build in its own process group, in the rootless network of the builder',
   'src/projects/cyberia/content/content-artifact.js': 'reads the git revision of the content checkout',
   'src/projects/cyberia/saga/content-cli.js': 'streams the cyberia-content CLI',
   'src/projects/cyberia/stats/stat-contract-generator.js': 'formats and generates the Go stat contract',
@@ -47,12 +58,8 @@ const DIRECT_PROCESS_MODULES = Object.freeze({
 /** The scripts the bare-metal and LXD commands run, and whether they run as root on a host. */
 const PROVISIONING_SCRIPTS = Object.freeze({
   'packages/underpost-cli/scripts/maas-setup.sh': 'root',
-  'packages/underpost-cli/scripts/maas-nat-firewalld.sh': 'root',
-  'packages/underpost-cli/scripts/packer-setup.sh': 'root',
   'packages/underpost-cli/scripts/lxd-vm-setup.sh': 'root',
   'packages/underpost-cli/scripts/k3s-node-setup.sh': 'root',
-  'packages/underpost-cli/scripts/maas-upload-boot-resource.sh': 'MAAS CLI profile of root',
-  'packages/underpost-cli/scripts/ipxe-setup.sh': 'invoking user',
 });
 
 /** A command shown to the operator, which this process never runs. */
@@ -109,7 +116,11 @@ describe('placement and execution invariants', () => {
 
   it('builds cluster DNS names in one module, with the configured domain', () => {
     expect(
-      offenders([...CODE, ...SCRIPTS], /cluster\.local/, ({ file }) => file === 'packages/underpost-runtime/src/service-dns.js'),
+      offenders(
+        [...CODE, ...SCRIPTS],
+        /cluster\.local/,
+        ({ file }) => file === 'packages/underpost-runtime/src/service-dns.js',
+      ),
     ).toEqual([]);
   });
 
@@ -127,7 +138,8 @@ describe('placement and execution invariants', () => {
   });
 
   it('elevates only in the privilege boundary, or in a host administration module that still embeds sudo', () => {
-    const embedded = /(^|[\s`'"|&;(!])sudo\s/;
+    // `sudo -l` lists the rules of an account: it elevates nothing.
+    const embedded = /(^|[\s`'"|&;(!])sudo\s(?!-l\b)/;
     const application = CODE.filter((file) => !HOST_ADMINISTRATION[file] && file !== PRIVILEGE_BOUNDARY);
     expect(offenders(application, embedded, instruction)).toEqual([]);
     for (const [file, reason] of Object.entries(HOST_ADMINISTRATION)) {

@@ -24,9 +24,9 @@ describe('SELinux utilities', () => {
 
   it('quotes shell arguments and restores policy contexts', () => {
     expect(shellArgumentFactory("/home/o'hara/.ssh")).to.equal("'/home/o'\"'\"'hara/.ssh'");
-    const command = selinuxRestoreconCommandFactory(['/root/.ssh', '/etc/sudoers.d/90_admin']);
+    const command = selinuxRestoreconCommandFactory(['/root/.ssh', '/etc/sudoers.d/90-underpost-admin']);
     expect(command).to.include("restorecon -RF '/root/.ssh'");
-    expect(command).to.include("restorecon -RF '/etc/sudoers.d/90_admin'");
+    expect(command).to.include("restorecon -RF '/etc/sudoers.d/90-underpost-admin'");
   });
 
   it('shares container-mounted host paths with a persistent container_file_t mapping', () => {

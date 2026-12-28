@@ -7,6 +7,7 @@ import SystemdService, {
   nodeCandidatesFactory,
   nodeProbeCommandFactory,
   scriptProbeCommandFactory,
+  systemdRunArgsFactory,
   systemdRunCommandFactory,
 } from '../../../../packages/underpost-cli/src/server/ops/systemd.js';
 
@@ -43,6 +44,15 @@ describe('systemdRunCommandFactory', () => {
     expect(systemdRunCommandFactory({ command: 'true', unit: 'fixture-unit', onActive: '300s' })).to.equal(
       'sudo systemd-run --quiet --collect --unit=fixture-unit --on-active=300s true',
     );
+  });
+});
+
+describe('systemdRunArgsFactory', () => {
+  // systemd expands `${NAME}` in the arguments of a unit, and reads `$$` as a dollar sign.
+  it('keeps the dollar signs of an argument vector from the expansion of systemd', () => {
+    expect(
+      systemdRunArgsFactory({ command: ['/bin/bash', '-c', 'read <&"${FD[0]}"; echo "$1"'] }).slice(-3),
+    ).to.deep.equal(['/bin/bash', '-c', 'read <&"$${FD[0]}"; echo "$$1"']);
   });
 });
 

@@ -17,6 +17,7 @@ import {
   getConfFilePath,
   getConfFolder,
   getInstanceContext,
+  missingConfSecrets,
   readConfJson,
   resolveConfSecrets,
 } from '@underpostnet/runtime/config';
@@ -167,6 +168,23 @@ describe('conf secret references', () => {
     const conf = { db: { password: 'env:CONF_FIXTURE_SECRET' } };
     withEnv({ CONF_FIXTURE_SECRET: 'x' }, () => resolveConfSecrets(conf));
     expect(conf.db.password).to.equal('env:CONF_FIXTURE_SECRET');
+  });
+
+  it('names each unset or empty variable a reference needs, once, and none that has a default', () => {
+    const conf = {
+      host: 'env:CONF_FIXTURE_HOST',
+      port: 'env:CONF_FIXTURE_PORT:int:587',
+      auth: [{ user: 'env:CONF_FIXTURE_USER' }, { pass: 'env:CONF_FIXTURE_PASS' }, 'env:CONF_FIXTURE_HOST'],
+      literal: 'smtp.app.test',
+    };
+    withEnv(
+      { CONF_FIXTURE_HOST: undefined, CONF_FIXTURE_PORT: undefined, CONF_FIXTURE_USER: 'u', CONF_FIXTURE_PASS: '' },
+      () => expect(missingConfSecrets(conf)).to.deep.equal(['CONF_FIXTURE_HOST', 'CONF_FIXTURE_PASS']),
+    );
+    expect(missingConfSecrets({ literal: 'x', count: 3, nothing: null })).to.deep.equal([]);
+    expect(missingConfSecrets(conf, { CONF_FIXTURE_HOST: 'h', CONF_FIXTURE_PASS: 'p' })).to.deep.equal([
+      'CONF_FIXTURE_USER',
+    ]);
   });
 });
 

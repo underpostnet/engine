@@ -60,6 +60,7 @@ describe('start receives every flag its command registers', () => {
 });
 
 describe('the build phase of a pod', () => {
+  const TREE_CLI = 'node packages/underpost-cli/bin/index.js';
   const REFERENCE = `v3-5-0-abc1234/client-20261030151234567-4242@sha256:${'a'.repeat(64)}`;
   afterEach(() => vi.restoreAllMocks());
 
@@ -82,13 +83,19 @@ describe('the build phase of a pod', () => {
 
   it('restores the exact bundle and never builds the client', async () => {
     const commands = await build({ bundle: REFERENCE });
-    expect(commands).to.include(`node bin pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`);
-    expect(commands.some((command) => /bin client|typedoc/.test(command))).to.equal(false);
-    expect(await build({ pullBundle: true })).to.include('node bin pwa bundle pull --deploy-id dd-test');
+    expect(commands).to.include(`${TREE_CLI} pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`);
+    expect(commands.some((command) => /index\.js client|typedoc/.test(command))).to.equal(false);
+    expect(await build({ pullBundle: true })).to.include(`${TREE_CLI} pwa bundle pull --deploy-id dd-test`);
+  });
+
+  it('runs the platform CLI of the tree: `node bin` is the CLI of the product there', async () => {
+    const commands = await build({});
+    expect(commands).to.include(`${TREE_CLI} app load --env production --args deploy-id=dd-test`);
+    expect(commands.some((command) => /\bnode bin\b/.test(command))).to.equal(false);
   });
 
   it('builds the client from source only without a bundle', async () => {
-    expect(await build({})).to.include('node bin client dd-test --env production');
+    expect(await build({})).to.include(`${TREE_CLI} client dd-test --env production`);
   });
 
   it('refuses any clone in a production pod, before running a command', async () => {
@@ -100,7 +107,7 @@ describe('the build phase of a pod', () => {
       );
     }
     expect(await build({ bundle: REFERENCE })).to.include(
-      `node bin pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`,
+      `${TREE_CLI} pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`,
     );
   });
 });
@@ -132,7 +139,7 @@ describe('the run phase of a pod', () => {
 
     expect(error.message).to.equal(
       'The manifest of dd-test names the internal port 3019, but its production environment sets PORT 3016: ' +
-        'redeploy dd-test with node bin deploy --build-manifest',
+        'redeploy it with node bin deploy dd-test production --build-manifest',
     );
     expect(commands).to.deep.equal([]);
   });

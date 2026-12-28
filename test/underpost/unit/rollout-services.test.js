@@ -25,6 +25,9 @@ import { promoteTraffic } from '../../../packages/underpost-cli/src/server/rollo
 import { syncDeployment } from '../../../packages/underpost-cli/src/server/rollout/deploy-sync.js';
 import { shellHarness } from '../../support/shell-harness.js';
 import { deploymentStore } from '../support/deployment-store.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const DEPLOY_ID = 'dd-fixture-rollout';
 const ENV = 'development';
@@ -260,7 +263,6 @@ describe('rollout services: sync', () => {
       'cron',
       'gateway',
       'fallback',
-      'tls',
     ]);
     expect(result).toMatchObject({
       mode: 'release',
@@ -280,6 +282,8 @@ describe('rollout services: sync', () => {
     vi.spyOn(Underpost.host, 'apply').mockReturnValue(undefined);
     vi.spyOn(Underpost.app, 'apply').mockResolvedValue(undefined);
     vi.spyOn(Underpost.monitor, 'monitorReadyRunner').mockResolvedValue({});
+    vi.spyOn(Underpost.ingress, 'reconcile').mockResolvedValue({ plan: [], unchanged: [] });
+    vi.spyOn(Underpost.tls, 'reconcile').mockResolvedValue({ unready: [], unchanged: [] });
     const result = await sync({ timezone: 'none', deployIdCronJobs: 'none', cmd: 'underpost start --run' });
     const [descriptor, ...others] = deploymentDescriptors(DEPLOY_ID, ENV);
     expect(others).toEqual([]);

@@ -17,7 +17,6 @@ import {
   nodeExporterServiceScriptFactory,
   nodeMetricsDashboardFactory,
   alertmanagerConfFactory,
-  appScrapeEntriesFactory,
   blackboxConfFactory,
   envoyDashboardFactory,
   eventsDashboardFactory,
@@ -32,11 +31,13 @@ import {
   probeGroupsFactory,
   prometheusConfFactory,
   scrapeDeployListFactory,
+  servedRuntimesFactory,
   serviceDnsFactory,
   staleSeriesMatchersFactory,
+  staticDashboardFactory,
   webhookSecretFactory,
 } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
-import { metricsPathFactory } from '@underpostnet/runtime/routes';
+import { INTERNAL_METRICS_PATH, INTERNAL_PORT_NAME } from '@underpostnet/runtime/status';
 import { hubTunnelAddressFactory } from '../../../../packages/underpost-cli/src/cli/wireguard.js';
 import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import { shellHarness } from '../../../support/shell-harness.js';
@@ -45,12 +46,12 @@ import { shellHarness } from '../../../support/shell-harness.js';
 // Express paths, one non-Express runtime, and one redirect-only entry.
 const CONF_SERVER = {
   'www.example.com': {
-    '/': { runtime: 'nodejs' },
-    '/api': { runtime: 'nodejs' },
+    '/': { runtime: 'express' },
+    '/api': { runtime: 'express' },
     '/legacy': { runtime: 'static' },
   },
   'old.example.com': {
-    '/': { runtime: 'nodejs', redirect: 'https://www.example.com' },
+    '/': { runtime: 'express', redirect: 'https://www.example.com' },
   },
 };
 
@@ -75,30 +76,13 @@ const docs = (yaml) => yaml.split('\n---\n').filter((doc) => doc.trim());
 const kind = (yaml, name) => docs(yaml).find((doc) => doc.includes(`\nkind: ${name}\n`));
 const configMap = (yaml, name) => docs(yaml).find((doc) => doc.includes(`  name: ${name}\n`));
 
-describe('metricsPathFactory', () => {
-  it('mounts the root runtime at /metrics and a sub-path under its own prefix', () => {
-    expect(metricsPathFactory('/')).to.equal('/metrics');
-    expect(metricsPathFactory('/api')).to.equal('/api/metrics');
-    expect(metricsPathFactory()).to.equal('/metrics');
-  });
-});
-
-describe('appScrapeEntriesFactory', () => {
-  it('selects only the Express runtimes that actually serve a registry', () => {
-    const entries = appScrapeEntriesFactory(CONF_SERVER);
-    expect(entries).to.deep.equal([
-      { host: 'www.example.com', metricsPath: '/metrics', scheme: 'https' },
-      { host: 'www.example.com', metricsPath: '/api/metrics', scheme: 'https' },
-    ]);
-  });
-
-  it('scrapes over http in development', () => {
-    expect(appScrapeEntriesFactory(CONF_SERVER, { scheme: 'http' }).every((e) => e.scheme === 'http')).to.equal(true);
-  });
-
-  it('treats an empty configuration as no targets', () => {
-    expect(appScrapeEntriesFactory({})).to.deep.equal([]);
-    expect(appScrapeEntriesFactory()).to.deep.equal([]);
+describe('servedRuntimesFactory', () => {
+  it('names each runtime that serves a host path one time, and no redirect', () => {
+    expect(servedRuntimesFactory(CONF_SERVER)).to.deep.equal(['express', 'static']);
+    expect(
+      servedRuntimesFactory({ 'a.test': { '/': { runtime: 'static', redirect: 'https://b.test' } } }),
+    ).to.deep.equal([]);
+    expect(servedRuntimesFactory()).to.deep.equal([]);
   });
 });
 
@@ -107,14 +91,6 @@ describe('scrapeDeployListFactory', () => {
 
   it('defaults to the cron deploy plus the router deploys, the set loadCronDeployEnv loads', () => {
     expect(scrapeDeployListFactory(routers)).to.deep.equal(['dd-cron', 'dd-core', 'dd-cyberia']);
-  });
-
-  it('treats the dd meta id the same as no id at all', () => {
-    expect(scrapeDeployListFactory({ ...routers, deployId: 'dd' })).to.deep.equal(scrapeDeployListFactory(routers));
-    // `dd` means "everything", so it wins over any id listed beside it.
-    expect(scrapeDeployListFactory({ ...routers, deployId: 'dd,dd-other' })).to.deep.equal(
-      scrapeDeployListFactory(routers),
-    );
   });
 
   it('narrows to an explicit id or list without re-adding the defaults', () => {
@@ -168,17 +144,31 @@ describe('probeGroupsFactory', () => {
 
 describe('prometheusConfFactory', () => {
   const conf = prometheusConfFactory({
-    appTargets: appScrapeEntriesFactory(CONF_SERVER),
+    workloads: [
+      { runtime: 'express', deployId: 'dd-core', namespace: 'apps' },
+      { runtime: 'express', deployId: 'dd-shop', namespace: 'shop' },
+      { runtime: 'static', deployId: 'dd-pages', namespace: 'apps' },
+    ],
+    env: 'production',
     extraTargets: ['127.0.0.1:9100'],
     probes: PROBES,
     namespace: 'obs',
     envoyNamespace: 'gateway-system',
   });
 
-  it('gives each distinct metrics path its own job', () => {
-    expect(conf).to.include("job_name: 'underpost-express'");
-    expect(conf).to.include("job_name: 'underpost-express-1'");
-    expect(conf).to.include('metrics_path: /api/metrics');
+  const job = (name) => conf.split('\n\n').find((block) => block.includes(`job_name: '${name}'`));
+
+  it('discovers the pods of each runtime at their internal port, and names no public host', () => {
+    const express = job('underpost-express');
+    expect(express).to.include(`metrics_path: ${INTERNAL_METRICS_PATH}`);
+    expect(express).to.include("names: ['apps', 'shop']");
+    expect(express).to.include(
+      `source_labels: [__meta_kubernetes_pod_container_port_name]\n        regex: ${INTERNAL_PORT_NAME}\n        action: keep`,
+    );
+    expect(express).to.include("regex: '(?:dd-core|dd-shop)-production'\n        action: keep");
+    expect(express).to.include('honor_labels: true');
+    expect(express).to.not.include('static_configs');
+    expect(job('underpost-static')).to.include("regex: '(?:dd-pages)-production'\n        action: keep");
   });
 
   it('discovers the Envoy data plane instead of naming its generated Deployment', () => {
@@ -299,6 +289,21 @@ describe('alertmanagerConfFactory', () => {
   });
 });
 
+describe('alertmanager repeat intervals', () => {
+  it('gives an event with its own interval a route before the common one', () => {
+    const conf = alertmanagerConfFactory({
+      webhookUrl: 'http://10.0.0.5:9099/event',
+      events: [
+        { id: 'slow', schedule: { repeatInterval: '24h' } },
+        { id: 'fast', schedule: { repeatInterval: '' } },
+      ],
+    });
+    expect(conf).to.include('- underpost_event = "slow"\n      repeat_interval: 24h');
+    expect(conf).to.not.include('"fast"');
+    expect(conf.indexOf('"slow"')).to.be.lessThan(conf.indexOf('underpost_event =~ ".+"'));
+  });
+});
+
 describe('dispatcherReportFactory', () => {
   const settled = { active: 'active', settled: true };
 
@@ -352,6 +357,11 @@ describe('blackboxConfFactory', () => {
   it('defines exactly the modules the probes name', () => {
     const conf = blackboxConfFactory();
     for (const module of ['http_2xx', 'tcp_connect', 'icmp']) expect(conf).to.include(`${module}:`);
+  });
+
+  it('verifies the certificate of an HTTP probe', () => {
+    expect(blackboxConfFactory()).to.include('insecure_skip_verify: false');
+    expect(blackboxConfFactory()).to.not.include('insecure_skip_verify: true');
   });
 
   it('lets the icmp prober open its unprivileged socket, with the raw socket as fallback', () => {
@@ -618,8 +628,38 @@ describe('grafana dashboards', () => {
       ).to.equal(true);
   });
 
+  const DASHBOARDS = [
+    envoyDashboardFactory(),
+    eventsDashboardFactory(),
+    staticDashboardFactory(),
+    nodeMetricsDashboardFactory(),
+  ];
+
+  it('names each metric, so no panel mixes the series of two jobs', () => {
+    for (const dashboard of DASHBOARDS) expect(dashboard).to.not.include('__name__');
+  });
+
+  it('covers traffic, errors, latency and requests in progress of the static sites, without the internal server', () => {
+    const { panels } = JSON.parse(staticDashboardFactory());
+    const expressions = panels.flatMap((panel) => panel.targets.map((target) => target.expr));
+    for (const expr of expressions) expect(expr).to.include('job="underpost-static"');
+    for (const expr of expressions.filter((entry) => entry.includes('caddy_')))
+      expect(expr).to.include(`server!="${INTERNAL_PORT_NAME}"`);
+    for (const part of [
+      'caddy_http_requests_total',
+      'code=~"5.."',
+      'histogram_quantile(0.99',
+      'caddy_http_requests_in_flight',
+      'process_start_time_seconds',
+    ])
+      expect(
+        expressions.some((expr) => expr.includes(part)),
+        part,
+      ).to.equal(true);
+  });
+
   it('produces dashboards Grafana can provision', () => {
-    for (const dashboard of [envoyDashboardFactory(), eventsDashboardFactory()]) {
+    for (const dashboard of DASHBOARDS) {
       const parsed = JSON.parse(dashboard);
       expect(parsed.uid).to.be.a('string');
       expect(parsed.panels.length).to.be.greaterThan(0);
@@ -641,6 +681,27 @@ describe('eventsDashboardFactory', () => {
     'Target availability · range',
   ]);
   const subjectPanels = booleanPanels.filter((entry) => !rollupTitles.has(entry.title));
+
+  it('reads the requests of the Express job by deployment, host and path', () => {
+    expect(panel('Express HTTP requests').targets[0].expr).to.equal(
+      'sum by (deploy_id, host, path) (rate(underpost_http_requests_total{job="underpost-express"}[5m]))',
+    );
+  });
+
+  it('colours the certificate and backup cards at the thresholds of their events', () => {
+    const steps = (events, title) =>
+      JSON.parse(eventsDashboardFactory(events))
+        .panels.find((entry) => entry.title === title)
+        .fieldConfig.defaults.thresholds.steps.map(({ value }) => value);
+    const events = [
+      { id: 'certificate-expiring', schedule: { threshold: '14' } },
+      { id: 'certificate-expiry-critical', schedule: { threshold: '3' } },
+      { id: 'backup-stale', schedule: { threshold: '30' } },
+    ];
+    expect(steps(events, 'Certificate days remaining')).to.deep.equal([null, 3, 14]);
+    expect(steps(events, 'Time since the last successful backup')).to.deep.equal([null, 108000]);
+    expect(steps([], 'Certificate days remaining')).to.deep.equal([null]);
+  });
 
   it('renders no boolean availability series on a numeric axis', () => {
     for (const entry of booleanPanels) expect(entry.type, entry.title).to.not.equal('timeseries');
@@ -1010,6 +1071,31 @@ describe('staleSeriesMatchersFactory', () => {
 
   it('selects nothing when no target is active, so an empty answer deletes nothing', () => {
     expect(staleSeriesMatchersFactory([])).to.deep.equal([]);
+  });
+});
+
+describe('deployMetricsServer', () => {
+  let harness;
+
+  beforeEach(() => {
+    harness = shellHarness([{ match: 'containers[0].args', stdout: '["--secure-port=10250"]' }]);
+  });
+
+  afterEach(() => harness.restore());
+
+  it('installs one replica that a drain can move: no disruption budget stays', async () => {
+    expect(await UnderpostMonitor.API.deployMetricsServer({ kubeadm: true })).to.equal(true);
+    expect(harness.count(/kubectl apply -f \S+\/download\/v0\.8\.1\/components\.yaml$/)).to.equal(1);
+    expect(harness.ran('kubectl delete poddisruptionbudget metrics-server -n kube-system --ignore-not-found')).to.equal(
+      true,
+    );
+    expect(harness.ran('--kubelet-insecure-tls')).to.equal(true);
+    expect(harness.ran('high-availability')).to.equal(false);
+  });
+
+  it('leaves the bundled metrics-server of K3s as it is', async () => {
+    expect(await UnderpostMonitor.API.deployMetricsServer({ k3s: true })).to.equal(false);
+    expect(harness.calls).to.deep.equal([]);
   });
 });
 

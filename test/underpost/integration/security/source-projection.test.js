@@ -11,13 +11,30 @@ import os from 'node:os';
 import nodePath from 'node:path';
 
 const remotes = vi.hoisted(() => new Map());
+// The credential of each Git call that reaches the remote: [command, token].
+const remoteCalls = vi.hoisted(() => []);
 vi.mock('@underpostnet/runtime/git', async (importOriginal) => {
   const original = await importOriginal();
   return {
     ...original,
     remoteUrlFactory: (repository) => original.remoteUrlFactory(remotes.get(repository) ?? repository),
+    branchHead: (repository, branch, options = {}) => {
+      remoteCalls.push(['ls-remote', options.token]);
+      return original.branchHead(repository, branch, options);
+    },
+    runGit: (args, options = {}) => {
+      if (options.remote) remoteCalls.push([args.find((arg) => ['fetch', 'push'].includes(arg)), options.token]);
+      return original.runGit(args, options);
+    },
   };
 });
+vi.mock('../../../../packages/underpost-cli/src/server/github/github-client.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  repositoryMetadata: async (slug, { token } = {}) => {
+    remoteCalls.push(['metadata', token]);
+    return { repository: slug, visibility: 'private', archived: false, defaultBranch: 'other' };
+  },
+}));
 
 const { updatePrivateEngineSourceRepo } = await import('../../../../packages/underpost-cli/src/server/runtime/conf.js');
 const { assertPrivateDestination } =
@@ -98,6 +115,7 @@ describe('the private projection publisher', () => {
   afterEach(() => {
     process.chdir(cwd);
     remotes.clear();
+    remoteCalls.length = 0;
     fs.removeSync(root);
     for (const [key, value] of Object.entries(previous))
       if (value === undefined) delete process.env[key];
@@ -180,10 +198,23 @@ describe('the private projection publisher', () => {
 
   it('publishes to an empty branch only with an explicit empty expected head', async () => {
     git(remote, 'update-ref', '-d', 'refs/heads/main');
+    expect(await publish({ dryRun: true })).to.include({ remoteHead: '', result: 'dry-run' });
+    expect(refs(remote)).to.deep.equal(['refs/heads/other']);
     await expect(publish()).rejects.toThrow('a first publication needs --expect-head empty');
     const receipt = await publish({ expectHead: 'empty' });
     expect(receipt).to.include({ remoteHead: '', result: 'published' });
     expect(git(remote, 'rev-list', '--count', 'main')).to.equal('1');
+  });
+
+  it('writes a named branch channel only, and refuses an invalid branch name', async () => {
+    await expect(publish({ branch: 'other', expectHead: 'f'.repeat(40) })).rejects.toThrow('since the dry run');
+    const receipt = await publish({ branch: 'other', expectHead: legacyHead });
+    expect(receipt).to.include({ branch: 'other', result: 'published' });
+    expect(git(remote, 'rev-parse', 'other^')).to.equal(legacyHead);
+    expect(git(remote, 'rev-parse', 'main')).to.equal(legacyHead);
+    await expect(publish({ branch: 'release-x', dryRun: true })).resolves.to.include({ remoteHead: '' });
+    await expect(publish({ branch: 'a..b', dryRun: true })).rejects.toThrow('not a valid branch name');
+    expect(refs(remote)).to.deep.equal(['refs/heads/main', 'refs/heads/other']);
   });
 
   it('refuses credential paths and scanner findings in the projection', async () => {
@@ -214,6 +245,18 @@ describe('the private projection publisher', () => {
       '.github/workflows/upload.yml': WRITER.replace("'fixture-owner/engine-x-private'", "'fixture-owner/engine-x'"),
     });
     expect((await publish({ dryRun: true })).workflows).to.deep.equal([]);
+  });
+
+  it('sends the credential of the publication to each read and write of the destination', async () => {
+    const receipt = await publish({ token: 'fixture-token', metadata: undefined });
+    expect(receipt.result).toBe('published');
+    expect(remoteCalls).toEqual([
+      ['metadata', 'fixture-token'],
+      ['ls-remote', 'fixture-token'],
+      ['fetch', 'fixture-token'],
+      ['push', 'fixture-token'],
+      ['ls-remote', 'fixture-token'],
+    ]);
   });
 
   it('refuses a destination that is public, archived, renamed or of another role', async () => {

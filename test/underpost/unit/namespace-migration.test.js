@@ -28,6 +28,9 @@ import {
   tlsSecretItem,
   volumeItem,
 } from '../../support/kube-cluster.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
 vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({

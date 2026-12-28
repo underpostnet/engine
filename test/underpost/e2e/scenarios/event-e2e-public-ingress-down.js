@@ -36,10 +36,10 @@ export default {
   },
 
   async break(context, subject) {
-    return await Underpost.event.runCommand(`node bin ip --block-ingress-port ${EDGE_PORTS}`, subject.remote);
+    return await Underpost.event.runCommand(['ip', '--block-ingress-port', `${EDGE_PORTS}`], subject.remote);
   },
 
   async restore(context, subject) {
-    return await Underpost.event.runCommand(`node bin ip --unblock-ingress-port ${EDGE_PORTS}`, subject.remote);
+    return await Underpost.event.runCommand(['ip', '--unblock-ingress-port', `${EDGE_PORTS}`], subject.remote);
   },
 };

@@ -19,7 +19,7 @@ import { shellHarness } from '../../../support/shell-harness.js';
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
 const HUB_HOST = '203.0.113.10';
-const KEY_PATH = './engine-private/deploy/users/fixture/id_rsa';
+const KEY_PATH = './keys/fixture';
 const EVENT_UNIT_PATH = '/etc/systemd/system/underpost-event.service';
 
 const TOPOLOGY = {
@@ -116,6 +116,7 @@ describe('event subject registries', () => {
         managementHost: '198.51.100.2',
         nodeRole: 'control',
         nodeName: 'control-node',
+        capabilities: [],
         local: false,
       },
       {
@@ -124,6 +125,7 @@ describe('event subject registries', () => {
         managementHost: '198.51.100.3',
         nodeRole: 'worker',
         nodeName: 'worker-node',
+        capabilities: [],
         local: false,
       },
     ]);
@@ -187,6 +189,65 @@ describe('event subject registries', () => {
     ]);
     expect(() => UnderpostEvent.API.spokeTarget('ws-dev')).to.throw("spoke 'ws-dev' is not in");
     expect(Underpost.wireguard.syncTargets({}).map((target) => target.nodeName)).to.not.include('dev-laptop');
+  });
+
+  it('keeps a planned peer with no key out of the spokes until the hub admits it', () => {
+    const peers = [...TOPOLOGY[HUB_HOST].peers, { id: 'worker-planned', address: '10.0.0.5' }];
+    eventFixture({
+      files: {
+        ...FILES,
+        [EDGE_TOPOLOGY_PATH]: JSON.stringify({ [HUB_HOST]: { ...TOPOLOGY[HUB_HOST], peers } }),
+        [`${NODES_PATH}/worker-planned.json`]: JSON.stringify({
+          role: 'worker',
+          hubHost: HUB_HOST,
+          peerId: 'worker-planned',
+        }),
+      },
+    });
+    expect(UnderpostEvent.API.spokes().map((spoke) => spoke.id)).to.deep.equal(['control-a', 'worker-b']);
+    expect(() => UnderpostEvent.API.spokeTarget('worker-planned')).to.throw("spoke 'worker-planned' is not in");
+  });
+
+  it('keeps the document in service of a peer that a node rename gives a second document', () => {
+    eventFixture({
+      files: {
+        ...FILES,
+        [`${NODES_PATH}/a-renamed-control.json`]: JSON.stringify({
+          role: 'control',
+          lifecycle: 'commissioning',
+          hubHost: HUB_HOST,
+          peerId: 'control-a',
+        }),
+      },
+    });
+    expect(UnderpostEvent.API.spokes().map((spoke) => spoke.nodeName)).to.deep.equal(['control-node', 'worker-node']);
+  });
+
+  it('keeps a node in commissioning out of probes, repair, the default sync and the cluster nodes', () => {
+    const peers = [
+      ...TOPOLOGY[HUB_HOST].peers,
+      { id: 'worker-new', address: '10.0.0.6', managementHost: '198.51.100.6', publicKey: 'newPublicKeyFixture=' },
+    ];
+    eventFixture({
+      files: {
+        ...FILES,
+        [EDGE_TOPOLOGY_PATH]: JSON.stringify({ [HUB_HOST]: { ...TOPOLOGY[HUB_HOST], peers } }),
+        [`${NODES_PATH}/worker-new.json`]: JSON.stringify({
+          role: 'worker',
+          lifecycle: 'commissioning',
+          hubHost: HUB_HOST,
+          peerId: 'worker-new',
+        }),
+      },
+    });
+    expect(UnderpostEvent.API.spokes().map((spoke) => spoke.id)).to.deep.equal(['control-a', 'worker-b']);
+    expect(UnderpostEvent.API.spokes({ commissioning: true }).map((spoke) => spoke.id)).to.include('worker-new');
+    expect(UnderpostEvent.API.clusterNodes().map((node) => node.nodeName)).to.not.include('worker-new');
+    expect(Underpost.wireguard.syncTargets({}).map((target) => target.nodeName)).to.not.include('worker-new');
+    // Enrollment syncs the node by name.
+    expect(Underpost.wireguard.syncTargets({ nodes: 'worker-new' }).map((target) => target.nodeName)).to.deep.equal([
+      'worker-new',
+    ]);
   });
 
   it('lists every registered hub, named by its node document', () => {
@@ -256,6 +317,16 @@ describe('event execution targets', () => {
     });
   });
 
+  it('resolves a hub and a spoke through the binding of one account when the caller names it', () => {
+    eventFixture();
+    UnderpostEvent.API.hubTarget('', { user: 'root' });
+    UnderpostEvent.API.spokeTarget('worker-b', { user: 'root' });
+    expect(UnderpostSSH.API.resolveConnection).toHaveBeenCalledWith({ host: HUB_HOST, user: 'root' });
+    expect(UnderpostSSH.API.resolveConnection).toHaveBeenCalledWith({ host: '198.51.100.3', user: 'root' });
+    UnderpostEvent.API.hubTarget();
+    expect(UnderpostSSH.API.resolveConnection).toHaveBeenLastCalledWith({ host: HUB_HOST, user: '' });
+  });
+
   it('resolves a spoke through its registered LAN management host', () => {
     eventFixture();
     expect(UnderpostEvent.API.spokeTarget('worker-b')).to.include({
@@ -273,6 +344,18 @@ describe('event execution targets', () => {
       eth0: [{ family: 'IPv4', address: '198.51.100.3', internal: false }],
     });
     expect(UnderpostEvent.API.spokeTarget('worker-b')).to.include({ via: 'local', user: '', host: '' });
+  });
+
+  it('reaches a spoke that is this machine through its executor when the caller holds no privilege', () => {
+    eventFixture();
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+      eth0: [{ family: 'IPv4', address: '198.51.100.3', internal: false }],
+    });
+    expect(UnderpostEvent.API.spokeTarget('worker-b', { remote: true })).to.include({
+      user: 'fixture',
+      host: '198.51.100.3',
+      via: 'fixture@198.51.100.3:22',
+    });
   });
 
   it('marks only the probe of this machine own tunnel as the vantage subject', () => {
@@ -302,10 +385,10 @@ describe('event execution targets', () => {
     expect(() => UnderpostEvent.API.spokeTarget('worker-b')).to.throw('run --node-config on that machine');
   });
 
-  it('names the command that registers a management route for a spoke', () => {
+  it('names the identity commands that give a spoke a management connection', () => {
     eventFixture();
     vi.spyOn(UnderpostSSH.API, 'resolveConnection').mockReturnValue(null);
-    expect(() => UnderpostEvent.API.spokeTarget('worker-b')).to.throw('--user-add');
+    expect(() => UnderpostEvent.API.spokeTarget('worker-b')).to.throw(/auth users add.*auth link/);
   });
 
   it('refuses a spoke registered with no management host', () => {
@@ -391,7 +474,7 @@ describe('event remediation handlers', () => {
       const run = stubRunCommand();
       const result = await UnderpostEvent.API.repairHub({});
       expect(result.ok).to.equal(true);
-      expect(run.mock.calls[0][0]).to.include('--wireguard-restart --check');
+      expect(run.mock.calls[0][0].join(' ')).to.include('--wireguard-restart --check');
       expect(run.mock.calls[0][1].host).to.equal(HUB_HOST);
     });
 
@@ -438,18 +521,27 @@ describe('event remediation handlers', () => {
       expect(run.mock.calls[0][0]).to.include('worker-b');
     });
 
-    it('rebuilds the control plane tunnel on this machine with no SSH hop', async () => {
+    it('rebuilds the control plane tunnel of this machine through its own executor', async () => {
       eventFixture({ hostname: 'control-node' });
       vi.spyOn(os, 'networkInterfaces').mockReturnValue({
         eth0: [{ family: 'IPv4', address: '198.51.100.2', internal: false }],
       });
       const run = stubRunCommand();
       const result = await UnderpostEvent.API.repairSpokes({}, [{ labels: { underpost_spoke: 'control-a' } }]);
-      expect(run.mock.calls[0][0]).to.equal(
-        "node bin wireguard --wireguard-setup --wireguard-restart --check --check-timeout 30 --expected-role 'control' --expected-id 'control-a'",
-      );
-      expect(run.mock.calls[0][1]).to.include({ user: '', host: '' });
-      expect(result.targets[0]).to.include({ via: 'local', ok: true });
+      expect(run.mock.calls[0][0]).to.deep.equal([
+        'wireguard',
+        '--wireguard-setup',
+        '--wireguard-restart',
+        '--check',
+        '--check-timeout',
+        '30',
+        '--expected-role',
+        'control',
+        '--expected-id',
+        'control-a',
+      ]);
+      expect(run.mock.calls[0][1]).to.include({ user: 'fixture', host: '198.51.100.2' });
+      expect(result.targets[0]).to.include({ via: 'fixture@198.51.100.2:22', ok: true });
     });
 
     // Spokes are independent hosts; a partial recovery beats none.
@@ -476,7 +568,7 @@ describe('event remediation handlers', () => {
       eventFixture();
       const run = stubRunCommand(async () => ({ ok: true, output: 'status output' }));
       expect(await UnderpostEvent.API.wireguardHealth({})).to.equal('status output');
-      expect(run.mock.calls[0][0]).to.equal('node bin wireguard --status');
+      expect(run.mock.calls[0][0]).to.deep.equal(['wireguard', '--status']);
       expect(await UnderpostEvent.API.wireguardHealth({ dryRun: true })).to.include('dry run');
     });
   });
@@ -574,9 +666,9 @@ describe('event remediation handlers', () => {
       harness.route({ match: 'curl', code: 0, stdout: 'UNDERPOST_CURL_FINAL=000\n' });
       const run = stubRunCommand();
       const result = await UnderpostEvent.API.repairPublicIngress({ dryRun: true });
-      expect(run.mock.calls.map(([command]) => command)).to.deep.equal([
-        'node bin ip --unblock-all-ingress',
-        "node bin wireguard --wireguard-setup --wireguard-restart --check --check-timeout 30 --expected-role 'hub'",
+      expect(run.mock.calls.map(([command]) => command.join(' '))).to.deep.equal([
+        'ip --unblock-all-ingress',
+        'wireguard --wireguard-setup --wireguard-restart --check --check-timeout 30 --expected-role hub',
       ]);
       expect(result.ok).to.equal(false);
     });
@@ -730,34 +822,46 @@ describe('event dispatch and publication', () => {
   });
 
   it('reports the command instead of running it under a dry run', async () => {
-    const result = await UnderpostEvent.API.runCommand('node bin wireguard --status', {
+    const result = await UnderpostEvent.API.runCommand(['wireguard', '--status'], {
       dryRun: true,
       user: 'u',
       host: 'h',
     });
     expect(result.ok).to.equal(true);
-    expect(result.output).to.include('ssh u@h');
+    expect(result.output).to.include('ssh u@h :: underpost wireguard --status');
   });
 
-  it('runs a command through the single execution facility', async () => {
-    const runner = vi.spyOn(UnderpostSSH.API, 'sshRemoteRunner').mockResolvedValue('done');
-    const result = await UnderpostEvent.API.runCommand('uptime', { user: 'u', host: 'h' });
-    expect(result).to.deep.equal({ ok: true, output: 'done' });
-    expect(runner.mock.calls[0][1]).to.include({ user: 'u', host: 'h', remote: true });
+  it('sends each kind of command as one executor request: a CLI vector, a diagnostic or a probe read', async () => {
+    const runner = vi.spyOn(UnderpostSSH.API, 'runRequest').mockResolvedValue('done');
+    const probe = { namespace: 'monitoring', service: 'blackbox', port: 9115, module: 'icmp', target: '10.0.0.2' };
+    for (const command of [['wireguard', '--status'], { diagnose: 'cpu' }, { probe }])
+      expect(await UnderpostEvent.API.runCommand(command, { user: 'u', host: 'h' })).to.deep.equal({
+        ok: true,
+        output: 'done',
+      });
+    expect(runner.mock.calls.map(([request]) => [request.action, request.args])).to.deep.equal([
+      ['cli', { argv: ['wireguard', '--status'] }],
+      ['diagnose', { name: 'cpu' }],
+      ['probe', probe],
+    ]);
+    expect(runner.mock.calls[0][0]).to.include({ user: 'u', host: 'h', remote: true });
   });
 
   // The output reaches the notification mail, where colour codes are noise.
   it('returns the command output without terminal colour codes', async () => {
-    vi.spyOn(UnderpostSSH.API, 'sshRemoteRunner').mockResolvedValue('\u001b[32minfo\u001b[39m done\n');
-    expect(await UnderpostEvent.API.runCommand('uptime', {})).to.deep.equal({ ok: true, output: 'info done' });
+    vi.spyOn(UnderpostSSH.API, 'runRequest').mockResolvedValue('\u001b[32minfo\u001b[39m done\n');
+    expect(await UnderpostEvent.API.runCommand({ diagnose: 'cpu' }, {})).to.deep.equal({
+      ok: true,
+      output: 'info done',
+    });
   });
 
-  // The generated SSH script is in the thrown message and tells a reader nothing.
+  // The request client is in the thrown message and tells a reader nothing.
   it('reports what the command said rather than the wrapper that carried it', async () => {
-    vi.spyOn(UnderpostSSH.API, 'sshRemoteRunner').mockRejectedValue(
-      Object.assign(new Error('Command failed: ssh ...'), { stderr: 'permission denied\n' }),
+    vi.spyOn(UnderpostSSH.API, 'runRequest').mockRejectedValue(
+      Object.assign(new Error('[ssh] the cli request to h failed: exit 3'), { stderr: 'permission denied\n' }),
     );
-    const result = await UnderpostEvent.API.runCommand('uptime', { user: 'u', host: 'h' });
+    const result = await UnderpostEvent.API.runCommand(['wireguard', '--status'], { user: 'u', host: 'h' });
     expect(result).to.include({ ok: false, output: '' });
     expect(result.error).to.equal('permission denied');
   });
@@ -1078,7 +1182,7 @@ describe('alertmanager webhook receiver', () => {
     const syncContext = (events = [{ id: 'wireguard-spoke-down' }]) => ({
       namespace: 'underpost-observability',
       deployIds: ['dd-core'],
-      appTargets: [{}],
+      workloads: [{ runtime: 'express', deployId: 'dd-core', namespace: 'apps' }],
       extraTargets: [],
       events,
       webhookUrl: `${address}${path}`,
@@ -1312,6 +1416,7 @@ describe('dispatcher service reconciliation', () => {
     harness = shellHarness();
     vi.spyOn(UnderpostEvent.API, 'serviceJournal').mockReturnValue('journal line\n');
     vi.spyOn(Underpost.host, 'read').mockReturnValue({ UNDERPOST_EVENT_TOKEN: 'fixture-webhook-token' });
+    vi.spyOn(UnderpostEvent.API, 'serviceAccount').mockReturnValue('underpost-event');
   });
 
   afterEach(() => {
@@ -1342,8 +1447,8 @@ describe('dispatcher service reconciliation', () => {
       settled: true,
     });
     vi.spyOn(UnderpostEvent.API, 'serviceJournal').mockReturnValue(
-      '[event.js] 2026-12-04 10:00:01:1 info Dispatching event: {\n}\n' +
-        '[event-notification.js] 2026-12-04 10:00:02:2 info Event notification delivered: {\n}\n',
+      '[event.js] 2026-12-04T10:00:01.000Z info Dispatching event: {\n}\n' +
+        '[event-notification.js] 2026-12-04T10:00:02.000Z info Event notification delivered: {\n}\n',
     );
     expect(UnderpostEvent.API.service({ serviceStatus: true }).dispatches).to.have.lengthOf(2);
     expect(UnderpostEvent.API.serviceJournal.mock.calls[0][1]).to.deep.equal({ cat: true });
@@ -1381,7 +1486,6 @@ describe('dispatcher service reconciliation', () => {
 
   it('refuses to install a receiver whose token is not in the shared host configuration', () => {
     vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(0);
-    vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue([]);
     vi.spyOn(Underpost.host, 'read').mockReturnValue({});
     eventFixture({ hostname: 'control-node' });
     expect(() => UnderpostEvent.API.service({})).to.throw('UNDERPOST_EVENT_TOKEN is not in');
@@ -1389,15 +1493,52 @@ describe('dispatcher service reconciliation', () => {
 
   it('refuses to install a unit no Node binary can start', () => {
     vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(0);
-    vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue([]);
     vi.spyOn(UnderpostEvent.API, 'serviceNodePath').mockReturnValue({ path: '/usr/bin/node', probed: false });
     eventFixture({ hostname: 'control-node' });
     expect(() => UnderpostEvent.API.service({})).to.throw('no Node executable can run');
   });
 
+  it('runs the dispatcher as the account of its binding, its token in a root-only environment file', () => {
+    const unit = UnderpostEvent.API.serviceUnitFactory({
+      user: 'underpost-event',
+      execPath: '/usr/bin/node',
+      workingDirectory: '/home/dd/engine',
+      environmentFile: '/etc/underpost/event.env',
+    });
+    expect(unit).to.include('User=underpost-event');
+    expect(unit).to.include('EnvironmentFile=/etc/underpost/event.env');
+    expect(unit).to.not.include('fixture-webhook-token');
+  });
+
+  it('checks as the dispatcher account, in a transient unit of its directory, and writes no unit when it fails', () => {
+    vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(0);
+    vi.spyOn(UnderpostEvent.API, 'serviceNodePath').mockReturnValue({ path: '/usr/bin/node', probed: true });
+    harness.route({
+      match: 'event --service-check',
+      code: 1,
+      stdout: '[event] remediation targets are unresolved:\n- hub: no linked key reaches it\n',
+    });
+    eventFixture({ hostname: 'control-node' });
+    expect(() => UnderpostEvent.API.service({})).to.throw(
+      'the dispatcher account underpost-event cannot repair and report every event:\n' +
+        '[event] remediation targets are unresolved:\n- hub: no linked key reaches it',
+    );
+    expect(harness.calls).to.deep.equal([
+      'sudo systemd-run --quiet --collect --wait --pipe --uid=underpost-event --property=Type=oneshot ' +
+        `--property=WorkingDirectory=${process.cwd()} --property=Environment=NODE_ENV=${process.env.NODE_ENV || 'production'} ` +
+        `/usr/bin/node ${process.cwd()}/bin event --service-check`,
+    ]);
+  });
+
+  it('refuses a dispatcher with no non-root account of its principal on this node', () => {
+    UnderpostEvent.API.serviceAccount.mockRestore();
+    eventFixture({ hostname: 'control-node' });
+    expect(() => UnderpostEvent.API.serviceAccount()).to.throw('binds no non-root account of service:event-dispatcher');
+  });
+
   it('reports what it would apply under a dry run', () => {
     vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(39111);
-    vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue([]);
+    vi.spyOn(UnderpostEvent.API, 'serviceCheckAs').mockReturnValue(undefined);
     vi.spyOn(UnderpostEvent.API, 'serviceNodePath').mockReturnValue({ path: '/usr/bin/node', probed: true });
     eventFixture({ hostname: 'control-node' });
     const state = UnderpostEvent.API.service({ dryRun: true, port: 39222 });
@@ -1407,7 +1548,7 @@ describe('dispatcher service reconciliation', () => {
 
   it('reconciles the unit and reports a settled service', () => {
     vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(0);
-    vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue([]);
+    vi.spyOn(UnderpostEvent.API, 'serviceCheckAs').mockReturnValue(undefined);
     vi.spyOn(UnderpostEvent.API, 'serviceNodePath').mockReturnValue({ path: '/usr/bin/node', probed: true });
     vi.spyOn(UnderpostEvent.API, 'serviceState').mockReturnValue({
       active: 'active',
@@ -1422,7 +1563,7 @@ describe('dispatcher service reconciliation', () => {
   it('names the process holding the port when the unit could not bind', () => {
     const previousExitCode = process.exitCode;
     vi.spyOn(UnderpostEvent.API, 'serviceInstalledPort').mockReturnValue(0);
-    vi.spyOn(UnderpostEvent.API, 'assertDispatchReady').mockReturnValue([]);
+    vi.spyOn(UnderpostEvent.API, 'serviceCheckAs').mockReturnValue(undefined);
     vi.spyOn(UnderpostEvent.API, 'serviceNodePath').mockReturnValue({ path: '/usr/bin/node', probed: true });
     vi.spyOn(UnderpostEvent.API, 'serviceState').mockReturnValue({
       active: 'failed',

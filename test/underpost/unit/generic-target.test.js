@@ -43,10 +43,14 @@ describe('cdWorkflowFactory', () => {
     expect(text).not.toMatch(/__[A-Z_]+__/);
   });
 
-  it('runs each operation through the shared entry point: a generic target has no script of its own', () => {
+  it('sends each operation as one deploy-target request: a generic target has no script of its own', () => {
     const text = cdWorkflowFactory({ deployId: 'dd-shop', deployConfId: 'engine-shop', template: TEMPLATE });
-    for (const operation of ['deploy', 'sync-deploy', 'init'])
-      expect(text).toContain(`bash /home/dd/engine/deploy/target.sh dd-shop ${operation}\n`);
+    expect(text).toContain('--action deploy-target --args "$args"');
+    expect(text).toContain(
+      '{deployId: "dd-shop", operation: $operation, deploymentId: $deployment, environment: "production"}',
+    );
+    expect(text).toContain('[ "$operation" != sync-and-deploy ] || operation=sync-deploy');
+    expect(text).not.toContain('appleboy/ssh-action');
     expect(text).not.toContain('deploy/dd-shop/');
   });
 
@@ -95,7 +99,7 @@ describe('scaffoldGenericTarget', () => {
   it('writes a workflow with other text again: the generator owns the file', async () => {
     await scaffoldGenericTarget({ deployId: 'dd-shop', root });
     const made = read(WORKFLOW);
-    write(WORKFLOW, made.replace('target.sh dd-shop init', 'dd-shop/init.sh'));
+    write(WORKFLOW, made.replace('--action deploy-target', '--action cli'));
     expect(await scaffoldGenericTarget({ deployId: 'dd-shop', root, dryRun: true })).toEqual([
       { path: WORKFLOW, action: 'update' },
     ]);
@@ -182,7 +186,7 @@ describe('workflowDefects', () => {
     const text = cdWorkflowFactory({ deployId: 'dd-shop', deployConfId: 'engine-shop', template: TEMPLATE });
     write(WORKFLOW, text.replace('permissions: {}', 'permissions:\n  contents: write'));
     expect(await workflowDefects({ root })).toEqual([
-      'engine-shop.cd.yml: it grants its job token a permission: the jobs reach the host with their own secrets',
+      'engine-shop.cd.yml: it grants its job token more than a read of its repository: the jobs reach the host with their own secrets',
     ]);
     // Other text is the right of a product: only the contract is checked.
     write(WORKFLOW, `${text}# the product adds its own steps\n`);
@@ -195,6 +199,6 @@ describe('workflowDefects', () => {
     expect(await workflowDefects({ root })).toEqual([
       'deploy/dd-shop/sync-deploy.sh: a generic target runs deploy/lib/generic; a product declares capabilities.cdWorkflow',
     ]);
-    expect(GENERIC_OPERATIONS).toEqual(['deploy', 'init', 'package', 'state', 'sync-deploy']);
+    expect(GENERIC_OPERATIONS).toEqual(['deploy', 'init', 'package', 'release-group', 'state', 'sync-deploy']);
   });
 });

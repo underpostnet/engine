@@ -22,7 +22,8 @@ const document = ({ stdout }) => {
 const request = (capability, input, requestId = 'req-1') =>
   JSON.stringify({ schemaVersion: 1, requestId, capability, input });
 
-describe('the machine contract of the CLI', () => {
+// Each case starts the CLI, some of them several times.
+describe('the machine contract of the CLI', { timeout: 60000 }, () => {
   let cwd;
   beforeAll(() => {
     cwd = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-contract-'));

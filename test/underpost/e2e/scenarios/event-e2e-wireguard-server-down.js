@@ -29,10 +29,10 @@ export default {
   },
 
   async break(context, subject) {
-    return await Underpost.event.runCommand('node bin wireguard --wireguard-stop', subject.remote);
+    return await Underpost.event.runCommand(['wireguard', '--wireguard-stop'], subject.remote);
   },
 
   async restore(context, subject) {
-    return await Underpost.event.runCommand('node bin wireguard --wireguard-start', subject.remote);
+    return await Underpost.event.runCommand(['wireguard', '--wireguard-start'], subject.remote);
   },
 };
