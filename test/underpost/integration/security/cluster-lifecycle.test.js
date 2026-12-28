@@ -142,7 +142,7 @@ describe('a signed cluster lifecycle plan', () => {
     );
     await expect(
       receiveLifecyclePlan({ body, sha256: 'f'.repeat(64), authorityKey: authority.publicKey, now: NOW }),
-    ).rejects.toThrow(/not the plan of the request/);
+    ).rejects.toThrow(/not the lifecycle plan of the request/);
     const changed = bodyOf(directory, (value) => ({ ...value, plan: value.plan.replace('node-c', 'node-d') }));
     await expect(receiveLifecyclePlan({ ...changed, authorityKey: authority.publicKey, now: NOW })).rejects.toThrow(
       /does not verify/,

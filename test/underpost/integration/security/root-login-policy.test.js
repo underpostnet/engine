@@ -19,7 +19,12 @@ const stub = (name, body) => {
   fs.writeFileSync(nodePath.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 };
 
-const run = ({ config = 'Include /etc/ssh/sshd_config.d/*.conf\n', sshdTest = 0, previous = null } = {}) => {
+const run = ({
+  config = 'Include /etc/ssh/sshd_config.d/*.conf\n',
+  sshdTest = 0,
+  previous = null,
+  consoleAccounts = [],
+} = {}) => {
   const file = nodePath.join(scratch, '00-underpost-root.conf');
   const main = nodePath.join(scratch, 'sshd_config');
   fs.writeFileSync(main, config);
@@ -29,7 +34,7 @@ const run = ({ config = 'Include /etc/ssh/sshd_config.d/*.conf\n', sshdTest = 0,
   stub('systemctl', `echo "$*" >> ${JSON.stringify(nodePath.join(scratch, 'systemctl.log'))}; exit 0`);
   stub('sshd', `[ "$1" = -t ] && exit ${sshdTest}; exit 0`);
   const result = childProcess.spawnSync('sh', ['-s'], {
-    input: rootLoginScript({ file, config: main }),
+    input: rootLoginScript({ file, config: main, consoleAccounts }),
     encoding: 'utf8',
     env: { PATH: `${bin}:${process.env.PATH}` },
   });
@@ -58,6 +63,12 @@ describe('the root login policy', () => {
     expect(result.status).toBe(0);
     expect(report).toEqual({ ok: true, changed: false, error: '' });
     expect(fs.existsSync(nodePath.join(scratch, 'systemctl.log'))).toBe(false);
+  });
+
+  it('keeps the console accounts of the policy out of SSH, because they log in with a password', () => {
+    const { file, report } = run({ previous: ROOT_LOGIN_POLICY, consoleAccounts: ['admin', 'maas'] });
+    expect(report).toEqual({ ok: true, changed: true, error: '' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(`${ROOT_LOGIN_POLICY}DenyUsers admin maas\n`);
   });
 
   it('refuses a main configuration that reads no drop-in, and takes back a drop-in sshd -t refuses', () => {

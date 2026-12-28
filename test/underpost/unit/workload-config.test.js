@@ -34,7 +34,6 @@ const VERSION = {
   recipients: { path: 'secrets/.sops.yaml', revision: 'c'.repeat(40) },
 };
 const VALUE = 'fixture-value-not-a-credential';
-const BUNDLE = `v1-abc/client-1@sha256:${'d'.repeat(64)}`;
 
 describe('the canonical form of a configuration', () => {
   it('names one digest for one content, whatever the order and the source', () => {
@@ -173,29 +172,21 @@ describe('the pod command of a deployment configuration', () => {
     { path: 'underpost/config.json' },
   ];
 
-  it('copies the mounted configuration into engine-private and starts the image engine with no pull', () => {
-    expect(configurationCommand({ deployId: 'dd-test', env: 'production', items, bundle: BUNDLE })).to.deep.equal([
+  it('copies the mounted configuration into engine-private and only runs the engine of the image', () => {
+    expect(configurationCommand({ deployId: 'dd-test', env: 'production', items })).to.deep.equal([
       `underpost deployment check-pod ${CONFIGURATION_MOUNT}`,
       'rm -rf /home/dd/engine/engine-private',
       'mkdir -p /home/dd/engine/engine-private',
       `cp -rL ${CONFIGURATION_MOUNT}/conf ${CONFIGURATION_MOUNT}/replica /home/dd/engine/engine-private/`,
       'cd /home/dd/engine',
-      `underpost start dd-test production --build --run --skip-pull-repo-base --skip-pull-private-repo --bundle ${BUNDLE}`,
+      'underpost start dd-test production --run',
     ]);
   });
 
-  it('only runs the client an image holds: no install, no build, no bundle', () => {
-    const command = configurationCommand({ deployId: 'dd-test', env: 'production', items, client: 'image' });
-    expect(command.at(-1)).to.equal('underpost start dd-test production --run');
-    expect(command[0]).to.equal(`underpost deployment check-pod ${CONFIGURATION_MOUNT}`);
-  });
-
-  it('clones nothing and refuses a bundle reference that is not one', () => {
-    const command = configurationCommand({ deployId: 'dd-test', env: 'production', items }).join('\n');
-    expect(command).to.not.match(/clone|git |GITHUB/);
+  it('refuses a configuration with no directory to copy', () => {
     expect(() =>
-      configurationCommand({ deployId: 'dd-test', env: 'production', items, bundle: 'x; rm -rf /' }),
-    ).to.throw('Invalid client bundle');
+      configurationCommand({ deployId: 'dd-test', env: 'production', items: [{ path: 'underpost/config.json' }] }),
+    ).to.throw('The configuration of dd-test has no valid top-level directory');
   });
 });
 

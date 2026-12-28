@@ -224,6 +224,52 @@ describe('cron cannot see what it does not own', () => {
     },
   );
 
+  it.skipIf(spawnSync('rsync', ['--version']).status !== 0)(
+    'carries what the backup job reads to resolve the control node',
+    () => {
+      const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'cron-mirror-'));
+      const source = nodePath.join(root, 'source');
+      const target = nodePath.join(root, 'target');
+      try {
+        fs.copySync('packages/underpost-cli', nodePath.join(source, 'packages/underpost-cli'), {
+          filter: (path) => !/\/(node_modules|test)$/.test(path),
+        });
+        const hubHost = '203.0.113.1';
+        fs.outputJsonSync(nodePath.join(source, 'engine-private/deploy/conf.wireguard.json'), {
+          [hubHost]: { peers: [{ id: 'control', address: '10.0.0.2/32', managementHost: '192.0.2.10' }] },
+        });
+        fs.outputJsonSync(nodePath.join(source, 'engine-private/deploy/nodes/control.json'), {
+          role: 'control',
+          hubHost,
+          peerId: 'control',
+          provisioning: {
+            machine: { macAddresses: ['02:00:00:00:00:01'] },
+            network: { managementAddress: '192.0.2.10' },
+          },
+        });
+        const run = spawnSync('rsync', ['-a', ...engineMirrorContentsFactory(), `${source}/`, `${target}/`], {
+          encoding: 'utf8',
+        });
+        expect(run.status, run.stderr).to.equal(0);
+        fs.symlinkSync(nodePath.resolve('node_modules'), nodePath.join(target, 'node_modules'));
+        const pod = spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `const { default: Underpost } = await import('./packages/underpost-cli/src/index.js');
+             process.stdout.write('target=' + Underpost.ssh.fleetTarget('control').host);
+             process.exit(0);`,
+          ],
+          { cwd: target, encoding: 'utf8' },
+        );
+        expect(pod.stdout, pod.stderr).to.include('target=192.0.2.10');
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('mirrors the configuration documents, which hold references rather than values', () => {
     const rules = engineMirrorContentsFactory();
     expect(rules).to.include('--include=/engine-private/conf/*/conf.*.json');

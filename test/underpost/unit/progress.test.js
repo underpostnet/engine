@@ -2,7 +2,11 @@
 
 import { describe, expect, it } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
-import { durationText, withOutputStatus } from '../../../packages/underpost-cli/src/server/runtime/progress.js';
+import {
+  durationText,
+  transferProgress,
+  withOutputStatus,
+} from '../../../packages/underpost-cli/src/server/runtime/progress.js';
 
 describe('the status of work that streams its output', () => {
   /** Runs `work` with a short interval and records its output and the status lines in order. */
@@ -60,6 +64,32 @@ describe('the status of work that streams its output', () => {
         throw new Error('exit 1');
       }),
     ).rejects.toThrow('exit 1');
+  });
+
+  it('shows the state that the work gives until its first output', async () => {
+    const shown = [];
+    await withOutputStatus({
+      label: 'receive on node-w',
+      work: () => delay(100),
+      state: () => 'sent 1MB of 2MB (50%)',
+      show: (text) => shown.push(text),
+      everyMs: 40,
+    });
+    expect(shown[0]).toBe('[status] receive on node-w  running 0s  sent 1MB of 2MB (50%)\n');
+  });
+
+  it('counts the bytes that leave, with the rate and the time left, then names the node that works', () => {
+    let clock = 0;
+    const { sent, state } = transferProgress({ bytes: 1_200_000_000, receiver: 'node-w', now: () => clock });
+    clock = 1000;
+    expect(state()).toBe('sent 0B of 1.2GB (0%)');
+    clock = 60_000;
+    sent(400_000_000);
+    sent(200_000_000);
+    expect(state()).toBe('sent 600MB of 1.2GB (50%), 10MB/s, 1m 0s left');
+    sent(600_000_000);
+    expect(state()).toBe('all 1.2GB sent, node-w works on it');
+    expect(transferProgress({ bytes: 0, receiver: 'node-w' }).state()).toBe('waits for the answer of node-w');
   });
 
   it('writes a duration in its two largest units', () => {

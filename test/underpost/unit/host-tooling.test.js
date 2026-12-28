@@ -3,6 +3,9 @@
 // missing, so nothing depends on the host that runs the test.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import nodePath from 'node:path';
 import fs from 'fs-extra';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
@@ -45,10 +48,10 @@ const download = (content) => ({
 
 describe('the host tools of a cluster runtime', () => {
   it('selects the tools each runtime uses, and those of every runtime by default', () => {
-    expect(hostToolsFor('k3s')).toEqual(['podman', 'helm', 'snapd']);
-    expect(hostToolsFor('kind')).toEqual(['docker', 'podman', 'kind', 'kubernetes', 'helm', 'snapd']);
-    expect(hostToolsFor('kubeadm')).toEqual(['docker', 'podman', 'crio', 'kubernetes', 'helm', 'snapd']);
-    expect(hostToolsFor()).toEqual(['docker', 'podman', 'crio', 'kind', 'kubernetes', 'helm', 'snapd']);
+    expect(hostToolsFor('k3s')).toEqual(['podman', 'helm']);
+    expect(hostToolsFor('kind')).toEqual(['docker', 'podman', 'kind', 'kubernetes', 'helm']);
+    expect(hostToolsFor('kubeadm')).toEqual(['docker', 'podman', 'crio', 'kubernetes', 'helm']);
+    expect(hostToolsFor()).toEqual(['docker', 'podman', 'crio', 'kind', 'kubernetes', 'helm']);
   });
 
   it('pins one Kubernetes minor release for the Kubernetes and CRI-O repositories', () => {
@@ -157,8 +160,6 @@ describe('initHost', () => {
         .map((name) => `'${name}'`)
         .join(' ')}`,
       "dnf -y install 'podman'",
-      "dnf -y install 'snapd'",
-      "systemctl enable --now 'snapd.socket'",
     ]);
     expect(harness.calls.filter((call) => !elevated(call)).every((call) => /version|command -v/.test(call))).toBe(true);
   });
@@ -175,7 +176,7 @@ describe('initHost', () => {
     expect(() => Underpost.cluster.initHost({ underpostRoot: '/opt/underpost', runtime: 'k3s' })).toThrow(
       /shellExec failed/,
     );
-    expect(harness.ran("install 'snapd'")).toBe(false);
+    expect(harness.ran('helm')).toBe(false);
   });
 });
 
@@ -196,7 +197,7 @@ describe('the host configuration of a cluster node', () => {
     expect(harness.count('scripts/nat-iptables.sh')).toBe(1);
     expect(harness.ran(/restorecon -RF .*\/var\/lib\/kubelet/)).toBe(true);
     const join = readFileSync('packages/underpost-cli/scripts/kubeadm-node-setup.sh', 'utf8');
-    expect(join).toMatch(/node bin cluster --dev --config\n\s+cluster_join\n/);
+    expect(join).toMatch(/\[ "\$ROLE" = "control" \]; then[\s\S]*else[\s\S]*node bin cluster --dev --config\nfi\n/);
     const rules = readFileSync('packages/underpost-cli/scripts/nat-iptables.sh', 'utf8');
     for (const port of ['10250/tcp', '4789/udp', '179/tcp']) expect(rules).toContain(`--add-port=${port}`);
   });
@@ -206,5 +207,82 @@ describe('the host configuration of a cluster node', () => {
     expect(harness.count('scripts/nat-iptables.sh')).toBe(1);
     expect(harness.ran('/var/lib/kubelet')).toBe(false);
     expect(harness.ran(/kubeadm reset|iptables -F|systemctl (restart|stop) '?(crio|kubelet)/)).toBe(false);
+  });
+
+  it.each([true, false])('keeps the swap off at boot on a host with an fstab, and needs none: %s', (present) => {
+    const existsSync = fs.existsSync;
+    vi.spyOn(fs, 'existsSync').mockImplementation((path) => (path === '/etc/fstab' ? present : existsSync(path)));
+    fs.readFileSync.mockImplementation((path, ...rest) => {
+      if (path === '/etc/fstab' && present) return 'UUID=1 / xfs defaults 0 0\nUUID=2 none swap defaults 0 0\n';
+      if (hostPath(path)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+      return readFileSync(path, ...rest);
+    });
+    harness = shellHarness();
+    Underpost.cluster.config();
+    expect(harness.ran('swapoff -a')).toBe(true);
+    expect(harness.ran("'/etc/fstab'")).toBe(present);
+    expect(harness.count('scripts/nat-iptables.sh')).toBe(1);
+  });
+});
+
+describe('the host scripts on an NFS root', () => {
+  let scratch;
+  beforeEach(() => (scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-host-scripts-'))));
+  afterEach(() => fs.removeSync(scratch));
+
+  /** Runs a host script with stand-ins for the commands that read or change the host. */
+  const run = (script, { stubs, args = [], env = {} }) => {
+    for (const [name, body] of Object.entries(stubs))
+      fs.writeFileSync(nodePath.join(scratch, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    const file = nodePath.resolve('packages/underpost-cli/scripts', script);
+    // The script sets the PATH itself: a start file of bash can put the commands of the host first.
+    return spawnSync('bash', ['-c', 'PATH="$0:$PATH"; . "$@"', scratch, file, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...env },
+    });
+  };
+
+  it.each([
+    ['on', true],
+    ['off', false],
+  ])('sets the network keys of a kernel with IPv6 %s', (mode, ipv6) => {
+    const written = nodePath.join(scratch, 'written');
+    const result = run('nat-iptables.sh', {
+      stubs: {
+        sudo: 'exec "$@"',
+        tee: `cat > ${written}`,
+        sysctl: ipv6 ? 'exit 0' : 'case "$*" in *ipv6*) exit 1 ;; esac',
+        systemctl: '',
+        modprobe: '',
+        'firewall-cmd': '',
+      },
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(fs.readFileSync(written, 'utf8').trim().split('\n')).toEqual([
+      'net.ipv4.ip_forward = 1',
+      'net.bridge.bridge-nf-call-iptables = 1',
+      'net.bridge.bridge-nf-call-ip6tables = 1',
+      ...(ipv6 ? ['net.ipv6.conf.all.forwarding = 1'] : []),
+      'net.netfilter.nf_conntrack_max = 131072',
+    ]);
+  });
+
+  it.each([
+    ['nfs', '[main]\ntsflags=nodocs\n', '[main]\ntsflags=nodocs,nocaps\n'],
+    ['nfs', '[main]\nbest=True\n', '[main]\nbest=True\ntsflags=nocaps\n'],
+    ['xfs', '[main]\ntsflags=nodocs\n', '[main]\ntsflags=nodocs\n'],
+  ])('installs packages without their file capabilities on a root of type nfs only: %s', (type, before, after) => {
+    const config = nodePath.join(scratch, 'dnf.conf');
+    fs.writeFileSync(config, before);
+    const setup = () =>
+      run('rocky-setup.sh', {
+        stubs: { stat: `echo ${type}`, dnf: '' },
+        args: ['--', 'git'],
+        env: { DNF_CONFIG: config },
+      });
+    for (const result of [setup(), setup()]) expect(result.status).toBe(0);
+    expect(fs.readFileSync(config, 'utf8')).toBe(after);
   });
 });

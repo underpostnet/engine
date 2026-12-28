@@ -59,6 +59,8 @@ const DIRECT_PROCESS_MODULES = Object.freeze({
 const PROVISIONING_SCRIPTS = Object.freeze({
   'packages/underpost-cli/scripts/maas-setup.sh': 'root',
   'packages/underpost-cli/scripts/lxd-vm-setup.sh': 'root',
+  'packages/underpost-cli/scripts/lxd-vm-engine-setup.sh': 'root',
+  'packages/underpost-cli/scripts/lxd-vm-identity.sh': 'root',
   'packages/underpost-cli/scripts/k3s-node-setup.sh': 'root',
 });
 

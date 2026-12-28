@@ -133,6 +133,15 @@ describe('a scheduled apply', () => {
     );
   });
 
+  it('gives each volume claim template the storage class that the cluster provisions', () => {
+    harness = shellHarness();
+    const file = nodePath.join(scratch, 'manifest.yaml');
+    const claims = [{ metadata: { name: 'data' }, spec: { storageClassName: 'static-class' } }];
+    fs.writeFileSync(file, dump({ kind: 'StatefulSet', spec: { template: {}, volumeClaimTemplates: claims } }));
+    Underpost.kubectl.applyScheduled({ path: file, namespace: 'ns', storageClass: 'local-path' });
+    expect(applied()[0].spec.volumeClaimTemplates[0].spec.storageClassName).toBe('local-path');
+  });
+
   it('renders a kustomization through kubectl kustomize', () => {
     harness = shellHarness([{ match: 'kubectl kustomize', stdout: dump(template('Deployment')) }]);
     Underpost.kubectl.applyScheduled({ path: scratch, namespace: 'ns', scheduling: SCHEDULING });

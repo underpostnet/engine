@@ -36,6 +36,7 @@ import {
 import { PROTECTED_USE_CASES } from '../../../packages/underpost-cli/src/server/auth/use-case-guard.js';
 import { EXECUTOR_ACTIONS } from '../../../packages/underpost-cli/src/server/auth/executor-actions.js';
 import { loadProductCatalogs } from '../../../packages/underpost-runtime/src/catalog.js';
+import { nodeCapabilitiesOf } from '../../../packages/underpost-runtime/src/edge.js';
 
 /** Every command that runs an action, by its command path, with its options. */
 const routes = (command, path = []) =>
@@ -154,6 +155,20 @@ describe('the CLI operation catalog', () => {
     for (const options of [{ ls: true }, { prune: true }, { rm: 'a' }])
       for (const cluster of ['kind', 'kubeadm', 'k3s'])
         expect(classOf('image', [], { ...options, [cluster]: true })).toEqual([CLASSES.LOCAL]);
+    const resolve = {
+      hostedMachines: (node) => (node === 'host' ? ['vm-0', 'vm-1'] : []),
+      selectNodes: ({ nodes, deployId }) => (deployId ? ['vm-1'] : nodes.split(',')),
+    };
+    const imageOn = (node, options) =>
+      operationsOf({ path: 'image', options: { k3s: true, ...options }, node, resolve }).map(
+        ({ operation }) => operation,
+      );
+    for (const selected of [{ nodes: 'vm-0' }, { deployId: 'dd-test' }]) {
+      expect(imageOn('host', { prune: true, ...selected })).toEqual(['image.local']);
+      expect(imageOn('other', { prune: true, ...selected })).toContain('image.node-runtime');
+      expect(imageOn('host', { digest: 'a', ...selected })).toContain('image.node-runtime');
+    }
+    expect(imageOn('host', { prune: true, nodes: 'vm-0,worker-1' })).toContain('image.node-runtime');
     expect(classOf('new', ['app'])).toEqual([CLASSES.LOCAL]);
     expect(classOf('pwa static', [])).toEqual([CLASSES.LOCAL]);
     expect(classOf('install', [])).toEqual([CLASSES.LOCAL]);
@@ -228,10 +243,11 @@ describe('the CLI operation catalog', () => {
     const account = (grants) => ({ kind: 'account', principalId: 'user:probe', binding: { grants }, reasons: [] });
     for (const [id, operation] of Object.entries(OPERATIONS)) {
       if (![CLASSES.PROTECTED, CLASSES.READ].includes(operation.class)) continue;
-      const executor = {
-        nodeRole: (operation.capabilities ?? []).length ? 'control' : 'worker',
-        capabilities: operation.capabilities ?? [],
-      };
+      const capabilities = operation.capabilities ?? [];
+      const nodeRole = ['worker', 'control', 'hypervisor'].find((role) =>
+        capabilities.every((capability) => nodeCapabilitiesOf({ role, capabilities }).includes(capability)),
+      );
+      const executor = { nodeRole, capabilities };
       const scope = Object.fromEntries(operation.scopes.map((dimension) => [dimension, ['probe']]));
       const outside = Object.fromEntries(operation.scopes.map((dimension) => [dimension, ['other']]));
       const decision = (grants, target = scope, freshness = fresh, confirmed = [id]) =>
@@ -260,8 +276,24 @@ describe('the CLI operation catalog', () => {
     expect(problems).toEqual([]);
   });
 
+  it('names the target of every scoped operation: a route without a scope is denied to every grant', () => {
+    const untargeted = Object.entries(ROUTES)
+      .filter(([, route]) => !route.scope)
+      .filter(([, { verbs = {}, selectors = {}, otherwise = [] }]) =>
+        [...Object.values(verbs), ...Object.values(selectors), otherwise]
+          .flat()
+          .flatMap(idsOf)
+          .some((id) => OPERATIONS[id].scopes.length),
+      )
+      .map(([path]) => path);
+    expect(untargeted).toEqual([]);
+    for (const path of ['auth accounts list', 'auth accounts password'])
+      expect(operationsOf({ path, node: 'node-a' })[0].scope, path).toEqual({ nodeIds: ['node-a'] });
+  });
+
   it('gives the fleet-sync role the convergence of a node and nothing else', () => {
     expect(operationsOfRole('fleet-sync-operator')).toEqual([
+      'cluster.access',
       'cron.apply',
       'event.service',
       'event.service-stop',
@@ -270,7 +302,12 @@ describe('the CLI operation catalog', () => {
       'fleet.node-exporter',
       'fleet.status',
       'forward-proxy.change',
+      'haproxy.change',
       'host.access.read',
+      'host.accounts.password',
+      'host.diagnose',
+      'nfs-root.read',
+      'nfs-root.service',
       'private-release.builder-setup',
       'wireguard.host',
     ]);

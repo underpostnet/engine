@@ -2,10 +2,10 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   bundleBasis,
   bundleCredentials,
@@ -216,13 +216,85 @@ describe('the source pair of a fleet node arrives as Git bundles', () => {
     }
   });
 
+  it('enrolls over the Git locks and the partial packages of an interrupted run, and keeps the data of pods', async () => {
+    const set = setOf();
+    const bundles = await sourceBundles({ set, mirror, scratchRoot: scratch() });
+    try {
+      const dir = nodePath.join(root, 'interrupted');
+      const run = `checkout ${dir} ${bundles.files[0]} o/engine main ${set.engine.commit}`;
+      const functions = ['refuse', 'git_at', 'clean_checkout', 'checkout'];
+      commissioned(functions, run);
+      for (const lock of ['index.lock', 'shallow.lock', 'refs/remotes/origin/main.lock'])
+        fs.outputFileSync(nodePath.join(dir, '.git', lock), '');
+      commissioned(functions, run);
+      expect(git(dir, 'rev-parse', 'HEAD')).toBe(set.engine.commit);
+      expect(execFileSync('find', [dir, '-name', '*.lock'], { encoding: 'utf8' })).toBe('');
+    } finally {
+      bundles.cleanup();
+    }
+
+    const engine = nodePath.join(root, 'engine-space');
+    const received = nodePath.join(root, 'received');
+    fs.outputFileSync(nodePath.join(engine, '.git/underpost-core-install/stage/partial'), '');
+    fs.outputFileSync(nodePath.join(engine, 'volume/pod/data'), 'kept');
+    fs.outputFileSync(nodePath.join(received, 'engine.bundle'), 'partial');
+    // The owner and the fixed directories need root: the test makes its own.
+    const answer = commissioned(
+      ['free_of', 'space'],
+      `install() { :; }\nENGINE=${engine}\nBUNDLE_DIR=${received}\nspace`,
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(answer)).toEqual({
+      free: expect.any(Number),
+      engine: { free: expect.any(Number), inodes: expect.any(Number) },
+    });
+    expect(fs.readdirSync(received)).toEqual([]);
+    expect(fs.existsSync(nodePath.join(engine, '.git/underpost-core-install'))).toBe(false);
+    expect(fs.readFileSync(nodePath.join(engine, 'volume/pod/data'), 'utf8')).toBe('kept');
+    const pruned = /find "\$ENGINE" -path "\$ENGINE\/volume" -prune -o /g;
+    expect(commissionScript().match(pruned)).toHaveLength(2);
+  });
+
+  it('ends the processes that hold the lock of an enrollment which lost its connection, and only those', async () => {
+    const lock = nodePath.join(root, 'enroll.lock');
+    const start = (command) => spawn('bash', ['--norc', '-c', command], { detached: true, stdio: 'ignore' });
+    // The holder ignores TERM in its shell, and its child holds the lock too: both are of one process group.
+    const holder = start(`exec 9<> ${lock}; flock 9; trap '' TERM; sleep 60 & wait; sleep 60`);
+    const other = start('sleep 60');
+    const ended = new Promise((resolve) => holder.once('exit', resolve));
+    try {
+      for (let tries = 0; tries < 100 && spawnSync('flock', ['-n', lock, 'true']).status === 0; tries += 1)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      const take = `LOCK=${lock}\nexclusive\necho taken`;
+      const functions = ['refuse', 'step', 'group_of', 'holders_of', 'exclusive'];
+      expect(commissioned(functions, take, { encoding: 'utf8', stdio: 'pipe' })).toBe('taken\n');
+      await ended;
+      expect(other.exitCode).toBe(null);
+      expect(other.signalCode).toBe(null);
+    } finally {
+      for (const child of [holder, other])
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process group ended.
+        }
+    }
+  }, 60_000);
+
   it('makes the WireGuard key pair of the node once, where the CLI reads it', () => {
     const pair = nodePath.join(root, 'wireguard', 'wg0');
     const wg = 'wg() { if [ "$1" = genkey ]; then echo "private-$RANDOM$RANDOM"; else sed s/private/public/; fi; }';
-    const made = commissioned(['wireguard_key'], `${wg}\nWIREGUARD_PAIR=${pair}\nwireguard_key\nwireguard_key`, {
-      encoding: 'utf8',
-    });
-    const [first, second] = made.trim().split('\n');
+    const state = nodePath.join(root, 'state.json');
+    const keys = (calls) =>
+      commissioned(
+        ['json_field', 'refuse', 'wireguard_key'],
+        `${wg}\nWIREGUARD_PAIR=${pair}\nNODE_STATE=${state}\n${calls}`,
+        {
+          encoding: 'utf8',
+          stdio: 'pipe',
+        },
+      );
+    const [first, second] = keys('wireguard_key\nwireguard_key').trim().split('\n');
     expect(first).toMatch(/^public-/);
     expect(second).toBe(first);
     expect(fs.statSync(`${pair}.key`).mode & 0o777).toBe(0o600);
@@ -230,6 +302,25 @@ describe('the source pair of a fleet node arrives as Git bundles', () => {
     expect(commissionScript()).toContain(
       `\nWIREGUARD_PAIR=${UNDERPOST_EDGE.wireguardDir}/${UNDERPOST_EDGE.interfaceName}\n`,
     );
+    // The persistent state of an NFS-root node: a new one takes a key, an enrolled one never takes another.
+    fs.writeFileSync(state, JSON.stringify({ phase: 'enrolled', config: {} }));
+    expect(keys('wireguard_key').trim()).toBe(first);
+    fs.rmSync(`${pair}.key`);
+    expect(() => keys('wireguard_key')).toThrow(/lost its WireGuard key: restore it on the NFS target/);
+    expect(fs.existsSync(`${pair}.key`)).toBe(false);
+    fs.writeFileSync(state, JSON.stringify({ phase: 'new', config: {} }));
+    expect(keys('wireguard_key').trim()).toMatch(/^public-/);
+  });
+
+  it('stops at its next step when nobody reads it, so the commissioning key stays for the next run', () => {
+    const mark = nodePath.join(root, 'key-removed');
+    const steps = `step first\nsleep 0.3\nstep second\ntouch ${mark}`;
+    commissioned(['step'], `(${steps}) 2>&1 | cat`, { stdio: 'pipe' });
+    expect(fs.existsSync(mark)).toBe(true);
+    fs.rmSync(mark);
+    expect(() => commissioned(['step'], `(${steps}) 2>&1 | head -n 1`, { stdio: 'pipe' })).toThrow();
+    expect(fs.existsSync(mark)).toBe(false);
+    expect(commissionScript()).toMatch(/\n {2}step "[^"]+"\n {2}grep -v ' underpost:commissioning\$'/);
   });
 
   it('receives the enrollment archive from stdin, and refuses a bundle other than the request names', async () => {

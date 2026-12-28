@@ -13,6 +13,9 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import nodePath from 'node:path';
 import {
   ASSIGNED_CAPABILITIES,
   CLUSTER_ADMIN_CAPABILITIES,
@@ -28,8 +31,8 @@ import { engineMirrorContentsFactory } from '../../../../packages/underpost-cli/
 const readSource = (relative) => fs.readFileSync(new URL(`../../../../${relative}`, import.meta.url), 'utf8');
 
 describe('node roles', () => {
-  it('are exactly the four the topology defines', () => {
-    expect(NODE_ROLES).to.deep.equal(['hub', 'control', 'worker', 'workstation']);
+  it('are exactly the five the topology defines', () => {
+    expect(NODE_ROLES).to.deep.equal(['hub', 'control', 'worker', 'hypervisor', 'workstation']);
     for (const invented of ['control-plane', 'development', 'developer', 'incubation', 'edge', 'master', 'server'])
       expect(NODE_CAPABILITIES, invented).to.not.have.property(invented);
   });
@@ -49,6 +52,7 @@ describe('node roles', () => {
       'hub',
       'control',
       'worker',
+      'hypervisor',
     ]);
   });
 });
@@ -183,9 +187,30 @@ describe('bare-metal provisioning is a capability a node document assigns', () =
   });
 });
 
+describe('the storage of NFS roots is a capability a node document assigns', () => {
+  it('belongs to a worker only: a workstation, a hub and a control plane export no root file system', () => {
+    const capabilities = ['nfs-root-storage'];
+    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'nfs-root-storage'))).to.deep.equal([]);
+    expect(nodeCapabilitiesOf({ role: 'worker', capabilities })).to.include('nfs-root-storage');
+    for (const role of ['workstation', 'hub', 'control'])
+      expect(nodeCapabilitiesOf({ role, capabilities }), role).to.not.include('nfs-root-storage');
+  });
+});
+
 describe('private release execution is a capability of the control node', () => {
   it('belongs to the control node alone', () => {
     expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'release-execution'))).to.deep.equal(['control']);
+  });
+});
+
+describe('the import of a release image is a capability of each host of a Kubernetes node', () => {
+  it('belongs to a hypervisor too, which is no Kubernetes node itself', () => {
+    expect(NODE_ROLES.filter((role) => roleHasCapability(role, 'release-import'))).to.deep.equal([
+      'control',
+      'worker',
+      'hypervisor',
+    ]);
+    expect(roleHasCapability('hypervisor', 'kubernetes-node')).to.equal(false);
   });
 });
 
@@ -216,7 +241,7 @@ describe('capability is not inherited from the host domain', () => {
   it('fails closed on a role the table does not define', () => {
     expect(roleHasCapability('control-plane', 'kubernetes-administration')).to.equal(false);
     expect(() => assertRoleCapability({ role: '', capability: 'kubernetes-node', operation: 'kubelet join' })).to.throw(
-      'known roles are hub, control, worker, workstation',
+      'known roles are hub, control, worker, hypervisor, workstation',
     );
   });
 });
@@ -226,7 +251,10 @@ describe('provisioning does not administer the cluster from a joining node', () 
   // removed flag, so it aborted bring-up under `set -e`, and a cluster Secret write attempted from
   // a worker. Secret administration belongs to the control node's reconciliation.
   it('leaves cluster Secret administration out of node bring-up', () => {
-    for (const script of ['packages/underpost-cli/scripts/kubeadm-node-setup.sh', 'packages/underpost-cli/scripts/k3s-node-setup.sh']) {
+    for (const script of [
+      'packages/underpost-cli/scripts/kubeadm-node-setup.sh',
+      'packages/underpost-cli/scripts/k3s-node-setup.sh',
+    ]) {
       const source = readSource(script);
       expect(source, script).to.not.include('--from-cron-env');
       expect(source, script).to.not.match(/^\s*node bin secret\b/m);
@@ -236,8 +264,11 @@ describe('provisioning does not administer the cluster from a joining node', () 
   it('initializes the control plane only under the control role', () => {
     const source = readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh');
     expect(source).to.match(/if \[ "\$ROLE" = "control" \];[\s\S]*?cluster --dev --kubeadm/);
-    // A join reads a typed join file; it never initializes and never takes the admin conf.
-    expect(source).to.match(/^else\n[\s\S]*?cluster_join\nfi/m);
+    // A join reads a typed join file on a prepared host: it ends before the preparation, and never initializes.
+    expect(source).to.match(
+      /^if \[ "\$ROLE" = "worker" \] \|\| \[ "\$ROLE" = "control-plane-join" \]; then\n[^#]*?cluster_join\n[^#]*?exit 0\nfi/m,
+    );
+    expect(source.indexOf('exit 0\nfi')).to.be.below(source.indexOf('core-install.sh'));
     expect(source).to.not.include('/etc/kubernetes/admin.conf');
   });
 
@@ -298,5 +329,84 @@ describe('cron publication is gated where it executes', () => {
     expect(() =>
       assertRoleCapability({ role: 'control', capability: 'cron-publication', operation: 'cron --apply' }),
     ).to.not.throw();
+  });
+});
+
+describe('the join of a worker', () => {
+  let scratch;
+  beforeEach(() => (scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-join-'))));
+  afterEach(() => fs.rmSync(scratch, { recursive: true, force: true }));
+
+  const ENDPOINT = 'control.fixture.test:6443';
+  const JOIN = {
+    ENDPOINT,
+    TOKEN: 'abcdef.0123456789abcdef',
+    CA_HASH: `sha256:${'a'.repeat(64)}`,
+    NODE_NAME: 'rpi',
+    TAINT: 'underpost.net/commissioning:NoSchedule',
+  };
+
+  /** Runs `cluster_join` of the script on a scratch host: kubeadm keeps its configuration, openssl gives `subject`. */
+  const join = ({ values = JOIN, subject = '' } = {}) => {
+    const functions = readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh')
+      .match(/^(join_value|resume_membership|cluster_join)\(\) \{\n[\s\S]*?^\}/gm)
+      .join('\n')
+      .replace(/(?<=[\s"])\/(etc\/kubernetes|run|var\/lib\/kubelet)\//g, `${scratch}/$1/`);
+    for (const directory of ['etc/kubernetes', 'run/underpost', 'var/lib/kubelet/pki'])
+      fs.mkdirSync(nodePath.join(scratch, directory), { recursive: true });
+    const file = nodePath.join(scratch, 'join');
+    fs.writeFileSync(
+      file,
+      `${Object.entries(values)
+        .map((entry) => entry.join('='))
+        .join('\n')}\n`,
+    );
+    const stubs = `
+      set -euo pipefail
+      JOIN_FILE=${file} ROLE=worker CRI_SOCKET=unix:///var/run/crio/crio.sock
+      log() { echo "$*"; }
+      sudo() { "$@"; }
+      join_file_problems() { :; }
+      endpoint_problems() { :; }
+      systemctl() { echo "systemctl $*"; }
+      openssl() { echo "subject=O = system:nodes, CN = ${subject}"; }
+      kubeadm() {
+        if [ "$1" = config ]; then echo 'apiVersion: kubeadm.k8s.io/v1beta4'; else cp "$3" ${scratch}/config; fi
+      }`;
+    const { status, stdout, stderr } = spawnSync('bash', ['--norc', '-c', `${stubs}\n${functions}\ncluster_join`], {
+      encoding: 'utf8',
+    });
+    const config = nodePath.join(scratch, 'config');
+    return { status, stdout, stderr, config: fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : '' };
+  };
+
+  it('registers the node closed for workloads', () => {
+    const { status, config } = join();
+    expect(status).to.equal(0);
+    expect(config).to.include(
+      '  criSocket: "unix:///var/run/crio/crio.sock"\n  taints:\n' +
+        '    - key: "underpost.net/commissioning"\n      effect: "NoSchedule"\n',
+    );
+    const { TAINT, ...open } = JOIN;
+    expect(join({ values: open }).status).to.not.equal(0);
+  });
+
+  it('keeps the membership a new NFS root finds in its persistent state, and refuses the state of another join', () => {
+    join();
+    fs.rmSync(nodePath.join(scratch, 'config'));
+    const kubelet = nodePath.join(scratch, 'etc/kubernetes/kubelet.conf');
+    const held = (server) => fs.writeFileSync(kubelet, `clusters:\n- cluster:\n    server: https://${server}\n`);
+    held(ENDPOINT);
+    const subject = 'system:node:rpi';
+    // An installed disk has no NFS state: its kubelet state is always of an earlier join.
+    expect(join({ subject })).to.include({ status: 1, config: '' });
+    fs.writeFileSync(nodePath.join(scratch, 'run/underpost/state.json'), '{}');
+    const resumed = join({ subject });
+    expect(resumed).to.include({ status: 0, config: '' });
+    expect(resumed.stdout).to.include('systemctl enable --now kubelet');
+    for (const refused of [{ subject: 'system:node:other' }, { subject: 'system:node:rpi2' }])
+      expect(join(refused).stderr).to.include('holds the state of an earlier join');
+    held('other.fixture.test:6443');
+    expect(join({ subject }).status).to.equal(1);
   });
 });

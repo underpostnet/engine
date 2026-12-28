@@ -143,6 +143,7 @@ describe('the placement configuration', () => {
     // Without a file, no environment names its routing, its TLS policy or its cluster.
     expect(Underpost.namespace.cluster({ path })).toEqual({
       environment: 'production',
+      clusterId: '',
       context: '',
       clusterDomain: 'cluster.local',
       routing: null,
@@ -192,8 +193,8 @@ describe('the placement configuration', () => {
     ).toMatchObject({ namespace: 'underpost-data', source: 'the recommended profile: namespaces.datastores.mongodb' });
     // An empty group refuses in production; test leaves the pods to the scheduler.
     expect(() => Underpost.namespace.schedule({ resource: 'mongodb', path: recommendedPath })).toThrow(
-      'the recommended profile: scheduling.datastores places datastores on the node group control, which ' +
-        'environments.production.nodes.groups.control gives no member: list its node records there',
+      'the recommended profile: scheduling.datastores places datastores on the node group control: ' +
+        'environments.production.nodes.groups.control has no member: list its node records there',
     );
     expect(
       Underpost.namespace.schedule({ resource: 'mongodb', path: recommendedPath, environment: 'test' }),
@@ -615,7 +616,7 @@ describe('the resolution of a namespace', () => {
       const grouped = (workers) =>
         write(scheduled({ profile: 'recommended', nodes: { groups: { ...groups, workers } } }));
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path: grouped([]) })).toThrow(
-        'which environments.production.nodes.groups.workers gives no member: list its node records there',
+        'environments.production.nodes.groups.workers has no member: list its node records there',
       );
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['gone']) })).toThrow(
         './engine-private/deploy/nodes/gone.json does not exist',
@@ -916,6 +917,100 @@ describe('the cluster target', () => {
     expect(Underpost.namespace.target({ path }).context).toBe('underpost-production');
   });
 
+  describe('with a further cluster of an environment', () => {
+    const K3S = '7a1c2a3b-0000-4111-8222-000011112222';
+    const topology = (machines = { 'k3s-worker': { hypervisor: 'hv-a', role: 'agent', address: '10.251.1.11' } }) => ({
+      clusters: { 'lxd-a': { type: 'lxd-k3s', fingerprint: K3S } },
+      hypervisors: { 'hv-a': { cluster: 'lxd-a', vmSubnet: '10.251.1.0/24' } },
+      machines: { 'k3s-control': { hypervisor: 'hv-a', role: 'server', address: '10.251.1.10' }, ...machines },
+    });
+    const RULE = { group: 'workers', mode: 'required' };
+    /** The configuration of a production with the deployment dd-lab in the cluster lxd-a. */
+    const clustered = (entry = {}, machines) => {
+      fs.writeJsonSync(nodePath.join(scratch, 'conf.hypervisor.json'), topology(machines));
+      return write({
+        environments: {
+          production: {
+            context: 'prod',
+            cluster: { fingerprint: FINGERPRINT },
+            profile: 'recommended',
+            ...ROUTED,
+            clusters: { 'lxd-a': { deployIds: ['dd-lab'], overrides: { scheduling: { platform: RULE } }, ...entry } },
+          },
+        },
+      });
+    };
+
+    it('takes its context, its identity and its nodes from the hypervisor topology', () => {
+      const path = clustered();
+      expect(Underpost.namespace.target({ path, deployIds: ['dd-lab'] })).toMatchObject({
+        clusterId: 'lxd-a',
+        context: 'lxd-a',
+        source: 'environments.production.clusters.lxd-a',
+        override: false,
+        cluster: { fingerprint: K3S, servers: [] },
+        blockers: [],
+      });
+      const nodesOf = (resource, deployId) => Underpost.namespace.schedule({ path, resource, deployId }).nodes;
+      expect(nodesOf('workloads', 'dd-lab')).toEqual(['k3s-worker']);
+      expect(nodesOf('platform', 'dd-lab-instance')).toEqual(['k3s-worker']);
+      expect(nodesOf('operations', 'dd-lab')).toEqual(['k3s-control']);
+      expect(Underpost.namespace.ingressPeers('dd-lab', { path })).toEqual(['k3s-worker']);
+      expect(Underpost.namespace.ingressPeers('dd-core', { path })).toBeNull();
+    });
+
+    it('selects the cluster by --context or by the deployments, and refuses one command for two clusters', () => {
+      const path = clustered();
+      const contextOf = (params) => Underpost.namespace.target({ path, ...params }).context;
+      expect(contextOf({})).toBe('prod');
+      expect(contextOf({ deployIds: ['dd-core'] })).toBe('prod');
+      expect(Underpost.namespace.target({ path, options: { context: 'lxd-a' } })).toMatchObject({
+        clusterId: 'lxd-a',
+        override: true,
+        cluster: { fingerprint: K3S },
+      });
+      expect(Underpost.namespace.target({ path, deployIds: ['dd-core', 'dd-lab'] })).toMatchObject({
+        context: '',
+        refusal: expect.stringContaining('dd-core, dd-lab run in 2 clusters (prod, lxd-a)'),
+      });
+    });
+
+    it('keeps the cluster of the parent command, and leaves it for a deployment of another one', () => {
+      const path = clustered();
+      Underpost.namespace.pin({ path, deployIds: ['dd-lab'] });
+      expect(Underpost.namespace.target({ path }).context).toBe('lxd-a');
+      expect(Underpost.namespace.schedule({ path, resource: 'platform' }).nodes).toEqual(['k3s-worker']);
+      expect(Underpost.namespace.target({ path, deployIds: ['dd-core'] }).context).toBe('prod');
+      Underpost.namespace.pin({ path, context: 'prod' });
+      setExecutionTarget({ ...activeExecutionTarget(), override: true });
+      expect(Underpost.namespace.target({ path, deployIds: ['dd-lab'] }).context).toBe('prod');
+    });
+
+    it('selects with --all the deployments of its cluster only', () => {
+      const path = clustered();
+      inScratch(() => {
+        fs.outputFileSync('engine-private/deploy/dd.routes', 'dd-core,dd-lab');
+        expect(Underpost.namespace.deployments({ path })).toEqual(['dd-core']);
+        Underpost.namespace.pin({ path, deployIds: ['dd-lab'] });
+        expect(Underpost.namespace.deployments({ path })).toEqual(['dd-lab']);
+      });
+    });
+
+    it('refuses a deployment with no worker VM, and a cluster that the topology does not hold', () => {
+      const path = clustered({}, {});
+      expect(() => Underpost.namespace.schedule({ path, resource: 'workloads', deployId: 'dd-lab' })).toThrow(
+        'the cluster lxd-a has no agent VM for the node group workers',
+      );
+      expect(Underpost.namespace.ingressPeers('dd-lab', { path })).toEqual([]);
+      expect(() => readClusterConf(clustered({ deployIds: [] }))).toThrow('.deployIds is not a list of deploy ids');
+      expect(() => readClusterConf(clustered({ context: 'x' }))).toThrow('has unknown keys context');
+      const unknown = write({
+        environments: { production: { profile: 'legacy', clusters: { other: { deployIds: ['dd-lab'] } } } },
+      });
+      expect(() => readClusterConf(unknown)).toThrow('environments.production.clusters.other is no cluster of ');
+    });
+  });
+
   it('refuses --dev with another --env, and two Kubernetes distributions', () => {
     expect(environmentOf({ options: { dev: true } })).toBe('development');
     expect(environmentOf({ options: { dev: true, env: 'development' } })).toBe('development');
@@ -975,7 +1070,9 @@ describe('the cluster target', () => {
       log.mockRestore();
     }
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^UNDERPOST_KUBECONFIG='.*' UNDERPOST_CONTEXT='.*' UNDERPOST_CLUSTER_DOMAIN='[a-z.]+'/);
+    expect(lines[0]).toMatch(
+      /^UNDERPOST_KUBECONFIG='.*' UNDERPOST_CONTEXT='.*' UNDERPOST_CLUSTER_DOMAIN='[a-z.]+' UNDERPOST_CLUSTER_ID='' /,
+    );
     for (const variable of ['WORKLOADS', 'RELEASES', 'PLATFORM', 'OPERATIONS', 'OBSERVABILITY', 'ENVOY_GATEWAY'])
       expect(lines[0]).toContain(`UNDERPOST_NAMESPACE_${variable}='`);
   });

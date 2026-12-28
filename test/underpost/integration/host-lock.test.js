@@ -11,6 +11,7 @@ import {
   acquireHostLock,
   hostLockHolders,
   hostLockName,
+  withHostLock,
 } from '../../../packages/underpost-cli/src/server/runtime/host-lock.js';
 import {
   bootId,
@@ -219,4 +220,36 @@ describe('host lock', () => {
     for (let index = 1; index < holds.length; index++) expect(holds[index][0] > holds[index - 1][1]).to.equal(true);
     expect(records()).to.deep.equal([]);
   }, 30000);
+
+  it('loses no change of a file that many processes read and then replace', async () => {
+    const name = `fixture-${process.pid}`;
+    const file = nodePath.join(directory, 'shared.txt');
+    fs.writeFileSync(file, '');
+    const writers = Array.from(
+      { length: 8 },
+      (_, index) =>
+        new Promise((resolve) => {
+          const script = `const { withHostLock } = await import(${JSON.stringify(`${engineRoot}/packages/underpost-cli/src/server/runtime/host-lock.js`)});
+             const fs = await import('node:fs');
+             await withHostLock({ name: '${name}', label: 'the file', pollMs: 5 }, async () => {
+               const held = fs.readFileSync(${JSON.stringify(file)}, 'utf8');
+               await new Promise((resolve) => setTimeout(resolve, 20));
+               fs.writeFileSync(${JSON.stringify(file)}, held + '${index}\\n');
+             });`;
+          spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' }).once('exit', resolve);
+        }),
+    );
+    expect(await Promise.all(writers)).to.deep.equal(Array(8).fill(0));
+    expect(fs.readFileSync(file, 'utf8').trim().split('\n').sort()).to.deep.equal([...'01234567']);
+  }, 30000);
+
+  it('refuses at once with the name of the holder, and frees the lock when the work fails', async () => {
+    const guard = { name: `fixture-${process.pid}`, label: 'one session at a time', wait: false };
+    const refusal = await withHostLock(guard, () => withHostLock(guard, () => 'both').catch((error) => error));
+    expect(refusal.message).to.match(new RegExp(`one session at a time: process ${process.pid} holds it since`));
+    expect(refusal).to.include({ expected: true });
+    const failure = await withHostLock(guard, () => Promise.reject(new Error('the work'))).catch((error) => error);
+    expect(failure.message).to.equal('the work');
+    expect(await withHostLock(guard, () => 'free')).to.equal('free');
+  });
 });

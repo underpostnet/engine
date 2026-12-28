@@ -128,7 +128,7 @@ describe('node bootstrap installs a runtime a unit can execute', () => {
   // and every supervised service failed 203/EXEC with nothing able to repair it.
   const scripts = [
     'packages/underpost-cli/scripts/kubeadm-node-setup.sh',
-    'packages/underpost-cli/scripts/k3s-node-setup.sh',
+    'packages/underpost-cli/scripts/lxd-vm-engine-setup.sh',
   ];
 
   it('decides on a system path rather than on whatever is on PATH', () => {
@@ -603,7 +603,7 @@ describe('the generic rollout scripts hold no value of a deployment', () => {
   afterEach(() => fs.removeSync(store));
 
   const run = (env, script) =>
-    execFileSync('bash', ['-c', `${STUB} source "${hostLib}"; ${STUB} ${script}`], {
+    execFileSync('bash', ['-c', `source "${hostLib}"; ${STUB} cluster_placement() { :; }; ${script}`], {
       encoding: 'utf8',
       env: { PATH: process.env.PATH, HOME: store, UNDERPOST_CONFIG_DIR: store, ...env },
     });
@@ -614,6 +614,14 @@ describe('the generic rollout scripts hold no value of a deployment', () => {
       'rollout_flags',
     );
     expect(flags).to.equal('--deploy-id dd-shop --env production --kubeadm --ssh-key-path /keys/k');
+  });
+
+  it('names K3s for a deployment of a further cluster', () => {
+    const flags = run(
+      { DEPLOY_ID: 'dd-shop', DEPLOY_ENV: 'production', UNDERPOST_CLUSTER_ID: 'shop-k3s', DEPLOY_SSH_KEY_PATH: '/k' },
+      'rollout_flags',
+    );
+    expect(flags).to.equal('--deploy-id dd-shop --env production --k3s --ssh-key-path /k');
   });
 
   it('passes a pod count only when the operator names one', () => {

@@ -63,7 +63,6 @@ describe('what Cyberia declares to Core', () => {
       image: 'underpost/engine-cyberia',
       dockerfile: 'src/runtime/engine-cyberia/Dockerfile.staged',
       sources: ['cyberia-deployment', 'cyberia-content'],
-      client: 'image',
       resources: { engine: { memory: '5g' }, server: { disk: '4g' }, client: { disk: '4g' } },
       endpoints: expect.any(Array),
     });
