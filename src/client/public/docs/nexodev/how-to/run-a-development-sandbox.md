@@ -150,13 +150,46 @@ hold the service ports at a time.
 
 ## Reset a sandbox
 
-Starting a sandbox never deletes data. To start from empty data, reset explicitly:
+Only a reset deletes. `up` and `down` keep the cluster and its data.
 
-```bash
-node bin cluster --reset                                   # delete the Kind cluster
-node bin cluster --dev --mongodb --reset-mongodb           # or: wipe only the MongoDB volumes
-node bin sandbox up
-```
+| Command                                            | Session | Kind cluster, Valkey and IPFS data | MongoDB data of this host |
+| -------------------------------------------------- | ------- | ---------------------------------- | ------------------------- |
+| `node bin sandbox down`                            | stops   | stays                              | stays                     |
+| `node bin sandbox reset`                           | stops   | removed                            | stays                     |
+| `node bin sandbox reset --reset-mongodb`           | stops   | removed                            | removed                   |
+| `node bin cluster --dev --mongodb --reset-mongodb` | stays   | stays                              | removed, then empty       |
+
+The MongoDB data is in `/data/mongodb` of this host, outside the cluster: without `--reset-mongodb`, the next `up` starts
+on it. The reset refuses `--reset-mongodb` when another Kind cluster of this host also mounts that directory.
+
+A reset is destructive, so it needs one signed confirmation. Run it as `root`:
+
+1. Load the authority key.
+
+   ```bash
+   eval "$(ssh-agent -s)"
+   ssh-add -t 30m /root/.ssh/underpost-authority
+   ```
+
+2. Ask for the reset. The command is refused and writes its request. Read the request.
+
+   ```bash
+   node bin sandbox reset --reset-mongodb
+   REQUEST="$(ls -t /root/.local/state/underpost/auth/confirmations/*.request.json | head -n 1)"
+   cat "$REQUEST"
+   ```
+
+3. Sign the request and run the same command again.
+
+   ```bash
+   node bin auth confirm "$REQUEST" --ttl 10m &&
+     UNDERPOST_CONFIRMATION="$REQUEST.confirmation" \
+       node bin sandbox reset --reset-mongodb
+   ```
+
+`node bin cluster --dev --reset` deletes the same cluster and leaves the session. Kind is the default of `cluster`:
+`--kind` says the same, and only `--kubeadm` or `--k3s` selects another runtime. `--kind-cluster <name>` names a cluster
+other than `kind`.
 
 ## Troubleshooting
 

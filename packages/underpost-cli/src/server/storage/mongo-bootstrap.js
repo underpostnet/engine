@@ -12,6 +12,8 @@ import os from 'node:os';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { makeHostDirectory, removeHostPath, shellExec } from '../runtime/process.js';
 import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../ops/cri.js';
+import { kindNodesOf } from '../cluster/kind-target.js';
+import { DOCKER_PRIVILEGE } from '../ops/host-tooling.js';
 import { PROVISIONED_STORAGE_CLASS, ensureContainerStorage } from '../security/container-storage.js';
 import { resolveReplicaCount } from '../runtime/conf.js';
 // Cyclic by construction (index -> cluster -> MongoBootstrap -> index), same as cluster.js.
@@ -26,7 +28,6 @@ import {
   MONGODB_STATEFULSET_NAME,
   resolveMongoReplicaHosts,
 } from '@underpostnet/runtime/mongodb';
-import { resourceRootFactory } from '../runtime/environment.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -313,18 +314,25 @@ class MongoBootstrap {
   }
 
   /**
+   * Whether a Kind node has a mount with the MongoDB data root at one end.
+   * @param {string} node - The name of the node.
+   * @param {'Source'|'Destination'} end - The path on the host, or the path in the node.
+   * @returns {boolean}
+   */
+  static hasMongoMount(node, end) {
+    return shellExec(
+      `docker inspect ${node} --format '{{range .Mounts}}{{if eq .${end} "${MONGODB_DATA_ROOT}"}}yes{{end}}{{end}}'`,
+      { stdout: true, silent: true, silentOnError: true, privileged: DOCKER_PRIVILEGE },
+    ).includes('yes');
+  }
+
+  /**
    * Checks that Kind cluster nodes have the required /data/mongodb mount.
    * @param {string[]} kindNodes - List of Kind node names.
    * @returns {string[]} List of node names missing the mount (empty if all ok).
    */
   static findNodesMissingMongoMount(kindNodes) {
-    return kindNodes.filter((node) => {
-      const inspect = shellExec(
-        `docker inspect ${node} --format '{{range .Mounts}}{{if eq .Destination "${MONGODB_DATA_ROOT}"}}yes{{end}}{{end}}'`,
-        { stdout: true, silent: true, silentOnError: true },
-      );
-      return !inspect.trim().includes('yes');
-    });
+    return kindNodes.filter((node) => !MongoBootstrap.hasMongoMount(node, 'Destination'));
   }
 
   /**
@@ -657,11 +665,7 @@ class MongoBootstrap {
       );
     let kindNodes = [];
     if (isKind) {
-      const kindNodesRaw = shellExec('kind get nodes', { stdout: true, silent: true, silentOnError: true });
-      kindNodes = kindNodesRaw
-        .split('\n')
-        .map((n) => n.trim())
-        .filter(Boolean);
+      kindNodes = kindNodesOf();
       if (kindNodes.length > 0) {
         const missingMounts = MongoBootstrap.findNodesMissingMongoMount(kindNodes);
         if (missingMounts.length > 0) {
@@ -864,74 +868,62 @@ class MongoBootstrap {
    * @param {object} [options] - Configuration options for the MongoDB reset.
    * @param {string} [options.namespace='default'] - Kubernetes namespace.
    * @param {string} [options.clusterType='kind'] - The type of cluster: 'kind', 'kubeadm', or 'k3s'.
-   * @param {string} [options.underpostRoot] - The root path of the underpost project (manifests location).
+   * @param {string} [options.kindCluster] - The Kind cluster whose nodes mount the data, for `clusterType` 'kind'.
+   * @throws {Error} When a step fails: the data can then still be there.
    * @memberof MongoBootstrap
    */
-  static async reset(options = { namespace: 'default', clusterType: 'kind', underpostRoot: resourceRootFactory() }) {
-    const { namespace = 'default', clusterType = 'kind', underpostRoot } = options;
+  static async reset({ namespace = 'default', clusterType = 'kind', kindCluster } = {}) {
     const isKind = clusterType === 'kind' || !clusterType;
     logger.info(`Starting MongoDB-only reset in namespace '${namespace}' (cluster type: ${clusterType})...`);
 
-    try {
-      // Phase 1: Delete MongoDB StatefulSet and Deployment (both current and legacy mongodb-4.4)
-      logger.info('Phase 1/6: Deleting MongoDB workloads...');
-      shellExec(`kubectl delete statefulset mongodb -n ${namespace} --ignore-not-found --wait=false`);
-      shellExec(`kubectl delete deployment mongodb-deployment -n ${namespace} --ignore-not-found --wait=false`);
+    // Phase 1: Delete MongoDB StatefulSet and Deployment (both current and legacy mongodb-4.4)
+    logger.info('Phase 1/6: Deleting MongoDB workloads...');
+    shellExec(`kubectl delete statefulset mongodb -n ${namespace} --ignore-not-found --wait=false`);
+    shellExec(`kubectl delete deployment mongodb-deployment -n ${namespace} --ignore-not-found --wait=false`);
 
-      // Phase 2: Delete MongoDB headless service (will be recreated on redeploy)
-      logger.info('Phase 2/6: Deleting MongoDB Services and ConfigMaps...');
-      shellExec(`kubectl delete service mongodb-service -n ${namespace} --ignore-not-found`);
+    // Phase 2: Delete MongoDB headless service (will be recreated on redeploy)
+    logger.info('Phase 2/6: Deleting MongoDB Services and ConfigMaps...');
+    shellExec(`kubectl delete service mongodb-service -n ${namespace} --ignore-not-found`);
 
-      // Phase 3: Delete MongoDB Secrets
-      logger.info('Phase 3/6: Deleting MongoDB Secrets...');
-      shellExec(`kubectl delete secret mongodb-secret -n ${namespace} --ignore-not-found`);
-      shellExec(`kubectl delete secret mongodb-keyfile -n ${namespace} --ignore-not-found`);
+    // Phase 3: Delete MongoDB Secrets
+    logger.info('Phase 3/6: Deleting MongoDB Secrets...');
+    shellExec(`kubectl delete secret mongodb-secret -n ${namespace} --ignore-not-found`);
+    shellExec(`kubectl delete secret mongodb-keyfile -n ${namespace} --ignore-not-found`);
 
-      // Phase 4: Delete MongoDB PVCs and PVs (both current and legacy mongodb-4.4)
-      logger.info('Phase 4/6: Deleting MongoDB PersistentVolumeClaims and PersistentVolumes...');
-      // Delete PVCs from volumeClaimTemplates
-      for (let i = 0; i < MONGODB_ORDINAL_SWEEP; i++) {
-        shellExec(`kubectl delete pvc mongodb-storage-mongodb-${i} -n ${namespace} --ignore-not-found`);
-      }
-      shellExec(`kubectl delete pvc mongodb-pvc -n ${namespace} --ignore-not-found`);
-      for (let i = 0; i < MONGODB_ORDINAL_SWEEP; i++)
-        shellExec(`kubectl delete pv ${MONGODB_STATEFULSET_NAME}-pv-${i} --ignore-not-found`);
-      shellExec(`kubectl delete pv mongodb-pv --ignore-not-found`);
-      // Also catch any remaining PVs with the app=mongodb label
-      shellExec(`kubectl delete pv -l app=mongodb --ignore-not-found`);
-      // Wait for PVs to be fully deleted to avoid "object modified" conflict on re-apply
-      shellExec(`kubectl wait --for=delete pv mongodb-pv-0 mongodb-pv-1 mongodb-pv-2 mongodb-pv --timeout=180s`, {
-        silentOnError: true,
-      });
-
-      // Delete MongoDB StorageClass
-      shellExec(`kubectl delete storageclass mongodb-storage-class --ignore-not-found`);
-
-      // Phase 5: Clean up hostPath data
-      // IMPORTANT: Do NOT remove /data/mongodb itself — it is bind-mounted into Kind node
-      // containers by inode. Removing it makes the bind mount stale; only clear subdirs.
-      logger.info('Phase 5/6: Cleaning up MongoDB hostPath data...');
-      MongoBootstrap.clearReplicaData(MONGODB_ORDINAL_SWEEP);
-      MongoBootstrap.prepareReplicaDataRoot(MONGODB_ORDINAL_SWEEP);
-      // For Kind: repair any stale bind mounts via nsenter (overmounts with current host inode)
-      if (isKind) {
-        const nodesRaw = shellExec('kind get nodes', { stdout: true, silent: true, silentOnError: true });
-        const kindResetNodes = nodesRaw
-          .split('\n')
-          .map((n) => n.trim())
-          .filter(Boolean);
-        MongoBootstrap.remountKindMongoVolume(kindResetNodes);
-      }
-
-      // Phase 6: Wait for pod deletion to complete
-      logger.info('Phase 6/6: Waiting for MongoDB pods to terminate...');
-      shellExec(`kubectl wait --for=delete pod -l app=mongodb -n ${namespace} --timeout=120s`, { silentOnError: true });
-
-      logger.info('MongoDB reset completed successfully. Ready for fresh MongoDB deployment.');
-    } catch (error) {
-      logger.error(`Error during MongoDB reset: ${error.message}`);
-      console.error(error);
+    // Phase 4: Delete MongoDB PVCs and PVs (both current and legacy mongodb-4.4)
+    logger.info('Phase 4/6: Deleting MongoDB PersistentVolumeClaims and PersistentVolumes...');
+    // Delete PVCs from volumeClaimTemplates
+    for (let i = 0; i < MONGODB_ORDINAL_SWEEP; i++) {
+      shellExec(`kubectl delete pvc mongodb-storage-mongodb-${i} -n ${namespace} --ignore-not-found`);
     }
+    shellExec(`kubectl delete pvc mongodb-pvc -n ${namespace} --ignore-not-found`);
+    for (let i = 0; i < MONGODB_ORDINAL_SWEEP; i++)
+      shellExec(`kubectl delete pv ${MONGODB_STATEFULSET_NAME}-pv-${i} --ignore-not-found`);
+    shellExec(`kubectl delete pv mongodb-pv --ignore-not-found`);
+    // Also catch any remaining PVs with the app=mongodb label
+    shellExec(`kubectl delete pv -l app=mongodb --ignore-not-found`);
+    // Wait for PVs to be fully deleted to avoid "object modified" conflict on re-apply
+    shellExec(`kubectl wait --for=delete pv mongodb-pv-0 mongodb-pv-1 mongodb-pv-2 mongodb-pv --timeout=180s`, {
+      silentOnError: true,
+    });
+
+    // Delete MongoDB StorageClass
+    shellExec(`kubectl delete storageclass mongodb-storage-class --ignore-not-found`);
+
+    // Phase 5: Clean up hostPath data
+    // IMPORTANT: Do NOT remove /data/mongodb itself — it is bind-mounted into Kind node
+    // containers by inode. Removing it makes the bind mount stale; only clear subdirs.
+    logger.info('Phase 5/6: Cleaning up MongoDB hostPath data...');
+    MongoBootstrap.clearReplicaData(MONGODB_ORDINAL_SWEEP);
+    MongoBootstrap.prepareReplicaDataRoot(MONGODB_ORDINAL_SWEEP);
+    // For Kind: repair any stale bind mounts via nsenter (overmounts with current host inode)
+    if (isKind) MongoBootstrap.remountKindMongoVolume(kindNodesOf(kindCluster));
+
+    // Phase 6: Wait for pod deletion to complete
+    logger.info('Phase 6/6: Waiting for MongoDB pods to terminate...');
+    shellExec(`kubectl wait --for=delete pod -l app=mongodb -n ${namespace} --timeout=120s`, { silentOnError: true });
+
+    logger.info('MongoDB reset completed successfully. Ready for fresh MongoDB deployment.');
   }
 
   /**

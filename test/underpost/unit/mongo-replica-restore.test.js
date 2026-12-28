@@ -4,7 +4,7 @@ import { shellHarness } from '../../support/shell-harness.js';
 // The command, not its effect: a real run would delete the replica volumes on this host.
 const commands = [];
 const respond = (command) => {
-  if (command === 'kind get nodes') return 'kind-control-plane\nkind-worker';
+  if (command.startsWith('kind get nodes')) return 'kind-control-plane\nkind-worker';
   if (command.includes('docker inspect')) return 'yes';
   if (command.includes('get storageclass')) return 'kubernetes.io/no-provisioner';
   const claim = command.match(/get pvc mongodb-storage-mongodb-(\d+)/);

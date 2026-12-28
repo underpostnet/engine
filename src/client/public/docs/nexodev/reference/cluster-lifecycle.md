@@ -748,8 +748,9 @@ operation: each datastore starts on the volumes the reset keeps. To replace a da
 - A reset of the production environment is refused. It runs only with `--allow-production-reset` and the token.
 - The runner reads the cluster again at the `reset` stage. A cluster that is not the one the token names stops the
   run before the removal.
-- A Kind reset deletes one cluster: `node bin cluster --reset --kind --kind-cluster <name>`. The current context must
-  be `kind-<name>`, the host must have that cluster, and the context must reach the API server Kind gives for it.
+- A Kind reset deletes one cluster: `node bin cluster --dev --reset`, and `--kind-cluster <name>` for a cluster other
+  than `kind`. With `--reset-mongodb`, the MongoDB data of this host goes too. The current context must be
+  `kind-<name>`, the host must have that cluster, and the context must reach the API server Kind gives for it.
   With no such proof the reset is refused. No command deletes every Kind cluster of the host.
 
 | Runtime   | A reset removes                                                                                                                                   | A reset keeps                                                                                         |

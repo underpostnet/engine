@@ -46,9 +46,10 @@ decision 8 and the known limitations of
    stops at the first one that fails; each target reports its own result.
 7. **A bootstrap starts each deployment through `sync --init`, in every environment.** The instances of a
    development deployment start after it, through the instance use case, with their own descriptor.
-8. **A Kind reset deletes one proven cluster.** `cluster --reset --kind --kind-cluster <name>` needs the current
-   context `kind-<name>`, the cluster on the host and the API server Kind gives for it. It writes into a scratch
-   kubeconfig and prunes nothing. The Kind network recovery removes only the networks no container uses.
+8. **A Kind reset deletes one proven cluster.** `cluster --reset` deletes the cluster `--kind-cluster` names, `kind`
+   by default. It needs the current context `kind-<name>`, the cluster on the host and the API server Kind gives for
+   it. It writes into a scratch kubeconfig and prunes nothing. The Kind network recovery removes only the networks no
+   container uses.
 9. **No server module imports the CLI.** `routingRecordsOf` is in `server/network/routing-records.js`.
 10. **The LAMPP rollout profile names `sourceRuntimeImage`.** A rollout profile refuses an unknown key.
 

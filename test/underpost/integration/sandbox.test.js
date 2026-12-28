@@ -441,6 +441,64 @@ process.kill(process.pid, 'SIGKILL');`,
   });
 });
 
+describe('the reset of a Development Sandbox', () => {
+  const removal = () => {
+    const seen = {};
+    vi.spyOn(Underpost.cluster, 'safeResetKind').mockImplementation(async (params) => {
+      const [pin] = process.env.KUBECONFIG.split(nodePath.delimiter);
+      Object.assign(seen, {
+        params,
+        context: fs.readJsonSync(pin)['current-context'],
+        holders: hostLockHolders(`sandbox-${CLUSTER}`),
+      });
+      return { deleted: params.clusterName, mongodb: params.resetMongodb ? 'removed' : 'kept' };
+    });
+    return seen;
+  };
+
+  it('deletes the cluster in its own context with no session left, and keeps the MongoDB data by default', async () => {
+    const seen = removal();
+    const down = vi.spyOn(Underpost.sandbox, 'down');
+    expect(await Underpost.sandbox.reset({ clusterName: CLUSTER })).toEqual({
+      deleted: CLUSTER,
+      mongodb: 'kept',
+      stopped: false,
+    });
+    expect(down).toHaveBeenCalledWith({ clusterName: CLUSTER });
+    expect(seen).toEqual({
+      params: { clusterName: CLUSTER, resetMongodb: false, namespace: 'default' },
+      context: `kind-${CLUSTER}`,
+      holders: [],
+    });
+  });
+
+  it('removes the MongoDB data only on --reset-mongodb, in the namespace the command places it', async () => {
+    const seen = removal();
+    const options = { resetMongodb: true, namespaceMongodb: 'dd-data' };
+    expect(await Underpost.sandbox.reset({ clusterName: CLUSTER, options })).toMatchObject({ mongodb: 'removed' });
+    expect(seen.params).toEqual({ clusterName: CLUSTER, resetMongodb: true, namespace: 'dd-data' });
+  });
+
+  it('stops and removes nothing on a fleet member, or when the development context is another one', async () => {
+    const seen = removal();
+    const down = vi.spyOn(Underpost.sandbox, 'down');
+    fs.outputJsonSync(nodePath.join(scratch, `engine-private/deploy/nodes/${os.hostname().split('.')[0]}.json`), {
+      role: 'control',
+      peerId: 'control-peer',
+    });
+    await expect(Underpost.sandbox.reset({ clusterName: CLUSTER })).rejects.toThrow('a fleet member');
+    fs.removeSync(nodePath.join(scratch, 'engine-private/deploy/nodes'));
+    fs.outputJsonSync(nodePath.join(scratch, 'engine-private/deploy/conf.cluster.json'), {
+      environments: { development: { context: 'kind-other', profile: 'legacy' } },
+    });
+    await expect(Underpost.sandbox.reset({ clusterName: CLUSTER })).rejects.toThrow(
+      `names the development context kind-other, not the sandbox kind-${CLUSTER}`,
+    );
+    expect(down).not.toHaveBeenCalled();
+    expect(seen).toEqual({});
+  });
+});
+
 describe('the sandbox command', () => {
   const cli = (...args) =>
     new Promise((resolve) => {
@@ -498,6 +556,9 @@ console.log('ready');`,
     expect(await answers(plan[0].localPort)).toBe(true);
     const idle = await cli('down', CLUSTER);
     expect(idle.output).toContain(`Sandbox ${CLUSTER} has no session`);
+    const misplaced = await cli('down', CLUSTER, '--reset-mongodb');
+    expect(misplaced.status, misplaced.output).toBe(3);
+    expect(misplaced.output).toContain('--reset-mongodb takes the reset operation');
   }, 60000);
 });
 

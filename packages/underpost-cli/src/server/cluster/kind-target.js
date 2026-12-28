@@ -5,6 +5,13 @@
  * @namespace KindTarget
  */
 
+import { shellArgumentFactory } from '@underpostnet/runtime/process';
+import { DOCKER_PRIVILEGE } from '../ops/host-tooling.js';
+import { shellExec } from '../runtime/process.js';
+
+/** The Kind cluster a command acts on when it names none: the one `cluster` creates. */
+const KIND_DEFAULT_CLUSTER = 'kind';
+
 const KIND_CLUSTER_NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 
 /**
@@ -14,6 +21,23 @@ const KIND_CLUSTER_NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
  * @memberof KindTarget
  */
 const kindClusterOf = (context = '') => (`${context}`.startsWith('kind-') ? `${context}`.slice('kind-'.length) : '');
+
+/**
+ * The nodes of a Kind cluster: names of Docker containers.
+ * @param {string} [clusterName]
+ * @returns {string[]}
+ * @memberof KindTarget
+ */
+const kindNodesOf = (clusterName = KIND_DEFAULT_CLUSTER) =>
+  shellExec(`kind get nodes --name ${shellArgumentFactory(clusterName)}`, {
+    stdout: true,
+    silent: true,
+    silentOnError: true,
+    privileged: DOCKER_PRIVILEGE,
+  })
+    .split('\n')
+    .map((node) => node.trim())
+    .filter(Boolean);
 
 /**
  * Why a Kind reset of one cluster is refused; '' when the reset removes that cluster and no other.
@@ -27,8 +51,6 @@ const kindClusterOf = (context = '') => (`${context}`.startsWith('kind-') ? `${c
  * @memberof KindTarget
  */
 const kindResetRefusal = ({ clusterName = '', clusters = [], context = '', server = '', kindServer = '' }) => {
-  if (!clusterName)
-    return 'A Kind reset names its one cluster with --kind-cluster <name>: it never removes every Kind cluster';
   if (!KIND_CLUSTER_NAME.test(clusterName)) return `"${clusterName}" is not a Kind cluster name`;
   if (!clusters.includes(clusterName))
     return `This host has no Kind cluster ${clusterName}: it has ${clusters.join(', ') || 'none'}`;
@@ -42,4 +64,4 @@ const kindResetRefusal = ({ clusterName = '', clusters = [], context = '', serve
   return '';
 };
 
-export { KIND_CLUSTER_NAME, kindClusterOf, kindResetRefusal };
+export { KIND_CLUSTER_NAME, KIND_DEFAULT_CLUSTER, kindClusterOf, kindNodesOf, kindResetRefusal };

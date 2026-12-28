@@ -38,7 +38,7 @@ Amended on 2026-12-07 by [ADR 0028](0028-deployment-lifecycle-and-bootstrap-fina
 3. **No call goes through the registry.** A service calls a service by its function. `run.js` exports no `CALL`.
 4. **Each operation has one owner.** The services are `server/cluster/bootstrap.js`,
    `server/rollout/{redeploy,workload-stop,instance-manifest}.js`, `server/release/template-deploy.js`,
-   `server/ops/{cluster-job,port-forward,port-listeners,shared-directory,playwright-run}.js`,
+   `server/ops/{cluster-job,port-forward,port-listeners,shared-directory}.js`,
    `server/network/gateway-status.js` and `server/git/source-pair.js`. A runner that was a wrapper of another command
    is removed, and its callers use that command.
 5. **The cluster bootstrap is a plan, stages and a coordinator.** `clusterBootstrapPlanFactory` is pure: it gives the
@@ -79,7 +79,6 @@ Amended on 2026-12-07 by [ADR 0028](0028-deployment-lifecycle-and-bootstrap-fina
 | `push-bundle`, `pull-bundle`         | `pwa bundle push`, `pwa bundle pull`                              |
 | `verify-bundle`, `prune-bundles`     | `pwa bundle verify`, `pwa bundle prune`                           |
 | `shared-dir`, `shared-dir-add-user`  | `permissions share <dir>`, `permissions share <dir> --add-user`   |
-| `playwright`                         | `test --playwright <script> --artifact <pod-path>[,<host-path>]`  |
 | `clean`                              | `discard <paths> --force --root`; with no `--force` it lists only |
 | `docker-image`                       | `github dispatch <repository> docker-image.ci.yml`                |
 | `git-conf`                           | `init <path>`                                                     |
@@ -132,7 +131,7 @@ removed: the operator runs `ps`, `ss`, `df`, `grep` and `kubectl`. `tf-vae-test`
   run.
 - `test/underpost/unit/generic-target.test.js` and `test/underpost/audit/generic-targets.test.js`: the template, the
   scaffold, the workflow check, and `dd-test` as wrappers only.
-- `test/underpost/unit/workload-operations.test.js`, `shared-directory.test.js`, `playwright-run.test.js` and
+- `test/underpost/unit/workload-operations.test.js`, `shared-directory.test.js` and
   `run-callback.test.js`: the moved services and the façade.
 - `packages/underpost-runtime/test/catalog.test.js`: the `datastores` and `cdWorkflow` capabilities.
 - `test/underpost/audit/runner-callers.test.js`: each script, workflow and product CLI names a registered runner.

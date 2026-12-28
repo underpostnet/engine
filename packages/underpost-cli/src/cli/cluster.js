@@ -4,7 +4,7 @@
  * @namespace UnderpostCluster
  */
 
-import { kindResetRefusal } from '../server/cluster/kind-target.js';
+import { KIND_DEFAULT_CLUSTER, kindNodesOf, kindResetRefusal } from '../server/cluster/kind-target.js';
 import { compareVersions } from '../server/cluster/lifecycle-step.js';
 import { clusterAccessOf, readTopologyConf } from '../server/hypervisor/topology.js';
 import { clusterTypeFactory, resolveReplicaCount } from '../server/runtime/conf.js';
@@ -160,13 +160,6 @@ const enforceSELinux = (paths = []) => {
   runSELinuxCommands(selinuxEnforcingCommandsFactory({ restorePaths: paths }), { execute: shellExec });
 };
 
-/** The nodes of the Kind cluster: names of Docker containers. */
-const kindNodes = () =>
-  shellExec('kind get nodes', { stdout: true, silent: true, silentOnError: true, privileged: DOCKER_PRIVILEGE })
-    .split('\n')
-    .map((node) => node.trim())
-    .filter(Boolean);
-
 /** Turns swap off now and at boot, as Kubernetes requires. */
 const disableSwap = () => {
   shellExec('swapoff -a', { privileged: 'turns the swap of the host off' });
@@ -260,7 +253,8 @@ class UnderpostCluster {
      * @param {string} [options.gatewayClass=''] - GatewayClass name to provision; must match the one baked into generated manifests.
      * @param {boolean} [options.listPods=false] - List Kubernetes pods.
      * @param {boolean} [options.reset=false] - Perform a comprehensive reset of Kubernetes and container environments.
-     * @param {boolean} [options.resetMongodb=false] - Perform a targeted reset of MongoDB components without restarting the entire cluster. Combined with `--mongodb` it instead wipes the retained volumes as part of that deploy.
+     * @param {string} [options.kindCluster] - With `reset` of a Kind cluster: the one to delete, `kind` by default.
+     * @param {boolean} [options.resetMongodb=false] - Perform a targeted reset of MongoDB components without restarting the entire cluster. Combined with `--mongodb` it instead wipes the retained volumes as part of that deploy. Combined with `--reset` of a Kind cluster it also removes the MongoDB data of this host.
      * @param {boolean} [options.dev=false] - Run in development mode (adjusts paths).
      * @param {string} [options.namespace] - The legacy namespace override of the workloads and datastores; conf.cluster.json places each one without it.
      * @param {boolean} [options.infoCapacity=false] - Prints the allocatable CPU and memory of `nodeName`, or of this node.
@@ -381,21 +375,18 @@ class UnderpostCluster {
             underpostRoot,
             removeVolumeHostPaths: options.removeVolumeHostPaths,
           });
-        return Underpost.cluster.safeResetKind({ clusterName: options.kindCluster });
+        return await Underpost.cluster.safeResetKind({
+          clusterName: options.kindCluster,
+          resetMongodb: options.resetMongodb,
+          namespace: options.resetMongodb ? ns('mongodb') : '',
+        });
       }
 
       // Targeted MongoDB-only reset (does not restart the whole node). Combined
       // with --mongodb it is a modifier instead: the deploy below wipes the
-      // retained volumes before rolling the StatefulSet out. `--reset` cannot
-      // serve that purpose — it short-circuits into the whole-node reset above,
-      // which is why `initReplicaSet`'s reset branch was unreachable from the CLI.
+      // retained volumes before rolling the StatefulSet out.
       if (options.resetMongodb && !options.mongodb) {
-        const clusterType = clusterTypeFactory(options);
-        return await MongoBootstrap.reset({
-          namespace: ns('mongodb'),
-          clusterType,
-          underpostRoot,
-        });
+        return await MongoBootstrap.reset({ namespace: ns('mongodb'), clusterType: clusterTypeFactory(options) });
       }
 
       // Check if a cluster (Kind, Kubeadm, or K3s) is already initialized by
@@ -1049,7 +1040,7 @@ EOF
     pullImage(image, options = { kubeadm: false, k3s: false }) {
       if (!options.kubeadm && !options.k3s) {
         shellExec(`docker pull ${shellArgumentFactory(image)}`, { privileged: DOCKER_PRIVILEGE });
-        for (const node of kindNodes())
+        for (const node of kindNodesOf())
           shellExec(
             `docker save ${shellArgumentFactory(image)} | docker exec -i ${shellArgumentFactory(node)} ctr --namespace=k8s.io images import -`,
             { privileged: DOCKER_PRIVILEGE },
@@ -2119,28 +2110,41 @@ done`,
      * @description Deletes one Kind cluster: the one `clusterName` names, when the current context is its
      * `kind-<name>` context and reaches the API server Kind gives for it ({@link kindResetRefusal}). Kind writes into
      * a scratch kubeconfig. Every other Kind cluster, each kubeconfig file, the container images and caches and the
-     * host paths the node containers mount stay as they are.
-     * @param {{clusterName?: string}} [params]
-     * @returns {{deleted: string}}
-     * @throws {Error} A refusal when the reset names no cluster, or nothing proves it.
+     * host paths the node containers mount stay as they are. With `resetMongodb`, the MongoDB of the cluster and its
+     * data on this host go first: a reset that stops there still finds its cluster and runs again.
+     * @param {{clusterName?: string, resetMongodb?: boolean, namespace?: string}} [params] - `namespace` is the
+     *   namespace of MongoDB.
+     * @returns {Promise<{deleted: string, mongodb: 'kept'|'removed'}>}
+     * @throws {Error} A refusal when nothing proves the cluster, or when the MongoDB data of this host is not its own.
      * @memberof UnderpostCluster
      */
-    safeResetKind({ clusterName = '' } = {}) {
+    async safeResetKind({ clusterName = KIND_DEFAULT_CLUSTER, resetMongodb = false, namespace } = {}) {
       const read = (command, privileged) =>
         `${shellExec(command, { stdout: true, silent: true, silentOnError: true, disableLog: true, privileged }) || ''}`.trim();
-      const kindServer = clusterName
-        ? (/server:\s*(\S+)/.exec(
-            read(`kind get kubeconfig --name ${shellArgumentFactory(clusterName)}`, DOCKER_PRIVILEGE),
-          )?.[1] ?? '')
-        : '';
+      const clusters = read('kind get clusters', DOCKER_PRIVILEGE).split('\n').filter(Boolean);
+      const kindServer =
+        /server:\s*(\S+)/.exec(
+          read(`kind get kubeconfig --name ${shellArgumentFactory(clusterName)}`, DOCKER_PRIVILEGE),
+        )?.[1] ?? '';
       const refused = kindResetRefusal({
         clusterName,
-        clusters: read('kind get clusters', DOCKER_PRIVILEGE).split('\n').filter(Boolean),
+        clusters,
         context: read('kubectl config current-context'),
         server: read(`kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'`),
         kindServer,
       });
       if (refused) throw Object.assign(new Error(refused), { expected: true });
+      if (resetMongodb) {
+        const owners = clusters.filter((name) =>
+          kindNodesOf(name).some((node) => MongoBootstrap.hasMongoMount(node, 'Source')),
+        );
+        if (`${owners}` !== clusterName)
+          throw refusal(
+            `The MongoDB data of this host belongs to ${owners.join(', ') || 'no Kind cluster'}, not to ` +
+              `${clusterName} alone: run the reset without --reset-mongodb`,
+          );
+        await MongoBootstrap.reset({ namespace, clusterType: 'kind', kindCluster: clusterName });
+      }
       const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-kind-'));
       try {
         logger.info(`Deleting the Kind cluster ${clusterName}; no other cluster changes`);
@@ -2151,7 +2155,7 @@ done`,
       } finally {
         fs.removeSync(scratch);
       }
-      return { deleted: clusterName };
+      return { deleted: clusterName, mongodb: resetMongodb ? 'removed' : 'kept' };
     },
 
     /**
