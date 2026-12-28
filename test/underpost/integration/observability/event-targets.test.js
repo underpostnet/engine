@@ -465,6 +465,24 @@ describe('event execution targets', () => {
     expect(targets.map(({ instance }) => instance)).to.deep.equal(['10.0.0.1', '198.51.100.2', '198.51.100.3']);
   });
 
+  it('answers for the address of a VM with its hypervisor', () => {
+    const machines = { 'vm-a': { hypervisor: 'worker-node', address: '10.251.1.10' } };
+    eventFixture({ files: { ...FILES, [HYPERVISOR_CONF_PATH]: JSON.stringify({ machines }) } });
+    const [host, vm] = UnderpostEvent.API.nodeTargets().slice(-2);
+    expect(vm).to.deep.equal({ ...host, instance: '10.251.1.10' });
+    expect(vm.host).to.equal('198.51.100.3');
+  });
+
+  it('gives a hypervisor its tunnel address, where its collector listens', () => {
+    const hypervisor = { role: 'hypervisor', hubHost: HUB_HOST, peerId: 'worker-b' };
+    eventFixture({ files: { ...FILES, [`${NODES_PATH}/worker-node.json`]: JSON.stringify(hypervisor) } });
+    expect(UnderpostEvent.API.nodeTargets().at(-1)).to.include({ instance: '10.0.0.3', host: '198.51.100.3' });
+    expect(UnderpostEvent.API.collectorHosts()).to.deep.equal([
+      { nodeName: 'hub-node', address: '10.0.0.1', role: 'hub' },
+      { nodeName: 'worker-node', address: '10.0.0.3', role: 'hypervisor' },
+    ]);
+  });
+
   it('reports an unresolvable target rather than dropping the node', () => {
     eventFixture();
     vi.spyOn(UnderpostSSH.API, 'resolveConnection').mockReturnValue(null);

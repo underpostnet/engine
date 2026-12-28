@@ -361,13 +361,18 @@ The delete uses the Prometheus admin API. The Prometheus manifest enables it wit
 
 ## What Prometheus scrapes
 
-| Job                   | Source                                                                    |
-| --------------------- | ------------------------------------------------------------------------- |
-| `prometheus`          | Itself                                                                    |
-| `envoy-gateway`       | Envoy Gateway data plane pods, port 19001, `/stats/prometheus`            |
-| `underpost-<runtime>` | Pods of each deploy that serves this runtime, port `internal`, `/metrics` |
-| `underpost-extra`     | `--extra-targets` `host:port` entries                                     |
-| `blackbox-<module>`   | Event probes, relabelled through the Blackbox Exporter                    |
+| Job                        | Source                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------ |
+| `prometheus`               | Itself                                                                         |
+| `envoy-gateway`            | Envoy Gateway data plane pods, port 19001, `/stats/prometheus`                 |
+| `underpost-<runtime>`      | Pods of each deploy that serves this runtime, port `internal`, `/metrics`      |
+| `node-exporter`            | The host collector of each cluster node, port 9100                             |
+| `node-exporter-hub`        | The host collector of the hub, at its tunnel address                           |
+| `node-exporter-hypervisor` | The host collector of each hypervisor, at its tunnel address                   |
+| `<job>-<cluster-id>`       | The pods and the API of a [further cluster](#a-further-cluster)                |
+| `lxd-<hypervisor>`         | The LXD of a hypervisor, port 8443, `/1.0/metrics` of the project with the VMs |
+| `underpost-extra`          | `--extra-targets` `host:port` entries                                          |
+| `blackbox-<module>`        | Event probes, relabelled through the Blackbox Exporter                         |
 
 **Each pod is one target.** The metrics of a process belong to the process, so a target per host would count them once per host. `servedRuntimesFactory` reads the runtimes of a deploy from its `conf.server.json`: `express` gives the job `underpost-express`, `static` gives `underpost-static`. Prometheus discovers the pods, so a new colour or replica needs no configuration change.
 
@@ -376,6 +381,42 @@ The delete uses the Prometheus admin API. The Prometheus manifest enables it wit
 A pod that does not declare the port `internal` is not a target, and its dashboards show no data. `monitor --sync-prom` names each deployment with such a pod. Release the deployment to get its metrics.
 
 Envoy is **discovered**, not named: Envoy Gateway provisions its own Deployment per GatewayClass with a generated name, so a static target would break on every GatewayClass change. Pod discovery is why the Prometheus ServiceAccount carries a `ClusterRole`; the `ClusterRoleBinding` is generated rather than committed because it names its ServiceAccount's namespace in the document body, where `kubectl -n` does not reach.
+
+### A further cluster
+
+An environment has one stack, also when it has more than one cluster. The stack runs in the cluster of the environment and reads each cluster of `environments.<env>.clusters`, for example the K3s VMs of a hypervisor. A second stack is not necessary, and the command refuses one there.
+
+Prometheus has no route to the pods of that cluster. It discovers and reads them through the Kubernetes API of the cluster, at the address of the kubeconfig that `baremetal <hypervisor> --cluster-access <node>` gave to the control node.
+
+| Series                | From                                                       | Dashboard                   |
+| --------------------- | ---------------------------------------------------------- | --------------------------- |
+| `underpost-<runtime>` | The deployments of `deployIds`, port `internal`            | The one of the runtime      |
+| `envoy-gateway`       | The Envoy Gateway of the cluster                           | `Underpost · Envoy Gateway` |
+| `node-exporter`       | Each VM, with `underpost_role: vm`                         | `Underpost · Node Metrics`  |
+| `lxd`                 | Each VM, as the LXD of its hypervisor reads it             | `Underpost · K3s VMs`       |
+| `kubelet-metrics`     | The containers of each VM: CPU, memory, limits and starts  | `Underpost · K3s VMs`       |
+| `k3s`                 | The API of the cluster, with its scheduler and controllers | `Underpost · K3s VMs`       |
+
+A series keeps the `job` and the `instance` of a direct target, so the dashboards and the alert rules need no copy. The label `cluster` names the further cluster, `node` the VM and `hypervisor` its host. An alert of a VM collects its evidence on the hypervisor, because a VM has no account.
+
+LXD, the kubelet and K3s give these metrics themselves: no exporter is added, and the configuration of K3s does not change. One K3s process holds the API server, the scheduler and the controllers, so its API answers for all of them. A small server in each VM, `kubelet-metrics`, gives Prometheus one path of the kubelet. The direct right to the kubelet also runs commands in the pods, so Prometheus does not have it.
+
+Each `monitor --observability` and `monitor --sync-prom` does this for each further cluster:
+
+1. It compares the fingerprint of the cluster with `conf.hypervisor.json`.
+2. It applies the host collector, `kubelet-metrics` and the read account of Prometheus there. The account reads the metrics of the API, and the pods of the scraped namespaces.
+3. It puts the token of the account in the Secret `prometheus-clusters` of the stack.
+
+The access to LXD comes from the authority, one time for each hypervisor: `baremetal <hypervisor> --cluster-access <control node>`. LXD then knows Prometheus as an identity that reads the metrics of the VM project only, and its firewall opens port 8443 for the control node. A hypervisor without this access is not a target, and the sync names the command.
+
+A cluster that does not answer stops nothing. The log and the sync report show `not converged` for it, and the last token stays.
+
+Run the first sync with `--observability`: the Prometheus pod must mount that Secret. After that, `--sync-prom` is sufficient, also for a new deployment of the cluster.
+
+- **Prometheus must run on the control node.** The hub opens the API port of the cluster to that node only.
+- **The traffic goes through the hub**, so it counts in the bandwidth of the hub.
+- **The large sources are read each minute**, and Prometheus keeps only the metrics that the dashboard shows.
+- **No metric:** MongoDB and Valkey of the further cluster, the memory requests of a pod, and etcd. K3s with one server keeps its data in SQLite.
 
 ---
 
@@ -629,7 +670,7 @@ Keep `probeInterval` below `5m`. Prometheus ignores a sample older than five min
 
 Node Exporter runs as a DaemonSet with `hostNetwork` and `hostPID`, so what it reports is the machine rather than the pod: CPU, memory, filesystem and interface counters for the nodes the workloads run on. The root filesystem is mounted read-only — a collector must never write to what it measures.
 
-Prometheus discovers cluster nodes and scrapes each at its own InternalIP. The hub is a VPS, not a cluster node, so discovery cannot see it; it is scraped statically at the tunnel address the WireGuard events already probe, and its series carry `underpost_role: hub`.
+Prometheus discovers cluster nodes and scrapes each at its own InternalIP. A hub and a hypervisor are no cluster nodes, so discovery cannot see them; each is scraped statically at the tunnel address the WireGuard events already probe, and its series carry `underpost_role: hub` or `hypervisor`. The VMs of a [further cluster](#a-further-cluster) run the same DaemonSet, and their series carry `underpost_role: vm`.
 
 **The Vultr quota is published, not polled.** The API is rate limited and needs a credential, neither of which belongs on an alert evaluation path, so the bandwidth guard — which already holds the numbers — writes them where the collector picks them up:
 
@@ -845,7 +886,7 @@ node bin event my-event --e2e-test   # when a scenario exists
 
 ## Grafana dashboards
 
-Five dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
+Six dashboards are provisioned into the `Underpost` folder, with the Prometheus datasource wired to the in-cluster Service.
 
 **Underpost · Envoy Gateway** — data plane uptime, allocated memory, active downstream connections, request rate, 5xx rate, and downstream throughput.
 
@@ -881,9 +922,20 @@ The last row needs no change when a product adds a metric. Its suffix selects th
 
 **Underpost · Static Sites** — the static server: request rate, status classes, p50, p95 and p99 latency, requests in progress, and uptime. Caddy has no path label, and it counts an unknown method as `OTHER`, so requests of bots add no series. Open connections are on the Envoy dashboard.
 
-**Underpost · Node Metrics** — CPU and memory percentage per node, RX/TX throughput on `wg0` and whatever a host calls its own NIC, root filesystem usage with disk I/O rates, and the hub's monthly bandwidth against its quota over time. Every panel groups by `instance`, which is the same address the node events resolve a target from, so a spike names a machine an operator can reach, and every legend carries the `underpost_role` — `hub`, `control` or `worker` — that Prometheus relabels on from the node registry.
+**Underpost · Node Metrics** — CPU and memory percentage per node, RX/TX throughput on `wg0` and whatever a host calls its own NIC, root filesystem usage with disk I/O rates, and the hub's monthly bandwidth against its quota over time. Every legend names the machine by its `node`, with its `underpost_role`: `hub`, `control`, `worker`, `hypervisor` or `vm`.
 
-The hub appears in all four hardware panels once its collector is provisioned with `wireguard --node-exporter`; see [Host metrics outside the cluster](run-the-edge-hub.md#host-metrics-outside-the-cluster).
+A hub or a hypervisor appears in all four hardware panels once its collector is provisioned with `wireguard --node-exporter`; see [Host metrics outside the cluster](run-the-edge-hub.md#host-metrics-outside-the-cluster).
+
+**Underpost · K3s VMs** — the K3s VMs of all hypervisors, narrowed by `Cluster`, `Hypervisor`, `VM` and `Namespace`.
+
+| Row                           | Panels                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Metric sources**            | One card for each source: LXD, the K3s API, the kubelet and the host collector                       |
+| **Hypervisor and LXD VMs**    | CPU and memory of each VM and its hypervisor, network, disk I/O, root filesystem                     |
+| **K3s workloads**             | CPU of each pod with its limit, memory, memory against the limit, container restarts and OOM kills   |
+| **K3s API and control plane** | p95 and p99 latency, requests, 5xx, scheduler and controller queues, datastore size, certificate end |
+
+The API row belongs to the cluster, so only `Cluster` filters it. OOM kills are counted for each VM: the container that the kernel stops takes its own counter with it.
 
 Dashboards are file-provisioned and re-read every 30 seconds, so a dashboard change lands without a restart. Datasources are provisioned at start only, which is why a sync rolls Grafana and not the other three components.
 
@@ -1103,6 +1155,7 @@ Cockpit and Prometheus both default to port 9090. They do not collide — Promet
 | -------------------------------- | --------------------------------------------------------------------------- |
 | `--observability`                | Deploy or converge the whole stack                                          |
 | `--sync-prom`                    | Regenerate configuration and reload the running components in place         |
+| `--metrics-access <file>`        | Store the LXD access that `baremetal --cluster-access` sends; `-` is stdin  |
 | `--events <ids>`                 | Comma-separated event ids to provision (default: every registered event)    |
 | `--webhook-url <url>`            | URL Alertmanager delivers to (default: the node's InternalIP on port 39099) |
 | `--extra-targets <t>`            | Comma-separated additional `host:port` targets scraped at `/metrics`        |

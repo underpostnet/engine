@@ -4,10 +4,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
+import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import os from 'node:os';
 import nodePath from 'node:path';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { HYPERVISOR_CONF_PATH } from '../../../../packages/underpost-cli/src/server/hypervisor/topology.js';
+import { UNDERPOST_MONITORING } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const NAMESPACE = 'underpost-observability';
@@ -39,7 +42,7 @@ describe('the deploy of the monitoring stack', () => {
     vi.spyOn(Underpost.namespace, 'ensure').mockResolvedValue();
     vi.spyOn(Underpost.namespace, 'cluster').mockReturnValue({ clusterDomain: 'cluster.local' });
     vi.spyOn(Underpost.namespace, 'serviceFqdn').mockReturnValue('grafana.fixture');
-    vi.spyOn(Underpost.event, 'hubs').mockReturnValue([]);
+    vi.spyOn(Underpost.event, 'collectorHosts').mockReturnValue([]);
     vi.spyOn(Underpost.event, 'clusterNodes').mockReturnValue([]);
     gate = vi.spyOn(Underpost.event, 'publicationReady').mockReturnValue({ active: 'active', changed: false });
     const monitor = Underpost.monitor;
@@ -51,6 +54,7 @@ describe('the deploy of the monitoring stack', () => {
       env: 'production',
       deployIds: [],
       workloads: [],
+      clusters: [],
       extraTargets: [],
       probes: [],
       events: EVENTS,
@@ -69,6 +73,13 @@ describe('the deploy of the monitoring stack', () => {
   afterEach(() => {
     process.chdir(cwd);
     fs.removeSync(scratch);
+  });
+
+  it('gives kubectl the configuration through stdin, and no command passes the limit of one argument', async () => {
+    await Underpost.monitor.syncObservability({});
+    const configuration = harness.inputs[harness.calls.indexOf('kubectl apply -f -')];
+    expect(configuration).toContain(`name: ${UNDERPOST_MONITORING.grafana.dashboardsConfigMapName}\n`);
+    for (const call of harness.calls) expect(Buffer.byteLength(call), call.slice(0, 80)).toBeLessThan(128 * 1024);
   });
 
   it('applies the manifests of the package, and reconciles the dispatcher one time', async () => {
@@ -112,6 +123,143 @@ describe('the deploy of the monitoring stack', () => {
     ];
     expect(Underpost.monitor.warnUnscrapedDeployments({ workloads, env: 'production' })).toEqual(['dd-old-production']);
     expect(harness.calls).toHaveLength(2);
+  });
+
+  describe('with a further cluster', () => {
+    const FINGERPRINT = '7a1c2a3b-0000-4111-8222-000011112222';
+    const KUBECONFIG = { server: 'https://10.0.0.8:6443', 'tls-server-name': '10.251.1.10' };
+    const TOKENS = { match: 'kubectl get secret prometheus-clusters', stdout: JSON.stringify({ 'lxd-a': 'b2xk' }) };
+    const cluster = {
+      id: 'lxd-a',
+      deployIds: ['dd-lab'],
+      identity: { fingerprint: FINGERPRINT, servers: [] },
+      namespace: 'obs-vm',
+      envoyNamespace: 'envoy-vm',
+      machines: [],
+      hypervisors: [],
+    };
+    const grant = (hypervisors = []) =>
+      Underpost.monitor.grantScrapeAccess({
+        clusters: [{ ...cluster, hypervisors }],
+        workloads: [{ deployId: 'dd-lab', namespace: 'apps', clusterId: 'lxd-a' }],
+        env: 'production',
+        namespace: NAMESPACE,
+      });
+    const applied = () => harness.calls.filter((call) => call.startsWith("kubectl apply -f - <<'EOF'"));
+
+    it('gives the stack the token of the read account that it converges there', async () => {
+      harness = shellHarness([
+        TOKENS,
+        { match: 'get namespace kube-system', stdout: FINGERPRINT },
+        { match: 'get secret prometheus-scrape', stdout: 'bmV3' },
+      ]);
+      expect(await grant()).toEqual({ 'lxd-a': 'connected' });
+      const manifest = harness.inputs[harness.calls.indexOf('kubectl --context lxd-a apply -f -')];
+      for (const namespace of ['obs-vm', 'envoy-vm', 'apps']) expect(manifest).toContain(`namespace: ${namespace}\n`);
+      expect(applied()).toEqual([expect.stringContaining('"data":{"lxd-a":"bmV3"}')]);
+    });
+
+    it('changes nothing in another cluster behind the same context, and keeps the last token', async () => {
+      harness = shellHarness([TOKENS, { match: 'get namespace kube-system', stdout: 'another-cluster' }]);
+      expect(await grant()).toEqual({ 'lxd-a': 'not converged' });
+      expect(harness.ran('--context lxd-a apply')).toBe(false);
+      expect(applied()).toEqual([expect.stringContaining('"data":{"lxd-a":"b2xk"}')]);
+    });
+
+    it('reads the API of the cluster from the kubeconfig of this host, and skips a cluster without a context', () => {
+      vi.spyOn(Underpost.namespace, 'furtherClusters').mockReturnValue([
+        { clusterId: 'lxd-a', deployIds: ['dd-lab'], cluster: cluster.identity },
+        { clusterId: 'lxd-b', deployIds: ['dd-other'], cluster: cluster.identity },
+      ]);
+      const api = { ...KUBECONFIG, 'certificate-authority-data': Buffer.from('CERT').toString('base64') };
+      harness = shellHarness([
+        { match: '--context lxd-a', stdout: JSON.stringify(api) },
+        { match: '--context lxd-b', code: 1 },
+      ]);
+      expect(Underpost.monitor.scrapedClusters('production', NAMESPACE)).toEqual([
+        expect.objectContaining({ id: 'lxd-a', host: '10.0.0.8:6443', serverName: '10.251.1.10', ca: 'CERT' }),
+      ]);
+    });
+
+    describe('and an LXD host', () => {
+      let access;
+      let home;
+
+      beforeEach(() => {
+        home = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'metrics-access-'));
+        const pairOf = (...args) => {
+          const [key, certificate] = ['key', 'crt'].map((name) => nodePath.join(home, name));
+          const request = ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'];
+          execFileSync('openssl', [...request, '-subj', '/CN=test', ...args, '-keyout', key, '-out', certificate], {
+            stdio: 'ignore',
+          });
+          return [key, certificate].map((file) => fs.readFileSync(file, 'utf8'));
+        };
+        const [key, certificate] = pairOf();
+        const [, authority] = pairOf('-addext', 'subjectAltName=DNS:lxd-host,IP:127.0.0.1');
+        access = { nodeId: 'hv-0', certificate, key, authority };
+        fs.outputJsonSync(HYPERVISOR_CONF_PATH, { hypervisors: { 'hv-0': { cluster: 'lxd-a' } } });
+        vi.spyOn(Underpost.event, 'spokes').mockReturnValue([{ nodeName: 'hv-0', managementHost: '192.0.2.20' }]);
+      });
+
+      afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+      const install = (document) => {
+        const metricsAccess = nodePath.join(home, 'access.json');
+        fs.writeFileSync(metricsAccess, JSON.stringify(document));
+        return Underpost.monitor.installMetricsAccess({ metricsAccess, env: 'production' });
+      };
+
+      it('adds the access to the Secret, and keeps the token of the cluster', () => {
+        harness = shellHarness([TOKENS]);
+        expect(install(access)).toEqual({ hypervisor: 'hv-0', serverName: 'lxd-host' });
+        const [secret] = applied().map((call) => JSON.parse(call.split('\n')[1]).data);
+        const base64 = (text) => Buffer.from(text).toString('base64');
+        expect(secret).toEqual({
+          'lxd-a': 'b2xk',
+          'hv-0.crt': base64(access.certificate),
+          'hv-0.key': base64(access.key),
+          'hv-0.ca': base64(access.authority),
+        });
+      });
+
+      it('refuses a key of another certificate and an unknown hypervisor, with no text of the key', () => {
+        harness = shellHarness([TOKENS]);
+        expect(() => install({ ...access, certificate: access.authority })).toThrow(/^the metrics access is no/);
+        expect(() => install({ ...access, nodeId: 'other' })).toThrow('has no hypervisor other');
+        expect(harness.calls).toEqual([]);
+      });
+
+      it('reads a hypervisor only when it gave its access', () => {
+        const held = { 'hv-0.ca': Buffer.from(access.authority).toString('base64') };
+        harness = shellHarness([{ match: TOKENS.match, stdout: JSON.stringify(held) }]);
+        expect(Underpost.monitor.scrapedHypervisors(['hv-0'], NAMESPACE)).toEqual([
+          { nodeId: 'hv-0', project: 'underpost-k3s', endpoint: '192.0.2.20:8443', serverName: 'lxd-host' },
+        ]);
+        harness = shellHarness([TOKENS]);
+        expect(Underpost.monitor.scrapedHypervisors(['hv-0'], NAMESPACE)).toEqual([]);
+      });
+
+      it('keeps the access of its hypervisors when a sync writes the token again', async () => {
+        const held = { 'lxd-a': 'b2xk', 'hv-0.crt': 'Yw==', 'hv-0.key': 'aw==', 'hv-0.ca': 'YQ==', 'hv-9.ca': 'eA==' };
+        harness = shellHarness([
+          { match: TOKENS.match, stdout: JSON.stringify(held) },
+          { match: 'get namespace kube-system', stdout: FINGERPRINT },
+          { match: 'get secret prometheus-scrape', stdout: 'bmV3' },
+        ]);
+        await grant([{ nodeId: 'hv-0' }]);
+        const [secret] = applied().map((call) => JSON.parse(call.split('\n')[1]).data);
+        expect(secret).toEqual({ 'lxd-a': 'bmV3', 'hv-0.crt': 'Yw==', 'hv-0.key': 'aw==', 'hv-0.ca': 'YQ==' });
+      });
+    });
+
+    it('refuses a second stack in that cluster', async () => {
+      Underpost.namespace.cluster.mockReturnValue({ environment: 'production', clusterId: 'lxd-a' });
+      await expect(Underpost.monitor.deployObservability({})).rejects.toThrow(
+        'production has one observability stack, outside lxd-a',
+      );
+      expect(harness.calls).toEqual([]);
+    });
   });
 
   it('changes nothing in the cluster when the gate refuses', async () => {

@@ -7,7 +7,12 @@
 import { etcHostFactory } from '@underpostnet/runtime/http';
 import { clusterTypeFactory, generateSecurePassword } from '../server/runtime/conf.js';
 import { loadReplicas, loadConfServerJson } from '@underpostnet/runtime/config';
-import { deployRangePortFactory, pathPortAssignmentFactory, selectDeployIds } from '../server/network/router.js';
+import {
+  deployRangePortFactory,
+  pathPortAssignmentFactory,
+  routedDeployIds,
+  selectDeployIds,
+} from '../server/network/router.js';
 import { cronDeployIdResolve, loadCronDeployEnv, processDeployEnvResolve } from '../server/ops/cron.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import {
@@ -22,6 +27,7 @@ import {
   alertRulesFactory,
   alertmanagerConfFactory,
   blackboxConfFactory,
+  clusterTokensSecretFactory,
   deployedEventIdsFactory,
   dispatcherReportFactory,
   grafanaAdminSecretFactory,
@@ -31,9 +37,11 @@ import {
   grafanaNodePortFactory,
   grafanaResetPlanFactory,
   grafanaStorageResetRequiredFactory,
+  lxdAccessKeysFactory,
   monitoringConfigFactory,
   observabilitySyncNoticeFactory,
   prometheusConfFactory,
+  scrapeAccessManifestFactory,
   scrapeDeployListFactory,
   servedRuntimesFactory,
   staleSeriesMatchersFactory,
@@ -41,6 +49,8 @@ import {
   webhookSecretFactory,
 } from '../server/ops/monitoring.js';
 import { EVENT_CONF_PATH, eventNotificationDeclared } from '../server/ops/event-notification.js';
+import { LXD_API_PORT, VM_PROJECT } from '../server/hypervisor/hypervisor-profile.js';
+import { clusterHostsOf, hostedMachinesOf, readTopologyConf } from '../server/hypervisor/topology.js';
 import axios from 'axios';
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -48,10 +58,11 @@ import fs from 'fs-extra';
 import net from 'node:net';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { headRevision } from '@underpostnet/runtime/git';
-import { shellExec } from '../server/runtime/process.js';
-import { cli } from '../server/build/execution.js';
+import { liveClusterOf, shellExec } from '../server/runtime/process.js';
+import { cli, targetIdentityRefusal } from '../server/build/execution.js';
 import { deployEnvFactory, resourceRootFactory } from '../server/runtime/environment.js';
 import { domainContextFactory } from './domains.js';
+import { kubectlFactory, refusal } from './namespace.js';
 import Underpost from '../index.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -71,6 +82,41 @@ const grafanaAdminSyncState = new WeakMap();
 
 /** A workload manifest of this package. */
 const manifestPath = (path) => `${resourceRootFactory()}/manifests/${path}`;
+
+/** Refuses a stack in a further cluster: the one stack of an environment reads that cluster from its own. */
+const assertStackCluster = (options) => {
+  const { environment, clusterId } = Underpost.namespace.cluster({ options });
+  if (clusterId)
+    throw refusal(
+      `${environment} has one observability stack, outside ${clusterId}, and it also reads ${clusterId}: ` +
+        `node bin monitor --all ${environment} --sync-prom`,
+    );
+};
+
+/** The command that gives this host the access to the cluster and to the LXD metrics of a hypervisor. */
+const clusterAccessCommand = (hypervisor) => `node bin baremetal ${hypervisor} --cluster-access ${os.hostname()}`;
+
+/** The first name that a server certificate holds: a client verifies the server with it. */
+const certificateNameOf = (certificate) =>
+  /(?:DNS|IP Address):([^,\s]+)/.exec(new crypto.X509Certificate(certificate).subjectAltName ?? '')?.[1] ?? '';
+
+/**
+ * The LXD access that `baremetal --cluster-access` sends.
+ * @param {string} text
+ * @returns {{nodeId: string, serverName: string, certificate: string, key: string, authority: string}}
+ * @throws {Error} With no text of the credential.
+ */
+const metricsAccessOf = (text) => {
+  try {
+    const { nodeId, certificate, key, authority } = JSON.parse(text);
+    const serverName = certificateNameOf(authority);
+    if (nodeId && serverName && new crypto.X509Certificate(certificate).checkPrivateKey(crypto.createPrivateKey(key)))
+      return { nodeId, serverName, certificate, key, authority };
+  } catch {
+    // The refusal below has no text of the credential.
+  }
+  throw refusal('the metrics access is no access of baremetal --cluster-access');
+};
 
 /**
  * @class UnderpostMonitor
@@ -106,6 +152,7 @@ class UnderpostMonitor {
      * @param {boolean} [options.readyDeployment=false] - Monitor until the deployment is ready.
      * @param {boolean} [options.observability=false] - Deploy or converge the Prometheus/Alertmanager/Blackbox/Grafana stack.
      * @param {boolean} [options.syncProm=false] - Regenerate the stack's configuration and reload it in place.
+     * @param {string} [options.metricsAccess=''] - See {@link UnderpostMonitor.installMetricsAccess}.
      * @param {boolean} [options.metricsServer=false] - Install the Kubernetes metrics-server.
      * @param {boolean} [options.cockpit=false] - Install and enable the Cockpit KVM dashboard on this host.
      * @param {boolean} [options.cockpitStop=false] - Stop and disable the Cockpit KVM dashboard.
@@ -144,6 +191,7 @@ class UnderpostMonitor {
         versions: '',
         observability: false,
         syncProm: false,
+        metricsAccess: '',
         metricsServer: false,
         cockpit: false,
         cockpitStop: false,
@@ -171,6 +219,7 @@ class UnderpostMonitor {
       if (options.webhookToken) return console.log(Underpost.monitor.eventWebhookTokenFactory());
       if (options.cockpit || options.cockpitStop) return Underpost.monitor.cockpit({ stop: !!options.cockpitStop });
       if (options.exposeGrafana) return Underpost.monitor.exposeGrafana(options);
+      if (options.metricsAccess) return Underpost.monitor.installMetricsAccess(options);
       if (options.metricsServer) return await Underpost.monitor.deployMetricsServer(options);
       if (options.observability) return await Underpost.monitor.deployObservability({ ...options, deployId });
       if (options.syncProm) {
@@ -284,9 +333,9 @@ class UnderpostMonitor {
 
                       Underpost.host.apply(domainContextFactory({ env, ...Underpost.namespace.overrides(options) }));
 
-                      for (const host of Object.keys(confServer)) {
-                        shellExec(`kubectl delete HTTPProxy ${host} -n ${namespace} --ignore-not-found`);
-                      }
+                      if (Underpost.ingress.provider({ options }) === 'contour')
+                        for (const host of Object.keys(confServer))
+                          shellExec(`kubectl delete HTTPProxy ${host} -n ${namespace} --ignore-not-found`);
                       shellExec(`kubectl rollout restart deployment/${deployId}-${env}-${traffic} -n ${namespace}`);
 
                       switchTraffic();
@@ -381,7 +430,7 @@ class UnderpostMonitor {
      * Reads the two router files and hands the selection to
      * {@link UnderpostMonitoring.scrapeDeployListFactory}, which owns the rule:
      * the default set is `dd.cron` plus `dd.routes`, exactly what
-     * `loadCronDeployEnv()` loads.
+     * `loadCronDeployEnv()` loads, in every cluster of the environment.
      * @param {string} [deployId] - Deploy id or comma-separated list; empty is the default set.
      * @returns {string[]} Distinct deploy ids.
      * @memberof UnderpostMonitor
@@ -390,7 +439,7 @@ class UnderpostMonitor {
       return scrapeDeployListFactory({
         deployId: deployId ? selectDeployIds({ deployList: deployId }).join(',') : '',
         cronDeployId: cronDeployIdResolve(),
-        routerDeployIds: Underpost.namespace.deployments(),
+        routerDeployIds: routedDeployIds(),
       });
     },
 
@@ -415,6 +464,7 @@ class UnderpostMonitor {
      * @memberof UnderpostMonitor
      */
     observabilityContextFactory(options = {}) {
+      assertStackCluster(options);
       const namespace = Underpost.namespace.of('observability', { options });
       const deployIds = Underpost.monitor.observabilityDeployListFactory(options.deployId);
       const env = options.dev ? 'development' : 'production';
@@ -427,8 +477,9 @@ class UnderpostMonitor {
           continue;
         }
         const workloadNamespace = Underpost.namespace.of('workloads', { options: { ...options, env, deployId } });
+        const { clusterId } = Underpost.namespace.cluster({ environment: env, options: { deployId } });
         for (const runtime of servedRuntimesFactory(loadConfServerJson(confServerPath)))
-          workloads.push({ runtime, deployId, namespace: workloadNamespace });
+          workloads.push({ runtime, deployId, namespace: workloadNamespace, clusterId });
       }
 
       const events = Underpost.event.definitions(options.events || '');
@@ -443,12 +494,222 @@ class UnderpostMonitor {
         env,
         deployIds,
         workloads,
+        clusters: Underpost.monitor.scrapedClusters(env, namespace),
         extraTargets,
         events,
         probes,
         token: options.token || Underpost.monitor.eventWebhookTokenFactory(),
         webhookUrl: options.webhookUrl || Underpost.monitor.eventWebhookUrlFactory(options),
       };
+    },
+
+    /**
+     * @method scrapedClusters
+     * @description The further clusters that the stack reads: the API of each one, as the kubeconfig of this host names
+     * it, the namespaces of its collectors, its VMs and their LXD hosts. A cluster without a context on this host is not
+     * scraped, and an LXD host without {@link UnderpostMonitor.installMetricsAccess} neither.
+     * @param {string} environment
+     * @param {string} namespace - Namespace holding the stack.
+     * @returns {Array<object>} The `clusters` of {@link UnderpostMonitoring.prometheusConfFactory}, each with its
+     *   `deployIds` and its `identity`.
+     * @memberof UnderpostMonitor
+     */
+    scrapedClusters(environment, namespace) {
+      const topology = readTopologyConf();
+      return Underpost.namespace
+        .furtherClusters({ environment })
+        .flatMap(({ clusterId: id, deployIds, cluster: identity }) => {
+          const api = JSON.parse(
+            shellExec(`kubectl config view --raw --minify --context ${id} -o jsonpath='{.clusters[0].cluster}'`, {
+              stdout: true,
+              silent: true,
+              silentOnError: true,
+              disableLog: true,
+            }) || '{}',
+          );
+          if (!api.server) {
+            logger.warn('Prometheus reads no metric of this cluster: this host has no access to it', {
+              cluster: id,
+              fix: clusterAccessCommand('<hypervisor>'),
+            });
+            return [];
+          }
+          const hosts = clusterHostsOf(topology, id);
+          const { hostname, port } = new URL(api.server);
+          const placed = { environment, deployId: deployIds[0] };
+          return {
+            id,
+            deployIds,
+            identity,
+            host: `${hostname}:${port || 443}`,
+            serverName: api['tls-server-name'] || hostname,
+            ca: Buffer.from(api['certificate-authority-data'] ?? '', 'base64').toString('utf8'),
+            namespace: Underpost.namespace.of('observability', placed),
+            envoyNamespace: Underpost.namespace.of('envoyGateway', placed),
+            machines: hosts.flatMap((hypervisor) =>
+              hostedMachinesOf(hypervisor, topology).map((machine) => ({ id: machine, hypervisor })),
+            ),
+            hypervisors: Underpost.monitor.scrapedHypervisors(hosts, namespace),
+          };
+        });
+    },
+
+    /**
+     * @method scrapedHypervisors
+     * @description The LXD hosts that gave Prometheus an access.
+     * @param {string[]} nodeIds - Hypervisors.
+     * @param {string} namespace - Namespace holding the stack.
+     * @returns {Array<{nodeId: string, project: string, endpoint: string, serverName: string}>}
+     * @memberof UnderpostMonitor
+     */
+    scrapedHypervisors(nodeIds, namespace) {
+      if (nodeIds.length === 0) return [];
+      const held = Underpost.monitor.clusterCredentials(namespace);
+      return Underpost.event
+        .spokes()
+        .filter(({ nodeName }) => nodeIds.includes(nodeName))
+        .flatMap(({ nodeName: nodeId, managementHost }) => {
+          const authority = held[lxdAccessKeysFactory(nodeId).authority];
+          if (authority)
+            return {
+              nodeId,
+              project: VM_PROJECT,
+              endpoint: `${managementHost}:${LXD_API_PORT}`,
+              serverName: certificateNameOf(Buffer.from(authority, 'base64')),
+            };
+          logger.warn('Prometheus reads no LXD metric of this hypervisor: it has no access to it', {
+            hypervisor: nodeId,
+            fix: clusterAccessCommand(nodeId),
+          });
+          return [];
+        });
+    },
+
+    /**
+     * @method clusterCredentials
+     * @description The Secret of the further clusters that Prometheus mounts.
+     * @param {string} namespace - Namespace holding the stack.
+     * @returns {Record<string, string>} Base64 values by entry; empty when there is no Secret.
+     * @memberof UnderpostMonitor
+     */
+    clusterCredentials(namespace) {
+      const { clusterTokensSecretName } = UNDERPOST_MONITORING.prometheus;
+      return JSON.parse(
+        shellExec(`kubectl get secret ${clusterTokensSecretName} -n ${namespace} -o jsonpath='{.data}'`, {
+          stdout: true,
+          silent: true,
+          silentOnError: true,
+          disableLog: true,
+        }) || '{}',
+      );
+    },
+
+    /**
+     * @method applyClusterCredentials
+     * @description Replaces the Secret of {@link UnderpostMonitor.clusterCredentials}.
+     * @param {{namespace: string, tokens: Record<string, string>}} params
+     * @memberof UnderpostMonitor
+     */
+    applyClusterCredentials({ namespace, tokens }) {
+      shellExec(
+        `kubectl apply -f - <<'EOF'
+${clusterTokensSecretFactory({ tokens, namespace })}
+EOF
+`,
+        { disableLog: true, silent: true },
+      );
+    },
+
+    /**
+     * @method installMetricsAccess
+     * @description Stores the access to the LXD metrics of one hypervisor for Prometheus. The next sync of the stack
+     * uses it.
+     * @param {object} options
+     * @param {string} options.metricsAccess - The file that `baremetal --cluster-access` sends; `-` reads stdin.
+     * @returns {{hypervisor: string, serverName: string}}
+     * @memberof UnderpostMonitor
+     */
+    installMetricsAccess(options) {
+      assertStackCluster(options);
+      const { metricsAccess: file } = options;
+      const { nodeId, serverName, ...access } = metricsAccessOf(fs.readFileSync(file === '-' ? 0 : file, 'utf8'));
+      if (!readTopologyConf().hypervisors[nodeId])
+        throw refusal(`conf.hypervisor.json of this checkout has no hypervisor ${nodeId}: sync it`);
+      const namespace = Underpost.namespace.of('observability', { options });
+      const entries = Object.entries(lxdAccessKeysFactory(nodeId)).map(([part, entry]) => [
+        entry,
+        Buffer.from(access[part]).toString('base64'),
+      ]);
+      Underpost.monitor.applyClusterCredentials({
+        namespace,
+        tokens: { ...Underpost.monitor.clusterCredentials(namespace), ...Object.fromEntries(entries) },
+      });
+      logger.info('Prometheus has access to the LXD metrics; sync the stack to read them', { hypervisor: nodeId });
+      return { hypervisor: nodeId, serverName };
+    },
+
+    /**
+     * @method grantScrapeAccess
+     * @description Converges in each further cluster what the stack needs there: the host collector and the read
+     * account of Prometheus. Then it gives the token of each account to the stack.
+     *
+     * A cluster that does not answer keeps its token and stops nothing: the stack also watches the other clusters.
+     * @param {object} context - {@link UnderpostMonitor.observabilityContextFactory}.
+     * @returns {Promise<Record<string, string>>} The state of the access, by cluster id.
+     * @memberof UnderpostMonitor
+     */
+    async grantScrapeAccess({ clusters, workloads, env: environment, namespace }) {
+      const { scrapeTokenSecretName } = UNDERPOST_MONITORING.prometheus;
+      const tokens = {};
+      const states = {};
+      for (const { id, deployIds, identity, ...cluster } of clusters)
+        try {
+          const target = { environment, clusterId: id, context: id, cluster: identity };
+          const refused = targetIdentityRefusal(target, liveClusterOf(target));
+          if (refused) throw refusal(refused);
+          const kubectl = kubectlFactory(id);
+          await Underpost.namespace.ensure({
+            resource: 'observability',
+            environment,
+            options: { deployId: deployIds[0] },
+          });
+          await kubectl(['apply', '-f', '-'], {
+            input: scrapeAccessManifestFactory({
+              namespace: cluster.namespace,
+              scraped: [
+                cluster.namespace,
+                cluster.envoyNamespace,
+                ...workloads.filter(({ clusterId }) => clusterId === id).map((workload) => workload.namespace),
+              ],
+            }),
+          });
+          for (let attempt = 0; attempt < 10 && !tokens[id]; attempt++) {
+            if (attempt > 0) await delay(1000);
+            const { stdout } = await kubectl(
+              ['get', 'secret', scrapeTokenSecretName, '-n', cluster.namespace, '-o', 'jsonpath={.data.token}'],
+              { silentOnError: true },
+            );
+            tokens[id] = `${stdout ?? ''}`.trim();
+          }
+          if (!tokens[id]) throw refusal(`${id} gave no token to ${cluster.namespace}/${scrapeTokenSecretName}`);
+          states[id] = 'connected';
+        } catch (error) {
+          states[id] = 'not converged';
+          logger.warn('The access of Prometheus to this cluster did not converge', {
+            cluster: id,
+            reason: error.message,
+            fix: 'start the cluster, then sync the stack again',
+          });
+        }
+      if (clusters.length === 0) return states;
+      const held = Underpost.monitor.clusterCredentials(namespace);
+      const entries = clusters.flatMap(({ id, hypervisors }) => [
+        id,
+        ...hypervisors.flatMap(({ nodeId }) => Object.values(lxdAccessKeysFactory(nodeId))),
+      ]);
+      const current = entries.map((entry) => [entry, tokens[entry] || held[entry]]).filter(([, value]) => value);
+      Underpost.monitor.applyClusterCredentials({ namespace, tokens: Object.fromEntries(current) });
+      return states;
     },
 
     /**
@@ -784,25 +1045,20 @@ EOF
      */
     async syncObservability(options = {}) {
       const context = Underpost.monitor.observabilityContextFactory(options);
-      const { namespace, env, workloads, extraTargets, probes, events, webhookUrl, token } = context;
+      const { namespace, env, workloads, clusters, extraTargets, probes, events, webhookUrl, token } = context;
       const dispatcher = events.length > 0 ? Underpost.event.publicationReady(events) : undefined;
       const grafanaAdmin = Underpost.monitor.syncGrafanaAdminSecret({ ...options, namespace });
 
       const stamp = (conf) =>
         `# generated: ${crypto.createHash('sha1').update(conf).digest('hex').slice(0, 12)}\n${conf}`;
-      // The hub runs the collector but is not a cluster node, so node discovery
-      // cannot find it; it is scraped at the tunnel address topology records.
-      const hostTargets = Underpost.event
-        .hubs()
-        .map((hub) => hub.address)
-        .filter(Boolean);
       const prometheusConf = stamp(
         prometheusConfFactory({
           workloads,
+          clusters,
           env,
           extraTargets,
           probes,
-          hostTargets,
+          hostTargets: Underpost.event.collectorHosts(),
           nodeRoles: Underpost.event.clusterNodes(),
           namespace,
           envoyNamespace: Underpost.namespace.of('envoyGateway', { options }),
@@ -821,18 +1077,20 @@ EOF
         { disableLog: true, silent: true },
       );
 
-      shellExec(`kubectl apply -f - <<'EOF'
-${monitoringConfigFactory({
-  namespace,
-  clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
-  events,
-  prometheusConf,
-  alertRules: alertRulesFactory(events),
-  alertmanagerConf,
-  blackboxConf: blackboxConfFactory(),
-})}
-EOF
-`);
+      context.clusterStates = await Underpost.monitor.grantScrapeAccess(context);
+
+      // Through stdin: with the dashboards, the manifest is larger than the 128 KiB of one command argument.
+      await kubectlFactory('')(['apply', '-f', '-'], {
+        input: monitoringConfigFactory({
+          namespace,
+          clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
+          events,
+          prometheusConf,
+          alertRules: alertRulesFactory(events),
+          alertmanagerConf,
+          blackboxConf: blackboxConfFactory(),
+        }),
+      });
 
       const { prometheus, alertmanager, blackbox } = UNDERPOST_MONITORING;
       const marker = (conf) => conf.split('\n')[0];
@@ -882,6 +1140,7 @@ EOF
       logger.info('Observability configuration synced', {
         namespace,
         deployIds: context.deployIds,
+        clusters: context.clusterStates,
         scrapeTargets: workloads.length + extraTargets.length,
         events: events.map((event) => event.id),
         webhookUrl,
@@ -896,15 +1155,17 @@ EOF
      * @method warnUnscrapedDeployments
      * @description Names each scraped deployment whose running pods declare no internal port: the dashboards show no
      * data of it until its next release.
-     * @param {{workloads: Array<{deployId: string, namespace: string}>, env: string}} context
+     * @param {{workloads: Array<{deployId: string, namespace: string, clusterId?: string}>, env: string}} context
      * @returns {string[]} The deployments.
      * @memberof UnderpostMonitor
      */
     warnUnscrapedDeployments({ workloads, env }) {
-      const unscraped = [...new Set(workloads.map(({ namespace }) => namespace))].flatMap((namespace) => {
-        const ids = workloads.filter((workload) => workload.namespace === namespace).map(({ deployId }) => deployId);
+      const placeOf = ({ clusterId = '', namespace }) => `${clusterId}/${namespace}`;
+      const unscraped = [...Map.groupBy(workloads, placeOf).values()].flatMap((placed) => {
+        const [{ clusterId, namespace }] = placed;
+        const ids = placed.map(({ deployId }) => deployId);
         const pods = shellExec(
-          `kubectl get pods -n ${namespace} -l 'deploy-id in (${[...new Set(ids)].map((id) => `${id}-${env}`).join(',')})' ` +
+          `kubectl${clusterId ? ` --context ${clusterId}` : ''} --request-timeout=10s get pods -n ${namespace} -l 'deploy-id in (${[...new Set(ids)].map((id) => `${id}-${env}`).join(',')})' ` +
             '--field-selector=status.phase=Running -o json',
           { stdout: true, silent: true, silentOnError: true, disableLog: true },
         );
@@ -947,6 +1208,7 @@ EOF
         namespace: context.namespace,
         host: os.hostname(),
         deployIds: context.deployIds,
+        clusters: context.clusterStates,
         scrapeTargets: context.workloads.length + context.extraTargets.length,
         events: context.events.map((event) => event.id),
         revision: headRevision(process.cwd()),
@@ -1229,6 +1491,7 @@ EOF
      * @memberof UnderpostMonitor
      */
     async deployObservability(options = {}) {
+      assertStackCluster(options);
       const namespace = Underpost.namespace.of('observability', { options });
       const { grafana } = UNDERPOST_MONITORING;
       const components = [
