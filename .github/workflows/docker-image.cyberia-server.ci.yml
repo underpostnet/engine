@@ -45,6 +45,15 @@ jobs:
         # starting pod never fetches it. The Dockerfiles COPY ../underpost-cli.tgz.
         run: node bin package --stage-cli ..
 
+      - name: Read the pinned Node archive
+        id: node
+        working-directory: engine
+        # The catalog pins the Node archive the release Dockerfile checks: the image builds on linux-x64.
+        run: >-
+          node --input-type=module -e "const { default: catalog } = await import('./src/projects/cyberia/catalog-cyberia.js');
+          const { version, sha256 } = catalog.artifacts.files['node-linux-x64'];
+          console.log('version=' + version + '\\nsha256=' + sha256);" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -69,6 +78,9 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          build-args: |
+            NODE_VERSION=${{ steps.node.outputs.version }}
+            NODE_SHA256=${{ steps.node.outputs.sha256 }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

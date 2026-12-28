@@ -27,11 +27,13 @@ on:
         required: false
         default: ''
         type: string
-# The jobs reach the host over SSH with their own secrets; the job token reads nothing.
+# The jobs reach the executor of the host with their own secrets; the job token reads nothing more.
 permissions: {}
 
 jobs:
   target:
+    # The CD runs only in its own repository: a fork or a sibling repository holds no host secret of it.
+    if: github.repository == 'underpostnet/engine-prototype'
     name: Validate the deployment target
     runs-on: ubuntu-latest
     steps:
@@ -63,86 +65,39 @@ jobs:
           echo "[INFO] target=$DEPLOY_ID conf=$DEPLOY_CONF_ID operation=$DEPLOY_OPERATION deployment=${DEPLOYMENT_ID:-none} repository=$GITHUB_REPOSITORY workflow=$GITHUB_WORKFLOW_REF ref=$GITHUB_REF_NAME run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   deploy:
     needs: target
-    if: github.event.inputs.deploy_operation == 'deploy'
-    name: Remote SSH deployment
+    if: github.repository == 'underpostnet/engine-prototype'
+    name: Deployment request
     runs-on: ubuntu-latest
+    # The checkout carries the request client: the job token reads this repository and nothing else.
+    permissions:
+      contents: read
     steps:
-      - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-        # The value passed the target job: it reaches the host as a variable, never as script text.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packages/underpost-cli/bin
+            packages/underpost-cli/src/server/auth
+            packages/underpost-cli/src/server/runtime
+      # The key of the CD binding reaches only the executor of the host. The request names one lifecycle operation of
+      # dd-prototype; the inputs reach it as data, never as script text.
+      - name: Send the request to the executor of the host
         env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+          SSH_PRIV_KEY: ${{ secrets.SSH_PRIV_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
           DEPLOYMENT_ID: ${{ github.event.inputs.deployment_id }}
-        with:
-          # Remote host (secret)
-          host: ${{ secrets.SSH_HOST }}
-          # Remote user (secret)
-          username: ${{ secrets.SSH_USERNAME }}
-          # Private key (secret) — the PEM contents (not a path)
-          key: ${{ secrets.SSH_PRIV_KEY }}
-          # Remote port (optional)
-          port: ${{ secrets.SSH_PORT }}
-          # Optional: increase timeout for long-running commands
-          envs: DEPLOYMENT_ID
-          command_timeout: 60m
-          # Optional: if your private key has a passphrase, add:
-          # passphrase: ${{ secrets.SSH_KEY_PASSPHRASE }}
-          # Commands to run on the remote VM
-          script: |
-            set -e
-            set -o pipefail
-            export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-prototype deploy
-  sync-and-deploy:
-    needs: target
-    if: github.event.inputs.deploy_operation == 'sync-and-deploy'
-    name: Remote SSH sync and deploy
-    runs-on: ubuntu-latest
-    steps:
-      - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-        with:
-          # Remote host (secret)
-          host: ${{ secrets.SSH_HOST }}
-          # Remote user (secret)
-          username: ${{ secrets.SSH_USERNAME }}
-          # Private key (secret) — the PEM contents (not a path)
-          key: ${{ secrets.SSH_PRIV_KEY }}
-          # Remote port (optional)
-          port: ${{ secrets.SSH_PORT }}
-          # Optional: increase timeout for long-running commands
-          command_timeout: 60m
-          # Optional: if your private key has a passphrase, add:
-          # passphrase: ${{ secrets.SSH_KEY_PASSPHRASE }}
-          # Commands to run on the remote VM
-          script: |
-            set -e
-            set -o pipefail
-            export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-prototype sync-deploy
-  init:
-    needs: target
-    if: github.event.inputs.deploy_operation == 'init'
-    name: Remote SSH init deployment
-    runs-on: ubuntu-latest
-    steps:
-      - name: Run remote deploy via SSH
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-        with:
-          # Remote host (secret)
-          host: ${{ secrets.SSH_HOST }}
-          # Remote user (secret)
-          username: ${{ secrets.SSH_USERNAME }}
-          # Private key (secret) — the PEM contents (not a path)
-          key: ${{ secrets.SSH_PRIV_KEY }}
-          # Remote port (optional)
-          port: ${{ secrets.SSH_PORT }}
-          # Optional: increase timeout for long-running commands
-          command_timeout: 60m
-          # Optional: if your private key has a passphrase, add:
-          # passphrase: ${{ secrets.SSH_KEY_PASSPHRASE }}
-          # Commands to run on the remote VM
-          script: |
-            set -e
-            set -o pipefail
-            export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-prototype init
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_PRIV_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          operation=$DEPLOY_OPERATION
+          [ "$operation" != sync-and-deploy ] || operation=sync-deploy
+          args=$(jq -nc --arg operation "$operation" --arg deployment "$DEPLOYMENT_ID" \
+            '{deployId: "dd-prototype", operation: $operation, deploymentId: $deployment, environment: "production"}')
+          node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --port "${SSH_PORT:-22}" --user "$SSH_USERNAME" \
+            --key "$RUNNER_TEMP/key" --known-hosts "$RUNNER_TEMP/known_hosts" --action deploy-target --args "$args"

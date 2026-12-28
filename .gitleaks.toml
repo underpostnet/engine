@@ -54,20 +54,3 @@ regexes = [
   '''(?i)\.(png|jpg|jpeg|gif|pdf|zip|qcow2|bin)$'''
 ]
 regexTarget = "match"
-
-# -----------------------
-# Ignore Packer artifacts under packages/underpost-cli/packer/images
-# -----------------------
-[[allowlists]]
-description = "Packer build artifacts"
-paths = [
-  '''^packages/underpost-cli/packer/images/.*/output-''',
-  '''^packages/underpost-cli/packer/images/.*/packer_cache''',
-  '''^packages/underpost-cli/packer/images/.*/.*\.tar\.gz$''',
-  '''^packages/underpost-cli/packer/images/.*/.*\.qcow2$''',
-  '''^packages/underpost-cli/packer/images/.*/.*_VARS\.fd$''',
-  '''^packages/underpost-cli/packer/images/.*/x86_64_VARS\.fd$''',
-  '''^packages/underpost-cli/packer/images/.*/aarch64_VARS\.fd$''',
-  '''^packages/underpost-cli/packer/images/.*/.*\.iso$'''
-]
-regexTarget = "match"
