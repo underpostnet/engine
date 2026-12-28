@@ -6,6 +6,10 @@ Accepted for the code on 2026-12-18. No physical machine is commissioned with it
 flow to the lifecycle of [ADR 0037](0037-bootstrap-trust-and-typed-node-membership.md) and
 [ADR 0039](0039-provisioning-controller-and-management-address.md). The `iso-ram` flow does not change.
 [ADR 0041](0041-maas-network-normalization-and-layered-bare-metal-configuration.md) supersedes decisions 8 and 10.
+[ADR 0056](0056-an-nfs-root-has-a-persistent-target-and-boot-service.md) supersedes decisions 2, 3 and 12, the label of
+decision 7 and the controller stages of decision 11.
+[ADR 0057](0057-an-nfs-root-node-has-no-local-disk.md) supersedes decision 7, and decision 13 where it names a local
+state volume.
 
 ## Context
 

@@ -1,0 +1,29 @@
+{
+  "type": "chroot-container",
+  "architecture": "amd64",
+  "os": {
+    "distribution": "rocky",
+    "version": 9,
+    "release": "9.9",
+    "repositories": {
+      "baseos": "https://dl.rockylinux.org/pub/rocky/9.9/BaseOS/x86_64/os/",
+      "appstream": "https://dl.rockylinux.org/pub/rocky/9.9/AppStream/x86_64/os/"
+    },
+    "gpgKey": {
+      "url": "https://dl.rockylinux.org/pub/rocky/RPM-GPG-KEY-Rocky-9",
+      "fingerprint": "21CB256AE16FC54C6E652949702D426D350D275D"
+    }
+  },
+  "rootfs": {
+    "image": "quay.io/rockylinux/rockylinux:9.9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4",
+    "menuentry": "UNDERPOST.NET Rocky Linux 9 NFS root (AMD64)",
+    "interface": "boot0"
+  },
+  "boot": {
+    "adapter": "uefi-pxe"
+  },
+  "system": {
+    "timezone": "UTC",
+    "keyboard": "us"
+  }
+}
