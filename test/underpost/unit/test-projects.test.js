@@ -34,7 +34,10 @@ describe('test projects', () => {
     for (const { name, directory, delegate } of TEST_PROJECTS) {
       const [domain] = name.split(':');
       expect(Object.keys(TEST_DOMAINS), name).to.include(domain);
-      if (!delegate) expect(directory, name).to.equal(`test/${name.split(':').join('/')}`);
+      // A workspace package carries its own tests, so its projection carries them too.
+      if (!delegate && directory.startsWith('packages/'))
+        expect(directory, name).to.match(new RegExp(`^packages/[a-z-]*${domain}/test$`));
+      else if (!delegate) expect(directory, name).to.equal(`test/${name.split(':').join('/')}`);
     }
   });
 

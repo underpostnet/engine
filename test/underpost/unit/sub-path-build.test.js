@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'path';
-import { ssrFactory } from '../../../src/client-builder/ssr.js';
-import { rebaseIconManifests } from '../../../src/client-builder/client-icons.js';
+import { ssrFactory } from '@underpost/pwa-builder/ssr';
+import { rebaseIconManifests } from '@underpost/pwa-builder/icons';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 const HEADS = './src/client/ssr/head';
 

@@ -29,8 +29,10 @@ import { ApiModule as FileModule } from '../../../src/api/file/file.router.js';
 import { testApiContext } from '../../support/api-module.js';
 import { publicRouteFallbackFactory } from '../../../src/server/network/middlewares.js';
 import { TEXT_SOURCE_MAX_BYTES, entryShellRendererFactory } from '../../../src/server/network/entry-metadata.js';
-import { buildManifestFactory, buildManifestHead } from '../../../src/client-builder/build-manifest.js';
+import { buildManifestFactory, buildManifestHead } from '@underpost/pwa-builder/manifest';
 import { jwtSign } from '../../../src/server/security/auth.js';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 const context = { host: 'entry-metadata.test', path: '/' };
 

@@ -18,7 +18,7 @@ const FORBIDDEN = [
   /^src\/index\.js$/,
   /^src\/cli\//,
   /^bin\//,
-  /^src\/client-builder\//,
+  /^packages\/pwa-builder\//,
   /^src\/projects\/(?!lampp\/)/,
 ];
 

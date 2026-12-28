@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs-extra';
 import { DOCS_VIEWS, docsDocumentsFactory } from '../../../src/server/build/docs.js';
 import { documentationHref } from '../../../src/client/components/core/CommonJs.js';
-import { buildDocsReferences } from '../../../src/client-builder/client-build-docs.js';
+import { buildDocsReferences } from '@underpost/pwa-builder/docs';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 // A domain's landing is its white paper. The client declares the domain, the build publishes the
 // paper, and the shell names it: this pins the three to each other.

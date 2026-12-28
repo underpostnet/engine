@@ -10,7 +10,9 @@ import {
   recoverPublications,
   stagingDirectoryFactory,
 } from '../../../src/server/build/publication.js';
-import { clearDirectory } from '../../../src/client-builder/client-build.js';
+import { clearDirectory } from '@underpost/pwa-builder/build';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 describe('directory publication', () => {
   let root;

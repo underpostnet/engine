@@ -5,8 +5,10 @@ import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'path';
 import { ssrViewHeaderRoutes, staticFileHeaders } from '../../../../src/server/network/middlewares.js';
-import { buildManifestFactory, writeBuildManifest } from '../../../../src/client-builder/build-manifest.js';
+import { buildManifestFactory, writeBuildManifest } from '@underpost/pwa-builder/manifest';
 import { BUILD_MANIFEST_REL } from '../../../../src/client/components/core/BuildManifest.js';
+// The Builder runs with the services of the CLI.
+import '../../../../src/server/build/pwa-builder.js';
 
 /** The relation specification: a page of the underpost client, at the path of the relation URI. */
 const RELATION_PATH = new URL(BUILD_MANIFEST_REL).pathname;

@@ -106,4 +106,24 @@ describe('package projections', () => {
       ).to.throw(/not a workspace/);
     });
   });
+
+  it('locks the builder package alone, as its projection resolves it', () => {
+    const lock = fs.readJsonSync(new URL('../../../packages/pwa-builder/package-lock.json', import.meta.url));
+    const manifest = fs.readJsonSync(new URL('../../../packages/pwa-builder/package.json', import.meta.url));
+    expect(lock.packages[''].dependencies).to.deep.equal(manifest.dependencies);
+    expect(lock.packages[''].devDependencies).to.deep.equal(manifest.devDependencies);
+    expect(Object.keys(lock.packages).filter((path) => path.includes('@underpost/'))).to.deep.equal([]);
+  });
+
+  it('depends on each workspace package by its folder, so the packed CLI resolves it without a registry', () => {
+    const root = fs.readJsonSync(new URL('../../../package.json', import.meta.url));
+    for (const path of root.workspaces) {
+      const { name } = fs.readJsonSync(new URL(`../../../${path}/package.json`, import.meta.url));
+      expect(root.dependencies[name], name).to.equal(`file:${path}`);
+    }
+    expect(root.bundleDependencies).to.equal(undefined);
+    const ignored = fs.readFileSync(new URL('../../../.npmignore', import.meta.url), 'utf8').split('\n');
+    expect(ignored).to.include('packages/*/node_modules');
+    expect(ignored).to.not.include('/packages');
+  });
 });

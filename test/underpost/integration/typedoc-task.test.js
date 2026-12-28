@@ -63,7 +63,8 @@ describe('TypeDoc task', { timeout: 120000 }, () => {
         '--input-type=module',
         '-e',
         `process.chdir(${JSON.stringify(cwd)});
-         const { runTypedoc } = await import(${JSON.stringify(`${engineRoot}/src/client-builder/client-build-docs.js`)});
+         await import(${JSON.stringify(`${engineRoot}/src/server/build/pwa-builder.js`)});
+         const { runTypedoc } = await import(${JSON.stringify(`${engineRoot}/packages/pwa-builder/src/client-build-docs.js`)});
          const result = await runTypedoc(${JSON.stringify({ host, path: '/', docs, version: VERSION, mode, buildId: 'fixture' })});
          console.log('RESULT ' + JSON.stringify(result));
          process.exit(0);`,

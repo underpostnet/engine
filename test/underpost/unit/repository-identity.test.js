@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REPOSITORY_DEFAULTS, repositoryIdentityFactory } from '../../../src/server/storage/repository.js';
 import { deployPackageReleaseUrl, organizationUrl } from '../../../src/client/components/core/Repository.js';
 import { BUILD_MANIFEST_ELEMENT_ID } from '../../../src/client/components/core/BuildManifest.js';
-import { buildManifestFactory } from '../../../src/client-builder/build-manifest.js';
+import { buildManifestFactory } from '@underpost/pwa-builder/manifest';
 import Underpost from '../../../src/index.js';
+import '../../../src/server/build/pwa-builder.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
-import { sanitizeHtml, ssrFactory } from '../../../src/client-builder/ssr.js';
+import { sanitizeHtml, ssrFactory } from '@underpost/pwa-builder/ssr';
 import underpostConfig from '../../../underpost.config.js';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 // The root element holds session and theme state.
 
