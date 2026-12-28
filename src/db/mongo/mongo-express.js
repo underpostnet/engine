@@ -13,7 +13,7 @@ import { shellExec } from '../../server/runtime/process.js';
 // Cyclic by construction (index -> cluster -> mongo-express -> index), same as mongo-bootstrap.js.
 // Safe because the binding is only dereferenced inside method bodies, never at module scope.
 import Underpost from '../../index.js';
-import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from './mongoose-db.js';
+import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from './mongo-topology.js';
 
 const logger = loggerFactory(import.meta);
 

@@ -29,7 +29,7 @@ import {
   MONGODB_STORAGE_CLASS_NAME,
   MONGODB_STORAGE_CLASS_PROVISIONER,
   resolveMongoReplicaHosts,
-} from './mongoose-db.js';
+} from './mongo-topology.js';
 
 const logger = loggerFactory(import.meta);
 
