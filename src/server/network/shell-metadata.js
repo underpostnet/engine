@@ -10,7 +10,7 @@
  */
 
 import { API_BASE_PATH } from '../domain/api-contract.js';
-import { JSONweb } from '../../client-builder/client-formatted.js';
+import { JSONweb } from '../build/pwa-builder.js';
 
 /** Search snippets and social cards truncate around this length. */
 const DESCRIPTION_MAX_LENGTH = 160;

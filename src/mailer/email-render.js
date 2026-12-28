@@ -95,7 +95,7 @@ class EmailRenderService {
     const templates = {};
     for (const templateKey of Object.keys(options.templates)) {
       const ssrEmailComponent = options.templates[templateKey];
-      const { ssrFactory } = await import('../client-builder/ssr.js');
+      const { ssrFactory } = await import('../server/build/pwa-builder.js');
       const SSRComponent = await ssrFactory(`./src/client/ssr/mailer/${ssrEmailComponent}.js`);
       templates[templateKey] = SSRComponent(this, options);
     }

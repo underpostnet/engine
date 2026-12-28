@@ -19,7 +19,7 @@ import { DataBaseProviderService } from '../../db/database-provider.js';
 import { createPeerServer } from '../../server/network/peer.js';
 import { createValkeyConnection } from '../../db/valkey/valkey.js';
 import { applySecurity } from '../../server/security/auth.js';
-import { ssrMiddlewareFactory } from '../../client-builder/ssr.js';
+import { ssrMiddlewareFactory } from '../../server/build/pwa-builder.js';
 
 import { Config, devProxyHostFactory, isDevProxyContext, isTlsDevProxy } from '../../server/runtime/conf.js';
 import { developmentOrigins } from '../../server/network/router.js';

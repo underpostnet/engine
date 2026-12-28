@@ -692,7 +692,7 @@ const startupImportGraphFactory = async ({ root = CLI_ROOT, entryPoints }) => {
 const IMPORT_GROUPS = Object.freeze([
   { name: 'cli-startup', entryPoints: ['bin/index.js'], startup: true },
   { name: 'cli-command', entryPoints: ['bin/index.js'] },
-  { name: 'client-build', entryPoints: ['src/client.build.js', 'src/client-builder/*.js'] },
+  { name: 'client-build', entryPoints: ['src/client.build.js', 'packages/pwa-builder/src/*.js'] },
   {
     name: 'app-runtime',
     entryPoints: ['src/server.js', 'src/api.js', 'src/proxy.js', 'src/api/*/*.js', 'src/ws/*/*.js', 'src/grpc/*/*.js'],
