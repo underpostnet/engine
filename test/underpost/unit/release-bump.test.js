@@ -10,7 +10,7 @@ import shell from 'shelljs';
 import UnderpostGraphify from '../../../src/cli/graphify.js';
 import UnderpostRelease, { buildCliDoc, bumpAuxiliaryFiles } from '../../../src/cli/release.js';
 import UnderpostRepository from '../../../src/cli/repository.js';
-import { Dns } from '../../../src/server/network/dns.js';
+import { Ip } from '../../../src/server/network/ip.js';
 import { isReachable } from '../../../src/server/git/git.js';
 
 // The Git runtime records what the release flows ask of it and answers from a fixture history.
@@ -225,7 +225,7 @@ describe('release pipeline commands', () => {
     });
     vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
     vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-    vi.spyOn(Dns, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
+    vi.spyOn(Ip, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
   };
 
   const stubPackageJson = () => {
@@ -283,7 +283,7 @@ describe('release pipeline commands', () => {
       vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
       vi.spyOn(fs, 'removeSync').mockImplementation(() => undefined);
       vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-      vi.spyOn(Dns, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
+      vi.spyOn(Ip, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
 
       expect(await runTemplateBuild('3.3.0')).to.equal(undefined);
       // The template log is absent, so the runner result is empty and the build
@@ -304,7 +304,7 @@ describe('release pipeline commands', () => {
       });
       vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
       vi.spyOn(fs, 'writeFileSync').mockImplementation((filePath, value) => writes.set(`${filePath}`, value));
-      vi.spyOn(Dns, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
+      vi.spyOn(Ip, 'getLocalIPv4Address').mockReturnValue('10.0.0.8');
 
       const result = await runTemplateBuild('3.3.0', {
         mongoHost: 'mongo.fixture.test',
@@ -375,7 +375,7 @@ describe('release pipeline commands', () => {
       vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
       vi.spyOn(fs, 'removeSync').mockImplementation(() => undefined);
       vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-      vi.spyOn(Dns, 'getLocalIPv4Address').mockReturnValue(null);
+      vi.spyOn(Ip, 'getLocalIPv4Address').mockReturnValue(null);
 
       await runTemplateBuild('3.3.0');
 
@@ -400,8 +400,8 @@ describe('release pipeline commands', () => {
 
     it('replaces the template git directory with the bare clone of the target repository', async () => {
       await UnderpostRelease.API.ci('core', 'fixture message');
-      expect(commands).to.include('remove ./.git');
-      expect(commands).to.include('move ../engine-core.git ./.git');
+      expect(commands).to.include('remove /home/dd/pwa-microservices-template/.git');
+      expect(commands).to.include('move /home/dd/engine-core.git /home/dd/pwa-microservices-template/.git');
       expect(commands).to.include('git config --local core.bare false');
       expect(directories).to.include('/home/dd/pwa-microservices-template');
     });
