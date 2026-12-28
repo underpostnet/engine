@@ -9,7 +9,7 @@ no longer starts on `www`.
 ## Context
 
 Cyberia split one host into two: `www.cyberiaonline.com` serves a static landing page, and
-`services.cyberiaonline.com` serves the portal, Studio and the APIs. The portal paths that `www`
+`studio.cyberiaonline.com` serves the portal, Studio and the APIs. The portal paths that `www`
 served before, such as `/log-in` and `/cyberia-studio`, answered `404` on `www`. The two hosts run in
 one deploy, so the portal workload was already reachable from the routes of `www`. Underpost had no
 declaration for that: `proxy` lists the ports a host listens on, and `redirect` sends a whole host

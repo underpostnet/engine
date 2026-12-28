@@ -787,6 +787,23 @@ const writeHostServerConf = ({ confDir, host, conf }) => {
 };
 
 /**
+ * @method pruneHostServerConfs
+ * @description Removes the built block and the instance registry of each host a deploy no longer declares.
+ * @param {string} confDir - Directory holding the built blocks.
+ * @param {string[]} hosts - Hostnames the deploy declares.
+ * @returns {string[]} The files removed.
+ * @memberof UnderpostGateway
+ */
+const pruneHostServerConfs = ({ confDir, hosts }) => {
+  if (!fs.existsSync(confDir)) return [];
+  const stale = fs
+    .readdirSync(confDir)
+    .filter((name) => !hosts.includes(name.replace(/(\.instances\.json|\.conf)$/, '')));
+  for (const name of stale) fs.removeSync(nodePath.join(confDir, name));
+  return stale;
+};
+
+/**
  * @method hostInstanceRegistryPathFactory
  * @description Path of the descriptor set last published for a host.
  *
@@ -1353,6 +1370,7 @@ export {
   statusPageLocationsFactory,
   syncStaticAssetFromPod,
   syncStaticTreeFromPod,
+  pruneHostServerConfs,
   writeHostServerConf,
   writeStaticAsset,
   writeStaticTree,

@@ -1608,6 +1608,32 @@ const instanceInterceptStatusesFactory = (instance) => {
 };
 
 /**
+ * @method instanceWorkloadMatchesFactory
+ * @description The requests of a `redirect` instance that its workload answers: its `servicePaths` and every WebSocket
+ * upgrade. The edge answers all its other requests with the redirect.
+ * @param {object} instance - Expanded instance entry with a `redirect`.
+ * @returns {Array<{type: string, path: string, headers?: Array<{name: string, value: string}>}>}
+ * @memberof ServerConfBuilder
+ */
+const instanceWorkloadMatchesFactory = ({ path = '/', servicePaths = [] }) => [
+  ...servicePaths.map((servicePath) => ({ type: 'PathPrefix', path: `${path === '/' ? '' : path}${servicePath}` })),
+  { type: 'PathPrefix', path, headers: [{ name: 'Upgrade', value: 'websocket' }] },
+];
+
+/**
+ * @method instanceBackendFactory
+ * @description The backend of an instance in a route rule: its stable traffic Service, its port and its path rewrite.
+ * @param {{deployId: string, instance: object, env: string}} params
+ * @returns {{serviceId: string, port: number, pathRewritePolicy?: Array<object>}}
+ * @memberof ServerConfBuilder
+ */
+const instanceBackendFactory = ({ deployId, instance, env }) => ({
+  port: instancePortFactory({ instance, env }),
+  serviceId: Underpost.deploy.trafficServiceNameFactory({ deployId: `${deployId}-${instance.id}`, env }),
+  pathRewritePolicy: instance.pathRewritePolicy,
+});
+
+/**
  * @method instanceProxyRoutesFactory
  * @description Renders the Contour HTTPProxy route block for every instance
  * sharing a host.
@@ -1620,21 +1646,26 @@ const instanceInterceptStatusesFactory = (instance) => {
  */
 const instanceProxyRoutesFactory = ({ deployId, instances, env, trafficById }) =>
   sortInstancesByPath(instances)
-    .map((instance) =>
-      Underpost.deploy.deploymentYamlServiceFactory({
-        path: instance.path,
-        port: instancePortFactory({ instance, env }),
-        serviceId: Underpost.deploy.trafficServiceNameFactory({ deployId: `${deployId}-${instance.id}`, env }),
-        pathRewritePolicy: instance.pathRewritePolicy,
-      }),
-    )
+    .flatMap((instance) => {
+      const { path, redirect } = instance;
+      const workload = instanceBackendFactory({ deployId, instance, env });
+      if (!redirect) return Underpost.deploy.deploymentYamlServiceFactory({ path, ...workload });
+      return [
+        ...instanceWorkloadMatchesFactory(instance).map((match) =>
+          Underpost.deploy.deploymentYamlServiceFactory({ path: match.path, headers: match.headers, ...workload }),
+        ),
+        Underpost.deploy.deploymentYamlRedirectFactory({ path, redirect }),
+      ];
+    })
     .join('');
 
 /**
  * @method instanceHttpRouteRulesFactory
  * @description Renders the Gateway API rules for every instance sharing a host:
  * the workload rule for each instance sub-path, plus the edge-served status page
- * rules declared by that instance's `customStatusPages`.
+ * rules declared by that instance's `customStatusPages`. An instance with a
+ * `redirect` shows no page: its workload takes {@link instanceWorkloadMatchesFactory},
+ * and the edge redirects the rest.
  *
  * Variant paths are preserved by default, so the selected runtime receives the
  * same URL that the client requested. An explicit generic `pathRewritePolicy`
@@ -1656,6 +1687,16 @@ const instanceHttpRouteRulesFactory = ({ deployId, instances, env, trafficById, 
   const rootClaimed = sorted.some((instance) => (instance.path || '/') === '/');
   let rules = '';
   for (const [i, instance] of sorted.entries()) {
+    const workload = instanceBackendFactory({ deployId, instance, env });
+    if (instance.redirect) {
+      rules += Underpost.ingress.httpRouteRuleFactory({
+        matches: instanceWorkloadMatchesFactory(instance),
+        ...workload,
+        altSvc: http3 ? altSvc : undefined,
+      });
+      rules += Underpost.ingress.httpRouteRuleFactory({ path: instance.path, redirect: instance.redirect });
+      continue;
+    }
     rules += Underpost.ingress.statusPageRouteRulesFactory({
       deployId: instanceStatusPageDeployIdFactory(deployId, instance),
       host: instance.host,
@@ -1674,13 +1715,7 @@ const instanceHttpRouteRulesFactory = ({ deployId, instances, env, trafficById, 
     const intercepted = Object.keys(instanceInterceptStatusesFactory(instance)).length > 0;
     rules += Underpost.ingress.httpRouteRuleFactory({
       path: instance.path,
-      ...(intercepted
-        ? Underpost.ingress.gatewayBackendFactory({ ...options, env })
-        : {
-            port: instancePortFactory({ instance, env }),
-            serviceId: Underpost.deploy.trafficServiceNameFactory({ deployId: `${deployId}-${instance.id}`, env }),
-            pathRewritePolicy: instance.pathRewritePolicy,
-          }),
+      ...(intercepted ? Underpost.ingress.gatewayBackendFactory({ ...options, env }) : workload),
       altSvc: http3 ? altSvc : undefined,
     });
   }

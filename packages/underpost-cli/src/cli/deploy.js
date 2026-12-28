@@ -52,6 +52,7 @@ import {
   statusPageAssetPathFactory,
   syncStaticAssetFromPod,
   syncStaticTreeFromPod,
+  pruneHostServerConfs,
   writeHostServerConf,
   writeStaticAsset,
   writeStaticTree,
@@ -254,6 +255,7 @@ EOF
      * @param {Array} pathRewritePolicy - Path rewrite policy (optional).
      * @param {object} timeoutPolicy - Timeout policy (optional).
      * @param {object} retryPolicy - Retry policy (optional).
+     * @param {Array<{name: string, value: string}>} [headers] - Exact header values the request must carry.
      * @returns {string} - YAML service configuration for the specified deployment.
      * @memberof UnderpostDeploy
      */
@@ -267,10 +269,13 @@ EOF
       pathRewritePolicy,
       timeoutPolicy,
       retryPolicy,
+      headers = [],
     }) {
       return `
     - conditions:
-        - prefix: ${path}
+        - prefix: ${path}${headers
+          .map(({ name, value }) => `\n        - header:\n            name: ${name}\n            exact: ${value}`)
+          .join('')}
       ${
         pathRewritePolicy
           ? `pathRewritePolicy:
@@ -306,6 +311,24 @@ EOF
     `,
       )
       .join('')}`;
+    },
+    /**
+     * The Contour HTTPProxy route that answers a path with `301` to a URL.
+     * @param {{path: string, redirect: string}} params
+     * @returns {string} Route YAML.
+     * @memberof UnderpostDeploy
+     */
+    deploymentYamlRedirectFactory({ path, redirect }) {
+      const { protocol, hostname, port, pathname } = new URL(redirect);
+      return `
+    - conditions:
+        - prefix: ${path}
+      requestRedirectPolicy:
+        scheme: ${protocol.slice(0, -1)}
+        hostname: ${hostname}${port ? `\n        port: ${port}` : ''}
+        path: ${pathname}
+        statusCode: 301
+`;
     },
     /**
      * Builds Kubernetes probes that gate on the in-pod internal status endpoint.
@@ -1107,9 +1130,14 @@ ${Underpost.deploy
         // part of this build — written as an artifact beside the manifests and
         // nothing more. Installing it into the live workload and reloading it is
         // the apply path's job: a build must work with no cluster running.
+        const confDir = Underpost.deploy.gatewayConfDirFactory({ deployId, env });
+        pruneHostServerConfs({
+          confDir,
+          hosts: [...Object.keys(gatewayRoutesByHost), ...deployHostsFactory(deployId)],
+        });
         for (const [gatewayHost, routes] of Object.entries(gatewayRoutesByHost))
           writeHostServerConf({
-            confDir: Underpost.deploy.gatewayConfDirFactory({ deployId, env }),
+            confDir,
             host: gatewayHost,
             conf: hostServerConfFactory({
               host: gatewayHost,

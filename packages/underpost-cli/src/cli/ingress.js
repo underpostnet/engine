@@ -1231,7 +1231,8 @@ ${targets
      * equivalent (idle timeouts are listener/backend scoped) and is dropped.
      * @param {string} [path] - Match value.
      * @param {string} [matchType] - `PathPrefix` (default) | `Exact`.
-     * @param {Array<{type: string, path: string}>} [matches] - Several matches of one backend, in place of `path`.
+     * @param {Array<{type: string, path: string, headers?: Array<{name: string, value: string}>}>} [matches] -
+     *   Several matches of one backend, in place of `path`. `headers` are exact values the request must carry.
      * @param {number} [port] - Backend service port.
      * @param {string} [deployId] - Deployment id used to derive the service name.
      * @param {string} [env] - Environment used to derive the service name.
@@ -1244,6 +1245,7 @@ ${targets
      * @param {string} [replacePrefixMatch] - Rewrites the matched prefix onto a static directory, so the
      *   document and everything beside it resolve through one rule.
      * @param {object} [extensionRef] - `{ group, kind, name }` of a direct-response filter.
+     * @param {string} [redirect] - Answers `301` to this URL; the rule needs no backend.
      * @param {object} [timeoutPolicy] - `{ response }` mapped to Gateway API timeouts.
      * @param {object} [retryPolicy] - `{ count, perTryTimeout }` mapped to retry.attempts / timeouts.backendRequest.
      * @param {string} [altSvc] - `Alt-Svc` value advertising the QUIC endpoint.
@@ -1264,6 +1266,7 @@ ${targets
       replaceFullPath,
       replacePrefixMatch,
       extensionRef,
+      redirect,
       timeoutPolicy,
       retryPolicy,
       altSvc,
@@ -1274,6 +1277,16 @@ ${targets
           `        - path:`,
           `            type: ${match.type}`,
           `            value: ${match.path}`,
+          ...(match.headers?.length
+            ? [
+                `          headers:`,
+                ...match.headers.flatMap(({ name, value }) => [
+                  `            - type: Exact`,
+                  `              name: ${name}`,
+                  `              value: ${value}`,
+                ]),
+              ]
+            : []),
         ]),
       ];
       const filters = [];
@@ -1294,6 +1307,20 @@ ${targets
           `            kind: ${extensionRef.kind}`,
           `            name: ${extensionRef.name}`,
         );
+      if (redirect) {
+        const { protocol, hostname, port: redirectPort, pathname } = new URL(redirect);
+        filters.push(
+          `        - type: RequestRedirect`,
+          `          requestRedirect:`,
+          `            scheme: ${protocol.slice(0, -1)}`,
+          `            hostname: ${hostname}`,
+          ...(redirectPort ? [`            port: ${redirectPort}`] : []),
+          `            path:`,
+          `              type: ReplaceFullPath`,
+          `              replaceFullPath: ${pathname}`,
+          `            statusCode: 301`,
+        );
+      }
       if (altSvc)
         filters.push(
           `        - type: ResponseHeaderModifier`,

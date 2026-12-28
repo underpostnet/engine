@@ -67,6 +67,8 @@ Create a configuration file at `./engine-private/conf/<deploy-id>/conf.instances
 | `runtime`        | string | (Optional) Dockerfile source dir under `src/runtime/<runtime>/Dockerfile` used by `instance-build-manifest`. Omit when the image is pre-built/pulled.                                                                                   |
 | `host`           | string | Domain name for the instance                                                                                                                                                                                                            |
 | `path`           | string | URL path prefix (default: `/`)                                                                                                                                                                                                          |
+| `redirect`       | string | (Optional) URL the edge answers plain requests with (`301`). See [Redirect of plain requests](#redirect-of-plain-requests).                                                                                                             |
+| `servicePaths`   | array  | (Optional) Path prefixes under `path` that a `redirect` instance still answers itself.                                                                                                                                                  |
 | `image`          | string | Docker image to deploy (optional, defaults to `underpost/underpost-engine`)                                                                                                                                                             |
 | `fromPort`       | number | Container port to expose (production)                                                                                                                                                                                                   |
 | `toPort`         | number | Target port mapping (production)                                                                                                                                                                                                        |
@@ -312,8 +314,8 @@ and operator-owned secrets, with no templating annotations:
 # mmo-server/env/production.env
 INSTANCE_CODE=amethyst-strata-expansion
 CYBERIA_BASE_PATH=/
-CYBERIA_DATA_SERVER_URL=https://services.cyberiaonline.com
-CYBERIA_CORS_ALLOWED_ORIGINS=https://services.cyberiaonline.com,https://client.cyberiaonline.com
+CYBERIA_DATA_SERVER_URL=https://studio.cyberiaonline.com
+CYBERIA_CORS_ALLOWED_ORIGINS=https://studio.cyberiaonline.com,https://play.cyberiaonline.com
 CYBERIA_SERVER_API_KEY=<operator-owned-secret>
 ```
 
@@ -322,7 +324,7 @@ CYBERIA_SERVER_API_KEY=<operator-owned-secret>
 CYBERIA_INSTANCE_CODE=amethyst-strata-expansion
 CYBERIA_BASE_PATH=/
 CYBERIA_WS_ORIGIN=wss://server.cyberiaonline.com
-CYBERIA_DATA_SERVER_URL=https://services.cyberiaonline.com
+CYBERIA_DATA_SERVER_URL=https://studio.cyberiaonline.com
 ```
 
 The generic `dispatchBuildInstanceEnv` hook in `packages/underpost-cli/src/server/runtime/conf.js` selects a
@@ -393,6 +395,23 @@ generated Nginx block, as `<host>.instances.json` under
 `engine-private/conf/<deploy-id>/build/<env>/gateway-conf.d/`. It is written on
 every promote. Use a concrete instance id to scope a deploy; the root variant is
 always retained by topology normalization.
+
+### Redirect of plain requests
+
+An instance that shows no page of its own declares where a browser goes instead:
+
+```json
+{ "id": "game", "redirect": "https://www.example.com", "servicePaths": ["/api"] }
+```
+
+| Request under the path of the instance     | Answer                      |
+| ------------------------------------------ | --------------------------- |
+| A WebSocket upgrade (`Upgrade: websocket`) | The workload                |
+| A path of `servicePaths`                   | The workload                |
+| Each other request                         | `301` to the `redirect` URL |
+
+The edge answers the redirect: no request reaches the workload. The Gateway API and Contour manifests hold the same
+rules. Declare no `customStatusPages` for such an instance: the edge serves none.
 
 ### Targeting
 

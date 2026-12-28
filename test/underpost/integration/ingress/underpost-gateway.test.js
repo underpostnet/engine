@@ -11,6 +11,7 @@ import {
   hostServerConfFactory,
   kubernetesUpstreamFactory,
   publishGatewayRoot,
+  pruneHostServerConfs,
   writeHostServerConf,
   underpostGatewayManifestsFactory,
   nginxConfFactory,
@@ -143,9 +144,9 @@ describe('underpost gateway edge tier', () => {
     });
 
     it('separates instances of the same host', () => {
-      const forest = statusPageAssetPathFactory({ host: 'client.cyberiaonline.com', path: '/FOREST', status: 404 });
-      const root = statusPageAssetPathFactory({ host: 'client.cyberiaonline.com', path: '/', status: 404 });
-      expect(forest.assetPath).to.equal('client.cyberiaonline.com/FOREST/status-pages/404/index.html');
+      const forest = statusPageAssetPathFactory({ host: 'play.cyberiaonline.com', path: '/FOREST', status: 404 });
+      const root = statusPageAssetPathFactory({ host: 'play.cyberiaonline.com', path: '/', status: 404 });
+      expect(forest.assetPath).to.equal('play.cyberiaonline.com/FOREST/status-pages/404/index.html');
       expect(forest.assetPath).to.not.equal(root.assetPath);
     });
 
@@ -534,6 +535,20 @@ describe('underpost gateway edge tier', () => {
         expect(writeHostServerConf({ confDir: dir, host: 'h.test', conf: 'server {}\n' })).to.equal(false);
         expect(writeHostServerConf({ confDir: dir, host: 'h.test', conf: '' })).to.equal(true);
         expect(fs.existsSync(`${dir}/h.test.conf`)).to.equal(false);
+      } finally {
+        fs.removeSync(dir);
+      }
+    });
+
+    it('removes the block and the registry of a host the deploy no longer declares', () => {
+      const dir = fs.mkdtempSync('/tmp/underpost-gateway-test-');
+      try {
+        for (const host of ['kept.test', 'old.test'])
+          for (const suffix of ['.conf', '.instances.json']) fs.writeFileSync(`${dir}/${host}${suffix}`, '');
+        const removed = pruneHostServerConfs({ confDir: dir, hosts: ['kept.test', 'new.test'] });
+        expect(removed.sort()).to.deep.equal(['old.test.conf', 'old.test.instances.json']);
+        expect(fs.readdirSync(dir).sort()).to.deep.equal(['kept.test.conf', 'kept.test.instances.json']);
+        expect(pruneHostServerConfs({ confDir: `${dir}/absent`, hosts: [] })).to.deep.equal([]);
       } finally {
         fs.removeSync(dir);
       }

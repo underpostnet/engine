@@ -15,14 +15,14 @@ to the destination host instead. A host declares its path routes in `pathRoutes`
     {
       "id": "portal-views",
       "match": { "kind": "client-views", "exclude": ["/", "/test"] },
-      "destination": { "host": "services.cyberiaonline.com" }
+      "destination": { "host": "studio.cyberiaonline.com" }
     },
     {
       "id": "portal-api",
       "match": { "kind": "client-apis", "include": ["cyberia-game-ticket"] },
-      "destination": { "host": "services.cyberiaonline.com" }
+      "destination": { "host": "studio.cyberiaonline.com" }
     },
-    { "id": "portal-socket", "match": { "kind": "ws" }, "destination": { "host": "services.cyberiaonline.com" } }
+    { "id": "portal-socket", "match": { "kind": "ws" }, "destination": { "host": "studio.cyberiaonline.com" } }
   ]
 }
 ```
@@ -85,7 +85,7 @@ storage, cookies and worker: use it to keep an application and its session on on
 {
   "id": "portal-views",
   "match": { "kind": "client-views", "exclude": ["/", "/test"] },
-  "destination": { "host": "services.cyberiaonline.com" },
+  "destination": { "host": "studio.cyberiaonline.com" },
   "redirect": true
 }
 ```
@@ -95,7 +95,7 @@ GET /log-in/?play=violet HTTP/1.1
 Host: www.cyberiaonline.com
 
 HTTP/1.1 308 Permanent Redirect
-Location: https://services.cyberiaonline.com/log-in/?play=violet
+Location: https://studio.cyberiaonline.com/log-in/?play=violet
 Cache-Control: no-cache
 ```
 
@@ -156,7 +156,7 @@ locations.
 The runtime logs the plan of each host path at start:
 
 ```text
-Path routes www.cyberiaonline.com/ { "portal-views": "client-views → services.cyberiaonline.com/:4004 /account /chat …" }
+Path routes www.cyberiaonline.com/ { "portal-views": "client-views → studio.cyberiaonline.com/:4004 /account /chat …" }
 ```
 
 and one line per forwarded request: host, path (never the query), route, kind, destination with
