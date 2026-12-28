@@ -5,6 +5,7 @@ import {
   readWorkflowProfiles,
   resolveNodeConfig,
 } from '../../../packages/underpost-cli/src/server/provisioning/baremetal-config.js';
+import { machineIdOf } from '../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
 
 /** A fixture authority key; its private key exists nowhere. */
 export const AUTHORITY_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBP0DRpLWm2nN68tPLKv7fYg3u0aemqYbdneyCcv6HRB';
@@ -40,10 +41,31 @@ export const policyOf = ({ nodeId = 'node-w', authorityKey = AUTHORITY_KEY } = {
 
 export const policy = policyOf();
 
-/** The deployment policy of the fixture fleet: a flat LAN 192.0.2.0/24 whose MAAS controller is node-p. */
+/** The profile of the NFS root of a Raspberry Pi 4. */
+export const NFS_ROOT_PROFILE = 'rocky9-arm64-chroot-nfs-pftf-rpi4-uefi';
+
+/** The storage policy of the NFS target of the fixture fleet. */
+export const NFS_TARGET_POLICY = Object.freeze({
+  exportRoot: '/srv/nfs-root/exports',
+  mountPoint: '/srv/nfs-root',
+  device: '/dev/disk/by-id/ata-Fixture_SSD-part1',
+  serial: 'S1',
+  primaryDisk: false,
+  minFreeBytes: 2 * 1024 ** 3,
+});
+
+/** The storages of one NFS target, as `nfsTargets` holds them: by mount point. */
+export const storagesOf = (...storages) =>
+  Object.fromEntries(storages.map(({ mountPoint, ...storage }) => [mountPoint, storage]));
+
+/**
+ * The deployment policy of the fixture fleet: a flat LAN 192.0.2.0/24 whose MAAS controller and boot service is
+ * node-p, and whose NFS target is node-n.
+ */
 export const DEPLOYMENT = Object.freeze({
-  profiles: ['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs'],
-  maas: { controller: 'node-p', bootstrapHttpServerPort: 8888 },
+  profiles: ['rocky9-amd64-iso-ram', NFS_ROOT_PROFILE],
+  maas: { controller: 'node-p', bootstrapHttpServerPort: 8888, bootService: 'node-p' },
+  nfsTargets: { 'node-n': storagesOf(NFS_TARGET_POLICY) },
   network: {
     subnet: '192.0.2.0/24',
     gateway: '192.0.2.1',
@@ -69,12 +91,30 @@ export const PROVISIONING = Object.freeze({
   network: { managementAddress: '192.0.2.50' },
 });
 
+/** The nodes that serve an NFS root in the fixture fleet: the boot service and the NFS target. */
+export const FLEET = Object.freeze([
+  {
+    nodeId: 'node-p',
+    role: 'control',
+    lifecycle: '',
+    capabilities: ['baremetal-provisioning'],
+    managementHost: '192.0.2.10',
+  },
+  {
+    nodeId: 'node-n',
+    role: 'worker',
+    lifecycle: '',
+    capabilities: ['nfs-root-storage'],
+    managementHost: '192.0.2.30',
+  },
+]);
+
 /** The resolved configuration of a provisioning section under the fixture deployment. */
 export const resolvedOf = ({
   nodeId = 'node-w',
   provisioning = PROVISIONING,
   deployment = DEPLOYMENT,
-  fleet = [],
+  fleet = FLEET,
 } = {}) => resolveNodeConfig({ nodeId, provisioning, deployment, profiles: PROFILES, fleet });
 
 /** The evidence of the MAAS reservation of 192.0.2.50 for the fixture node. */
@@ -91,7 +131,12 @@ export const NETWORK = {
  * The inputs of provisioningSpecOf for one node. `change` replaces top-level inputs; `provisioning` and
  * `deployment` change the node section and the policy the resolved configuration comes from.
  */
-export const provisioningDocuments = ({ provisioning = PROVISIONING, deployment = DEPLOYMENT, ...change } = {}) => {
+export const provisioningDocuments = ({
+  provisioning = PROVISIONING,
+  deployment = DEPLOYMENT,
+  fleet = FLEET,
+  ...change
+} = {}) => {
   const documents = {
     nodeId: 'node-w',
     node: {
@@ -123,23 +168,44 @@ export const provisioningDocuments = ({ provisioning = PROVISIONING, deployment 
     ...documents,
     resolved:
       change.resolved ??
-      resolvedOf({ nodeId: documents.nodeId, provisioning: documents.node.provisioning, deployment }),
+      resolvedOf({ nodeId: documents.nodeId, provisioning: documents.node.provisioning, deployment, fleet }),
   };
 };
 
-/** The pinned image of the NFS root profile, and the by-id name of the state volume of the fixture node. */
-export const NFS_ROOT_IMAGE = PROFILES['rocky9-arm64-chroot-nfs'].rootfs.image;
-export const STATE_DISK = '/dev/disk/by-id/usb-Fixture_State_0000';
+/** The pinned image of the NFS root profile. */
+export const NFS_ROOT_IMAGE = PROFILES[NFS_ROOT_PROFILE].rootfs.image;
 
-/** The inputs of provisioningSpecOf for the fixture node on an arm64 NFS root; `change` as for the iso-ram node. */
+/** The provisioning section of the fixture node on the NFS root of a Raspberry Pi 4, exported by node-n. */
+export const NFS_ROOT_PROVISIONING = Object.freeze({
+  workflow: NFS_ROOT_PROFILE,
+  workflowStatus: 'verified',
+  machine: { macAddresses: ['00:00:5e:00:53:01'], model: 'Raspberry Pi 4 Model B' },
+  rootfs: { storage: { kind: 'nfs', targetNode: 'node-n', mountPoint: NFS_TARGET_POLICY.mountPoint } },
+  network: { managementAddress: '192.0.2.50' },
+});
+
+/** The inputs of provisioningSpecOf for the fixture node on an NFS root; `change` as for the iso-ram node. */
 export const nfsRootDocuments = (change = {}) =>
-  provisioningDocuments({
-    provisioning: {
-      workflow: 'rocky9-arm64-chroot-nfs',
-      workflowStatus: 'verified',
-      machine: { macAddresses: ['00:00:5e:00:53:01'] },
-      disk: { byId: STATE_DISK },
-      network: { managementAddress: '192.0.2.50' },
-    },
-    ...change,
-  });
+  provisioningDocuments({ provisioning: NFS_ROOT_PROVISIONING, ...change });
+
+export const NFS_RELEASE = 'rf-20261218T120000Z-abcdef';
+
+/** The parts of a build of the NFS root of a spec that its manifest binds; `change` replaces some of them. */
+export const nfsRootBuildOf = (spec, change = {}) => ({
+  spec,
+  releaseId: NFS_RELEASE,
+  image: { digest: spec.rootfs.image.split('@')[1] },
+  boot: {
+    kernel: '1'.repeat(64),
+    initrd: '2'.repeat(64),
+    grub: '3'.repeat(64),
+    sizes: { kernel: 10, initrd: 20, grub: 30 },
+    kernelVersion: '5.14.0-1.el9.aarch64',
+  },
+  tree: { digest: '4'.repeat(64), entries: 120, bytes: 4096 },
+  archive: { sha256: '9'.repeat(64), size: 2048 },
+  artifacts: { system: '5'.repeat(64), state: '6'.repeat(64), commission: '7'.repeat(64) },
+  machineId: machineIdOf(spec.identity.nodeId),
+  builtAt: '2026-12-18T12:00:00.000Z',
+  ...change,
+});

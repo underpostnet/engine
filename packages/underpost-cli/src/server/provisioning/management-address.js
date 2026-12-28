@@ -2,8 +2,9 @@
  * The management address of a bare-metal node: one MAAS reservation (MAAS 3.6 or later) binds one verified MAC to
  * one address of the reservation pool of the management network, outside its dynamic range. MAAS is the one IPAM
  * source: Underpost takes the first address of the pool that MAAS shows free and no fleet document holds, and never
- * changes a valid reservation. The node configures the address statically, so its operation does not depend on the
- * DHCP of the controller. The checks read MAAS through `maas`, a function of one MAAS CLI command that answers JSON.
+ * changes a valid reservation. The reservation of a node to commission follows the MAC of its document. The node
+ * configures the address statically, so its operation does not depend on the DHCP of the controller. The checks read MAAS
+ * through `maas`, a function of one MAAS CLI command that answers JSON.
  * @module packages/underpost-cli/src/server/provisioning/management-address.js
  * @namespace ManagementAddress
  */
@@ -32,6 +33,15 @@ const cidrContains = (cidr, address) => {
   if (!block || !IPV4.test(`${address}`)) return false;
   return numberOf(address) >= block.network && numberOf(address) <= block.broadcast;
 };
+
+/** Whether two IPv4 CIDRs share an address. */
+const cidrsOverlap = (a, b) => {
+  const [first, second] = [cidrOf(a), cidrOf(b)];
+  return Boolean(first && second && first.network <= second.broadcast && second.network <= first.broadcast);
+};
+
+/** The address of a host number in an IPv4 CIDR. */
+const hostAddressOf = (cidr, host) => addressOf(cidrOf(cidr).network + host);
 
 /** The dotted netmask of a prefix length. */
 const netmaskOf = (prefix) => addressOf(prefix === 0 ? 0 : (2 ** 32 - 2 ** (32 - prefix)) >>> 0);
@@ -140,18 +150,20 @@ const heldBy = ({ entry, macAddress, systemId, discoveries }) =>
 /**
  * Why an address cannot be the management address of a node, and its reservation: the one that exists, or the one to
  * make. It refuses a second subnet of the CIDR, a MAAS without reservations, an address outside the pool or inside
- * a dynamic range, an address another MAC or another fleet node holds, and a second reservation of the MAC. The pool
- * is for new addresses: a live node keeps the address it has on the subnet.
+ * a dynamic range, an address another MAC or another fleet node holds, an address where MAAS observed another machine,
+ * and a second reservation of the MAC. The pool is for new addresses: a live node keeps the address it has on the
+ * subnet. A reservation that this CLI made for a node to commission, with a MAC it no longer has, is superseded.
  * @param {{facts: object, network: object, nodeId: string, macAddress: string, address: string, systemId?: string,
  *   fleet?: Array<{nodeId: string, address: string, macAddresses?: string[]}>, live?: boolean}} params - `network`:
  *   the management network of the deployment; `fleet`: the management addresses and MACs of the other fleet nodes;
  *   `live`: the node is in service at the address.
- * @returns {{problems: string[], subnet: object|null, reservation: object|null, reserve: object|null}}
+ * @returns {{problems: string[], subnet: object|null, reservation: object|null, reserve: object|null,
+ *   superseded: {id: number}|null}}
  * @memberof ManagementAddress
  */
 const reservationOf = ({ facts, network, nodeId, macAddress, address, systemId = '', fleet = [], live = false }) => {
   const problems = [];
-  const none = (list) => ({ problems: list, subnet: null, reservation: null, reserve: null });
+  const none = (list) => ({ problems: list, subnet: null, reservation: null, reserve: null, superseded: null });
   if (facts.subnets.length !== 1)
     return none([`MAAS manages ${facts.subnets.length} subnets ${network.subnet}, not one`]);
   if (facts.reserved === null || !atLeast(facts.version, RESERVATION_VERSION))
@@ -172,9 +184,19 @@ const reservationOf = ({ facts, network, nodeId, macAddress, address, systemId =
   }
   const owners = facts.reserved.filter(({ ip }) => ip === address);
   const same = owners.find(({ mac_address: mac }) => macOf(mac) === macAddress) ?? null;
-  for (const owner of owners) if (owner !== same) problems.push(`MAAS reserves ${address} for ${owner.mac_address}`);
+  const comment = `underpost:${nodeId}`;
+  const superseded = (!live && owners.find((owner) => owner !== same && owner.comment === comment)) || null;
+  for (const owner of owners)
+    if (owner !== same && owner !== superseded) problems.push(`MAAS reserves ${address} for ${owner.mac_address}`);
   for (const mine of facts.reserved.filter(({ ip, mac_address: mac }) => macOf(mac) === macAddress && ip !== address))
     problems.push(`MAAS reserves ${mine.ip} for ${macAddress}: one MAC has one management address`);
+  if (!live)
+    for (const { mac_address: mac, last_seen: seen } of facts.discoveries.filter(({ ip }) => ip === address))
+      if (macOf(mac) !== macAddress)
+        problems.push(
+          `MAAS observed ${mac} at ${address}${seen ? ` (${seen})` : ''}: another machine takes the address. Keep the ` +
+            'reservation pool out of each other DHCP server, then delete that discovery in MAAS',
+        );
   const held = facts.used.filter((entry) => entry.ip === address);
   if (!same)
     for (const entry of held)
@@ -187,8 +209,8 @@ const reservationOf = ({ facts, network, nodeId, macAddress, address, systemId =
     problems,
     subnet: { id: subnet.id, cidr: subnet.cidr },
     reservation: same ? { id: same.id, ip: same.ip, macAddress } : null,
-    reserve:
-      problems.length || same ? null : { ip: address, macAddress, subnet: subnet.id, comment: `underpost:${nodeId}` },
+    reserve: problems.length || same ? null : { ip: address, macAddress, subnet: subnet.id, comment },
+    superseded: superseded && { id: superseded.id },
   };
 };
 
@@ -236,6 +258,24 @@ const managementAddressChoiceOf = ({ facts, network, current = '', requested = '
 };
 
 /**
+ * Why the firmware of a network-root node cannot get its address in a boot mode; empty when it can. In `dhcp` MAAS is the
+ * one DHCP server. In `static` the EEPROM holds the address, so no MAAS DHCP may give it too.
+ * @param {{networkMode: 'dhcp'|'static', network: {subnet: string, dhcpAuthority: string}}} params
+ * @returns {string[]}
+ * @memberof ManagementAddress
+ */
+const bootNetworkProblems = ({ networkMode, network }) => {
+  const { subnet, dhcpAuthority } = network;
+  const wanted = networkMode === 'static' ? 'external' : 'maas';
+  return dhcpAuthority === wanted
+    ? []
+    : [
+        `the boot network mode ${networkMode} needs dhcpAuthority ${wanted}, and the DHCP authority of ${subnet} is ` +
+          dhcpAuthority,
+      ];
+};
+
+/**
  * Why the VLAN of the management subnet cannot answer the network boot of a firmware: MAAS DHCP is off, has no
  * primary rack controller, or another DHCP server answers on the VLAN.
  * @param {object} subnet - A MAAS subnet with its `vlan`.
@@ -254,24 +294,21 @@ const bootDhcpProblems = (subnet) => {
 
 /**
  * Checks that MAAS holds the reservation of the management address of a plan, and reads its evidence. It makes no
- * reservation: `--maas-reconcile` does. A firmware network boot also needs the DHCP authority `maas` and MAAS DHCP.
+ * reservation: `--maas-reconcile` does. The boot firmware of an NFS root also needs the DHCP authority of its mode.
  * @param {{maas: Function, nodeId: string, network: object, macAddress: string, address: string,
- *   firmwareBoot?: boolean}} params - `network`: the management network of the deployment.
+ *   networkMode?: string}} params - `network`: the management network of the deployment; `networkMode`: how the boot
+ *   firmware of an NFS root gets its address, and empty for an install.
  * @returns {{problems: string[], network: object|null}}
  * @memberof ManagementAddress
  */
-const verifyManagementAddress = ({ maas, nodeId, network, macAddress, address, firmwareBoot = false }) => {
+const verifyManagementAddress = ({ maas, nodeId, network, macAddress, address, networkMode = '' }) => {
   const facts = maasAddressFacts({ maas, cidr: network.subnet });
   const checked = reservationOf({ facts, network, nodeId, macAddress, address });
   const problems = [...checked.problems];
   if (!problems.length && !checked.reservation)
     problems.push(`MAAS holds no reservation of ${address} for ${macAddress}: run --maas-reconcile first`);
-  if (firmwareBoot && network.dhcpAuthority !== 'maas')
-    problems.push(
-      `the DHCP authority of ${network.subnet} is ${network.dhcpAuthority}: a firmware network boot needs ` +
-        'dhcpAuthority maas, on a VLAN where MAAS is the only DHCP server',
-    );
-  else if (firmwareBoot && facts.subnets.length === 1) problems.push(...bootDhcpProblems(facts.subnets[0]));
+  if (networkMode) problems.push(...bootNetworkProblems({ networkMode, network }));
+  if (networkMode === 'dhcp' && facts.subnets.length === 1) problems.push(...bootDhcpProblems(facts.subnets[0]));
   if (problems.length) return { problems, network: null };
   const vlan = facts.subnets[0].vlan ?? {};
   return {
@@ -291,8 +328,11 @@ export {
   RESERVATION_VERSION,
   addressPlanProblems,
   bootDhcpProblems,
+  bootNetworkProblems,
   cidrContains,
   cidrOf,
+  cidrsOverlap,
+  hostAddressOf,
   maasAddressFacts,
   managementAddressChoiceOf,
   netmaskOf,

@@ -1,35 +1,60 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Underpost bare-metal workflow profile",
-  "description": "A reusable provisioning capability. Its file name is its id. It names no machine, address, MAC or disk.",
+  "description": "A reusable provisioning capability. Its file name is its id. It names no machine, address, MAC, disk or storage node.",
   "type": "object",
   "required": ["type", "architecture", "os", "system"],
   "additionalProperties": false,
   "properties": {
-    "type": { "enum": ["iso-ram", "chroot-container"] },
-    "architecture": { "enum": ["amd64", "arm64"] },
+    "type": {
+      "enum": ["iso-ram", "chroot-container"]
+    },
+    "architecture": {
+      "enum": ["amd64", "arm64"]
+    },
     "os": {
       "type": "object",
       "required": ["distribution", "version", "release", "repositories", "gpgKey"],
       "additionalProperties": false,
       "properties": {
-        "distribution": { "const": "rocky" },
-        "version": { "const": 9 },
-        "release": { "type": "string", "pattern": "^9\\.[0-9]{1,2}$" },
+        "distribution": {
+          "const": "rocky"
+        },
+        "version": {
+          "const": 9
+        },
+        "release": {
+          "type": "string",
+          "pattern": "^9\\.[0-9]{1,2}$"
+        },
         "repositories": {
           "type": "object",
           "required": ["baseos", "appstream"],
           "additionalProperties": false,
-          "properties": { "baseos": { "$ref": "#/$defs/httpsUrl" }, "appstream": { "$ref": "#/$defs/httpsUrl" } }
+          "properties": {
+            "baseos": {
+              "$ref": "#/$defs/httpsUrl"
+            },
+            "appstream": {
+              "$ref": "#/$defs/httpsUrl"
+            }
+          }
         },
-        "bootIso": { "$ref": "#/$defs/pinnedFile" },
+        "bootIso": {
+          "$ref": "#/$defs/pinnedFile"
+        },
         "gpgKey": {
           "type": "object",
           "required": ["url", "fingerprint"],
           "additionalProperties": false,
           "properties": {
-            "url": { "$ref": "#/$defs/httpsUrl" },
-            "fingerprint": { "type": "string", "pattern": "^[0-9A-F]{40}$" }
+            "url": {
+              "$ref": "#/$defs/httpsUrl"
+            },
+            "fingerprint": {
+              "type": "string",
+              "pattern": "^[0-9A-F]{40}$"
+            }
           }
         }
       }
@@ -38,43 +63,104 @@
       "type": "object",
       "required": ["selectionPolicy", "onAmbiguous"],
       "additionalProperties": false,
-      "properties": { "selectionPolicy": { "const": "primary-internal-v1" }, "onAmbiguous": { "const": "fail" } }
+      "properties": {
+        "selectionPolicy": {
+          "const": "primary-internal-v1"
+        },
+        "onAmbiguous": {
+          "const": "fail"
+        }
+      }
     },
     "rootfs": {
+      "description": "The network root of a chroot-container workflow. The node document names the storage node of the root.",
       "type": "object",
-      "required": ["image", "tftpPrefix", "menuentry", "interface"],
+      "required": ["image", "menuentry", "interface"],
       "additionalProperties": false,
       "properties": {
         "image": {
           "type": "string",
           "pattern": "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
         },
-        "tftpPrefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-        "menuentry": { "type": "string", "pattern": "^[A-Za-z0-9 .()_-]{1,120}$" },
-        "interface": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,14}$" },
-        "firmware": { "$ref": "#/$defs/pinnedFile" }
+        "menuentry": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9 .()_-]{1,120}$"
+        },
+        "interface": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]{1,14}$"
+        }
       }
     },
-    "system": { "$ref": "#/$defs/system" }
+    "boot": {
+      "description": "The boot adapter of a chroot-container workflow. An adapter with its own firmware also names the machines it boots, and the pinned firmware archive with the files the boot service publishes from it.",
+      "type": "object",
+      "required": ["adapter"],
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "enum": ["pftf-rpi4-uefi", "uefi-pxe"]
+        },
+        "hardware": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/model"
+          }
+        },
+        "firmware": {
+          "$ref": "#/$defs/pinnedFile"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+          }
+        }
+      }
+    },
+    "system": {
+      "$ref": "#/$defs/system"
+    }
   },
   "$defs": {
-    "httpsUrl": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/\\S*$" },
+    "httpsUrl": {
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/\\S*$"
+    },
     "pinnedFile": {
       "type": "object",
       "required": ["url", "sha256"],
       "additionalProperties": false,
       "properties": {
-        "url": { "$ref": "#/$defs/httpsUrl" },
-        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "url": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
       }
     },
     "system": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "timezone": { "type": "string", "pattern": "^[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}$" },
-        "keyboard": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" }
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}$"
+        },
+        "keyboard": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,32}$"
+        }
       }
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$"
     }
   }
 }

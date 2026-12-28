@@ -2,9 +2,9 @@
  * The typed Kubernetes membership of a commissioned node, as the executor runs it. On a control-plane node: the proof
  * that it is the control plane of the cluster of the plan, a bootstrap token for one node with a 15-minute lifetime,
  * its revocation, the role of a worker, the removal of a worker that runs no workload, and the read of the membership
- * of a node with the endpoint, certificate and versions of the cluster. On the node: one join from a root-only join
- * file, and the reset of a worker that left. A token travels in the request body only; this module writes it to no
- * log and no record.
+ * of a node with the endpoint, certificate and versions of the cluster. On the node: its preparation with no token, one
+ * join from a root-only join file, and the reset of a worker that left. A token travels in the request body only; this
+ * module writes it to no log and no record.
  * @module packages/underpost-cli/src/server/provisioning/cluster-membership.js
  * @namespace ClusterMembership
  */
@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { runCommandSync } from '@underpostnet/runtime/process';
-import { chunksWithin } from '../auth/request-body.js';
+import { readBody } from '../auth/request-body.js';
 import { evictableOf, hostsOf, podSummaryOf } from '../cluster/lifecycle-maintenance.js';
 
 /** The lifetime of a bootstrap token. */
@@ -25,6 +25,10 @@ const CA_CERT = '/etc/kubernetes/pki/ca.crt';
 const API_SERVER_CERT = '/etc/kubernetes/pki/apiserver.crt';
 const TOKEN = /^[a-z0-9]{6}\.[a-z0-9]{16}$/;
 const CERTIFICATE_KEY = /^[0-9a-f]{64}$/;
+
+/** The taint that keeps workloads off a worker from its join until the commissioning outcome is `ready`. */
+const COMMISSIONING_TAINT = Object.freeze({ key: 'underpost.net/commissioning', effect: 'NoSchedule' });
+const TAINT = `${COMMISSIONING_TAINT.key}:${COMMISSIONING_TAINT.effect}`;
 
 const refusal = (message) => Object.assign(new Error(`[cluster-membership] ${message}`), { expected: true, code: 1 });
 
@@ -108,6 +112,7 @@ const caHashOf = ({ readFile = fs.readFileSync } = {}) => {
 
 /**
  * Issues a bootstrap token for one node of the cluster of the plan, and the certificate key of a control-plane join.
+ * A worker the cluster has already, which joins with a new root, gets the {@link COMMISSIONING_TAINT} again.
  * @param {{nodeName: string, clusterFingerprint: string, controlPlane: boolean, run?: Function, readFile?: Function,
  *   now?: Date}} params
  * @returns {{tokenId: string, token: string, expiresAt: string, caHash: string, certificateKey: string}}
@@ -122,6 +127,7 @@ const issueJoinToken = ({
   now = new Date(),
 }) => {
   assertCluster({ clusterFingerprint, run });
+  if (!controlPlane && nodeOf(run, nodeName)) kubectl(run, ['taint', 'node', nodeName, '--overwrite', TAINT]);
   const token = required(run, 'kubeadm', [
     'token',
     'create',
@@ -201,14 +207,17 @@ const joinVersionsOf = ({ versions }) => {
 };
 
 /**
- * Revokes a bootstrap token, and the uploaded control-plane certificates of a control-plane join.
+ * Revokes a bootstrap token, and the uploaded control-plane certificates of a control-plane join. The cluster removes
+ * an expired token itself: a token it does not have is revoked.
  * @param {{tokenId: string, clusterFingerprint: string, controlPlane: boolean, run?: Function}} params
  * @returns {{tokenId: string, revoked: true}}
  * @memberof ClusterMembership
  */
 const revokeJoinToken = ({ tokenId, clusterFingerprint, controlPlane, run = runCommandSync }) => {
   assertCluster({ clusterFingerprint, run });
-  required(run, 'kubeadm', ['token', 'delete', tokenId]);
+  const deleted = run('kubeadm', ['token', 'delete', tokenId], quiet);
+  if (deleted.code !== 0 && !/not found/i.test(`${deleted.stderr}`))
+    throw refusal(`kubeadm token exited ${deleted.code}: ${`${deleted.stderr}`.trim().slice(-300)}`);
   if (controlPlane)
     required(run, 'kubectl', [
       '--kubeconfig',
@@ -224,7 +233,8 @@ const revokeJoinToken = ({ tokenId, clusterFingerprint, controlPlane, run = runC
 };
 
 /**
- * Gives a member of the cluster of the plan the role `worker`: the API server lets no kubelet set its own role.
+ * Gives a member of the cluster of the plan the role `worker` and removes its {@link COMMISSIONING_TAINT}: the API
+ * server lets no kubelet do either one.
  * @param {{nodeName: string, clusterFingerprint: string, run?: Function}} params
  * @returns {{nodeName: string, role: 'worker'}}
  * @memberof ClusterMembership
@@ -232,8 +242,15 @@ const revokeJoinToken = ({ tokenId, clusterFingerprint, controlPlane, run = runC
 const assignWorkerRole = ({ nodeName, clusterFingerprint, run = runCommandSync }) => {
   assertCluster({ clusterFingerprint, run });
   kubectl(run, ['label', 'node', nodeName, '--overwrite', 'node-role.kubernetes.io/worker=worker']);
+  if (taintedNode(nodeOf(run, nodeName))) kubectl(run, ['taint', 'node', nodeName, `${TAINT}-`]);
   return { nodeName, role: 'worker' };
 };
+
+/** Whether a node object holds the {@link COMMISSIONING_TAINT}. */
+const taintedNode = (node) =>
+  (node?.spec?.taints ?? []).some(
+    ({ key, effect }) => key === COMMISSIONING_TAINT.key && effect === COMMISSIONING_TAINT.effect,
+  );
 
 /** A node object, or null when the cluster has none of that name. */
 const nodeOf = (run, nodeName) => {
@@ -345,17 +362,8 @@ const membershipOf = ({ nodeName, clusterFingerprint, run = runCommandSync, read
  * @returns {Promise<{token: string, certificateKey: string}>}
  * @memberof ClusterMembership
  */
-const readJoinSecret = async ({ body, sha256, deadlineMs = 30 * 1000 }) => {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of chunksWithin(body, deadlineMs, 'the join secret')) {
-    size += chunk.length;
-    if (size > 1024) throw refusal('the join secret is longer than 1 KiB');
-    chunks.push(chunk);
-  }
-  const data = Buffer.concat(chunks);
-  if (crypto.createHash('sha256').update(data).digest('hex') !== sha256)
-    throw refusal('the join secret is not the secret of the request');
+const readJoinSecret = async ({ body, sha256, deadlineMs }) => {
+  const data = await readBody({ body, sha256, limit: 1024, label: 'the join secret', deadlineMs });
   const { token = '', certificateKey = '' } = JSON.parse(`${data}`);
   if (!TOKEN.test(token)) throw refusal('the join secret holds no bootstrap token');
   if (certificateKey && !CERTIFICATE_KEY.test(certificateKey)) throw refusal('the certificate key is malformed');
@@ -363,28 +371,33 @@ const readJoinSecret = async ({ body, sha256, deadlineMs = 30 * 1000 }) => {
 };
 
 /**
- * The text of the join file of `kubeadm-node-setup.sh`, from valid arguments and the secret.
+ * The text of the join file of `kubeadm-node-setup.sh`, from valid arguments and the secret. A preparation names the
+ * package versions only.
  * @param {object} args - Valid arguments of a `cluster-join` request.
- * @param {{token: string, certificateKey: string}} secret
+ * @param {{token: string, certificateKey: string}|null} secret - Null for `prepare-member`.
  * @returns {string}
  * @memberof ClusterMembership
  */
 const joinFileText = (args, secret) =>
   [
-    `ENDPOINT=${args.endpoint}`,
-    `TOKEN=${secret.token}`,
-    `CA_HASH=${args.caHash}`,
-    `NODE_NAME=${args.nodeName}`,
+    ...(secret
+      ? [`ENDPOINT=${args.endpoint}`, `TOKEN=${secret.token}`, `CA_HASH=${args.caHash}`, `NODE_NAME=${args.nodeName}`]
+      : []),
     `KUBERNETES_VERSION=${args.kubernetesVersion}`,
     `CRIO_VERSION=${args.crioVersion}`,
     ...(args.operation === 'join-control-plane'
       ? [`CERTIFICATE_KEY=${secret.certificateKey}`, `ADVERTISE_ADDRESS=${args.advertiseAddress}`]
       : []),
+    ...(args.operation === 'join-worker' ? [`TAINT=${TAINT}`] : []),
     '',
   ].join('\n');
 
 /** The setup mode of each membership operation. */
-const SETUP_MODES = Object.freeze({ 'join-worker': '--worker', 'join-control-plane': '--control-plane-join' });
+const SETUP_MODES = Object.freeze({
+  'prepare-member': '--prepare',
+  'join-worker': '--worker',
+  'join-control-plane': '--control-plane-join',
+});
 
 /**
  * Runs one membership operation of this node from a root-only join file, which lives for the run only.
@@ -394,7 +407,7 @@ const SETUP_MODES = Object.freeze({ 'join-worker': '--worker', 'join-control-pla
  */
 const runMembershipOperation = async ({ args, body, engineRoot, start, env }) => {
   const script = nodePath.join(engineRoot, 'packages/underpost-cli/scripts/kubeadm-node-setup.sh');
-  const secret = await readJoinSecret({ body, sha256: args.secretSha256 });
+  const secret = args.operation === 'prepare-member' ? null : await readJoinSecret({ body, sha256: args.secretSha256 });
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-join-'));
   try {
     const file = nodePath.join(scratch, 'join.env');
@@ -411,6 +424,7 @@ const runMembershipOperation = async ({ args, body, engineRoot, start, env }) =>
 };
 
 export {
+  COMMISSIONING_TAINT,
   LOOPBACK,
   TOKEN_TTL_MS,
   assignWorkerRole,

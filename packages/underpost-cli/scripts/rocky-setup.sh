@@ -56,6 +56,16 @@ if [[ "${INSTALL_DEV:-}" =~ ^(1|y|yes|true)$ ]]; then
   INSTALL_DEV=1
 fi
 
+# NFS stores no file capability: on an NFS root, dnf installs a package without its capabilities.
+DNF_CONFIG=${DNF_CONFIG:-/etc/dnf/dnf.conf}
+if [ "$(stat -f -c %T /)" = nfs ] && ! grep -q '^tsflags=.*nocaps' "$DNF_CONFIG"; then
+  if grep -q '^tsflags=' "$DNF_CONFIG"; then
+    sed -i 's/^tsflags=.*/&,nocaps/' "$DNF_CONFIG"
+  else
+    echo 'tsflags=nocaps' >> "$DNF_CONFIG"
+  fi
+fi
+
 # Refresh cache and install basic packages
 echo "[+] Refreshing DNF cache..."
 dnf makecache --refresh -y

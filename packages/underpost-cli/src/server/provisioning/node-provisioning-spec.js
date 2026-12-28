@@ -18,14 +18,19 @@ import { isIP } from 'node:net';
 import { nodeCapabilitiesOf } from '@underpostnet/runtime/edge';
 import { canonicalJson } from '../runtime/canonical-json.js';
 import { authorityFingerprint, bindingsOf, sshPublicKeyOf } from '../auth/policy.js';
+import { bootAdapterProblems, bootMachineProblems } from './boot-adapters.js';
 import { rockyPackages } from './rocky-baseline.js';
 import { KUBEADM_TOPOLOGY } from '../auth/executor-actions.js';
+import { HYPERVISOR_DEFAULTS, HYPERVISOR_PROFILE, LXD_K3S_TOPOLOGY } from '../hypervisor/hypervisor-profile.js';
 import { cidrContains } from './management-address.js';
 
-/** The format of the spec. Schema 6: a resolved workflow profile and a static, MAAS-reserved management address. */
-const PROVISIONING_SCHEMA = 6;
+/**
+ * The format of the spec of each workflow type. Schema 6: a resolved workflow profile and a static, MAAS-reserved
+ * management address. Schema 8: also the boot section, the NFS target and the hardware model of a diskless NFS root.
+ */
+const PROVISIONING_SCHEMAS = Object.freeze({ 'iso-ram': 6, 'chroot-container': 8 });
 
-/** The workflow types: a Rocky install to disk, and a node-specific Rocky NFS root with a local state volume. */
+/** The workflow types: a Rocky install to disk, and a node-specific Rocky NFS root with its state on NFS. */
 const WORKFLOW_TYPES = Object.freeze(['iso-ram', 'chroot-container']);
 
 /** The boot trusts each workflow type can have: see {@link trustProfileOf}. */
@@ -35,7 +40,13 @@ const TRUST_PROFILES = Object.freeze({
 });
 
 /** The roles a bare-metal commissioning can give: a hub is a rented edge host, never installed from here. */
-const COMMISSIONED_ROLES = Object.freeze(['control', 'worker', 'workstation']);
+const COMMISSIONED_ROLES = Object.freeze(['control', 'worker', 'hypervisor', 'workstation']);
+
+/** The host profiles that `--configure` declares, each with its role and the capabilities of its node document. */
+const HOST_PROFILES = Object.freeze({
+  'kubeadm-worker': Object.freeze({ role: 'worker', capabilities: Object.freeze([]) }),
+  [HYPERVISOR_PROFILE]: HYPERVISOR_DEFAULTS.node,
+});
 
 /** The node group of each Kubernetes role in `conf.cluster.json`. */
 const CLUSTER_GROUP_OF_ROLE = Object.freeze({ control: 'control', worker: 'workers' });
@@ -44,13 +55,13 @@ const CLUSTER_GROUP_OF_ROLE = Object.freeze({ control: 'control', worker: 'worke
 const CLUSTER_OPERATIONS = Object.freeze(['none', 'bootstrap-control-plane', 'join-worker', 'join-control-plane']);
 
 /**
- * The cluster topologies of the fleet, each with its machines and its Kubernetes distribution. A commissioned node
- * that requests a membership is of {@link KUBEADM_TOPOLOGY}: K3s VMs come from `underpost lxd`, Kind from the
- * workstation sandbox, and neither is commissioned here.
+ * The cluster topologies of the fleet, each with its machines and its Kubernetes distribution. A commissioned host
+ * that requests a membership is of {@link KUBEADM_TOPOLOGY}. The VMs of a hypervisor are of {@link LXD_K3S_TOPOLOGY}
+ * and come from its topology plan. Kind comes from the workstation sandbox.
  */
 const CLUSTER_TOPOLOGIES = Object.freeze({
   [KUBEADM_TOPOLOGY]: Object.freeze({ machines: 'physical', distribution: 'kubeadm' }),
-  'vm-k3s': Object.freeze({ machines: 'lxd-vm', distribution: 'k3s' }),
+  [LXD_K3S_TOPOLOGY]: Object.freeze({ machines: 'lxd-vm', distribution: 'k3s' }),
   'workstation-kind': Object.freeze({ machines: 'docker', distribution: 'kind' }),
 });
 
@@ -71,7 +82,8 @@ const NODE_ID = /^[a-z0-9][a-z0-9.-]{0,252}$/;
 const MAC_ADDRESS = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const DISK_BY_ID = /^\/dev\/disk\/by-id\/[A-Za-z0-9._:-]+$/;
 const PINNED_IMAGE = /^[a-z0-9.-]+(:[0-9]+)?\/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
-const TFTP_PREFIX = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const STABLE_DEVICE = /^\/dev\/disk\/by-(id|uuid)\/[A-Za-z0-9._:-]+$/;
+const HOST_PATH = /^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
 const IPV4 = /^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$/;
 const INTERFACE = /^[a-z][a-z0-9]{1,14}$/;
 const GPG_FINGERPRINT = /^[0-9A-F]{40}$/;
@@ -138,7 +150,7 @@ const provisioningSpecOf = ({
     : clusterOperationOf({ role: node.role, nodeId, groups });
   const nfsRoot = config.workflow.type === 'chroot-container';
   return {
-    schemaVersion: PROVISIONING_SCHEMA,
+    schemaVersion: PROVISIONING_SCHEMAS[config.workflow.type],
     // The SHA-256 of the canonical JSON of each source document, as this spec read it.
     provenance: {
       node: digestOf(node),
@@ -158,7 +170,7 @@ const provisioningSpecOf = ({
     },
     controller: { nodeId: config.controller.nodeId },
     workflow: { ...config.workflow },
-    hardware: { architecture: config.architecture, macAddresses },
+    hardware: { architecture: config.architecture, macAddresses, ...(nfsRoot ? { model: config.machine.model } : {}) },
     os: {
       distribution: config.os.distribution,
       version: `${config.os.version}`,
@@ -169,9 +181,10 @@ const provisioningSpecOf = ({
       gpgKey: { url: config.os.gpgKey.url, fingerprint: config.os.gpgKey.fingerprint },
     },
     storage: config.storage ? { ...config.storage } : null,
-    // The NFS root of a chroot-container node: its pinned image, its TFTP tree, its pinned boot firmware and the
-    // local state volume.
+    // The NFS root of a chroot-container node: its pinned image and its NFS target, which also holds its state.
     rootfs: config.rootfs ? { ...config.rootfs } : null,
+    // The boot adapter, the address mode and TFTP directory, and the TFTP server of the node.
+    ...(nfsRoot ? { boot: { ...config.boot } } : {}),
     // The MAAS-reserved management address, which the node configures statically.
     network: { ...config.network, dnsServers: [...config.network.dnsServers] },
     wireguard: {
@@ -232,9 +245,12 @@ const administratorsOf = (spec) =>
 const provisioningSpecProblems = (spec) => {
   const problems = [];
   const need = (condition, problem) => condition || problems.push(problem);
-  const { identity, workflow, hardware, os, storage, rootfs, network, wireguard, ssh, auth, system, cluster, sources } =
-    spec;
-  need(spec.schemaVersion === PROVISIONING_SCHEMA, `schemaVersion is not ${PROVISIONING_SCHEMA}`);
+  const { identity, workflow, hardware, os, storage, rootfs, boot, network } = spec;
+  const { wireguard, ssh, auth, system, cluster, sources } = spec;
+  need(
+    Boolean(spec.schemaVersion) && spec.schemaVersion === PROVISIONING_SCHEMAS[workflow.type],
+    `schemaVersion is not ${PROVISIONING_SCHEMAS[workflow.type]}`,
+  );
   need(NODE_ID.test(`${identity.nodeId}`), `node id '${identity.nodeId}' is not a node name`);
   need(
     identity.hostname === identity.nodeId,
@@ -289,19 +305,32 @@ const provisioningSpecProblems = (spec) => {
       PINNED_IMAGE.test(`${rootfs?.image}`),
       `rootfs.image '${rootfs?.image}' is no image pinned by its @sha256: digest`,
     );
-    need(
-      TFTP_PREFIX.test(`${rootfs?.tftpPrefix}`),
-      `rootfs.tftpPrefix '${rootfs?.tftpPrefix}' is no TFTP directory name`,
-    );
     need(INTERFACE.test(`${rootfs?.interface}`), `rootfs.interface '${rootfs?.interface}' is no interface name`);
+    const adapterProblems = bootAdapterProblems(boot, hardware.architecture);
+    problems.push(...(adapterProblems.length ? adapterProblems : bootMachineProblems({ boot, model: hardware.model })));
     need(
-      !rootfs?.firmware || (httpsUrl(rootfs.firmware.url) && DIGEST.test(`${rootfs.firmware.sha256}`)),
-      'rootfs.firmware is no HTTPS URL with the SHA-256 of the firmware archive',
+      !boot?.staticNetwork || boot.staticNetwork.address === network.address,
+      'the static boot address is not the management address of the node',
     );
+    const storageNode = rootfs?.storage ?? {};
     need(
-      DISK_BY_ID.test(`${rootfs?.stateDevice}`),
-      'provisioning.disk.byId names no /dev/disk/by-id/ state volume: an NFS root keeps its identity on a local disk',
+      storageNode.kind === 'nfs' &&
+        HOST_PATH.test(`${storageNode.exportRoot}`) &&
+        HOST_PATH.test(`${storageNode.mountPoint}`) &&
+        STABLE_DEVICE.test(`${storageNode.device}`) &&
+        Boolean(storageNode.serial) &&
+        storageNode.minFreeBytes > 0 &&
+        storageNode.runtimeBytes > 0,
+      'rootfs.storage names no export root on a persistent mount of a stable device',
     );
+    for (const [name, endpoint] of Object.entries({ 'the NFS target': storageNode, 'the boot service': boot?.service }))
+      need(
+        NODE_ID.test(`${endpoint?.nodeId}`) &&
+          endpoint.nodeId !== identity.nodeId &&
+          IPV4.test(`${endpoint.address}`) &&
+          endpoint.address !== network.address,
+        `${name} is no other node with a management address`,
+      );
     need(!storage, 'an NFS root installs no disk: it has no storage policy');
   } else {
     need(
@@ -319,7 +348,7 @@ const provisioningSpecProblems = (spec) => {
       !storage?.device || DISK_BY_ID.test(storage.device),
       'provisioning.disk.byId names no /dev/disk/by-id/ device',
     );
-    need(!rootfs, 'a disk install has no NFS root');
+    need(!rootfs && !boot, 'a disk install has no NFS root and no boot adapter');
   }
   need(
     NODE_ID.test(`${spec.controller?.nodeId}`) && spec.controller.nodeId !== identity.nodeId,
@@ -372,7 +401,12 @@ const provisioningSpecProblems = (spec) => {
       `a ${identity.role} is in node group '${group}' of ${cluster.environment} with a kubernetesNodeName; ` +
         `it is in '${cluster.group || 'none'}'`,
     );
-  else need(!cluster.group, `a ${identity.role} is in no node group of the cluster`);
+  else
+    need(
+      !cluster.group,
+      `${identity.nodeId} has two topologies: the role ${identity.role} of its node document and the node group ` +
+        `'${cluster.group}' of ${cluster.environment} in conf.cluster.json`,
+    );
   need(!cluster.withoutCluster || Boolean(group), `a ${identity.role} has no membership to leave out`);
   need(CLUSTER_OPERATIONS.includes(cluster.operation), `cluster operation '${cluster.operation}' is unknown`);
   need(
@@ -411,8 +445,9 @@ export {
   CLUSTER_OPERATIONS,
   CLUSTER_TOPOLOGIES,
   COMMISSIONED_ROLES,
+  HOST_PROFILES,
   MAC_ADDRESS,
-  PROVISIONING_SCHEMA,
+  PROVISIONING_SCHEMAS,
   STORAGE_POLICY,
   TRUST_PROFILES,
   WORKFLOW_TYPES,

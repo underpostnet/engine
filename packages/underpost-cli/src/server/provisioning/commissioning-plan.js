@@ -3,8 +3,8 @@
  * the provisioning spec, the MAAS provisioning controller and the authority, the management network MAAS resolved,
  * the one-time commissioning key of the node and the digest of each artifact of its type ({@link ARTIFACTS_OF_TYPE}).
  * The plan of an `iso-ram` node authorizes the install of the one disk that its storage policy selects, and nothing
- * else. The plan of a `chroot-container` node binds the signed manifest of its NFS root release and authorizes no
- * disk write. It is canonical JSON, signed in the namespace {@link COMMISSIONING_NAMESPACE}, and holds public keys and
+ * else. The plan of a `chroot-container` node binds the signed manifest of its NFS root release, the boot service and
+ * the NFS target of its spec, and authorizes no disk write. It is canonical JSON, signed in the namespace {@link COMMISSIONING_NAMESPACE}, and holds public keys and
  * digests only: no password, private key or token. The session token stays on the boot medium or in the NFS root of
  * the node, and beside the commissioning key of the authority: {@link bootProofOf} proves the boot with it, and it
  * opens the `console` artifact, the sealed password hashes of the console logins.
@@ -21,7 +21,7 @@ import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import { canonicalJson } from '../runtime/canonical-json.js';
 import { sshPublicKeyOf } from '../auth/policy.js';
 import { signReleaseFile, verifyReleaseFile } from '../release/private-release-manifest.js';
-import { provisioningSpecDigest, provisioningSpecProblems } from './node-provisioning-spec.js';
+import { PROVISIONING_SCHEMAS, provisioningSpecDigest, provisioningSpecProblems } from './node-provisioning-spec.js';
 import { cidrContains } from './management-address.js';
 import { rootfsManifestProblems } from './nfs-root.js';
 
@@ -29,7 +29,8 @@ import { rootfsManifestProblems } from './nfs-root.js';
 const COMMISSIONING_NAMESPACE = 'underpost-commissioning';
 
 const PLAN_KIND = 'underpost-commissioning-plan';
-const PLAN_SCHEMA = 6;
+/** The format of the plan of each workflow type, which follows the format of its spec. */
+const PLAN_SCHEMAS = PROVISIONING_SCHEMAS;
 const PLAN_ID = /^cp-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{6}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 
@@ -66,6 +67,7 @@ const PLAN_FILES = Object.freeze({
   inventory: 'inventory.json',
   record: 'record.json',
   report: 'report.json',
+  log: 'run.log',
 });
 
 /** The commissioning directory of the state root of this account. */
@@ -106,10 +108,10 @@ const keyOf = (line) => {
 
 /**
  * A plan, unsigned.
- * @param {{spec: object, controller: {nodeId: string, address: string, bootUrl?: string, publicKey?: string},
+ * @param {{spec: object, controller: {nodeId: string, address?: string, bootUrl?: string, publicKey?: string},
  *   network: object, authority: string, commissioningKey: string, artifacts: object, lifetimeMs?: number, now?: Date,
  *   random?: Buffer}} params - `controller`: an `iso-ram` controller serves the boot over `bootUrl` and reaches the
- *   installer with the key of `publicKey`; `network`: the management network the controller read from MAAS;
+ *   installer with the key of `publicKey`, and the one of an NFS root only observes the machine in MAAS; `network`: the management network the controller read from MAAS;
  *   `authority`: its IPv4 address on the provisioning path; `commissioningKey`: the public key of the one-time key of
  *   the node; `artifacts`: the texts of the {@link ARTIFACTS_OF_TYPE} of the workflow type.
  * @returns {object}
@@ -131,7 +133,7 @@ const commissioningPlanOf = ({
   const install = workflowType === 'iso-ram';
   return {
     kind: PLAN_KIND,
-    schemaVersion: PLAN_SCHEMA,
+    schemaVersion: PLAN_SCHEMAS[workflowType],
     planId: planIdOf(now, random),
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + lifetimeMs).toISOString(),
@@ -148,7 +150,7 @@ const commissioningPlanOf = ({
           bootUrl: controller.bootUrl,
           ...keyOf(controller.publicKey),
         }
-      : { nodeId: controller.nodeId, address: controller.address },
+      : { nodeId: controller.nodeId },
     ...(install ? {} : { rootfs: { releaseId: JSON.parse(artifacts.rootfs).releaseId } }),
     network,
     authority: { address: authority, fingerprint: spec.auth.authority.fingerprint },
@@ -173,7 +175,9 @@ const commissioningPlanDigest = (document) => sha256(canonicalJson(document));
  * @memberof CommissioningPlan
  */
 const commissioningPlanProblems = (plan, { now = new Date(), artifacts } = {}) => {
-  if (plan?.kind !== PLAN_KIND || plan.schemaVersion !== PLAN_SCHEMA) return [`not a ${PLAN_KIND} ${PLAN_SCHEMA}`];
+  const schema = PLAN_SCHEMAS[plan?.workflowType];
+  if (plan?.kind !== PLAN_KIND || !schema || plan.schemaVersion !== schema)
+    return [`not a ${PLAN_KIND} ${schema ?? Object.values(PLAN_SCHEMAS).join(' or ')}`];
   const problems = [...provisioningSpecProblems(plan.spec)];
   const need = (condition, problem) => condition || problems.push(problem);
   need(PLAN_ID.test(`${plan.planId}`), `plan id '${plan.planId}' is malformed`);
@@ -199,7 +203,6 @@ const commissioningPlanProblems = (plan, { now = new Date(), artifacts } = {}) =
       canonicalJson(plan.approval ?? null) === canonicalJson({ destructive: false, specDigest: plan.specDigest }),
       'the plan of an NFS root approves a disk write',
     );
-  need(isIP(`${plan.controller?.address}`) === 4, 'the plan names no IPv4 controller');
   need(
     plan.controller?.nodeId === plan.spec.controller.nodeId,
     `the plan names controller ${plan.controller?.nodeId}, not ${plan.spec.controller.nodeId} of its spec`,
@@ -215,13 +218,18 @@ const commissioningPlanProblems = (plan, { now = new Date(), artifacts } = {}) =
     network.reservation?.ip === address && network.reservation?.macAddress === macAddress,
     'the plan holds no MAAS reservation of its management address',
   );
-  if (install)
+  if (install) {
+    need(isIP(`${plan.controller?.address}`) === 4, 'the plan names no IPv4 controller');
     need(
       `${plan.controller?.bootUrl}` ===
         `http://${plan.controller?.address}:${/:([0-9]{1,5})\//.exec(`${plan.controller?.bootUrl}`)?.[1]}/${plan.nodeId}`,
       'the plan names no http://<controller>:<port>/<node> boot URL of its controller',
     );
-  else need(!Object.hasOwn(plan.controller ?? {}, 'bootUrl'), 'the plan of an NFS root names a boot URL');
+  } else
+    need(
+      canonicalJson(Object.keys(plan.controller ?? {})) === canonicalJson(['nodeId']),
+      'the plan of an NFS root gives its controller more than its node id',
+    );
   need(isIP(`${plan.authority?.address}`) === 4, 'the plan names no IPv4 authority address');
   need(plan.authority?.fingerprint === plan.spec.auth.authority.fingerprint, 'the plan names another authority');
   const fingerprints = [];
@@ -258,7 +266,6 @@ const commissioningPlanProblems = (plan, { now = new Date(), artifacts } = {}) =
     if (manifest) {
       problems.push(...rootfsManifestProblems(manifest, plan.spec).map((problem) => `rootfs: ${problem}`));
       need(manifest.releaseId === plan.rootfs?.releaseId, 'the plan names another release than its manifest');
-      need(manifest.server === plan.controller?.address, 'the release boots from another server than the controller');
     }
   }
   return problems;

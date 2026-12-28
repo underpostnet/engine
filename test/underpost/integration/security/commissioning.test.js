@@ -51,10 +51,10 @@ import {
   receivePlan,
   receivedPlanOf,
   runControllerStages,
-  runNfsRootControllerStages,
 } from '../../../../packages/underpost-cli/src/server/provisioning/commissioning-controller.js';
 import {
   createCommissioningPlan,
+  enrollStream,
   sealedLogins,
   runAuthorityStages,
   withdrawMember,
@@ -63,7 +63,7 @@ import { kickstartLibrary } from '../../../../packages/underpost-cli/src/cli/kic
 import {
   clusterOperationsOf,
   sendPlan,
-  consoleAccountOf,
+  consoleLoginsOf,
   putInService,
   newPasswordHash,
   syncControllerRecord,
@@ -77,6 +77,7 @@ import {
   bootSignerOf,
   buildCommissioningMedium,
   buildIpxeBoot,
+  buildIpxeIso,
   fileDigest,
   stageIpxeBoot,
   verifyBootIsoChecksum,
@@ -84,11 +85,18 @@ import {
 import {
   DISK,
   NETWORK,
+  NFS_RELEASE,
+  nfsRootBuildOf,
   nfsRootDocuments,
   policyOf,
   provisioningDocuments,
 } from '../../support/provisioning-fixtures.js';
-import { STATE_VOLUME, rootfsManifestOf } from '../../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
+import {
+  NODE_STATE,
+  stateConfigOf,
+  machineIdOf,
+  rootfsManifestOf,
+} from '../../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
 import { canonicalJson } from '../../../../packages/underpost-cli/src/server/runtime/canonical-json.js';
 
 const ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -108,6 +116,9 @@ const TOKEN_OF_ENROLLMENT = {
 let scratch;
 let authority;
 let controllerKey;
+
+/** The `space` answer of a node with room for its first pair and its packages. */
+const SPACE = { free: 8 * 1024 ** 3, engine: { free: 30 * 1024 ** 3, inodes: 1e7 } };
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
@@ -307,18 +318,46 @@ const controller = ({ directory, machine, scanned = HOST_FINGERPRINT, address = 
 
 const passed = (record) => record.entries.filter(({ result }) => result === 'passed').map(({ stage }) => stage);
 
-describe('the console account of a user without privilege', () => {
-  it('takes one user with a SHA-512 crypt hash, and refuses root and an account of the policy', () => {
+describe('the console logins of a node', () => {
+  const spec = {
+    identity: { nodeId: 'node-w' },
+    system: { keyboard: 'latam' },
+    auth: {
+      bindings: [
+        { principalId: 'user:operator', unixUsername: 'underpost-operator', privilege: 'break-glass' },
+        { principalId: 'service:event-dispatcher', unixUsername: 'underpost-event', privilege: 'executor' },
+      ],
+    },
+  };
+  const password = vi.fn(() => '$6$typed$hash');
+  const read = (lines, ...consoleUsers) => {
     const file = nodePath.join(scratch, 'console-account');
-    const spec = { identity: { nodeId: 'node-w' }, auth: { bindings: [{ unixUsername: 'underpost-operator' }] } };
-    const read = (line) => {
-      fs.writeFileSync(file, `${line}\n`);
-      return consoleAccountOf(file, spec);
-    };
-    expect(read('visitor:$6$salt$hash')).toEqual({ user: 'visitor', hash: '$6$salt$hash' });
+    fs.writeFileSync(file, `${lines}\n`);
+    password.mockClear();
+    return consoleLoginsOf({ file, spec, consoleUsers, password });
+  };
+  const VISITOR = { user: 'visitor', hash: '$6$salt$hash' };
+
+  it('asks the password of the administrator, and takes the one of another user from the file', () => {
+    expect(read('visitor:$6$salt$hash')).toEqual([{ user: 'underpost-operator', hash: '$6$typed$hash' }, VISITOR]);
+    expect(password).toHaveBeenCalledExactlyOnceWith({
+      user: 'underpost-operator',
+      nodeId: 'node-w',
+      keyboard: 'latam',
+    });
+  });
+
+  it('asks nothing when the file holds the administrator too', () => {
+    const lines = 'visitor:$6$salt$hash\nunderpost-operator:$6$salt$admin';
+    expect(read(lines, 'visitor')).toEqual([{ user: 'underpost-operator', hash: '$6$salt$admin' }, VISITOR]);
+    expect(password).not.toHaveBeenCalled();
+  });
+
+  it('refuses root, clear text, a service account and another user than the console accounts of the policy', () => {
     for (const line of ['root:$6$salt$hash', 'visitor:clear text', ''])
-      expect(() => read(line)).toThrow(/no <user>:<SHA-512 crypt hash> line/);
-    expect(() => read('underpost-operator:$6$salt$hash')).toThrow(/an account of the policy on node-w/);
+      expect(() => read(line)).toThrow(/no <user>:<SHA-512 crypt hash>/);
+    expect(() => read('underpost-event:$6$salt$hash')).toThrow(/a service account of the policy on node-w/);
+    expect(() => read('visitor:$6$salt$hash', 'admin', 'guest')).toThrow(/declares admin, guest on node-w/);
   });
 });
 
@@ -336,19 +375,23 @@ shown = b""
 for line in sys.argv[1].split(","):
     while not shown.endswith(b": "):
         shown += os.read(terminal, 1)
+    sys.stderr.write(shown.decode())
     os.write(terminal, line.encode() + b"\\n")
     shown = b""
 output = os.read(read, 4096)
 sys.stdout.write(output.decode())
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))`;
+  let prompts;
   const typed = (...lines) =>
     newPasswordHash({
       user: 'underpost-operator',
       nodeId: 'node-w',
+      keyboard: 'latam',
       run: (command, args) => {
         const result = childProcess.spawnSync('python3', ['-c', TERMINAL, lines.join(','), command, ...args], {
           encoding: 'utf8',
         });
+        prompts = result.stderr;
         return { code: result.status, stdout: result.stdout };
       },
     });
@@ -357,6 +400,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))`;
     const password = 'fixture password';
     const hash = typed('short', 'short', password, 'another password', password, password);
     const salt = /^\$6\$([^$]+)\$/.exec(hash)[1];
+    expect(prompts).toContain("New password of underpost-operator on node-w, on its 'latam' keyboard");
     expect(
       childProcess.execFileSync('openssl', ['passwd', '-6', '-salt', salt, '-stdin'], {
         input: `${password}\n`,
@@ -449,6 +493,18 @@ describe('the controller stages', () => {
     const scan = async () => (++scans < 4 ? null : { key: EPHEMERAL_KEY, fingerprint: HOST_FINGERPRINT });
     const record = await controller({ directory: signed.directory, machine, scan });
     expect(scans).toBe(4);
+    expect(passed(record).at(-1)).toBe('installed');
+  });
+
+  it('counts the limit of the SSH wait from the last byte of the boot files', async () => {
+    const signed = signedPlan();
+    const machine = ephemeral(signed);
+    const answersAt = Date.now() + 100;
+    const scan = async () => (Date.now() < answersAt ? null : { key: EPHEMERAL_KEY, fingerprint: HOST_FINGERPRINT });
+    const slow = { scan, bootTimeoutMs: 30, pollMs: 5 };
+    await expect(controller({ directory: signed.directory, machine, ...slow })).rejects.toThrow(/run again/);
+    const servedAt = () => Date.now();
+    const record = await controller({ directory: signed.directory, machine, ...slow, servedAt });
     expect(passed(record).at(-1)).toBe('installed');
   });
 
@@ -582,7 +638,7 @@ describe('the authority stages', () => {
     return {
       ssh: ({ command }) => {
         if (enrolled && !keyStillLogsIn) return { code: 255, stdout: '', stderr: 'Permission denied' };
-        if (command === 'space') return { code: 0, stdout: `{"free":${8 * 1024 ** 3}}\n`, stderr: '' };
+        if (command === 'space') return { code: 0, stdout: `${JSON.stringify(SPACE)}\n`, stderr: '' };
         if (command !== 'status') return { code: 3, stdout: '', stderr: 'unknown' };
         const status = {
           planId,
@@ -712,6 +768,29 @@ describe('the authority stages', () => {
     });
   });
 
+  it('shows the steps of the node while it enrolls, and keeps its answer for the caller', async () => {
+    const shown = [];
+    let sshArgs;
+    const result = await enrollStream({
+      nodeId: 'node-s',
+      target: { host: '192.0.2.10', port: 22 },
+      keyPath: '/keys/one',
+      knownHosts: '/keys/known_hosts',
+      request: { bundles: {} },
+      files: {},
+      write: (name, text) => shown.push([name, text]),
+      run: async (command, args, { onOutput }) => {
+        sshArgs = args;
+        onOutput('stderr', 'underpost: installs the npm packages\n');
+        onOutput('stdout', '{"enrolled":true}\n');
+        return { code: 0, stdout: '{"enrolled":true}\n', stderr: '' };
+      },
+    });
+    expect(shown).toEqual([['stderr', 'underpost: installs the npm packages\n']]);
+    expect(result.stdout).toBe('{"enrolled":true}\n');
+    expect(sshArgs).toEqual(expect.arrayContaining(['ServerAliveInterval=15', 'root@192.0.2.10', 'enroll']));
+  });
+
   it('fails on a route from another source address, and when the commissioning key still logs in', async () => {
     const routed = installed();
     await expect(
@@ -836,6 +915,8 @@ describe('the authority stages', () => {
         calls.push(`issue@${via}`);
         return TOKEN;
       },
+      prepare: async ({ nodeId, kubernetesVersion, crioVersion }) =>
+        calls.push(`prepare ${nodeId} ${kubernetesVersion} ${crioVersion}`),
       join: async (join) => {
         calls.push(join);
         if (joinFails) throw new Error('kubeadm join exited 1');
@@ -864,6 +945,7 @@ describe('the authority stages', () => {
     const fingerprint = made.spec.cluster.fingerprint;
     expect(cluster.calls).toEqual([
       `membership@node-c:${fingerprint}`,
+      'prepare node-w 1.33.12 1.33.12',
       'issue@node-c',
       {
         nodeId: 'node-w',
@@ -1020,6 +1102,102 @@ describe('the authority stages', () => {
     );
   });
 
+  it('makes one more token when the first one expired before the node joined, and no third one', async () => {
+    const start = Date.now();
+    /** Each join takes `minutes` of the 15 minutes of its token, and fails `failures` times. */
+    const enrolling = async ({ minutes, failures }) => {
+      const made = installed(WORKER);
+      const cluster = clusterOf();
+      let clock = start;
+      let failed = 0;
+      const { issue, join } = cluster;
+      const lines = [];
+      const result = await stages(made, installedNode(made), {
+        now: () => new Date(clock),
+        progress: (line) => lines.push(line),
+        cluster: {
+          ...cluster,
+          issue: async (params) => ({
+            ...(await issue(params)),
+            expiresAt: new Date(clock + 15 * 60 * 1000).toISOString(),
+          }),
+          join: async (params) => {
+            clock += minutes * 60 * 1000;
+            failed += 1;
+            if (failed <= failures) throw new Error('kubeadm join exited 1');
+            // The handshake of the node is as old as the test.
+            clock = start;
+            return join(params);
+          },
+        },
+      }).catch((error) => ({ error }));
+      return { ...result, lines, issued: issuesOf(cluster), revoked: cluster.calls.filter((c) => /^revoke/.test(c)) };
+    };
+    const late = await enrolling({ minutes: 16, failures: 1 });
+    expect(late.record.state).toBe('ready');
+    expect(late).toMatchObject({ issued: 2, revoked: { length: 2 } });
+    expect(late.lines).toContain('the join token expired before the node joined: joins again with a new one');
+    const never = await enrolling({ minutes: 16, failures: 5 });
+    expect(never.error.message).toMatch(/kubeadm join exited 1/);
+    expect(never).toMatchObject({ issued: 2, revoked: { length: 2 } });
+    // A join that fails with a valid token is no expired token.
+    const broken = await enrolling({ minutes: 1, failures: 1 });
+    expect(broken.error.message).toMatch(/kubeadm join exited 1/);
+    expect(broken).toMatchObject({ issued: 1, revoked: { length: 1 } });
+  });
+
+  it('makes no token when the preparation of the node fails', async () => {
+    const made = installed(WORKER);
+    const cluster = clusterOf();
+    const prepare = async () => {
+      throw new Error('the preparation of node-w failed: no package');
+    };
+    await expect(stages(made, installedNode(made), { cluster: { ...cluster, prepare } })).rejects.toThrow(/no package/);
+    expect(issuesOf(cluster)).toBe(0);
+  });
+
+  it('takes the evidence of a node that enrolled in a run that lost its answer', async () => {
+    const made = installed(WORKER);
+    const node = installedNode(made);
+    const stream = async (params) => {
+      await node.stream(params);
+      return { code: 255, stdout: '', stderr: 'Connection closed' };
+    };
+    await expect(stages(made, { ...node, stream }, { cluster: clusterOf() })).rejects.toThrow(/enroll of node-w/);
+    const again = vi.fn();
+    const { record } = await stages(made, { ...node, stream: again }, { cluster: clusterOf() });
+    expect(record.state).toBe('ready');
+    expect(again).not.toHaveBeenCalled();
+    const enrolled = record.entries.find(({ stage }) => stage === 'identity-enrolled').evidence;
+    expect(enrolled).toMatchObject({ wireguardPublicKey: WIREGUARD_KEY, commissioningKeyRefused: true });
+  });
+
+  it('sends no pair to a node whose engine directory has no room for a second package tree', async () => {
+    for (const engine of [
+      { free: 1024 ** 3, inodes: 1e7 },
+      { free: 30 * 1024 ** 3, inodes: 1000 },
+    ]) {
+      const made = installed(WORKER);
+      const node = installedNode(made);
+      const stream = vi.fn();
+      const ssh = (params) =>
+        params.command === 'space'
+          ? { code: 0, stdout: JSON.stringify({ ...SPACE, engine }), stderr: '' }
+          : node.ssh(params);
+      await expect(stages(made, { ssh, stream }, { cluster: clusterOf() })).rejects.toThrow(
+        /the engine directory of node-w has \d+ bytes and \d+ inodes free/,
+      );
+      expect(stream).not.toHaveBeenCalled();
+    }
+    const made = installed(WORKER);
+    const node = installedNode(made);
+    const ssh = (params) =>
+      params.command === 'space' ? { code: 0, stdout: '{"free":9e9}', stderr: '' } : node.ssh(params);
+    await expect(stages(made, { ssh, stream: vi.fn() }, { cluster: clusterOf() })).rejects.toThrow(
+      /the system of node-w is older than this checkout/,
+    );
+  });
+
   it('waits for a new member until its network pods run', async () => {
     const made = installed(WORKER);
     const cluster = clusterOf({ startsAfter: 8 });
@@ -1067,75 +1245,49 @@ describe('the authority stages', () => {
   });
 
   describe('an NFS root', () => {
-    const RELEASE = 'rf-20261218T120000Z-abcdef';
-    const BOOT = { kernel: '1'.repeat(64), initrd: '2'.repeat(64), grub: '3'.repeat(64) };
-
-    /** A plan of the NFS root of a workstation, signed with its manifest, with its record at rootfs-built. */
-    const built = ({ sshHostKeys = [] } = {}) => {
+    /** A plan of the NFS root of a workstation, signed with its manifest, whose node mounted its release. */
+    const mounted = ({ sshHostKeys = [], role = 'workstation', groups = {} } = {}) => {
       const documents = nfsRootDocuments();
-      const node = { ...documents.node, role: 'workstation', kubernetesNodeName: 'node-s', sshHostKeys };
+      const nodeId = role === 'workstation' ? 'node-s' : 'node-w';
+      const node = { ...documents.node, role, kubernetesNodeName: nodeId, sshHostKeys };
       const spec = provisioningSpecOf({
-        ...nfsRootDocuments({ nodeId: 'node-s', node, groups: {} }),
-        policy: policyOf({ nodeId: 'node-s', authorityKey: authority.publicKey }),
+        ...nfsRootDocuments({ nodeId, node, groups }),
+        policy: policyOf({ nodeId, authorityKey: authority.publicKey }),
       });
-      const manifest = rootfsManifestOf({
-        spec,
-        releaseId: RELEASE,
-        server: '192.0.2.10',
-        image: { digest: spec.rootfs.image.split('@')[1] },
-        boot: { ...BOOT, kernelVersion: '5.14.0-1.el9.aarch64' },
-        tree: { digest: '4'.repeat(64), entries: 120, bytes: 4096 },
-        artifacts: { system: '5'.repeat(64) },
-        machineId: '8'.repeat(32),
-        builtAt: '2026-12-18T12:00:00.000Z',
-      });
+      const manifest = rootfsManifestOf(nfsRootBuildOf(spec));
       const made = createCommissioningPlan({
         spec,
         artifacts: { rootfs: canonicalJson(manifest) },
-        controller: { nodeId: 'node-p', address: '192.0.2.10' },
+        controller: { nodeId: 'node-p' },
         network: NETWORK,
         authority: '192.0.2.20',
         signingKey: authority.key,
         root: nodePath.join(scratch, 'state'),
       });
+      const file = nodePath.join(made.directory, PLAN_FILES.record);
+      const plan = { planId: made.planId, nodeId, workflowType: 'chroot-container' };
+      let record = readCommissioningRecord(file, { ...plan, digest: made.digest });
+      for (const [stage, evidence] of [
+        ['rootfs-verified', { target: 'node-n' }],
+        ['nfs-exported', { target: 'node-n' }],
+        ['tftp-published', { service: 'node-p' }],
+        ['eeprom-config-prepared', { board: 'rpi4-model-b' }],
+        ['maas-discovered', { macAddress: MAC }],
+        ['management-address-observed', { address: '192.0.2.50' }],
+        ['nfs-root-mounted', { target: 'node-n', releaseId: NFS_RELEASE }],
+      ])
+        record = passStage(record, stage, evidence, { actor: 'authority' });
+      writeCommissioningRecord(file, record);
       const token = nodePath.join(nodePath.dirname(made.directory), 'boot_token');
-      return { ...made, spec, manifest, nodeId: 'node-s', token };
+      return { ...made, spec, manifest, nodeId, token };
     };
 
-    /** The host of the provisioning controller: the release on disk, its publication and its NFS clients. */
-    const hostOf = ({ tree, waiting = '', connections = [['192.0.2.50:801']] } = {}) => {
-      const calls = [];
-      let polls = 0;
-      return {
-        calls,
-        observe: (manifest) => {
-          calls.push('observe');
-          return { tree: tree ?? manifest.tree, boot: BOOT };
-        },
-        publish: ({ manifest }) => {
-          calls.push(`publish ${manifest.releaseId}`);
-          return waiting ? { waiting } : { evidence: { releaseId: manifest.releaseId } };
-        },
-        connections: (address) => {
-          calls.push(`connections ${address}`);
-          return connections[Math.min(polls++, connections.length - 1)];
-        },
-      };
-    };
+    const STATE_MOUNTS = Object.fromEntries([
+      ...NODE_STATE.identityPaths.map((path) => [path, 'nfs']),
+      ...NODE_STATE.runtimePaths.map((path) => [path, NODE_STATE.runtimeFsType]),
+    ]);
 
-    const served = (made, host, change = {}) =>
-      runNfsRootControllerStages({
-        directory: made.directory,
-        authorityKey: authority.publicKey,
-        leaseRoot: nodePath.join(scratch, 'controller-state'),
-        host,
-        discover: async (macAddresses) => ({ macAddress: macAddresses[0], address: '192.0.2.50', source: 'maas' }),
-        mountTimeoutMs: 0,
-        pollMs: 0,
-        ...change,
-      });
-
-    /** The NFS-root node: its status over the commissioning key, with the local state volume and the boot proof. */
+    /** The NFS-root node: its status over the commissioning key, with its persistent state and the boot proof. */
     const bootedNode = (made, change = {}) => {
       let enrolled = false;
       const status = () => ({
@@ -1155,9 +1307,10 @@ describe('the authority stages', () => {
         addresses: ['192.0.2.50/24'],
         hostKeys: [HOST_KEY],
         node: 'v24.11.0',
-        machineId: '8'.repeat(32),
+        machineId: machineIdOf(made.nodeId),
         runtime: {
           architecture: 'aarch64',
+          model: 'Raspberry Pi 4 Model B Rev 1.4',
           cpus: 4,
           memoryBytes: 4 * 1024 ** 3,
           swapBytes: 0,
@@ -1165,14 +1318,11 @@ describe('the authority stages', () => {
           rootFsType: 'nfs',
         },
         state: {
-          device: made.spec.rootfs.stateDevice,
+          source: `${stateConfigOf(made.spec).server}:${stateConfigOf(made.spec).path}`,
           nodeId: made.nodeId,
-          label: STATE_VOLUME.label,
-          fsType: 'xfs',
-          sizeBytes: 64 * 1024 ** 3,
-          mountPoint: STATE_VOLUME.mountPoint,
-          mounts: Object.fromEntries(STATE_VOLUME.paths.map((path) => [path, 'xfs'])),
-          hostKeyOnVolume: true,
+          layout: NODE_STATE.layout,
+          mounts: STATE_MOUNTS,
+          hostKeyInState: true,
         },
         bootProof: fs.existsSync(made.token)
           ? bootProofOf({
@@ -1187,7 +1337,7 @@ describe('the authority stages', () => {
       return {
         ssh: ({ command }) => {
           if (enrolled) return { code: 255, stdout: '', stderr: 'Permission denied' };
-          if (command === 'space') return { code: 0, stdout: `{"free":${8 * 1024 ** 3}}\n`, stderr: '' };
+          if (command === 'space') return { code: 0, stdout: `${JSON.stringify(SPACE)}\n`, stderr: '' };
           return { code: 0, stdout: `${JSON.stringify(status())}\n`, stderr: '' };
         },
         stream: async () => {
@@ -1205,55 +1355,8 @@ describe('the authority stages', () => {
 
     const scanned = () => ({ key: HOST_KEY, fingerprint: HOST_FINGERPRINT });
 
-    it('checks the release, publishes it, and records the MAAS discovery, the lease and the NFS mount', async () => {
-      const made = built();
-      const host = hostOf();
-      const record = await served(made, host);
-      expect(passed(record)).toEqual([
-        'planned',
-        'rootfs-built',
-        'rootfs-verified',
-        'tftp-published',
-        'maas-discovered',
-        'management-address-observed',
-        'nfs-root-mounted',
-      ]);
-      expect(host.calls).toEqual(['observe', `publish ${RELEASE}`, 'connections 192.0.2.50']);
-      const evidence = (stage) => record.entries.find((entry) => entry.stage === stage).evidence;
-      expect(evidence('rootfs-verified')).toMatchObject({ releaseId: RELEASE, tree: made.manifest.tree });
-      expect(evidence('management-address-observed')).toMatchObject({ address: '192.0.2.50', subnet: NETWORK.subnet });
-      expect(evidence('nfs-root-mounted')).toEqual({
-        address: '192.0.2.50',
-        releaseId: RELEASE,
-        connections: ['192.0.2.50:801'],
-      });
-      expect(fs.readdirSync(nodePath.join(scratch, 'controller-state', 'leases'))).toEqual([]);
-      expect(await served(made, hostOf())).toEqual(record);
-    });
-
-    it('fails a release whose tree is not the tree of its manifest, before it publishes anything', async () => {
-      const made = built();
-      const host = hostOf({ tree: { digest: '0'.repeat(64), entries: 120 } });
-      await expect(served(made, host)).rejects.toThrow(/rootfs-verified: the tree of .* build a new release/);
-      expect(host.calls).toEqual(['observe']);
-      const plan = { planId: made.planId, nodeId: made.nodeId, workflowType: 'chroot-container' };
-      expect(recordOf({ directory: made.directory, plan, digest: made.digest }).state).toBe('failed');
-    });
-
-    it('waits for a publication the host refuses, and for a node that mounts no root', async () => {
-      const made = built();
-      const refused = await served(made, hostOf({ waiting: 'power off node-s' }));
-      expect(refused.state).toBe('blocked');
-      expect(refused.entries.at(-1)).toMatchObject({ stage: 'tftp-published', reason: 'power off node-s' });
-      const unmounted = await served(made, hostOf({ connections: [[]] }));
-      expect(unmounted.state).toBe('blocked');
-      expect(unmounted.entries.at(-1).reason).toMatch(/holds no NFS connection: power on node-s/);
-      expect((await served(made, hostOf())).state).toBe('in-progress');
-    });
-
-    it('enrolls the node from its state volume and its boot token to ready, and pins its host key', async () => {
-      const made = built();
-      await served(made, hostOf());
+    it('enrolls the node from its persistent state and its boot token to ready, and pins its host key', async () => {
+      const made = mounted();
       const node = bootedNode(made);
       const pinned = [];
       const { record, waiting } = await stages(made, node, {
@@ -1265,38 +1368,60 @@ describe('the authority stages', () => {
       expect(pinned).toEqual([HOST_KEY]);
       expect(fs.existsSync(made.token)).toBe(false);
       const evidence = (stage) => record.entries.find((entry) => entry.stage === stage).evidence;
-      expect(evidence('local-state-verified')).toMatchObject({ hostKeys: [HOST_KEY], fingerprint: HOST_FINGERPRINT });
+      expect(evidence('nfs-state-verified')).toMatchObject({ hostKeys: [HOST_KEY], fingerprint: HOST_FINGERPRINT });
       expect(evidence('node-bootstrap-authenticated')).toMatchObject({ proof: 'nfs-root-token' });
       const report = JSON.parse(fs.readFileSync(nodePath.join(made.directory, PLAN_FILES.report), 'utf8'));
-      expect(report).toMatchObject({ workflowType: 'chroot-container', rootfs: RELEASE });
+      expect(report).toMatchObject({ workflowType: 'chroot-container', rootfs: NFS_RELEASE });
     });
 
-    it('blocks with no host key, and fails a host key the node does not pin, a state on NFS or a wrong proof', async () => {
-      const blocked = built();
-      await served(blocked, hostOf());
-      const none = await stages(blocked, bootedNode(blocked), { scan: () => null });
-      expect(none.waiting).toMatch(/answers no SSH host key: boot node-s with its state volume/);
+    it('blocks with no host key, and fails a host key the node does not pin, runtime data on NFS or a wrong proof', async () => {
+      const blocked = mounted();
+      const none = await stages(blocked, bootedNode(blocked), {
+        scan: () => null,
+        stateFailure: async () => 'STATE_UNREACHABLE: no export',
+      });
+      expect(none.waiting).toMatch(/answers no SSH host key: STATE_UNREACHABLE: no export/);
 
-      const pinned = built({ sshHostKeys: ['ssh-ed25519 AAAAother'] });
-      await served(pinned, hostOf());
+      const pinned = mounted({ sshHostKeys: ['ssh-ed25519 AAAAother'] });
       await expect(stages(pinned, bootedNode(pinned), { scan: scanned })).rejects.toThrow(
         /which the node document does not pin/,
       );
 
-      const onNfs = built();
-      await served(onNfs, hostOf());
-      const mounts = Object.fromEntries(STATE_VOLUME.paths.map((path) => [path, 'xfs']));
+      const onNfs = mounted();
       const node = bootedNode(onNfs);
       const state = JSON.parse(node.ssh({ command: 'status' }).stdout).state;
-      const nfsState = bootedNode(onNfs, { state: { ...state, mounts: { ...mounts, 'var/lib/kubelet': 'nfs' } } });
+      const nfsState = bootedNode(onNfs, {
+        state: { ...state, mounts: { ...STATE_MOUNTS, 'var/lib/kubelet': 'nfs' } },
+      });
       await expect(stages(onNfs, nfsState, { scan: scanned })).rejects.toThrow(/var\/lib\/kubelet is on nfs/);
 
-      const forged = built();
-      await served(forged, hostOf());
+      const forged = mounted();
       await expect(
         stages(forged, bootedNode(forged, { bootProof: 'f'.repeat(64) }), { scan: scanned }),
       ).rejects.toThrow(/proves no boot token of this plan/);
       expect(fs.existsSync(forged.token)).toBe(true);
+    });
+
+    it('refuses a node of another model before it reaches the cluster', async () => {
+      const made = mounted(WORKER);
+      const cluster = clusterOf();
+      const { runtime } = JSON.parse(bootedNode(made).ssh({ command: 'status' }).stdout);
+      const node = bootedNode(made, { runtime: { ...runtime, model: 'Raspberry Pi 5 Model B Rev 1.0' } });
+      await expect(stages(made, node, { scan: scanned, cluster })).rejects.toThrow(
+        /is a Raspberry Pi 5 Model B Rev 1\.0, not a Raspberry Pi 4 Model B/,
+      );
+      expect(issuesOf(cluster)).toBe(0);
+    });
+
+    it('joins a worker that the cluster has already with its new root, and waits until it is ready', async () => {
+      const made = mounted(WORKER);
+      // The member is known from its last release, and is not ready before the new root joins.
+      const cluster = clusterOf({ member: true, startsAfter: 1 });
+      const markInService = vi.fn();
+      const { record } = await stages(made, bootedNode(made), { scan: scanned, cluster, markInService });
+      expect(record.state).toBe('ready');
+      expect(issuesOf(cluster)).toBe(1);
+      expect(markInService).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -1328,6 +1453,13 @@ describe('the cluster operations of the enrollment', () => {
     const fingerprint = plan.spec.cluster.fingerprint;
     const member = { via: 'node-c', nodeName: 'node-w', clusterFingerprint: fingerprint };
     await operations.membership(member);
+    await operations.prepare({
+      nodeId: 'node-w',
+      topology: 'baremetal-kubeadm',
+      nodeName: 'node-w',
+      kubernetesVersion: '1.33.12',
+      crioVersion: '1.33.12',
+    });
     await operations.issue({ ...member, controlPlane: false });
     await operations.join({
       nodeId: 'node-w',
@@ -1343,6 +1475,8 @@ describe('the cluster operations of the enrollment', () => {
     await operations.assignRole(member);
     expect(sent.map(({ action, connection }) => `${action}@${connection.host}`)).toEqual([
       'cluster-member@node-c',
+      'confirm@node-w',
+      'cluster-join@node-w',
       'confirm@node-c',
       'cluster-token@node-c',
       'confirm@node-w',
@@ -1369,7 +1503,15 @@ describe('the cluster operations of the enrollment', () => {
       nodeName: 'node-w',
     });
     expect(sent.at(-1).body).toBeUndefined();
-    const join = sent.find(({ action }) => action === 'cluster-join');
+    const [preparation, join] = sent.filter(({ action }) => action === 'cluster-join');
+    expect(preparation.body).toBeUndefined();
+    expect(preparation.args).toEqual({
+      operation: 'prepare-member',
+      topology: 'baremetal-kubeadm',
+      nodeName: 'node-w',
+      kubernetesVersion: '1.33.12',
+      crioVersion: '1.33.12',
+    });
     expect(join.args).toEqual({
       operation: 'join-worker',
       topology: 'baremetal-kubeadm',
@@ -1415,10 +1557,10 @@ describe('a node that goes in service', () => {
     return calls;
   };
 
-  it('leaves commissioning in its document first, then a worker gets its role from the control plane', async () => {
+  it('opens a worker for workloads on its control plane, then leaves commissioning in its document', async () => {
     expect(await serviceOf('join-worker')).toEqual([
-      'document',
       { via: 'node-c', nodeName: 'node-w', clusterFingerprint: 'fp' },
+      'document',
     ]);
     for (const operation of ['join-control-plane', 'none']) expect(await serviceOf(operation)).toEqual(['document']);
   });
@@ -1432,11 +1574,15 @@ describe('a node that goes in service', () => {
     expect(calls).toEqual([]);
   });
 
-  it('stays in service when the control plane refuses the role', async () => {
+  it('stays in commissioning when the control plane does not open it for workloads', async () => {
     const refused = async () => {
       throw new Error('stage is not issue or revoke');
     };
-    expect((await serviceOf('join-worker', refused))[0]).toBe('document');
+    const calls = [];
+    await expect(serviceOf('join-worker', refused, { calls })).rejects.toThrow(
+      /did not open it for workloads: run --enroll again\. The reason: stage is not issue or revoke/,
+    );
+    expect(calls).not.toContain('document');
   });
 });
 
@@ -1563,6 +1709,8 @@ describe('the installer library', () => {
   });
 
   it('selects one eligible disk only: two eligible disks are ambiguous, whatever their bus or size', () => {
+    const nameOf = ({ name, bus, size, byId = [`${bus}-Fixture_${name}`] }) =>
+      `/dev/disk/by-id/${byId[0]}, ${size / GiB} GiB`;
     for (const disks of [
       [HDD, SSD],
       [NVME, HDD, EMMC],
@@ -1572,9 +1720,9 @@ describe('the installer library', () => {
       expect(selection).toMatchObject({ status: 'ambiguous', device: '', path: '' });
       expect(selection.reason).toBe(
         `${disks.length} internal disks are eligible (${disks
-          .map(({ name }) => `/dev/${name}`)
-          .sort()
-          .join(', ')}): name one in provisioning.disk.byId`,
+          .toSorted((a, b) => (a.name < b.name ? -1 : 1))
+          .map(nameOf)
+          .join('; ')}): name one with baremetal <node-id> --configure --disk-by-id, then make a new plan`,
       );
     }
   });
@@ -1590,6 +1738,50 @@ describe('the installer library', () => {
     expect(bash('lvm_idle_groups', env).stdout.trim()).toBe('old');
     expect(bash('release_lvm', env).status).toBe(0);
     expect(fs.readFileSync(calls, 'utf8')).toBe('-an old\n');
+  });
+
+  it('partitions a disk with no signature of an old install, whose volume is at the offset of the new root', () => {
+    const disk = nodePath.join(scratch, 'disk.img');
+    const old = nodePath.join(scratch, 'old.img');
+    const env = { ...envOf(machineRoot()), PATH: `${process.env.PATH}:/usr/sbin:/sbin` };
+    const run = (script) => {
+      const { status, stdout, stderr } = bash(script, env);
+      expect(status, stderr).toBe(0);
+      return stdout;
+    };
+    const partitionsOf = () => JSON.parse(run(`sfdisk -J ${disk}`)).partitiontable.partitions;
+    const signatureAt = (sector) => bash(`blkid -p -O ${sector * 512} ${disk}`, env).stdout;
+    fs.writeFileSync(old, '');
+    fs.truncateSync(old, 1024 ** 2);
+    run(`mkswap ${old}`);
+    for (const [firmware, name, type] of [
+      ['uefi', 'EFI System', 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'],
+      ['bios', 'BIOS boot', '21686148-6449-6E6F-744E-656564454649'],
+    ]) {
+      fs.rmSync(disk, { force: true });
+      fs.writeFileSync(disk, '');
+      fs.truncateSync(disk, 20 * GiB);
+      run(`partition_disk ${disk} ${firmware}`);
+      const { start } = partitionsOf()[2];
+      run(`dd if=${old} of=${disk} bs=512 seek=${start} conv=notrunc`);
+      expect(signatureAt(start)).toContain('TYPE="swap"');
+      run(`partition_disk ${disk} ${firmware}`);
+      const partitions = partitionsOf();
+      expect(partitions.map((part) => part.name)).toEqual([name, 'boot', 'root']);
+      expect([partitions[0].type, partitions[2].start]).toEqual([type, start]);
+      expect(signatureAt(start)).toBe('');
+    }
+  });
+
+  it('reports the last output of the step that failed', () => {
+    const env = envOf(machineRoot());
+    const reason = 'mkfs.xfs: cannot open /dev/sda3: Device or resource busy';
+    fs.writeFileSync(env.KS_LOG, `${reason}\n`);
+    bash('install_failed 7', env);
+    expect(JSON.parse(fs.readFileSync(nodePath.join(env.UNDERPOST_RUN, 'progress.json'), 'utf8'))).toMatchObject({
+      stage: 'failed',
+      detail: `the installer stopped at line 7: ${reason}`,
+    });
   });
 
   it('selects no read-only, small, held, mounted, swapping or remote disk', () => {
@@ -1938,10 +2130,35 @@ describe('the cluster membership of the executor', () => {
       return controlPlane()(command, args);
     };
     expect(assignWorkerRole({ ...member, run })).toEqual({ nodeName: 'node-w', role: 'worker' });
-    expect(calls.at(-1)).toBe('label node node-w --overwrite node-role.kubernetes.io/worker=worker');
+    expect(calls).toContain('label node node-w --overwrite node-role.kubernetes.io/worker=worker');
+    expect(calls.join()).not.toMatch(/taint/);
     calls.length = 0;
     expect(() => assignWorkerRole({ ...member, clusterFingerprint: 'another', run })).toThrow(/not another/);
     expect(calls).toHaveLength(1);
+  });
+
+  it('keeps workloads off a worker from its token to its role, also when the cluster has it already', () => {
+    const { cert } = ca();
+    const readFile = (file, encoding) => fs.readFileSync(cert, encoding);
+    const member = { nodeName: 'node-w', clusterFingerprint: FINGERPRINT };
+    const taintsOf = (node, work) => {
+      const calls = [];
+      const run = (command, args) => {
+        if (args.includes('taint')) calls.push(args.slice(2).join(' '));
+        return controlPlane({ node })(command, args);
+      };
+      work(run);
+      return calls;
+    };
+    const issue = (run) => issueJoinToken({ ...member, controlPlane: false, run, readFile });
+    const taint = 'underpost.net/commissioning:NoSchedule';
+    expect(taintsOf(null, issue)).toEqual([]);
+    expect(taintsOf({ spec: {} }, issue)).toEqual([`taint node node-w --overwrite ${taint}`]);
+    const other = { key: 'example.org/other', effect: 'NoSchedule' };
+    const commissioning = { key: 'underpost.net/commissioning', effect: 'NoSchedule' };
+    const assign = (run) => assignWorkerRole({ ...member, run });
+    expect(taintsOf({ spec: { taints: [other] } }, assign)).toEqual([]);
+    expect(taintsOf({ spec: { taints: [other, commissioning] } }, assign)).toEqual([`taint node node-w ${taint}-`]);
   });
 
   describe('the removal of a worker', () => {
@@ -2089,9 +2306,11 @@ describe('the cluster membership of the executor', () => {
   it('takes the join secret only with the digest of the request, and writes a join file without a command', async () => {
     const secret = JSON.stringify({ token: 'abcdef.0123456789abcdef', certificateKey: 'b'.repeat(64) });
     const body = [Buffer.from(secret)];
-    await expect(readJoinSecret({ body, sha256: 'f'.repeat(64) })).rejects.toThrow(/not the secret of the request/);
+    await expect(readJoinSecret({ body, sha256: 'f'.repeat(64) })).rejects.toThrow(
+      /not the join secret of the request/,
+    );
     await expect(readJoinSecret({ body: [Buffer.alloc(2048)], sha256: sha256(Buffer.alloc(2048)) })).rejects.toThrow(
-      /longer than 1 KiB/,
+      /longer than 1024 bytes/,
     );
     const read = await readJoinSecret({ body, sha256: sha256(secret) });
     const text = joinFileText(
@@ -2118,6 +2337,23 @@ describe('the cluster membership of the executor', () => {
       '',
     ]);
     expect(text).not.toMatch(/kubeadm/);
+    const worker = joinFileText(
+      {
+        operation: 'join-worker',
+        endpoint: '192.168.1.85:6443',
+        kubernetesVersion: '1.33.12',
+        crioVersion: '1.33.12',
+        caHash: `sha256:${'c'.repeat(64)}`,
+        nodeName: 'node-w',
+      },
+      { token: 'abcdef.0123456789abcdef' },
+    );
+    expect(worker.trim().split('\n').at(-1)).toBe('TAINT=underpost.net/commissioning:NoSchedule');
+    expect(worker).not.toMatch(/CERTIFICATE_KEY|ADVERTISE_ADDRESS/);
+    const versions = { kubernetesVersion: '1.33.12', crioVersion: '1.33.12' };
+    expect(joinFileText({ operation: 'prepare-member', nodeName: 'node-w', ...versions }, null)).toBe(
+      'KUBERNETES_VERSION=1.33.12\nCRIO_VERSION=1.33.12\n',
+    );
   });
 });
 
@@ -2322,7 +2558,7 @@ describe.skipIf(!MEDIUM_TOOLS)('the commissioning medium', () => {
       fs.copyFileSync(value('TRUST'), seen.certificate);
       const raw = new crypto.X509Certificate(fs.readFileSync(seen.certificate)).raw;
       const root = trusted ? crypto.createHash('sha256').update(raw).digest() : Buffer.alloc(32);
-      const target = nodePath.join(cwd, 'bin-x86_64-efi');
+      const target = nodePath.join(cwd, nodePath.dirname(seen.args[1]));
       fs.mkdirSync(target, { recursive: true });
       fs.writeFileSync(
         nodePath.join(target, 'ipxe.iso'),
@@ -2453,6 +2689,65 @@ describe.skipIf(!MEDIUM_TOOLS)('the commissioning medium', () => {
     const stopped = await refused({ build: ipxeBuild({ fails: true, memoryBytes: 256 * 1024 ** 2 }, seen) });
     expect(stopped).toEqual({ message: 'the build stopped', objects: false });
     expect(seen.args[0]).toBe('-j2');
+  });
+});
+
+describe('the iPXE ISO of a machine architecture', () => {
+  const build = async ({ architecture, hostArchitecture, compiler = true }) => {
+    const sourceDir = nodePath.join(scratch, 'ipxe');
+    fs.mkdirSync(nodePath.join(sourceDir, '.git'), { recursive: true });
+    fs.mkdirSync(nodePath.join(sourceDir, 'src/config/local'), { recursive: true });
+    const { directory } = bootSignerIn('trust');
+    const certificate = nodePath.join(directory, 'boot-signing.crt');
+    const script = nodePath.join(scratch, 'script.ipxe');
+    fs.writeFileSync(script, '#!ipxe\n');
+    const commands = [];
+    let made = [];
+    const iso = await buildIpxeIso({
+      sourceDir,
+      script,
+      certificate,
+      logPath: nodePath.join(scratch, 'ipxe.log'),
+      architecture,
+      hostArchitecture,
+      run: (command, args) => {
+        commands.push(command);
+        if (command.endsWith('gcc')) return { code: compiler ? 0 : 127, stdout: '', stderr: '' };
+        return { code: 0, stdout: args.includes('rev-parse') ? `${IPXE_SOURCE.commit}\n` : '', stderr: '' };
+      },
+      build: async ({ args, cwd }) => {
+        made = args({ threads: 2, memoryBytes: 1024 ** 3 });
+        const file = nodePath.join(cwd, made[1]);
+        fs.mkdirSync(nodePath.dirname(file), { recursive: true });
+        const raw = new crypto.X509Certificate(fs.readFileSync(certificate)).raw;
+        const root = crypto.createHash('sha256').update(raw).digest();
+        fs.writeFileSync(file, Buffer.concat([Buffer.from('imgverify\n'), root, fs.readFileSync(script)]));
+      },
+    });
+    return { iso, made, commands };
+  };
+  const bootSignerIn = (name) => {
+    const directory = nodePath.join(scratch, name);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    bootSignerOf({ directory });
+    return { directory };
+  };
+
+  it.each([
+    ['x86_64', 'x86_64', 'bin-x86_64-efi/ipxe.iso', undefined],
+    ['aarch64', 'x86_64', 'bin-arm64-efi/ipxe.iso', 'CROSS_COMPILE=aarch64-linux-gnu-'],
+    ['aarch64', 'aarch64', 'bin-arm64-efi/ipxe.iso', undefined],
+  ])('builds the %s image on a %s host', async (architecture, hostArchitecture, target, cross) => {
+    const { iso, made } = await build({ architecture, hostArchitecture });
+    expect(iso.endsWith(target)).toBe(true);
+    expect(made[1]).toBe(target);
+    expect(made.find((arg) => arg.startsWith('CROSS_COMPILE='))).toBe(cross);
+  });
+
+  it('stops before the source when the cross compiler is absent, and names its package', async () => {
+    await expect(build({ architecture: 'aarch64', hostArchitecture: 'x86_64', compiler: false })).rejects.toThrow(
+      /aarch64-linux-gnu-gcc is missing .* dnf -y install gcc-aarch64-linux-gnu/,
+    );
   });
 });
 
@@ -2600,12 +2895,13 @@ describe('the boot server of the controller', () => {
     }
   });
 
-  it('logs each request: its start, its end and a download that breaks', async () => {
+  it('logs each request: its start, its progress, its end and a download that stops or breaks', async () => {
     const module = nodePath.join(ROOT, 'packages/underpost-cli/src/server/provisioning/boot-server.js');
     const script = `
       import net from 'node:net';
       import { startBootServer } from ${JSON.stringify(module)};
-      const server = await startBootServer({ root: process.argv[2], host: '127.0.0.1', port: 0 });
+      const server = await startBootServer({ root: process.argv[2], host: '127.0.0.1', port: 0, progressMs: 50 });
+      console.log('before', server.servedAt());
       const at = 'http://127.0.0.1:' + server.port + '/node-w/cp-1/';
       await (await fetch(at + 'vmlinuz')).text();
       await (await fetch(at + 'absent')).text();
@@ -2620,10 +2916,14 @@ describe('the boot server of the controller', () => {
       await new Promise((resolve) => {
         const socket = net.connect(server.port, '127.0.0.1', () =>
           socket.write('GET /node-w/cp-1/stage2/images/install.img HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n'));
-        socket.once('data', () => socket.destroy());
+        socket.once('data', () => {
+          socket.pause();
+          setTimeout(() => socket.destroy(), 400);
+        });
         socket.once('close', resolve);
       });
       await new Promise((resolve) => setTimeout(resolve, 300));
+      console.log('after', Date.now() - server.servedAt() < 5000);
       await server.close();`;
     const file = nodePath.join(scratch, 'boot-log.mjs');
     fs.writeFileSync(file, script);
@@ -2637,6 +2937,9 @@ describe('the boot server of the controller', () => {
     expect(output).toMatch(/\/node-w\/cp-1\/absent 404/);
     expect(output).toContain('answers 204 400 404 closed');
     expect(output).toMatch(/node-w\/cp-1 reports failed: no selected \[2J disk/);
+    expect(output).toMatch(/install\.img: \d+ % \(\d+ of 34 MB\), [\d.]+ MB\/s, about \d+ min left/);
+    expect(output).toMatch(/install\.img takes no bytes: \d+ of 33554432/);
+    expect(output).toMatch(/before 0\n[^]*after true/);
     expect(output).toMatch(/install\.img broke after \d+ of 33554432 bytes/);
   });
 });

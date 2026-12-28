@@ -6,8 +6,8 @@ Accepted for the code on 2026-12-17. No physical machine is commissioned with it
 [ADR 0038](0038-signed-ipxe-commissioning-and-primary-disk-selection.md), the rank of decision 5, the controller and
 plan transfer of decision 7, the discovery cleanup of decision 9, and the boot key consequence. It renames four stages
 of the record of [ADR 0037](0037-bootstrap-trust-and-typed-node-membership.md).
-[ADR 0040](0040-nfs-root-identity-and-enrollment.md) applies decisions 1, 4, 5, 6 and 9 to an NFS-root node, whose
-controller is the authority.
+[ADR 0040](0040-nfs-root-identity-and-enrollment.md) applies decisions 1, 4, 5, 6 and 9 to an NFS-root node. Its
+hosts are those of [ADR 0056](0056-an-nfs-root-has-a-persistent-target-and-boot-service.md).
 [ADR 0041](0041-maas-network-normalization-and-layered-bare-metal-configuration.md) supersedes decisions 5 and 11.
 [ADR 0052](0052-a-boot-medium-has-a-one-time-boot-key.md) replaces decision 8.
 
@@ -75,7 +75,8 @@ controller is the authority.
 11. **Discovery cleanup.** A session removes the stale MAAS discoveries of the MAC addresses of its plan before it
     waits, so the observed address is of this boot. It waits for the reserved address: another address is of another
     system on the machine, and a new run observes again. `--clear-discovered` keeps its global meaning outside the
-    lifecycle.
+    lifecycle. The session of an NFS root removes none: the mount of its release proves the boot, and MAAS reports a
+    known address at most once in ten minutes.
 12. **Source pair.** A fleet sync that converges every selected node records its channel and pair in the state root
     of the authority. A commissioning takes that pair unless the operator pins one; the deployment set still checks it
     against the published heads, so a channel that moved since the sync stops the command.

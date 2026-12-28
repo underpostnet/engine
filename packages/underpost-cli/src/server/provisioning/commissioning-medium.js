@@ -32,6 +32,12 @@ const IPXE_SOURCE = Object.freeze({
   commit: '12798ec29aa8a64d8675c4378b99f5fe28447afb',
 });
 
+/** The iPXE ISO of each machine architecture, and the prefix of its compiler on a host of another architecture. */
+const IPXE_BUILDS = Object.freeze({
+  x86_64: Object.freeze({ target: 'bin-x86_64-efi/ipxe.iso', cross: 'x86_64-linux-gnu-' }),
+  aarch64: Object.freeze({ target: 'bin-arm64-efi/ipxe.iso', cross: 'aarch64-linux-gnu-' }),
+});
+
 /** The memory of the iPXE build: a link step needs `baseBytes`, and each parallel job adds `jobBytes`. */
 const IPXE_MEMORY = Object.freeze({ baseBytes: 192 * 1024 * 1024, jobBytes: 32 * 1024 * 1024 });
 
@@ -423,7 +429,7 @@ const bootSignatureProblems = ({ file, signature, certificate, run = runCommandS
 };
 
 /** The NICs the iPXE script checks for the management MAC. */
-const IPXE_NICS = 8;
+const IPXE_NICS = Object.freeze(Array.from({ length: 8 }, (_, index) => `net${index}`));
 
 /**
  * The kernel arguments of a static management address, as dracut reads them: `ifname` names the NIC of the MAC
@@ -442,8 +448,8 @@ const staticKernelArgsOf = ({ hostname, network }) => [
 /**
  * The script iPXE runs from the boot medium: it opens the NIC of the management MAC with the reserved address, then
  * takes each boot image from the controller, verified against the boot signing certificate before it is used. It
- * needs no DHCP. Only the medium holds the kernel arguments of the session: the plan id, the session token and the
- * SHA-256 of the installer image.
+ * needs no DHCP. A machine without that MAC shows the MAC of each NIC it has. Only the medium holds the kernel
+ * arguments of the session: the plan id, the session token and the SHA-256 of the installer image.
  * @param {{base: string, nodeId: string, planId: string, token: string, stage2Sha256: string, network: object}}
  *   params - `base`: the URL of the boot files of the plan on the controller; `network`: the management network of
  *   the spec.
@@ -471,10 +477,7 @@ const ipxeScriptOf = ({ base, nodeId, planId, token, stage2Sha256, network }) =>
     ':start',
     `echo underpost: commissioning boot of ${nodeId}, plan ${planId}, NIC ${network.macAddress}`,
     'set nic none',
-    ...Array.from(
-      { length: IPXE_NICS },
-      (_, index) => `iseq \${net${index}/mac} ${network.macAddress} && set nic net${index} ||`,
-    ),
+    ...IPXE_NICS.map((nic) => `iseq \${${nic}/mac} ${network.macAddress} && set nic ${nic} ||`),
     'iseq ${nic} none && goto nonic ||',
     'ifclose',
     `set \${nic}/ip ${network.address}`,
@@ -497,7 +500,10 @@ const ipxeScriptOf = ({ base, nodeId, planId, token, stage2Sha256, network }) =>
     'sleep 10',
     'goto start',
     ':nonic',
-    `echo underpost: this machine has no NIC ${network.macAddress}: the medium is of another machine`,
+    `echo underpost: this machine has no NIC ${network.macAddress}, the MAC of the plan. It has:`,
+    ...IPXE_NICS.map((nic) => `isset \${${nic}/mac} && echo underpost: ${nic} \${${nic}/mac} on \${${nic}/bustype} ||`),
+    'isset ${net0/mac} || echo underpost: no NIC that iPXE can use',
+    `echo underpost: use the medium of this machine, or correct the MAC of ${nodeId} and build a new medium`,
     'sleep 60',
     'exit 1',
     ':refused',
@@ -513,8 +519,9 @@ const ipxeScriptOf = ({ base, nodeId, planId, token, stage2Sha256, network }) =>
  * signing certificate as its only trusted root. The build shows its output and stays inside the budget of a
  * background task. It refuses a source at another commit, and an ISO without `imgverify`, the certificate or the
  * script.
- * @param {{sourceDir: string, script: string, certificate: string, logPath: string, run?: Function,
- *   build?: Function}} params - `script`: the file; `logPath`: keeps the output; `build`: {@link runForegroundTask}.
+ * @param {{sourceDir: string, script: string, certificate: string, logPath: string, architecture: string,
+ *   hostArchitecture?: string, run?: Function, build?: Function}} params - `script`: the file; `logPath`: keeps the
+ *   output; `architecture`: of the machine, as `uname -m` prints it; `build`: {@link runForegroundTask}.
  * @returns {Promise<string>} The built ISO in the source tree.
  * @memberof CommissioningMedium
  */
@@ -523,10 +530,18 @@ const buildIpxeIso = async ({
   script,
   certificate,
   logPath,
+  architecture,
+  hostArchitecture = os.machine(),
   run = runCommandSync,
   build = runForegroundTask,
 }) => {
   const timeoutMs = 10 * 60 * 1000;
+  const { target, cross } = IPXE_BUILDS[architecture];
+  const prefix = architecture === hostArchitecture ? '' : cross;
+  if (prefix && run(`${prefix}gcc`, ['--version'], quiet).code !== 0)
+    throw refusal(
+      `${prefix}gcc is missing on this authority host: install it as root with dnf -y install gcc-${prefix.slice(0, -1)}`,
+    );
   const git = (args) => run('git', ['-C', sourceDir, ...args], { ...quiet, timeoutMs });
   if (!fs.existsSync(nodePath.join(sourceDir, '.git'))) {
     fs.mkdirSync(nodePath.dirname(sourceDir), { recursive: true, mode: 0o700 });
@@ -547,7 +562,6 @@ const buildIpxeIso = async ({
   if (`${git(['status', '--porcelain', '--untracked-files=no']).stdout}`.trim())
     throw refusal(`${sourceDir} holds changes to the iPXE source: remove the directory to clone it again`);
   const src = nodePath.join(sourceDir, 'src');
-  const target = 'bin-x86_64-efi/ipxe.iso';
   fs.writeFileSync(nodePath.join(src, 'config/local/general.h'), '#define IMAGE_TRUST_CMD\n#define SLEEP_CMD\n');
   try {
     await build({
@@ -557,7 +571,13 @@ const buildIpxeIso = async ({
       command: 'make',
       args: ({ threads, memoryBytes }) => {
         const jobs = Math.floor((memoryBytes - IPXE_MEMORY.baseBytes) / IPXE_MEMORY.jobBytes);
-        return [`-j${Math.max(1, Math.min(threads, jobs))}`, target, `EMBED=${script}`, `TRUST=${certificate}`];
+        return [
+          `-j${Math.max(1, Math.min(threads, jobs))}`,
+          target,
+          `EMBED=${script}`,
+          `TRUST=${certificate}`,
+          ...(prefix ? [`CROSS_COMPILE=${prefix}`] : []),
+        ];
       },
       cwd: src,
       timeoutMs: 30 * 60 * 1000,
@@ -600,7 +620,8 @@ const buildIpxeBoot = async ({
   fetch = download,
   build = runForegroundTask,
 }) => {
-  if (plan.spec.os.architecture !== 'x86_64') throw refusal('the iPXE boot is built for x86_64 machines only');
+  const { architecture } = plan.spec.os;
+  if (!Object.hasOwn(IPXE_BUILDS, architecture)) throw refusal(`no iPXE boot is built for ${architecture} machines`);
   if (fs.existsSync(output)) throw refusal(`${output} exists: build a boot medium into a new file`);
   const boot = nodePath.join(directory, BOOT_DIRECTORY);
   if (fs.existsSync(boot)) throw refusal(`${boot} exists: a plan has one boot medium`);
@@ -646,7 +667,7 @@ const buildIpxeBoot = async ({
     );
     log(`build iPXE ${IPXE_SOURCE.tag}; the log is ${logPath}`);
     const { certificate } = signer;
-    fs.copyFileSync(await buildIpxeIso({ sourceDir, script, certificate, logPath, run, build }), output);
+    fs.copyFileSync(await buildIpxeIso({ sourceDir, script, certificate, logPath, architecture, run, build }), output);
     fs.chmodSync(output, 0o600);
     return {
       file: output,

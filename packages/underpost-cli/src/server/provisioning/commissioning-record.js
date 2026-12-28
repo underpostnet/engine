@@ -23,7 +23,7 @@ const ENROLLMENT_STAGES = Object.freeze([
 
 /**
  * The stages of a commissioning of each workflow type, in order: `iso-ram` installs a disk, `chroot-container` boots
- * a node-specific NFS root and keeps its identity on a local state volume.
+ * a node-specific NFS root with its persistent state on the NFS target.
  */
 const COMMISSIONING_STAGES = Object.freeze({
   'iso-ram': Object.freeze([
@@ -43,14 +43,50 @@ const COMMISSIONING_STAGES = Object.freeze({
     'planned',
     'rootfs-built',
     'rootfs-verified',
+    'nfs-exported',
     'tftp-published',
+    'eeprom-config-prepared',
     'maas-discovered',
     'management-address-observed',
     'nfs-root-mounted',
-    'local-state-verified',
+    'nfs-state-verified',
     'node-bootstrap-authenticated',
     ...ENROLLMENT_STAGES,
   ]),
+});
+
+/**
+ * The host that owns each stage which the authority does not run on its own, the party to repair when it fails, and the
+ * typed request that runs there. `node` is the commissioned node. A stage without an owner here is of the authority.
+ */
+const STAGE_OWNERS = Object.freeze({
+  'rootfs-verified': { owner: 'nfs-target', request: 'nfs-root receive' },
+  'nfs-exported': { owner: 'nfs-target', request: 'nfs-root export' },
+  'tftp-published': { owner: 'boot-service', request: 'commission boot-publish' },
+  'maas-discovered': { owner: 'maas-controller', request: 'commission discover' },
+  'management-address-observed': { owner: 'maas-controller', request: 'commission discover' },
+  'underpost-installer-booted': { owner: 'node', request: 'installer boot' },
+  'installer-ssh-authenticated': { owner: 'node', request: 'installer status' },
+  'disk-selected': { owner: 'node', request: 'installer status' },
+  installing: { owner: 'node', request: 'installer approve' },
+  installed: { owner: 'node', request: 'installer status' },
+  'nfs-root-mounted': { owner: 'nfs-target', request: 'nfs-root mounted' },
+  'first-boot-verified': { owner: 'node', request: 'node status' },
+  'nfs-state-verified': { owner: 'node', request: 'node status' },
+  'node-bootstrap-authenticated': { owner: 'node', request: 'node status' },
+  'identity-enrolled': { owner: 'node', request: 'node enroll' },
+  'cluster-reconciled': { owner: 'control-plane', request: 'cluster-token and cluster-join' },
+  'hypervisor-capability-verified': { owner: 'hypervisor', request: 'hypervisor status' },
+  'lxd-host-ready': { owner: 'hypervisor', request: 'hypervisor plan and daemon' },
+  'lxd-storage-ready': { owner: 'hypervisor', request: 'hypervisor storage' },
+  'lxd-network-ready': { owner: 'hypervisor', request: 'hypervisor network' },
+  'vm-created': { owner: 'hypervisor', request: 'hypervisor vm-create' },
+  'vm-os-verified': { owner: 'hypervisor', request: 'hypervisor vm-setup' },
+  'vm-identity-enrolled': { owner: 'hypervisor', request: 'hypervisor vm-identity' },
+  'vm-network-enrolled': { owner: 'hypervisor', request: 'hypervisor vm-tunnel' },
+  'k3s-control-initialized': { owner: 'hypervisor of the server VM', request: 'hypervisor k3s-server' },
+  'k3s-worker-joined': { owner: 'hypervisor', request: 'hypervisor k3s-token and k3s-agent' },
+  'cluster-membership-verified': { owner: 'hypervisor of the server VM', request: 'hypervisor k3s-members' },
 });
 
 /**
@@ -59,8 +95,36 @@ const COMMISSIONING_STAGES = Object.freeze({
  */
 const ONBOARDING_STAGES = Object.freeze(['maas-inventoried', 'management-address-reserved', 'onboarded']);
 
-/** The stages of each record lifecycle: a commissioning of a workflow type, or an onboarding. */
-const RECORD_STAGES = Object.freeze({ ...COMMISSIONING_STAGES, onboarding: ONBOARDING_STAGES });
+/**
+ * The stages of the topology of a hypervisor, after the enrollment of its operating system: its capacity, its LXD host,
+ * its VMs with their identities, and the K3s cluster of those VMs. A failure in one of them repeats safely.
+ */
+const TOPOLOGY_STAGES = Object.freeze([
+  'planned',
+  'hypervisor-capability-verified',
+  'vm-plan-validated',
+  'lxd-host-ready',
+  'lxd-storage-ready',
+  'lxd-network-ready',
+  'vm-created',
+  'vm-os-verified',
+  'vm-identity-enrolled',
+  'vm-network-enrolled',
+  'k3s-control-initialized',
+  'k3s-worker-joined',
+  'cluster-membership-verified',
+  'hypervisor-ready',
+]);
+
+/** The stages of each record lifecycle: a commissioning of a workflow type, an onboarding or a topology. */
+const RECORD_STAGES = Object.freeze({
+  ...COMMISSIONING_STAGES,
+  onboarding: ONBOARDING_STAGES,
+  'lxd-vms-k3s': TOPOLOGY_STAGES,
+});
+
+/** The stage that ends a lifecycle, with the state it gives the record. */
+const FINAL_STATES = Object.freeze({ ready: 'ready', 'hypervisor-ready': 'ready', onboarded: 'onboarded' });
 
 /**
  * The results of a stage. `passed` and `not-applicable` complete it. `blocked` waits for the named reason. A failure
@@ -143,8 +207,7 @@ const stateOf = (stage, result) => {
   if (result === 'blocked') return 'blocked';
   if (result === 'failed' || result === 'recovery-required') return result;
   if (result === 'withdrawn') return 'in-progress';
-  if (stage === 'ready') return 'ready';
-  return stage === 'onboarded' ? 'onboarded' : 'in-progress';
+  return FINAL_STATES[stage] ?? 'in-progress';
 };
 
 /** Refuses a stage that the workflow type of the record does not have. */
@@ -280,10 +343,11 @@ const stageEvidence = (record, stage) =>
     : null;
 
 /**
- * What an operator does next with a record: the last complete stage, whether a disk write began, and the action.
+ * What an operator does next with a record: the last complete stage, the owner and the typed request of the next one
+ * ({@link STAGE_OWNERS}), whether a disk write began, whether the same command is safe to repeat, and the action.
  * @param {object} record
- * @returns {{state: string, lastComplete: string|null, next: string|null, diskWritesBegan: boolean,
- *   newPlanNeeded: boolean, reason: string, action: string}}
+ * @returns {{state: string, lastComplete: string|null, next: string|null, owner: string, request: string,
+ *   diskWritesBegan: boolean, retrySafe: boolean, reason: string, action: string}}
  * @memberof CommissioningRecord
  */
 const recoveryStatus = (record) => {
@@ -292,22 +356,30 @@ const recoveryStatus = (record) => {
   const firstWrite = stages.indexOf(DESTRUCTIVE_STAGES[0]);
   const diskWritesBegan = firstWrite >= 0 && record.entries.some(({ stage }) => stages.indexOf(stage) >= firstWrite);
   const last = record.entries.at(-1);
+  const next = nextStage(record);
+  const { owner, request } = STAGE_OWNERS[next] ?? { owner: next ? 'authority' : '', request: '' };
   const actions = {
     ready: 'none: the node is ready',
     'in-progress': 'run the command of the next stage',
     blocked: 'remove the cause of the wait, then run the command of the stage again',
-    failed: diskWritesBegan
-      ? 'fix the cause, then run the same command again: the install is complete, and this stage repeats safely'
-      : 'fix the cause, then run the same command again: no disk write began',
+    failed: `fix the cause, then run the same command again: ${
+      !stages.includes(DESTRUCTIVE_STAGES[0])
+        ? 'each stage reads the live state first'
+        : diskWritesBegan
+          ? 'the install is complete, and this stage repeats safely'
+          : 'no disk write began'
+    }`,
     'recovery-required':
       'the disk may hold a partial install: do not run this plan again; check the disk, then make a new plan and boot medium',
   };
   return {
     state: record.state,
     lastComplete: complete.at(-1) ?? null,
-    next: nextStage(record),
+    next,
+    owner,
+    request,
     diskWritesBegan,
-    newPlanNeeded: record.state === 'recovery-required',
+    retrySafe: record.state !== 'recovery-required',
     reason: last?.reason ?? '',
     action: actions[record.state] ?? 'unknown state',
   };
@@ -315,8 +387,8 @@ const recoveryStatus = (record) => {
 
 /**
  * The final report of a ready record, which the authority signs: the outcome, the plan, the selected disk or the
- * NFS root release, and the last digest of the chain, with the result of each stage. `ready-without-cluster` is an OS and network test whose
- * Kubernetes membership the operator left out: it is no worker commissioning.
+ * NFS root release, and the last digest of the chain, with the result of each stage. `ready-without-cluster` is an OS
+ * and network test whose Kubernetes membership the operator left out: it is no worker commissioning.
  * @param {object} record
  * @param {{now?: Date, outcome?: 'ready'|'ready-without-cluster'}} [params]
  * @returns {object}
@@ -368,17 +440,18 @@ const readCommissioningRecord = (file, plan) => {
 };
 
 /**
- * Writes a record durably: a synced staged file, an atomic rename, then a synced directory.
+ * Writes a JSON file durably: a synced staged file, an atomic rename, then a synced directory. A reader finds the
+ * old file or the new one, never a part.
  * @param {string} file
- * @param {object} record
+ * @param {object} value
  * @memberof CommissioningRecord
  */
-const writeCommissioningRecord = (file, record) => {
+const writeDurableJson = (file, value) => {
   const staged = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 });
   const descriptor = fs.openSync(staged, 'w', 0o600);
   try {
-    fs.writeFileSync(descriptor, `${JSON.stringify(record, null, 2)}\n`);
+    fs.writeFileSync(descriptor, `${JSON.stringify(value, null, 2)}\n`);
     fs.fsyncSync(descriptor);
   } finally {
     fs.closeSync(descriptor);
@@ -392,13 +465,18 @@ const writeCommissioningRecord = (file, record) => {
   }
 };
 
+/** Writes a record with {@link writeDurableJson}. */
+const writeCommissioningRecord = (file, record) => writeDurableJson(file, record);
+
 export {
   COMMISSIONING_STAGES,
   DESTRUCTIVE_STAGES,
   ENROLLMENT_STAGES,
   ONBOARDING_STAGES,
   RECORD_ACTORS,
+  STAGE_OWNERS,
   STAGE_RESULTS,
+  TOPOLOGY_STAGES,
   blockStage,
   commissioningReportOf,
   failStage,
@@ -413,4 +491,5 @@ export {
   stagesOf,
   withdrawStage,
   writeCommissioningRecord,
+  writeDurableJson,
 };

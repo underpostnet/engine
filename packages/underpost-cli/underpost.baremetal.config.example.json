@@ -1,8 +1,33 @@
 {
-  "profiles": ["rocky9-amd64-iso-ram", "rocky9-arm64-chroot-nfs"],
+  "profiles": [
+    "rocky9-amd64-iso-ram",
+    "rocky9-arm64-iso-ram",
+    "rocky9-amd64-chroot-nfs-uefi-pxe",
+    "rocky9-arm64-chroot-nfs-pftf-rpi4-uefi"
+  ],
   "maas": {
     "controller": "provisioning-controller",
-    "bootstrapHttpServerPort": 8888
+    "bootstrapHttpServerPort": 8888,
+    "bootService": "provisioning-controller",
+    "tftpAddress": "192.0.2.10"
+  },
+  "nfsTargets": {
+    "worker-1": {
+      "/srv/nfs-root": {
+        "exportRoot": "/srv/nfs-root/exports",
+        "device": "/dev/disk/by-id/ata-EXAMPLE_SSD_0001-part3",
+        "serial": "EXAMPLE0001",
+        "primaryDisk": true,
+        "minFreeBytes": 21474836480
+      },
+      "/srv/nfs-root-2": {
+        "exportRoot": "/srv/nfs-root-2/exports",
+        "device": "/dev/disk/by-id/ata-EXAMPLE_SSD_0002",
+        "serial": "EXAMPLE0002",
+        "primaryDisk": false,
+        "minFreeBytes": 21474836480
+      }
+    }
   },
   "network": {
     "subnet": "192.0.2.0/24",

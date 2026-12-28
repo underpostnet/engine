@@ -1,19 +1,56 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Underpost bare-metal deployment configuration",
-  "description": "The bare-metal policy of one deployment: its enabled profiles, its MAAS controller and its management network. It holds no secret and no machine identity.",
+  "description": "The bare-metal policy of one deployment: its enabled profiles, its MAAS controller, its persistent boot service, its permitted NFS root targets and its management network. It holds no secret and no machine identity.",
   "type": "object",
   "required": ["profiles", "maas", "network"],
   "additionalProperties": false,
   "properties": {
-    "profiles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/profileId" } },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/profileId"
+      }
+    },
     "maas": {
       "type": "object",
       "required": ["controller", "bootstrapHttpServerPort"],
       "additionalProperties": false,
       "properties": {
-        "controller": { "$ref": "#/$defs/nodeId" },
-        "bootstrapHttpServerPort": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+        "controller": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "bootstrapHttpServerPort": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        },
+        "bootService": {
+          "description": "The node whose MAAS rack controller serves the boot files of the NFS-root nodes. Each boot of such a node needs it.",
+          "$ref": "#/$defs/nodeId"
+        },
+        "tftpAddress": {
+          "description": "The LAN IPv4 address of the TFTP server on the boot service. Without it, the management address of the boot service.",
+          "type": "string",
+          "format": "ipv4"
+        }
+      }
+    },
+    "nfsTargets": {
+      "description": "The nodes that can hold NFS roots, by node id, each with its storages by their persistent mount point.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/nodeId"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "$ref": "#/$defs/path"
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/nfsStorage"
+        }
       }
     },
     "network": {
@@ -21,17 +58,47 @@
       "required": ["subnet", "gateway", "dnsServers", "reservations", "dhcpAuthority", "egress", "isolation"],
       "additionalProperties": false,
       "properties": {
-        "subnet": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$" },
-        "gateway": { "$ref": "#/$defs/ipv4" },
-        "dnsServers": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "#/$defs/ipv4" } },
-        "reservations": { "$ref": "#/$defs/range" },
-        "dynamicRange": { "$ref": "#/$defs/range" },
-        "dhcpAuthority": { "enum": ["external", "maas"] },
-        "egress": { "enum": ["lan-gateway"] },
-        "isolation": { "enum": ["shared-lan", "isolated"] }
+        "subnet": {
+          "type": "string",
+          "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$"
+        },
+        "gateway": {
+          "$ref": "#/$defs/ipv4"
+        },
+        "dnsServers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/ipv4"
+          }
+        },
+        "reservations": {
+          "$ref": "#/$defs/range"
+        },
+        "dynamicRange": {
+          "$ref": "#/$defs/range"
+        },
+        "dhcpAuthority": {
+          "enum": ["external", "maas"]
+        },
+        "egress": {
+          "enum": ["lan-gateway"]
+        },
+        "isolation": {
+          "enum": ["shared-lan", "isolated"]
+        },
+        "downloadLimitMbit": {
+          "description": "The most internet download traffic of one hypervisor with its VMs, in Mbit/s. The LAN and the tunnels have no limit.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
       }
     },
-    "system": { "$ref": "workflow-profile.schema.json#/$defs/system" }
+    "system": {
+      "$ref": "workflow-profile.schema.json#/$defs/system"
+    }
   },
   "$defs": {
     "ipv4": {
@@ -42,10 +109,65 @@
       "type": "object",
       "required": ["start", "end"],
       "additionalProperties": false,
-      "properties": { "start": { "$ref": "#/$defs/ipv4" }, "end": { "$ref": "#/$defs/ipv4" } }
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/ipv4"
+        },
+        "end": {
+          "$ref": "#/$defs/ipv4"
+        }
+      }
     },
-    "nodeId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$" },
-    "profileId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
-    "mac": { "type": "string", "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$" }
+    "nodeId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"
+    },
+    "profileId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "mac": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(/[A-Za-z0-9][A-Za-z0-9._-]*)+$"
+    },
+    "nfsStorage": {
+      "type": "object",
+      "required": ["exportRoot", "device", "serial", "primaryDisk", "minFreeBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "exportRoot": {
+          "description": "The directory of the NFS roots, on the mount.",
+          "$ref": "#/$defs/path"
+        },
+        "device": {
+          "description": "The stable name of the device that holds the mount.",
+          "type": "string",
+          "pattern": "^/dev/disk/by-(id|uuid)/[A-Za-z0-9._:-]+$"
+        },
+        "serial": {
+          "description": "The serial number of the disk of that device.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "primaryDisk": {
+          "description": "Whether the mount is a directory of the disk that the target uses, and not a disk of its own.",
+          "type": "boolean"
+        },
+        "minFreeBytes": {
+          "description": "The free space that stays on the mount after a release.",
+          "type": "integer",
+          "minimum": 1073741824
+        },
+        "runtimeBytes": {
+          "description": "The size of the image that holds the kubelet and container storage of each node. Default: 32 GiB.",
+          "type": "integer",
+          "minimum": 8589934592
+        }
+      }
+    }
   }
 }
