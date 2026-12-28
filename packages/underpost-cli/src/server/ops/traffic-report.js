@@ -259,7 +259,8 @@ const runBounded = async (items, limit, worker, signal) => {
  * @param {boolean} [params.probe=true] - Whether a probe phase follows: its probes start `pending`, else `not-probed`.
  * @param {AbortSignal} [params.signal]
  * @param {number} [params.readTimeoutSeconds]
- * @returns {Promise<{rows: object[], reads: Object<string, {count: number, error: string, message: string}>}>}
+ * @returns {Promise<{rows: object[], reads: Object<string, {count: number, error: string, message: string}>,
+ *   lists: Object<string, object[]>}>} `lists`: the items of each read of {@link TRAFFIC_READS}.
  * @memberof TrafficReport
  */
 const readTrafficInventory = async ({
@@ -367,7 +368,7 @@ const readTrafficInventory = async ({
       };
     }),
   );
-  return { rows, reads };
+  return { rows, reads, lists };
 };
 
 /**
@@ -611,19 +612,17 @@ const reportTraffic = async ({
     probes: null,
     canceled: false,
   };
-  Object.assign(
-    report,
-    await readTrafficInventory({
-      envs,
-      hosts,
-      deployList,
-      namespace,
-      probe,
-      signal,
-      stableServiceOf,
-      legacyRoutingTextOf,
-    }),
-  );
+  const { rows, reads } = await readTrafficInventory({
+    envs,
+    hosts,
+    deployList,
+    namespace,
+    probe,
+    signal,
+    stableServiceOf,
+    legacyRoutingTextOf,
+  });
+  Object.assign(report, { rows, reads });
   if (signal.aborted) report.rows = [];
   else if (report.rows.length === 0 && !json)
     progress(

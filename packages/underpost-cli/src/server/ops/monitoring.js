@@ -2,8 +2,8 @@
  * The cluster observability stack: Prometheus, Alertmanager, the Blackbox
  * Exporter and Grafana.
  *
- * Every file these four read is derived, never hand-written: scrape targets come
- * from the same `conf.server.json` the runtime binds, probe targets and alert
+ * Every file these four read is derived, never hand-written: the scraped workloads
+ * come from the same `conf.server.json` the runtime binds, probe targets and alert
  * rules come from the event registry that also holds the remediation handlers,
  * and the Alertmanager route points back at the dispatcher that owns them. A
  * probe with no handler and a handler with no probe are therefore both
@@ -17,7 +17,7 @@
  * @namespace UnderpostMonitoring
  */
 
-import { metricsPathFactory } from '@underpostnet/runtime/routes';
+import { INTERNAL_METRICS_PATH, INTERNAL_PORT_NAME } from '@underpostnet/runtime/status';
 import { serviceDnsName } from '@underpostnet/runtime/service-dns';
 import { HOSTNAME_LABEL, schedulePodTemplate } from '../runtime/pod-scheduling.js';
 import { containerStorageCommandsFactory } from '../security/container-storage.js';
@@ -138,7 +138,7 @@ const serviceDnsFactory = (name, port, namespace = 'default', clusterDomain) =>
  * the single unmonitored runtime on the cluster. An explicit id or list is taken
  * as given, so narrowing to one deploy stays possible.
  * @param {object} params
- * @param {string} [params.deployId] - Explicit deploy id or comma-separated list; `dd` or empty selects the default set.
+ * @param {string} [params.deployId] - Explicit deploy id or comma-separated list; empty selects the default set.
  * @param {string} [params.cronDeployId] - Deploy id from `engine-private/deploy/dd.cron`.
  * @param {string[]} [params.routerDeployIds] - Deploy ids from `engine-private/deploy/dd.routes`.
  * @returns {string[]} Distinct deploy ids, in resolution order.
@@ -149,35 +149,70 @@ const scrapeDeployListFactory = ({ deployId = '', cronDeployId = '', routerDeplo
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
-  if (explicit.length > 0 && !explicit.includes('dd')) return [...new Set(explicit)];
+  if (explicit.length > 0) return [...new Set(explicit)];
   return [...new Set([`${cronDeployId || ''}`.trim(), ...routerDeployIds.map((id) => `${id}`.trim())].filter(Boolean))];
 };
 
 /**
- * @method appScrapeEntriesFactory
- * @description Scrape entries for the Express runtimes a deploy declares.
- *
- * Only `nodejs` paths are emitted: they are the ones `ExpressService.createApp`
- * gives a `prom-client` registry to. Redirect-only and `static` paths serve
- * no registry, and scraping them would produce permanently-down targets that
- * make the stack's own health unreadable.
+ * @method servedRuntimesFactory
+ * @description The runtimes that serve the host paths of a deploy. Each one answers `/metrics` on the internal port
+ * of its pods. A deploy that only redirects or serves no host path has none.
  * @param {object} confServer - Parsed `conf.server.json` (host → path → config).
- * @param {object} [params]
- * @param {string} [params.scheme] - `https` in production, `http` in development.
- * @returns {Array<{host: string, metricsPath: string, scheme: string}>} Scrape entries.
+ * @returns {string[]} Distinct runtime ids.
  * @memberof UnderpostMonitoring
  */
-const appScrapeEntriesFactory = (confServer = {}, { scheme = 'https' } = {}) => {
-  const entries = [];
-  for (const host of Object.keys(confServer)) {
-    for (const path of Object.keys(confServer[host] || {})) {
-      const conf = confServer[host][path] || {};
-      if (conf.runtime !== 'nodejs' || conf.redirect) continue;
-      entries.push({ host, metricsPath: metricsPathFactory(path), scheme });
-    }
-  }
-  return entries;
-};
+const servedRuntimesFactory = (confServer = {}) => [
+  ...new Set(
+    Object.values(confServer)
+      .flatMap((paths) => Object.values(paths || {}))
+      .filter(({ runtime, redirect }) => runtime && !redirect)
+      .map(({ runtime }) => runtime),
+  ),
+];
+
+/** The Prometheus job of the workloads of one runtime. */
+const runtimeJobName = (runtime) => `underpost-${runtime}`;
+
+/**
+ * @method runtimeScrapeJobsFactory
+ * @description One scrape job for each runtime. Each pod is one target at its internal port, so a counter of a process
+ * is read one time, however many hosts the process serves.
+ *
+ * `honor_labels` keeps the `deploy_id` a process gives its own metrics: one pod can run the processes of a deploy and
+ * of its replica deploys.
+ * @param {Array<{runtime: string, deployId: string, namespace: string}>} workloads - The scraped workloads.
+ * @param {string} env - The environment of the workloads.
+ * @returns {string[]} Rendered scrape jobs.
+ * @memberof UnderpostMonitoring
+ */
+const runtimeScrapeJobsFactory = (workloads = [], env = 'production') =>
+  [...new Set(workloads.map(({ runtime }) => runtime))].map((runtime) => {
+    const members = workloads.filter((workload) => workload.runtime === runtime);
+    const deployIds = members.map(({ deployId }) => promRegexEscape(deployId)).join('|');
+    return `
+  - job_name: '${runtimeJobName(runtime)}'
+    metrics_path: ${INTERNAL_METRICS_PATH}
+    honor_labels: true
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: ${yamlList([...new Set(members.map(({ namespace }) => namespace))])}
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: ${INTERNAL_PORT_NAME}
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Succeeded|Failed
+        action: drop
+      - source_labels: [__meta_kubernetes_pod_label_deploy_id]
+        regex: '(?:${deployIds})-${env}'
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_deploy_id]
+        regex: '(.+)-${env}'
+        target_label: deploy_id
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod`;
+  });
 
 const yamlList = (values = []) => `[${values.map((value) => `'${value}'`).join(', ')}]`;
 
@@ -289,7 +324,8 @@ const staleSeriesMatchersFactory = (activeTargets = []) => {
  * static target would break on every GatewayClass change. Pod discovery needs
  * the RBAC the Prometheus manifest carries.
  * @param {object} params
- * @param {Array<{host: string, metricsPath: string, scheme: string}>} [params.appTargets] - Express runtime targets.
+ * @param {Array<{runtime: string, deployId: string, namespace: string}>} [params.workloads] - The scraped workloads.
+ * @param {string} [params.env] - The environment of the workloads.
  * @param {string[]} [params.extraTargets] - Additional `host:port` targets scraped over HTTP at `/metrics`.
  * @param {Array<{eventId: string, module: string, targets: string[]}>} [params.probes] - Blackbox probes.
  * @param {Array<{nodeName: string, role: string}>} [params.nodeRoles] - Registered cluster
@@ -302,7 +338,8 @@ const staleSeriesMatchersFactory = (activeTargets = []) => {
  * @memberof UnderpostMonitoring
  */
 const prometheusConfFactory = ({
-  appTargets = [],
+  workloads = [],
+  env,
   extraTargets = [],
   probes = [],
   hostTargets = [],
@@ -313,25 +350,6 @@ const prometheusConfFactory = ({
   scrapeInterval = UNDERPOST_MONITORING.scrapeInterval,
 } = {}) => {
   const { prometheus, alertmanager, blackbox, envoy, nodeExporter } = UNDERPOST_MONITORING;
-
-  const appGroups = new Map();
-  for (const target of appTargets) {
-    const key = `${target.scheme}|${target.metricsPath}`;
-    if (!appGroups.has(key)) appGroups.set(key, []);
-    appGroups.get(key).push(target.host);
-  }
-
-  const appJobs = [...appGroups.entries()].map(([key, hosts], index) => {
-    const [scheme, metricsPath] = key.split('|');
-    return `
-  - job_name: 'underpost-express${index > 0 ? `-${index}` : ''}'
-    metrics_path: ${metricsPath}
-    scheme: ${scheme}
-    tls_config:
-      insecure_skip_verify: true
-    static_configs:
-      - targets: ${yamlList([...new Set(hosts)])}`;
-  });
 
   const extraJob =
     extraTargets.length > 0
@@ -450,7 +468,7 @@ scrape_configs:
       - source_labels: [__name__]
         regex: envoy_cluster_total_match_count
         action: drop
-${[...appJobs, extraJob, ...hostJobs, ...probeJobs].filter(Boolean).join('\n')}
+${[...runtimeScrapeJobsFactory(workloads, env), extraJob, ...hostJobs, ...probeJobs].filter(Boolean).join('\n')}
 `;
 };
 
@@ -509,10 +527,13 @@ ${rules.length > 0 ? rules.join('\n') : '      []'}
  *
  * An event that declares `inhibits` silences those events for every other subject while it
  * fires for the vantage subject. Their probes cross the same tunnel, so they fail with it.
+ *
+ * An event that declares a `repeatInterval` has a route of its own: a condition that stays for days is not redelivered
+ * each hour.
  * @param {object} params
  * @param {string} params.webhookUrl - Absolute URL of the dispatcher's receiver.
  * @param {string} [params.repeatInterval] - How long before an unresolved alert is redelivered.
- * @param {Array<{id: string, inhibits?: string[]}>} [params.events] - Rendered events.
+ * @param {Array<{id: string, inhibits?: string[], schedule?: {repeatInterval?: string}}>} [params.events] - Rendered events.
  * @returns {string} `alertmanager.yml` contents.
  * @memberof UnderpostMonitoring
  */
@@ -530,6 +551,16 @@ const alertmanagerConfFactory = ({ webhookUrl, repeatInterval = '1h', events = [
       - underpost_event =~ "${targets.join('|')}"
       - ${vantageLabel} != "true"`,
     );
+  const repeatRoutes = events
+    .filter((event) => event.schedule?.repeatInterval)
+    .map(
+      ({ id, schedule }) => `    - receiver: 'underpost-event'
+      matchers:
+        - underpost_event = "${id}"
+      repeat_interval: ${schedule.repeatInterval}
+`,
+    )
+    .join('');
   return `global:
   resolve_timeout: 5m
 
@@ -543,7 +574,7 @@ route:
   group_interval: 5m
   repeat_interval: ${repeatInterval}
   routes:
-    - receiver: 'underpost-event'
+${repeatRoutes}    - receiver: 'underpost-event'
       matchers:
         - underpost_event =~ ".+"
 
@@ -595,7 +626,7 @@ const dispatcherReportFactory = (service, webhook) =>
  * @param {string} params.namespace - Namespace of the stack.
  * @param {string} params.host - Machine that ran the sync.
  * @param {string[]} [params.deployIds] - Scraped deploys.
- * @param {number} [params.scrapeTargets] - Application scrape targets.
+ * @param {number} [params.scrapeTargets] - Scraped workloads and extra targets.
  * @param {string[]} [params.events] - Provisioned event ids.
  * @param {string} [params.revision] - Engine commit of the checkout that synced.
  * @param {string} [params.dispatcher] - What the sync did to the dispatcher.
@@ -640,9 +671,8 @@ const observabilitySyncNoticeFactory = ({
  * @description Renders `blackbox.yml`.
  *
  * The three modules the event registry probes with, and nothing else: a module
- * no probe names is configuration that cannot be observed to be wrong.
- * `insecure_skip_verify` applies to the HTTP prober alone — probes target the
- * edge by address, where the certificate names a hostname it cannot present.
+ * no probe names is configuration that cannot be observed to be wrong. The HTTP
+ * prober verifies the certificate, so an expired or invalid one fails the probe.
  * @returns {string} `blackbox.yml` contents.
  * @memberof UnderpostMonitoring
  */
@@ -656,7 +686,7 @@ const blackboxConfFactory = () => `modules:
       valid_status_codes: []
       follow_redirects: true
       tls_config:
-        insecure_skip_verify: true
+        insecure_skip_verify: false
 
   tcp_connect:
     prober: tcp
@@ -917,6 +947,18 @@ const timeSeriesPanel = ({ id, title, unit = 'short', gridPos, targets, override
   targets: targets.map((target, index) => ({ refId: String.fromCharCode(65 + index), ...target })),
 });
 
+/** Threshold steps of a panel: `limits` separate the colours, in ascending order. No limit gives no colour. */
+const thresholdSteps = (colors, limits) =>
+  limits.every(Number.isFinite)
+    ? colors.map((color, index) => ({ color, value: index ? limits[index - 1] : null }))
+    : [{ color: 'text', value: null }];
+
+/** A fixed colour for one series of a panel. */
+const seriesColorOverride = (name, color) => ({
+  matcher: { id: 'byName', options: name },
+  properties: [{ id: 'color', value: { mode: 'fixed', fixedColor: color } }],
+});
+
 /** Series identity every host panel groups and labels by. */
 const NODE_LEGEND = '{{instance}} ({{underpost_role}})';
 
@@ -1078,6 +1120,14 @@ const outageCountPanel = (panel) =>
     options: { colorMode: 'background', graphMode: 'area', textMode: 'value' },
   });
 
+/** One card for each subject, coloured against limits. */
+const subjectStatPanel = ({ steps, noValue = 'NO DATA', ...panel }) =>
+  statPanel({
+    ...panel,
+    defaults: { decimals: 0, noValue, color: { mode: 'thresholds' }, thresholds: { mode: 'absolute', steps } },
+    options: { colorMode: 'background', graphMode: 'none', textMode: 'value_and_name', justifyMode: 'center' },
+  });
+
 /** A label-values variable, so dozens of targets can be narrowed to the one under investigation. */
 const dashboardVariableFactory = ({ name, label, query }) => ({
   name,
@@ -1194,6 +1244,101 @@ const envoyDashboardFactory = () =>
     2,
   )}\n`;
 
+/** The Caddy series of the static sites, by the host and path of each site. The internal server answers no visitor. */
+const STATIC_JOB = `job="${runtimeJobName('static')}"`;
+const STATIC_SITES = `${STATIC_JOB},server!="${INTERNAL_PORT_NAME}"`;
+
+/**
+ * @method staticDashboardFactory
+ * @description The static sites dashboard: traffic, status codes, latency and requests in progress of the Caddy pods.
+ * Connections end at the Gateway, so the Envoy dashboard shows them.
+ * @returns {string} Dashboard JSON.
+ * @memberof UnderpostMonitoring
+ */
+const staticDashboardFactory = () =>
+  `${JSON.stringify(
+    {
+      uid: 'underpost-static',
+      title: 'Underpost · Static Sites',
+      tags: ['underpost', 'static', 'caddy'],
+      timezone: 'browser',
+      schemaVersion: 39,
+      refresh: '30s',
+      time: { from: 'now-6h', to: 'now' },
+      panels: [
+        availabilityStatPanel({
+          id: 1,
+          title: 'Pods',
+          gridPos: { h: 4, w: 8, x: 0, y: 0 },
+          targets: [{ expr: `up{${STATIC_JOB}}`, legendFormat: '{{deploy_id}} · {{pod}}', instant: true }],
+        }),
+        statPanel({
+          id: 2,
+          title: 'Uptime',
+          unit: 's',
+          gridPos: { h: 4, w: 8, x: 8, y: 0 },
+          targets: [{ expr: `time() - process_start_time_seconds{${STATIC_JOB}}`, legendFormat: '{{pod}}' }],
+        }),
+        statPanel({
+          id: 3,
+          title: 'Requests in progress',
+          gridPos: { h: 4, w: 8, x: 16, y: 0 },
+          targets: [{ expr: `sum(caddy_http_requests_in_flight{${STATIC_SITES}})`, legendFormat: 'in progress' }],
+        }),
+        timeSeriesPanel({
+          id: 4,
+          title: 'Requests by site',
+          unit: 'reqps',
+          gridPos: { h: 8, w: 12, x: 0, y: 4 },
+          targets: [
+            {
+              expr: `sum by (server) (rate(caddy_http_requests_total{${STATIC_SITES}}[5m]))`,
+              legendFormat: '{{server}}',
+            },
+          ],
+        }),
+        timeSeriesPanel({
+          id: 5,
+          title: 'Responses by status class',
+          unit: 'reqps',
+          gridPos: { h: 8, w: 12, x: 12, y: 4 },
+          overrides: [
+            seriesColorOverride('2xx', 'green'),
+            seriesColorOverride('3xx', 'blue'),
+            seriesColorOverride('4xx', 'orange'),
+            seriesColorOverride('5xx', 'red'),
+          ],
+          targets: [2, 3, 4, 5].map((status) => ({
+            expr: `sum(rate(caddy_http_request_duration_seconds_count{${STATIC_SITES},code=~"${status}.."}[5m]))`,
+            legendFormat: `${status}xx`,
+          })),
+        }),
+        timeSeriesPanel({
+          id: 6,
+          title: 'Request latency',
+          unit: 's',
+          gridPos: { h: 8, w: 12, x: 0, y: 12 },
+          targets: [50, 95, 99].map((percentile) => ({
+            expr:
+              `histogram_quantile(${percentile / 100}, sum by (le) ` +
+              `(rate(caddy_http_request_duration_seconds_bucket{${STATIC_SITES}}[5m])))`,
+            legendFormat: `p${percentile}`,
+          })),
+        }),
+        timeSeriesPanel({
+          id: 7,
+          title: 'Requests in progress by site',
+          gridPos: { h: 8, w: 12, x: 12, y: 12 },
+          targets: [
+            { expr: `sum by (server) (caddy_http_requests_in_flight{${STATIC_SITES}})`, legendFormat: '{{server}}' },
+          ],
+        }),
+      ],
+    },
+    null,
+    2,
+  )}\n`;
+
 /** Series the availability panels read, narrowed by the dashboard's own variables. */
 const PROBE_SELECTOR = 'probe_success{underpost_event=~"$event"}';
 const TARGET_SELECTOR = 'up{job=~"$job"}';
@@ -1211,7 +1356,7 @@ const timelineExpr = (selector) => `min_over_time(${selector}[$__rate_interval])
 /**
  * @method eventsDashboardFactory
  * @description The event/probe dashboard: what each registered event's probes
- * report, and what the Express runtimes are serving.
+ * report, the certificates and the backups, and what the Express runtimes are serving.
  *
  * Availability is boolean, and the dashboard is laid out the way an operator
  * reads one: the top row answers "is anything broken right now, and how much
@@ -1219,11 +1364,14 @@ const timelineExpr = (selector) => `min_over_time(${selector}[$__rate_interval])
  * timelines say when it broke and for how long. Nothing renders 0/1 on a
  * numeric axis, because dozens of targets that are almost always up produce a
  * single line and an unreadable legend.
+ * @param {Array<{id: string, schedule?: {threshold?: string}}>} [events] - Rendered events: their thresholds colour
+ *   the certificate and backup cards.
  * @returns {string} Dashboard JSON.
  * @memberof UnderpostMonitoring
  */
-const eventsDashboardFactory = () =>
-  `${JSON.stringify(
+const eventsDashboardFactory = (events = []) => {
+  const limitOf = (id) => Number(events.find((event) => event.id === id)?.schedule?.threshold || NaN);
+  return `${JSON.stringify(
     {
       uid: 'underpost-events',
       title: 'Underpost · Events and Probes',
@@ -1322,8 +1470,66 @@ const eventsDashboardFactory = () =>
           gridPos: { h: 8, w: 12, x: 12, y: 32 },
           targets: [
             {
-              expr: 'sum by (job, instance) (rate({__name__=~".+_http_requests_total"}[5m]))',
-              legendFormat: '{{instance}}',
+              expr:
+                `sum by (deploy_id, host, path) ` +
+                `(rate(underpost_http_requests_total{job="${runtimeJobName('express')}"}[5m]))`,
+              legendFormat: '{{deploy_id}} · {{host}}{{path}}',
+            },
+          ],
+        }),
+        subjectStatPanel({
+          id: 16,
+          title: 'HTTP probe status codes',
+          description: 'The status code of the last probe of each public URL; 0 is no answer.',
+          gridPos: { h: 6, w: 24, x: 0, y: 40 },
+          steps: thresholdSteps(['red', 'green', 'red'], [200, 400]),
+          targets: [
+            { expr: 'probe_http_status_code{underpost_event=~"$event"}', legendFormat: '{{instance}}', instant: true },
+          ],
+        }),
+        subjectStatPanel({
+          id: 17,
+          title: 'Certificate days remaining',
+          unit: 'd',
+          gridPos: { h: 6, w: 24, x: 0, y: 46 },
+          steps: thresholdSteps(
+            ['red', 'orange', 'green'],
+            [limitOf('certificate-expiry-critical'), limitOf('certificate-expiring')],
+          ),
+          targets: [
+            {
+              expr: '(min by (underpost_host) (probe_ssl_earliest_cert_expiry) - time()) / 86400',
+              legendFormat: '{{underpost_host}}',
+              instant: true,
+            },
+          ],
+        }),
+        subjectStatPanel({
+          id: 18,
+          title: 'Time since the last successful backup',
+          unit: 's',
+          gridPos: { h: 5, w: 12, x: 0, y: 52 },
+          steps: thresholdSteps(['green', 'red'], [limitOf('backup-stale') * 3600]),
+          targets: [
+            {
+              expr: 'time() - max by (deploy_id, profile) (underpost_backup_last_success_timestamp_seconds)',
+              legendFormat: '{{deploy_id}} · {{profile}}',
+              instant: true,
+            },
+          ],
+        }),
+        subjectStatPanel({
+          id: 19,
+          title: 'Last failed backup',
+          unit: 'dateTimeFromNow',
+          noValue: 'NONE',
+          gridPos: { h: 5, w: 12, x: 12, y: 52 },
+          steps: thresholdSteps(['text'], []),
+          targets: [
+            {
+              expr: 'max by (deploy_id, profile) (underpost_backup_last_failure_timestamp_seconds) * 1000',
+              legendFormat: '{{deploy_id}} · {{profile}}',
+              instant: true,
             },
           ],
         }),
@@ -1332,6 +1538,7 @@ const eventsDashboardFactory = () =>
     null,
     2,
   )}\n`;
+};
 
 /**
  * @method grafanaExposureFactory
@@ -1661,6 +1868,7 @@ const nodeMetricsDashboardFactory = () => {
  * @param {object} params
  * @param {string} [params.namespace] - Namespace to render into.
  * @param {string} [params.clusterDomain] - DNS domain of the cluster.
+ * @param {Array<object>} [params.events] - Rendered events.
  * @param {string} params.prometheusConf - Rendered `prometheus.yml`.
  * @param {string} params.alertRules - Rendered rules file.
  * @param {string} params.alertmanagerConf - Rendered `alertmanager.yml`.
@@ -1671,6 +1879,7 @@ const nodeMetricsDashboardFactory = () => {
 const monitoringConfigFactory = ({
   namespace = 'default',
   clusterDomain,
+  events,
   prometheusConf,
   alertRules,
   alertmanagerConf,
@@ -1792,7 +2001,9 @@ data:
   underpost-envoy.json: |
 ${indentBlock(envoyDashboardFactory(), 4)}
   underpost-events.json: |
-${indentBlock(eventsDashboardFactory(), 4)}
+${indentBlock(eventsDashboardFactory(events), 4)}
+  underpost-static.json: |
+${indentBlock(staticDashboardFactory(), 4)}
   underpost-node-metrics.json: |
 ${indentBlock(nodeMetricsDashboardFactory(), 4)}
 `;
@@ -1833,7 +2044,6 @@ export {
   UNDERPOST_MONITORING,
   alertRulesFactory,
   alertmanagerConfFactory,
-  appScrapeEntriesFactory,
   blackboxConfFactory,
   deployedEventIdsFactory,
   dispatcherReportFactory,
@@ -1857,7 +2067,9 @@ export {
   probeGroupsFactory,
   prometheusConfFactory,
   scrapeDeployListFactory,
+  servedRuntimesFactory,
   serviceDnsFactory,
   staleSeriesMatchersFactory,
+  staticDashboardFactory,
   webhookSecretFactory,
 };

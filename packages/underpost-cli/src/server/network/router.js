@@ -4,8 +4,8 @@
  * Two levels of "route" meet here, which is why they share a module:
  *
  *   - `engine-private/deploy/dd.routes` lists the deploy ids this engine serves.
- *     It is the cluster's route table at the deploy level, and every command that
- *     accepts the `dd` meta id expands it through this file.
+ *     It is the cluster's route table at the deploy level, and `--all` of every
+ *     command selects it through this file.
  *   - The proxy routers map `<host><path>` to the local port a runtime bound, and
  *     are derived from each deploy's `conf.server.json`.
  *
@@ -24,6 +24,15 @@ import { Config } from '../runtime/conf.js';
 import { DEFAULT_DEPLOY_ID, loadConfServerJson } from '@underpostnet/runtime/config';
 
 const logger = loggerFactory(import.meta);
+
+const refusal = (message) => Object.assign(new Error(message), { expected: true });
+
+/**
+ * @constant DEPLOY_ID_PATTERN
+ * @description The form of a deploy id.
+ * @memberof ServerRouter
+ */
+const DEPLOY_ID_PATTERN = /^dd-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * @constant DEPLOY_ROUTES_PATH
@@ -69,7 +78,7 @@ const parseDeployRoutes = (contents = '') =>
  * @description Appends a deploy id to the route table, creating it when absent.
  *
  * Idempotent: a deploy already routed is left alone rather than listed twice,
- * which would make every `dd` fan-out build and deploy it twice.
+ * which would make every `--all` run build and deploy it twice.
  * @param {string} deployId - Deploy id to route.
  * @returns {string[]} The resulting route table.
  * @memberof ServerRouter
@@ -85,21 +94,58 @@ const registerDeployRoute = (deployId) => {
 };
 
 /**
- * @method resolveDeployList
- * @description Resolves the concrete deploy ids a run should iterate over.
- *
- * The meta deploy id `dd` fans out to the route table; when no table exists
- * (e.g. the private repository is not checked out) it falls back to
- * {@link ServerConfBuilder.DEFAULT_DEPLOY_ID}. Any other value is parsed as a
- * comma separated list.
- * @param {string} deployId - A deploy id, a comma separated list, or the `dd` meta id.
- * @returns {string[]} Ordered list of concrete deploy ids.
+ * @method routedDeployIds
+ * @description Every deployment of the route table, or {@link ServerConfBuilder.DEFAULT_DEPLOY_ID}
+ * in a checkout with no table.
+ * @returns {string[]}
  * @memberof ServerRouter
  */
-const resolveDeployList = (deployId) => {
-  if (deployId !== 'dd') return parseDeployRoutes(deployId);
+const routedDeployIds = () => {
   const routes = readDeployRoutes();
-  return routes.length > 0 ? routes : parseDeployRoutes(DEFAULT_DEPLOY_ID);
+  return routes.length > 0 ? routes : [DEFAULT_DEPLOY_ID];
+};
+
+/**
+ * @method assertDeployIds
+ * @description Refuses an id that is no deployment: each one is in the route table or has a `conf.server.json`.
+ * A checkout with no route table has no inventory, so there only the form is checked.
+ * @param {string[]} deployIds
+ * @returns {string[]} The deploy ids.
+ * @throws {Error} On an unknown id.
+ * @memberof ServerRouter
+ */
+const assertDeployIds = (deployIds) => {
+  const routes = readDeployRoutes();
+  const unknown = deployIds.filter(
+    (id) =>
+      !DEPLOY_ID_PATTERN.test(id) ||
+      (routes.length > 0 && !routes.includes(id) && !fs.existsSync(`./engine-private/conf/${id}/conf.server.json`)),
+  );
+  if (unknown.length > 0)
+    throw refusal(
+      `${unknown.map((id) => `"${id}"`).join(', ')} is no deploy id: ` +
+        (routes.length > 0 ? `${DEPLOY_ROUTES_PATH} holds ${routes.join(', ')}` : 'expected dd-<name>'),
+    );
+  return deployIds;
+};
+
+/**
+ * @method selectDeployIds
+ * @description The deployments a command acts on: those its deploy list names, or with `--all` each one of the
+ * route table. It is the one place where a selection becomes deploy ids.
+ * @param {object} selection
+ * @param {string} [selection.deployList] - Comma separated deploy ids.
+ * @param {boolean} [selection.all]
+ * @returns {string[]} Distinct deploy ids, in order.
+ * @throws {Error} On an unknown id, on both selectors and on none.
+ * @memberof ServerRouter
+ */
+const selectDeployIds = ({ deployList = '', all = false } = {}) => {
+  const named = [...new Set(parseDeployRoutes(deployList))];
+  if (all && named.length > 0) throw refusal('--all selects every deployment: give no other selector');
+  if (all) return routedDeployIds();
+  if (named.length === 0) throw refusal(`Name the deploy ids, or give --all for every one of ${DEPLOY_ROUTES_PATH}`);
+  return assertDeployIds(named);
 };
 
 /**
@@ -345,7 +391,9 @@ const buildPortProxyRouter = (
 };
 
 export {
+  DEPLOY_ID_PATTERN,
   DEPLOY_ROUTES_PATH,
+  assertDeployIds,
   buildKindPorts,
   buildPortProxyRouter,
   buildProxyRouter,
@@ -355,5 +403,6 @@ export {
   pathPortAssignmentFactory,
   readDeployRoutes,
   registerDeployRoute,
-  resolveDeployList,
+  routedDeployIds,
+  selectDeployIds,
 };

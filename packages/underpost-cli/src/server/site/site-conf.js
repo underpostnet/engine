@@ -8,13 +8,13 @@ import fs from 'fs-extra';
 import { domainToASCII } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { buildReplicaId } from '@underpostnet/runtime/config';
+import { DEPLOY_ID_PATTERN } from '../network/router.js';
 import { jsonFileChange } from '../storage/file-change-set.js';
 
 const CONF_ROOT = './engine-private/conf';
 const REPLICA_ROOT = './engine-private/replica';
 
 const ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const DEPLOY_ID_PATTERN = /^dd-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const COMPONENT_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const HOST_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_SEGMENT_PATTERN = /^[A-Za-z0-9._~-]+$/;

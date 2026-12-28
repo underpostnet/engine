@@ -35,7 +35,7 @@
     "scripts/",
     "manifests/",
     "baremetal/",
-    "packer/",
+    "underpost.baremetal.config.example.json",
     "README.md",
     "LICENSE"
   ],
@@ -61,7 +61,7 @@
     "httpxy": "^0.5.6",
     "jszip": "^3.10.2",
     "marked": "^18.2.1",
-    "mongoose": "^9.12.1"
+    "mongoose": "^9.12.2"
   },
   "devDependencies": {
     "chai": "^6.3.0",

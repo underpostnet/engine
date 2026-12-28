@@ -92,33 +92,49 @@ class SystemdService {
   }
 
   /**
-   * Builds a transient systemd-run command. `onActive` defers it behind a transient timer.
-   * @param {{command?: string, user?: string, unit?: string, onActive?: string, properties?: Object<string, *>, quiet?: boolean, collect?: boolean, wait?: boolean, sudo?: boolean}} [options]
-   * @returns {string}
+   * The arguments of a transient systemd-run unit, without a shell. `onActive` defers it behind a transient timer.
+   * `pipe` gives the command the output streams of the caller. `command` is a shell string or an argument vector; the
+   * program gets each argument of a vector as it is, because systemd reads `$$` as a dollar sign.
+   * @param {{command?: string|string[], user?: string, unit?: string, onActive?: string, properties?: Object<string, *>, environment?: Object<string, string>, workingDirectory?: string, quiet?: boolean, collect?: boolean, wait?: boolean, pipe?: boolean}} [options]
+   * @returns {string[]}
    */
-  static systemdRunCommandFactory({
+  static systemdRunArgsFactory({
     command,
     user,
     unit,
     onActive,
     properties = {},
+    environment = {},
+    workingDirectory = '',
     quiet = true,
     collect = true,
     wait = true,
-    sudo = true,
+    pipe = false,
   } = {}) {
     return [
-      sudo ? 'sudo' : '',
-      'systemd-run',
       quiet ? '--quiet' : '',
       collect ? '--collect' : '',
       wait && !onActive ? '--wait' : '',
+      pipe && !onActive ? '--pipe' : '',
       unit ? `--unit=${unit}` : '',
       onActive ? `--on-active=${onActive}` : '',
       user ? `--uid=${user}` : '',
+      workingDirectory ? `--working-directory=${workingDirectory}` : '',
       ...Object.entries(properties).map(([name, value]) => `--property=${name}=${value}`),
-      `${command || ''}`.trim(),
-    ]
+      ...Object.entries(environment).map(([name, value]) => `--setenv=${name}=${value}`),
+      ...(Array.isArray(command)
+        ? command.map((arg) => `${arg}`.replaceAll('$', '$$$$'))
+        : [`${command || ''}`.trim()]),
+    ].filter(Boolean);
+  }
+
+  /**
+   * Builds a transient systemd-run command line ({@link SystemdService.systemdRunArgsFactory}).
+   * @param {{sudo?: boolean} & Parameters<typeof SystemdService.systemdRunArgsFactory>[0]} [options]
+   * @returns {string}
+   */
+  static systemdRunCommandFactory({ sudo = true, ...options } = {}) {
+    return [sudo ? 'sudo' : '', 'systemd-run', ...SystemdService.systemdRunArgsFactory(options)]
       .filter(Boolean)
       .join(' ');
   }
@@ -226,6 +242,30 @@ class SystemdService {
     if (!dryRun && typeof execute !== 'function') throw new TypeError('runSystemdCommands requires an executor');
     return commands.map((command) => (dryRun ? onDryRun(command) : execute(command)));
   }
+
+  /**
+   * The state of a unit once it settles. `systemctl restart` returns when it queues the job, so one read can catch the
+   * short `active` of a restart loop: a unit settles when it stays `active` for one full restart interval.
+   * @param {{name: string, restartSeconds: number, timeoutMs?: number, intervalMs?: number,
+   *   read: (command: string) => string, sleep: (ms: number) => void}} params - `read` returns the trimmed output of a
+   *   command; `sleep` waits synchronously.
+   * @returns {{active: string, settled: boolean}}
+   */
+  static settledServiceState({ name, restartSeconds, timeoutMs = 15000, intervalMs = 500, read, sleep }) {
+    const command = SystemdService.systemdStatusCommandsFactory(name).active;
+    const stableWindowMs = (restartSeconds + 1) * 1000;
+    const deadline = Date.now() + Math.max(timeoutMs, stableWindowMs);
+    let active = read(command);
+    let activeSince = active === 'active' ? Date.now() : 0;
+    while (Date.now() < deadline) {
+      if (active === 'active' && Date.now() - activeSince >= stableWindowMs) break;
+      sleep(intervalMs);
+      active = read(command);
+      if (active !== 'active') activeSince = 0;
+      else if (!activeSince) activeSince = Date.now();
+    }
+    return { active, settled: active === 'active' && Date.now() - activeSince >= stableWindowMs };
+  }
 }
 
 const {
@@ -235,9 +275,11 @@ const {
   nodeProbeCommandFactory,
   runSystemdCommands,
   scriptProbeCommandFactory,
+  settledServiceState,
   systemctlCommandFactory,
   systemdAvailableCommandFactory,
   systemdReloadIfActiveCommandFactory,
+  systemdRunArgsFactory,
   systemdRunCommandFactory,
   systemdServiceCommandsFactory,
   systemdStatusCommandsFactory,
@@ -253,9 +295,11 @@ export {
   nodeProbeCommandFactory,
   runSystemdCommands,
   scriptProbeCommandFactory,
+  settledServiceState,
   systemctlCommandFactory,
   systemdAvailableCommandFactory,
   systemdReloadIfActiveCommandFactory,
+  systemdRunArgsFactory,
   systemdRunCommandFactory,
   systemdServiceCommandsFactory,
   systemdStatusCommandsFactory,

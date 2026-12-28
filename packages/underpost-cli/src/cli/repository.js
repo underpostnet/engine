@@ -312,9 +312,9 @@ class UnderpostRepository {
     /**
      * Initializes the base cluster deploy folder `engine-private/deploy` from `./underpost.cluster.config.js`.
      *
-     * Writes the minimum set required by the cluster runtime: `conf.event.json`, `conf.users.json`,
-     * `conf.wireguard.json`, `conf.cluster.json` (a reference to a profile, no context), `dd.cron`, the
-     * `conf.cron.json` of the cron deployment `dd.cron` names, `dd.routes`, `id_rsa`, `id_rsa.pub`.
+     * Writes the minimum set required by the cluster runtime: `conf.event.json`, `conf.wireguard.json`, `conf.cluster.json` (a reference to a profile, no context), `dd.cron`, the
+     * `conf.cron.json` of the cron deployment `dd.cron` names and `dd.routes`. It writes no key: a connection takes the
+     * linked key of its account binding.
      *
      * When a deploy ID is explicitly provided, it also writes the CI and CD workflows of the deploy from those of
      * `dd-test`, and regenerates its conf manifest ({@link UnderpostRepository.writeConfManifest}).
@@ -349,7 +349,6 @@ class UnderpostRepository {
       const clusterConfig = requireWorkspaceModule('cluster').default;
       const confFiles = {
         [`${deployPath}/conf.event.json`]: clusterConfig.event,
-        [`${deployPath}/conf.users.json`]: clusterConfig.users,
         [`${deployPath}/conf.wireguard.json`]: clusterConfig.wireguard,
         [CLUSTER_CONF_PATH]: Underpost.namespace.template(placement),
         [`./engine-private/conf/${cronDeployId}/conf.cron.json`]: clusterConfig.cron,
@@ -368,18 +367,6 @@ class UnderpostRepository {
       const routesExists = fs.existsSync(routesPath);
       registerDeployRoute(deployId);
       if (!routesExists) created.push(routesPath);
-
-      const keyPath = `${deployPath}/id_rsa`;
-      const pubKeyPath = `${deployPath}/id_rsa.pub`;
-      if (!fs.existsSync(keyPath)) {
-        shellExec(`ssh-keygen -t ed25519 -f ${keyPath} -N "" -q -C "root@${deployId}"`, { disableLog: true });
-        fs.chmodSync(keyPath, 0o600);
-        created.push(keyPath);
-        created.push(pubKeyPath);
-      } else if (!fs.existsSync(pubKeyPath)) {
-        shellExec(`ssh-keygen -y -f ${keyPath} -P "" > ${pubKeyPath}`, { disableLog: true });
-        created.push(pubKeyPath);
-      }
 
       if (hasDeployId) {
         const confId = deployId.slice('dd-'.length);
@@ -809,9 +796,7 @@ class UnderpostRepository {
           ),
         ];
       } catch (error) {
-        // A deploy that declares no instances has no file, which is not a fault; anything else is.
-        if (error.code !== 'ENOENT')
-          logger.warn(`[repo] unreadable conf.instances.json for ${id}`, { error: error.message });
+        logger.warn(`[repo] unreadable conf.instances.json for ${id}`, { error: error.message });
         return [];
       }
     },
@@ -965,7 +950,6 @@ class UnderpostRepository {
       const deployIds = readDeployRoutes();
       for (const deployId of deployIds) {
         const confPath = `./engine-private/conf/${deployId}/conf.instances.json`;
-        if (!fs.existsSync(confPath)) continue;
         try {
           // readConfInstances returns the bare array of entries. The template
           // entries carry runtime + metadata.repository, so the un-expanded list

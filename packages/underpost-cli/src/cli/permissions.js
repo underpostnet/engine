@@ -14,6 +14,7 @@ import {
 } from '../server/security/permission-audit.js';
 import { evidenceStampFactory } from '../server/build/evidence.js';
 import { executionContextFactory } from '../server/runtime/environment.js';
+import { textTable } from '../server/runtime/list-output.js';
 
 /** The approved shared directories of a command: `--shared a,b`, absolute. */
 const sharedRootsOf = (options = {}) =>
@@ -47,14 +48,7 @@ const findingsTable = (audit) => {
       entry.finding,
     ]);
   if (rows.length === 0) return 'No finding.';
-  const columns = ['PATH', 'CLASS', 'BY', 'MODE', 'FINDING'];
-  const widths = columns.map((column, i) => Math.max(column.length, ...rows.map((row) => row[i].length)));
-  const line = (values) =>
-    values
-      .map((value, i) => value.padEnd(widths[i]))
-      .join('  ')
-      .trimEnd();
-  return [line(columns), ...rows.map(line)].join('\n');
+  return textTable(['PATH', 'CLASS', 'BY', 'MODE', 'FINDING'], rows);
 };
 
 /** The count of findings by class. */

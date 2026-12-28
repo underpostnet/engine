@@ -26,7 +26,8 @@ import {
   buildDeployPackageJson,
   dependencyInventoryFactory,
   deployPackagePathFactory,
-  installDeployDependencies,
+  installCatalogDependencies,
+  lockDeployManifest,
   lockProductImage,
   productDependencyPlanFactory,
   productImageContextFactory,
@@ -45,6 +46,7 @@ import {
   lockPackageProjection,
   projectionBoundaryFactory,
 } from '../server/release/package-projection.js';
+import { routeImageContext } from '../server/release/route-repositories.js';
 import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import Underpost from '../index.js';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
@@ -84,13 +86,14 @@ class UnderpostPackage {
 
     /**
      * Writes the package manifest of one deploy id under its product identity: the bin map of its catalog over the
-     * engine's. Nothing else changes.
+     * engine's. With `lockfile`, its lockfile beside it too; nothing else changes.
      * @param {string} deployId
      * @param {string} file
+     * @param {{lockfile?: boolean}} [options]
      * @returns {Promise<object>} The manifest.
      * @memberof UnderpostPackage
      */
-    async writeManifest(deployId, file) {
+    async writeManifest(deployId, file, options = {}) {
       if (!deployId || deployId.includes(',')) throw new Error('[package] --write-manifest needs one deploy id');
       const manifest = buildDeployPackageJson({
         deployId,
@@ -101,6 +104,7 @@ class UnderpostPackage {
       });
       fs.outputFileSync(file, `${JSON.stringify(manifest, null, DEPLOY_MANIFEST_INDENT)}\n`);
       console.log(file);
+      if (options.lockfile) console.log(lockDeployManifest({ manifestPath: file }).lockfile);
       return manifest;
     },
 
@@ -112,7 +116,8 @@ class UnderpostPackage {
      * @param {string} [deployId] - Deploy id to act on; every deploy id with a manifest otherwise.
      * @param {object} [options] - Command options.
      * @param {boolean} [options.sync] - Regenerate the deploy manifests from the engine's and the catalog.
-     * @param {boolean} [options.install] - Install the deploy catalog's pinned dependencies into this checkout.
+     * @param {boolean} [options.install] - Install the pinned dependencies of the named deploys into this checkout; a
+     *   run that names none is refused.
      * @param {string} [options.rename] - Rename this checkout's package, manifest and lockfile together.
      * @param {string} [options.setRepo] - Point this checkout's package at a repository.
      * @param {boolean} [options.dryRun] - Resolve what `--sync` would write without writing it.
@@ -121,7 +126,7 @@ class UnderpostPackage {
      */
     async callback(deployId = '', options = {}) {
       if (options.stageCli) return UnderpostPackage.API.stageCli(options.stageCli, options);
-      if (options.writeManifest) return UnderpostPackage.API.writeManifest(deployId, options.writeManifest);
+      if (options.writeManifest) return UnderpostPackage.API.writeManifest(deployId, options.writeManifest, options);
       if (options.dependencyInventory) return UnderpostPackage.API.dependencyInventory(options);
       if (options.boundary) return UnderpostPackage.API.boundary(options.boundary, options);
       if (options.edges) return UnderpostPackage.API.edges(options);
@@ -158,6 +163,11 @@ class UnderpostPackage {
         .map((id) => id.trim())
         .filter(Boolean);
       const install = options.install === true;
+      if (install && !deployIds.length)
+        throw new Error(
+          '[package] --install needs the deploy id whose pins it installs: package <deploy-id> --install. ' +
+            'The Core CLI installs with npm ci, and a private release installs its own with prepare-context',
+        );
       const rename = `${options.rename ?? ''}`.trim();
       const setRepo = `${options.setRepo ?? ''}`.trim();
       const sync = options.sync === true || !(install || rename || setRepo);
@@ -166,10 +176,10 @@ class UnderpostPackage {
 
       const installed = [];
       if (install) {
-        // The pins are a deploy's own declaration, so there is no meaningful "install every
-        // deploy's dependencies" into one checkout.
-        if (deployIds.length === 0) throw new Error('[package] --install requires a deploy id');
-        for (const id of deployIds) installed.push(...(await installDeployDependencies(id)));
+        const catalogs = await Promise.all(
+          deployIds.map(async (id) => ({ ...(await loadDeployCatalog(id)), deployId: id })),
+        );
+        installed.push(...installCatalogDependencies(catalogs));
       }
 
       const renamed = rename ? renamePackage({ name: rename }).name : '';
@@ -289,15 +299,22 @@ class UnderpostPackage {
         return lock;
       }
       if (options.imageContext) {
-        const context = productImageContextFactory({
-          plan,
-          out: nodePath.resolve(options.imageContext),
-          source: evidenceStampFactory(),
-        });
+        const target = { out: nodePath.resolve(options.imageContext), source: evidenceStampFactory() };
+        const context =
+          plan.routes === 'image'
+            ? await routeImageContext({
+                ...target,
+                deployId,
+                dockerfile: plan.image.dockerfile,
+                root: process.cwd(),
+              })
+            : productImageContextFactory({ ...target, plan });
         console.log(
           options.json
             ? JSON.stringify(context, null, 2)
-            : `${deployId}: ${context.files} files in ${context.out} (lockfile sha256 ${context.lockfile})`,
+            : context.lockfile
+              ? `${deployId}: ${context.files} files in ${context.out} (lockfile sha256 ${context.lockfile})`
+              : `${deployId}: ${context.files} sources in ${context.out}`,
         );
         return context;
       }
@@ -428,20 +445,12 @@ class UnderpostPackage {
         `${importers.length}`,
         `${dists.length}`,
       ]);
-      const columns = ['PACKAGE', 'DECLARED', 'GROUPS', 'IMPORTERS', 'DISTS'];
-      const widths = columns.map((column, i) => Math.max(column.length, ...rows.map((row) => row[i].length)));
-      const line = (values) =>
-        values
-          .map((value, i) => value.padEnd(widths[i]))
-          .join('  ')
-          .trimEnd();
       console.log(
         [
           `modules by group: ${Object.entries(inventory.groups)
             .map(([group, count]) => `${group} ${count}`)
             .join(', ')}`,
-          line(columns),
-          ...rows.map(line),
+          textTable(['PACKAGE', 'DECLARED', 'GROUPS', 'IMPORTERS', 'DISTS'], rows),
         ].join('\n'),
       );
       return inventory;

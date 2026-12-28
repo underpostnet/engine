@@ -218,6 +218,7 @@ const TEST_PROJECTS = [
       'packages/underpost-cli/src/server/storage/backup.js',
       'src/runtime/express/storage/cache.js',
       'packages/underpost-cli/src/server/storage/file-change-set.js',
+      'packages/underpost-cli/src/server/provisioning/*.js',
       'packages/underpost-runtime/src/backup.js',
       'packages/underpost-runtime/src/object-store.js',
     ],
@@ -359,12 +360,16 @@ const TEST_PROJECTS = [
     groupOrder: 4,
     sources: [
       'packages/underpost-cli/src/cli/secrets.js',
+      'packages/underpost-cli/src/cli/auth.js',
+      'packages/underpost-cli/src/server/auth/*.js',
       'packages/underpost-cli/src/server/ops/systemd.js',
       'packages/underpost-cli/src/server/security/container-storage.js',
       'packages/underpost-cli/src/server/security/selinux.js',
       'packages/underpost-cli/src/server/security/socketsecurity.js',
     ],
-    description: 'SELinux policy, systemd units, the SOPS secret store and the Socket supply-chain audit.',
+    description:
+      'SELinux policy, systemd units, the SOPS secret store, the authorization policy and its trust anchor, and the ' +
+      'Socket supply-chain audit.',
   },
   {
     name: 'underpost:integration:network',
@@ -1455,12 +1460,7 @@ const TEST_IMPACT = [
   },
   // The canonical protocol and its identity vectors: three domains and the contract suites read them.
   {
-    match: [
-      'src/api/object-layer/',
-      'src/client/components/objectlayer-studio/',
-      'src/runtime/express/domain/object-layer-resolver.js',
-      'test/object-layer/support/',
-    ],
+    match: ['src/api/object-layer/', 'src/client/components/objectlayer-studio/', 'test/object-layer/support/'],
     domains: ['object-layer', 'item-ledger', 'cyberia', 'cryptokoyn', 'ecosystem'],
   },
   // A test only proves its own domain.

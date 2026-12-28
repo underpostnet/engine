@@ -56,9 +56,9 @@ const UNDERPOST_VULTR = {
   // A cursor loop bounded so a malformed `meta.links.next` cannot spin forever.
   maxPlanPages: 20,
   requestTimeoutMs: 20000,
-  defaultSshUser: 'root',
+  // The egress-guard account of the hub: its executor binding runs `ip --block-all-egress` only.
+  defaultSshUser: 'underpost-egress',
   defaultSshPort: 22,
-  remoteEnginePath: '/home/dd/engine',
   // latched in the host store, which the CronJob mounts from the host, so the
   // decision survives the container that made it.
   latchKey: 'VULTR_EGRESS_BLOCKED_AT',
@@ -67,8 +67,7 @@ const UNDERPOST_VULTR = {
     instanceId: 'VULTR_INSTANCE_ID',
     threshold: 'VULTR_BANDWIDTH_THRESHOLD',
     host: ['VULTR_VPS_IP', 'DEFAULT_SSH_HOST'],
-    user: ['VULTR_SSH_USER', 'DEFAULT_SSH_USER'],
-    keyPath: ['VULTR_SSH_KEY_PATH', 'DEFAULT_SSH_KEY_PATH'],
+    user: ['VULTR_SSH_USER'],
     port: ['VULTR_SSH_PORT', 'DEFAULT_SSH_PORT'],
     // The edge hub's forward proxy, named once in its canonical module so the two
     // ends of it cannot disagree about the variable that configures it.
@@ -415,16 +414,26 @@ class UnderpostVultr {
      * @memberof UnderpostVultr
      */
     resolveConfig(options = {}) {
+      const host = `${options.host || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.host);
+      // A key comes from the flag or the projected Secret of the pod only, never from a path in configuration.
+      const keyPath = Underpost.ssh.keyPathFactory(`${options.keyPath || ''}`.trim());
+      // Without an explicit key, the account binding of the edge VPS gives the connection.
+      const connection = keyPath || !host ? null : Underpost.ssh.resolveConnection({ host });
       return {
         apiKey: `${options.apiKey || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.apiKey),
         instanceId: `${options.instanceId || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.instanceId),
         threshold: thresholdFactory(options.threshold || envFactory(UNDERPOST_VULTR.env.threshold)),
-        host: `${options.host || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.host),
-        user: `${options.user || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.user) || UNDERPOST_VULTR.defaultSshUser,
-        keyPath: Underpost.ssh.keyPathFactory(
-          `${options.keyPath || ''}`.trim() || envFactory(UNDERPOST_VULTR.env.keyPath),
-        ),
-        port: Number(options.port || envFactory(UNDERPOST_VULTR.env.port)) || UNDERPOST_VULTR.defaultSshPort,
+        host,
+        user:
+          `${options.user || ''}`.trim() ||
+          envFactory(UNDERPOST_VULTR.env.user) ||
+          connection?.user ||
+          UNDERPOST_VULTR.defaultSshUser,
+        keyPath: keyPath || connection?.keyPath || '',
+        port:
+          Number(options.port || envFactory(UNDERPOST_VULTR.env.port)) ||
+          connection?.port ||
+          UNDERPOST_VULTR.defaultSshPort,
         // `total` is the conservative reading and trips first; `outgoing` counts
         // egress alone, which is what a plan billing outbound-only meters.
         metric: `${options.metric || 'total'}`.trim() === 'outgoing' ? 'outgoing' : 'total',
@@ -542,16 +551,12 @@ class UnderpostVultr {
 
     /**
      * @method setEdgeEgress
-     * @description Blocks or restores outbound traffic on the edge VPS over SSH.
+     * @description Blocks or restores outbound traffic on the edge VPS: one `egress` request to its executor, signed
+     * with the key of the binding this job projects. The binding names that one action, no general CLI.
      *
      * The command is run on the VPS rather than here because the nftables rules
      * belong to that host — this process usually runs in a CronJob container
      * inside a spoke cluster, on the far side of the tunnel the rules govern.
-     *
-     * `underpost ip` is preferred when the CLI is installed globally and the
-     * checked-out engine is the fallback, so a VPS provisioned either way is
-     * reachable. The command already elevates internally, so it is not wrapped
-     * in `sudo` here.
      * @param {object} config - Resolved configuration from {@link UnderpostVultr.resolveConfig}.
      * @param {boolean} blocked - True to block egress, false to restore it.
      * @returns {Promise<boolean>} True when the remote command succeeded.
@@ -565,15 +570,6 @@ class UnderpostVultr {
         });
         return false;
       }
-      const command = [
-        'set -e',
-        'if command -v underpost >/dev/null 2>&1; then',
-        `  underpost ip ${flag}`,
-        'else',
-        `  cd ${UNDERPOST_VULTR.remoteEnginePath} && node bin ip ${flag}`,
-        'fi',
-      ].join('\n');
-
       if (config.dryRun) {
         logger.info('[dry-run] would run on the edge VPS', {
           target: `${config.user}@${config.host}:${config.port}`,
@@ -582,18 +578,20 @@ class UnderpostVultr {
         return false;
       }
 
-      const result = await Underpost.ssh.sshExecBatch({
-        host: config.host,
-        port: config.port,
-        user: config.user,
-        keyPath: config.keyPath,
-        command,
-      });
-      if (!result.ok) {
+      try {
+        await Underpost.ssh.runRequest({
+          action: 'egress',
+          args: { state: blocked ? 'blocked' : 'open' },
+          remote: true,
+          host: config.host,
+          port: config.port,
+          user: config.user,
+          keyPath: config.keyPath,
+        });
+      } catch (error) {
         logger.error(`Failed to run 'underpost ip ${flag}' on the edge VPS`, {
           target: `${config.user}@${config.host}:${config.port}`,
-          code: result.code,
-          stderr: `${result.stderr || ''}`.slice(-400),
+          stderr: `${error.stderr || error.message || ''}`.slice(-400),
         });
         return false;
       }

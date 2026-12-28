@@ -6,11 +6,12 @@
  */
 
 /**
- * Workflow + service files re-added to the template after the engine-only strip.
+ * Workflow, service and secret scan policy files re-added to the template after the engine-only strip.
  * @constant {string[]}
  * @memberof UnderpostCatalog
  */
 const TEMPLATE_RESTORE_PATHS = [
+  './.gitleaks.toml',
   `./.github/workflows/pwa-microservices-template-page.cd.yml`,
   `./.github/workflows/pwa-microservices-template-test.ci.yml`,
   `./.github/workflows/npmpkg.ci.yml`,
@@ -20,7 +21,6 @@ const TEMPLATE_RESTORE_PATHS = [
   `./.github/workflows/release.cd.yml`,
   `./deploy/lib`,
   './deploy/target.sh',
-  './deploy/release',
   './deploy/pwa-microservices-template',
   './src/client/services/user/GuestService.js',
   './src/client/ssr/body/CustomPage.js',

@@ -8,7 +8,6 @@
  * detecting the primary pod.
  */
 
-import fs from 'fs-extra';
 import os from 'node:os';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { makeHostDirectory, removeHostPath, shellExec } from '../runtime/process.js';
@@ -639,14 +638,14 @@ class MongoBootstrap {
     // Pull image if requested (cluster-type aware)
     if (pullImage) {
       if (isKind) {
-        const tarPath = `/tmp/kind-image-mongo-latest.tar`;
         shellExec('docker pull mongo:latest');
-        shellExec(`docker save mongo:latest -o ${tarPath}`);
         const nodes = shellExec('kind get nodes', { stdout: true, silent: true }).trim().split('\n').filter(Boolean);
         for (const node of nodes) {
-          shellExec(`cat ${tarPath} | docker exec -i ${node} ctr --namespace=k8s.io images import -`);
+          shellExec(
+            `bash -c 'set -o pipefail; docker save mongo:latest | ` +
+              `docker exec -i ${node} ctr --namespace=k8s.io images import -'`,
+          );
         }
-        fs.removeSync(tarPath);
       } else {
         shellExec(crictlCommandFactory('pull mongo:latest', { k3s: clusterType === 'k3s' }), {
           privileged: CRICTL_PRIVILEGE,

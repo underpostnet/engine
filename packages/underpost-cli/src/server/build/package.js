@@ -14,7 +14,8 @@ import { loggerFactory } from '@underpostnet/runtime/logging';
 import { runCommandSync, shellExec } from '../runtime/process.js';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { CLI_ROOT, workspaceRootFactory } from '../runtime/environment.js';
-import { PLATFORM_RUNTIME_CATALOGS, loadDeployCatalog, loadProductCatalogs } from '@underpostnet/runtime/catalog';
+import { requireWorkspaceModule } from '../runtime/workspace-contract.js';
+import { PLATFORM_RUNTIMES, loadDeployCatalog, loadProductCatalogs } from '@underpostnet/runtime/catalog';
 import { runtimeRegistryFactory } from '@underpostnet/runtime/launcher';
 import { STAGED_CLI_PACKAGE } from '@underpostnet/runtime/release';
 import { engineSourceRepoFactory } from '@underpostnet/runtime/repository';
@@ -89,19 +90,53 @@ const stagePackageArchive = ({ stagedFileName, outputPath = '.', packagePath = '
   }
 };
 
+/** Unpacks an npm package archive into a directory. */
+const unpackPackageArchive = (archive, directory) => {
+  fs.mkdirpSync(directory);
+  runCommandSync('tar', ['-xzf', archive, '-C', directory, '--strip-components=1'], { disableLog: true });
+};
+
 /**
- * Stages this engine checkout as the CLI archive consumed by runtime images.
+ * Stages this engine checkout as the CLI archive consumed by runtime images. The archive bundles each workspace package
+ * the CLI depends on, so an image installs it from a registry that holds none of them.
  *
  * @param {string} [outputPath]
  * @returns {string} Absolute path to the staged archive.
  * @memberof PackageBuilder
  */
-const stageCliPackage = (outputPath = '.') =>
-  stagePackageArchive({
-    stagedFileName: STAGED_CLI_PACKAGE,
-    outputPath,
-    packagePath: CLI_ROOT,
-  });
+const stageCliPackage = (outputPath = '.') => {
+  const root = workspaceRootFactory();
+  const manifest = readManifest(nodePath.join(CLI_ROOT, 'package.json'));
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-cli-'));
+  try {
+    const workspaces = packWorkspaceDependencies({
+      plan: { runtimeDependencies: manifest.dependencies },
+      root,
+      packageJson: readManifest(nodePath.join(root, 'package.json')),
+      out: scratch,
+    });
+    const packagePath = nodePath.join(scratch, 'package');
+    const archive = stagePackageArchive({ stagedFileName: 'cli.tgz', outputPath: scratch, packagePath: CLI_ROOT });
+    unpackPackageArchive(archive, packagePath);
+    const dependencies = { ...manifest.dependencies };
+    for (const [name, spec] of Object.entries(workspaces)) {
+      const bundled = nodePath.join(packagePath, 'node_modules', name);
+      unpackPackageArchive(nodePath.join(scratch, spec.slice('file:'.length)), bundled);
+      // npm installs no dependency of a bundled package: the CLI declares them.
+      const { dependencies: own = {}, ...bundledManifest } = readManifest(nodePath.join(bundled, 'package.json'));
+      for (const [dependency, range] of Object.entries(own)) dependencies[dependency] ??= range;
+      fs.writeJsonSync(nodePath.join(bundled, 'package.json'), bundledManifest, { spaces: 2 });
+    }
+    fs.writeJsonSync(
+      nodePath.join(packagePath, 'package.json'),
+      { ...manifest, dependencies, bundleDependencies: Object.keys(workspaces) },
+      { spaces: 2 },
+    );
+    return stagePackageArchive({ stagedFileName: STAGED_CLI_PACKAGE, outputPath, packagePath });
+  } finally {
+    fs.removeSync(scratch);
+  }
+};
 
 const replaceTemplateReferences = (value, templateRepositoryName, repositoryName) => {
   if (!templateRepositoryName || !repositoryName) return value;
@@ -344,7 +379,7 @@ const buildDeployPackageJson = ({
       ...catalog.packageScripts,
       // A catalog-exact manifest starts the entry point of its product runtime, as its image does.
       start:
-        dependencies && catalog.runtime && catalog.runtime !== 'nodejs' && catalog.entryPoints?.[0]
+        dependencies && catalog.runtime && catalog.runtime !== 'express' && catalog.entryPoints?.[0]
           ? `node ${catalog.entryPoints[0]}`
           : deployStartScriptFactory(deployId, catalog, currentPackageJson),
     },
@@ -510,28 +545,59 @@ const deployDependencySpecsFactory = (catalog = {}) =>
   Object.entries(catalog.packageDependencies ?? {}).map(([name, version]) => `${name}@${version}`);
 
 /**
- * Installs a deploy's catalog dependencies into the current checkout, at their pinned versions.
+ * The catalog dependencies of several deploys, as one install. A package that two catalogs pin at different
+ * versions is refused: one checkout holds one copy of it.
+ * @param {Array<object>} catalogs - Deploy catalogs, each with its `deployId`.
+ * @returns {string[]} Specifiers, in declaration order.
+ * @throws {Error} On a package pinned at two versions.
+ * @memberof PackageBuilder
+ */
+const catalogDependencySpecsFactory = (catalogs = []) => {
+  const pins = new Map();
+  for (const { deployId, packageDependencies = {} } of catalogs)
+    for (const [name, version] of Object.entries(packageDependencies)) {
+      const pinned = pins.get(name);
+      if (pinned && pinned.version !== version)
+        throw new Error(
+          `${name} is pinned at ${pinned.version} by ${pinned.deployId} and at ${version} by ${deployId}`,
+        );
+      if (!pinned) pins.set(name, { version, deployId });
+    }
+  return deployDependencySpecsFactory({
+    packageDependencies: Object.fromEntries([...pins].map(([name, { version }]) => [name, version])),
+  });
+};
+
+/**
+ * Installs the catalog dependencies of the given deploys into the current checkout, in one npm run: npm removes each
+ * unsaved package that the run does not name.
  *
- * The manifest takes each pin as the catalog writes it, as {@link buildDeployPackageJson} does:
- * npm refuses a direct dependency whose spec differs from its `overrides` entry.
+ * The manifest and the lockfile stay as they are: {@link buildDeployPackageJson} gives the engine dependencies to
+ * every deploy, so a pin written there reaches the deploys of other products.
+ * @param {Array<object>} catalogs - Deploy catalogs, each with its `deployId`.
+ * @returns {string[]} The dependencies installed, as `name@version`.
+ * @memberof PackageBuilder
+ */
+const installCatalogDependencies = (catalogs) => {
+  const specs = catalogDependencySpecsFactory(catalogs);
+  if (specs.length === 0) {
+    logger.warn('No catalog declares dependencies', { deployIds: catalogs.map(({ deployId }) => deployId) });
+    return specs;
+  }
+  // `--include=dev` keeps the checkout's dev dependencies when the CLI environment sets NODE_ENV=production.
+  shellExec(`npm install --no-save --include=dev ${specs.map(shellArgumentFactory).join(' ')}`);
+  return specs;
+};
+
+/**
+ * Installs the catalog dependencies of one deploy into the current checkout.
  * @param {string} deployId - Deploy id whose catalog dependencies are installed.
  * @param {object} [catalog] - Pre-loaded catalog; loaded from the deploy id otherwise.
  * @returns {Promise<string[]>} The dependencies installed, as `name@version`.
  * @memberof PackageBuilder
  */
-const installDeployDependencies = async (deployId, catalog) => {
-  const deployCatalog = catalog ?? (await loadDeployCatalog(deployId));
-  const specs = deployDependencySpecsFactory(deployCatalog);
-  if (specs.length === 0) {
-    logger.warn('Deploy declares no catalog dependencies', { deployId });
-    return specs;
-  }
-  const dependencies = { ...readManifest('./package.json').dependencies, ...deployCatalog.packageDependencies };
-  shellExec(`npm pkg set --json ${shellArgumentFactory(`dependencies=${JSON.stringify(dependencies)}`)}`);
-  // `--include=dev` keeps the checkout's dev dependencies when the CLI environment sets NODE_ENV=production.
-  shellExec('npm install --include=dev');
-  return specs;
-};
+const installDeployDependencies = async (deployId, catalog) =>
+  installCatalogDependencies([{ ...(catalog ?? (await loadDeployCatalog(deployId))), deployId }]);
 
 /**
  * The package a bare import specifier names; empty for relative, absolute and builtin ones.
@@ -740,7 +806,8 @@ const distPackagesFactory = ({ root, sources, declared }) => {
 };
 
 /**
- * The modules a deploy configuration loads by name: its runtimes, APIs, WebSocket servers and gRPC modules.
+ * The modules a deploy configuration loads by name: its runtimes, APIs, WebSocket servers, gRPC modules and
+ * the public routes its APIs render.
  * @param {object} confServer - The `conf.server.json` of a deploy.
  * @param {object} params
  * @param {string} params.root - Package root.
@@ -760,6 +827,10 @@ const confEntryPointsFactory = (confServer, { root, registry }) => {
       for (const api of conf.apis ?? []) entries.add(`src/api/${api}/${api}.router.js`);
       if (conf.ws) entries.add(`src/ws/${conf.ws}/${conf.ws}.ws.server.js`);
       if (conf.grpc?.module) entries.add(`src/grpc/${conf.grpc.module}/grpc-server.js`);
+      if (conf.publicRoutes?.length) {
+        const { publicRouteModuleOf } = requireWorkspaceModule('runtime/public-routes', { root });
+        for (const file of conf.publicRoutes.map(publicRouteModuleOf).filter(Boolean)) entries.add(file);
+      }
     }
   return { entries: [...entries].sort(), unresolved: [...unresolved].sort() };
 };
@@ -797,7 +868,7 @@ const productCatalogPath = (deployId, catalog, root) => {
   const product = `src/projects/${suffix}/catalog-${suffix}.js`;
   return fs.existsSync(nodePath.join(root, product))
     ? product
-    : (PLATFORM_RUNTIME_CATALOGS[catalog.runtime || 'nodejs'] ?? product);
+    : (PLATFORM_RUNTIMES[catalog.runtime || 'express']?.catalog ?? product);
 };
 
 /**
@@ -830,6 +901,7 @@ const productDependencyPlanFactory = async ({
   const confServer = fs.existsSync(confPath('server')) ? readManifest(confPath('server')) : {};
   const registry = await runtimeRegistryFactory(root);
   const configured = confEntryPointsFactory(confServer, { root, registry });
+  const routes = catalog.capabilities?.build?.routes ?? '';
   // The image of a product holds every runtime its catalog declares; the configuration selects among them.
   const ownRuntimes = [...registry.values()]
     .filter(({ owner }) => owner === deployId)
@@ -876,7 +948,8 @@ const productDependencyPlanFactory = async ({
     .sort()
     .map((module) => ({ module, declared: catalog.computedImports?.[module] ?? '' }));
   const unresolved = {
-    runtimes: configured.unresolved,
+    // An image that serves its routes is the runtime of its catalog: no module of this checkout runs in it.
+    runtimes: configured.unresolved.filter((runtime) => routes !== 'image' || runtime !== catalog.runtime),
     computedImports: computedImports.filter(({ declared }) => !declared).map(({ module }) => module),
   };
   const dependencies = Object.fromEntries(names.filter((name) => versions[name]).map((name) => [name, versions[name]]));
@@ -893,8 +966,9 @@ const productDependencyPlanFactory = async ({
     deployId,
     buildTargets: catalog.buildTargets,
     nodeVersion: catalog.nodeVersion,
-    runtime: catalog.runtime || 'nodejs',
+    runtime: catalog.runtime || 'express',
     image: imageTargetFactory(deployId, catalog, root),
+    routes,
     entryPoints,
     complete: undeclared.length === 0 && unresolved.runtimes.length === 0 && unresolved.computedImports.length === 0,
     counts: {
@@ -1210,6 +1284,41 @@ const lockProductImage = ({
 };
 
 /**
+ * Writes the lockfile of a deploy manifest beside it: the lockfile an image installs from with `npm ci` once the
+ * manifest stands in place of the engine manifest. npm resolves it in a scratch directory that holds the manifest, the
+ * manifest of each workspace package of the checkout it names and the engine lockfile, so a version the engine pins
+ * stays. No install script runs.
+ * @param {object} params
+ * @param {string} params.manifestPath - The deploy manifest.
+ * @param {string} [params.root] - Package root.
+ * @param {Function} [params.run] - Runs npm.
+ * @returns {{lockfile: string, sha256: string}}
+ * @memberof PackageBuilder
+ */
+const lockDeployManifest = ({ manifestPath, root = workspaceRootFactory(), run = runCommandSync }) => {
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-lock-'));
+  try {
+    fs.copySync(manifestPath, nodePath.join(scratch, 'package.json'));
+    for (const workspace of readManifest(manifestPath).workspaces ?? []) {
+      const manifest = nodePath.join(root, workspace, 'package.json');
+      if (!fs.existsSync(manifest))
+        throw Object.assign(new Error(`[package] the workspace ${workspace} has no package.json in ${root}`), {
+          expected: true,
+        });
+      fs.copySync(manifest, nodePath.join(scratch, workspace, 'package.json'));
+    }
+    if (fs.existsSync(nodePath.join(root, 'package-lock.json')))
+      fs.copySync(nodePath.join(root, 'package-lock.json'), nodePath.join(scratch, 'package-lock.json'));
+    run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: scratch });
+    const lockfile = nodePath.join(nodePath.dirname(manifestPath), 'package-lock.json');
+    fs.copySync(nodePath.join(scratch, 'package-lock.json'), lockfile);
+    return { lockfile, sha256: fileDigest(lockfile) };
+  } finally {
+    fs.removeSync(scratch);
+  }
+};
+
+/**
  * Writes the build context of a product image: the modules of its plan, its runtime files, the built client tree of
  * each host, every file of its image directory (the locked manifest and its helpers), its Dockerfile (its own, else
  * the one of its runtime), the packed tarball of each workspace package it depends on (`vendor/`, checked against the
@@ -1453,6 +1562,7 @@ export {
   auditRuntimeDependencies,
   buildDeployPackageJson,
   buildProductPackageJson,
+  catalogDependencySpecsFactory,
   dependencyInventoryFactory,
   deployDependencySpecsFactory,
   deployPackageNameFactory,
@@ -1461,8 +1571,10 @@ export {
   importMetafileFactory,
   importPackageNameFactory,
   importReachFactory,
+  installCatalogDependencies,
   installDeployDependencies,
   imageTargetFactory,
+  lockDeployManifest,
   lockProductImage,
   packageRepositoryFactory,
   productDevDependenciesFactory,

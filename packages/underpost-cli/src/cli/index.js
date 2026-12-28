@@ -6,6 +6,7 @@ import {
   CONFIG_DIR_ENV_KEY,
   WORKSPACE_ENV_KEY,
   bridgeLegacyContainerState,
+  ENVIRONMENTS,
   deployEnvFactory,
   enterWorkspace,
   executionContextFactory,
@@ -24,7 +25,10 @@ import { runtimeOf } from './namespace.js';
 import Underpost from '../index.js';
 import UnderpostPermissions from './permissions.js';
 import { SHARE_DEFAULTS, shareDirectory } from '../server/ops/shared-directory.js';
+import { DEFAULT_MIN_AGE_HOURS } from '../server/ops/temporary-files.js';
 import { importProvider } from '../server/runtime/provider.js';
+import { temporaryFiles } from './tmp.js';
+import { authorizeProcess } from './auth.js';
 
 /** The value of one option, read before the options are parsed: `--name value` or `--name=value`. */
 const earlyOptionValue = (argv, name) => {
@@ -78,6 +82,11 @@ const clientBuildCommand = (command) =>
       'auto',
     )
     .option('--docs-only', 'Builds the documentation of the selected clients without their client assets.')
+    .option(
+      '--docs-profile <profile>',
+      'Resource profile of the TypeDoc task: heavy (a shared host) or container (alone in a build container).',
+      'heavy',
+    )
     .option('--build-id <build-id>', 'Names the build in its logs and TypeDoc events (push-bundle sets it).')
     .action(Underpost.client.callback);
 
@@ -160,7 +169,7 @@ const CALLER_COMMANDS = new Set([
 ]);
 
 /** The commands that reach no cluster: they resolve no cluster target, so an application workspace runs them. */
-const UNTARGETED_COMMANDS = new Set(['new', 'install', 'contract', 'contract run']);
+const UNTARGETED_COMMANDS = new Set(['new', 'install', 'contract', 'contract run', 'tmp']);
 
 /** The command path of a command: its names below the program, joined by spaces. */
 const commandPathOf = (command) => {
@@ -176,12 +185,13 @@ const SANDBOX_DEV_HELP =
 
 program.name('underpost').description(`underpost ci/cd cli ${Underpost.version}`).version(Underpost.version);
 
-// One gate for every command. The profile decides which classes of side effect this run
-// may cause; `packages/underpost-cli/src/server/runtime/process.js` enforces it under all 1400+ call sites, so a
-// command never has to be taught that its environment is unreachable.
+// The execution profile decides which classes of side effect this run may cause;
+// `packages/underpost-cli/src/server/runtime/process.js` enforces it under every call site. It grants no permission:
+// `auth` decides who may run the command.
 program.option(
-  '--profile <profile>',
-  `Execution profile. One of: ${Object.keys(EXECUTION_PROFILES).join(', ')}.\n` +
+  '--execution-profile <profile>',
+  `Execution profile: the side-effect classes this run may cause, never a permission. One of: ` +
+    `${Object.keys(EXECUTION_PROFILES).join(', ')}.\n` +
     Object.values(EXECUTION_PROFILES)
       .map((profile) => `  ${profile.name.padEnd(16)} ${profile.description}`)
       .join('\n'),
@@ -222,19 +232,44 @@ program
 // `[env]` argument, then its options). Both live in the environment, which carries them into nested
 // `underpost` invocations. `image` loads one archive into each node runtime it names: its runtime flags
 // select no cluster.
+/** Set while {@link resolveInvocation} parses: the hook records the invocation and runs nothing. */
+let resolving = null;
+const RESOLVED = Symbol('resolved');
+
+/** With `--all`, the one argument of a `[deploy-list] [env]` command is the environment. */
+const moveEnvironmentArgument = (command) => {
+  const { args, registeredArguments } = command;
+  if (!command.opts().all || args.length !== 1 || registeredArguments[1]?.name() !== 'env') return;
+  if (!ENVIRONMENTS.includes(args[0]))
+    command.error(`--all selects every deployment: its argument is one of ${ENVIRONMENTS.join(', ')}, not ${args[0]}`);
+  command.processedArgs = ['', args[0]];
+};
+
 program.hook('preAction', (command, actionCommand) => {
+  moveEnvironmentArgument(actionCommand);
+  if (resolving) {
+    resolving.invocation = {
+      path: commandPathOf(actionCommand),
+      args: actionCommand.processedArgs,
+      options: actionCommand.opts(),
+    };
+    throw RESOLVED;
+  }
   const options = actionCommand.optsWithGlobals();
-  // A JSON command prints one document on stdout: every log line goes to stderr.
-  if (options.json) routeLogsToStderr();
+  // A document, a value or a list on stdout is for another program: every log line goes to stderr.
+  if (options.json || options.field || options.ls || options.list) routeLogsToStderr();
   const profile = profileFromOptionsFactory(options);
   if (profile) setExecutionProfile(profile);
-  if (UNTARGETED_COMMANDS.has(commandPathOf(actionCommand))) return;
+  const path = commandPathOf(actionCommand);
   const envArgument = actionCommand.registeredArguments.findIndex((argument) => argument.name() === 'env');
   let entry = actionCommand;
   while (entry.parent && entry.parent !== program) entry = entry.parent;
   try {
-    if (!CALLER_COMMANDS.has(commandPathOf(actionCommand)))
+    if (!CALLER_COMMANDS.has(path) && !UNTARGETED_COMMANDS.has(path))
       enterWorkspace(executionContextFactory({ projectDir: options.projectDir }));
+    // The authorization of the selected action, before any side effect: its context gates the protected use cases.
+    authorizeProcess({ path, args: actionCommand.processedArgs, options: actionCommand.opts() });
+    if (UNTARGETED_COMMANDS.has(path)) return;
     // `--dev` of a command that reaches the data plane uses the development sandbox of this host.
     if (options.dev && SANDBOX_COMMANDS.has(entry.name()) && !options.context && !isOciRuntime())
       options.context = Underpost.sandbox.live().descriptor.kubeContext;
@@ -256,7 +291,7 @@ const newCommand = program
   .option('--sub-conf <sub-conf>', 'Create sub conf env files')
   .option(
     '--cluster',
-    'Initialize the base cluster deploy folder engine-private/deploy from ./underpost.cluster.config.js: the users, ' +
+    'Initialize the base cluster deploy folder engine-private/deploy from ./underpost.cluster.config.js: the ' +
       'WireGuard, event and cron conf files and a conf.cluster.json on one of its profiles. Existing files are kept.',
   )
   .option(
@@ -377,7 +412,7 @@ siteCommand
   .command('add-component')
   .argument('<component-id>', 'Component module name (src/client/components/<submodule>/<component-id>.js).')
   .option('--deploy-id <deploy-id>', 'Deployment.')
-  .option('--all-deploys', 'Every deployment in the route table, instead of --deploy-id.')
+  .option('--all', 'Every deployment of dd.routes, instead of --deploy-id.')
   .option('--client <client-id>', 'Limits the clients to one.')
   .option('--submodule <submodule-id>', 'Limits the component lists to one submodule.')
   .option('--dry-run', 'Prints the change plan without writing it.')
@@ -599,6 +634,11 @@ repos
   .command('observed')
   .argument('<owner>', 'A user or organization login.')
   .option('--json', 'Prints the listing as one JSON document.')
+  .option(
+    '--credential <purpose>',
+    'Reads with the credential file of this purpose instead of GITHUB_TOKEN: source-write on the root workstation, ' +
+      'release-read on the control host. A fine-grained token lists only the repositories it holds.',
+  )
   .description(
     'Lists every repository of an owner that the credential can read: visibility, archived state and default branch. Private repositories appear only to the user or to an organization member; the last line says whether the listing is complete.',
   )
@@ -791,6 +831,25 @@ program
   });
 
 program
+  .command('tmp')
+  .option('--apply', 'Removes the unused entries. Without it the command changes nothing.')
+  .option(
+    '--min-age <hours>',
+    'The hours without a change after which an unused entry can go, 1 or more. Lower it only while no build and no ' +
+      'release runs.',
+    Number,
+    DEFAULT_MIN_AGE_HOURS,
+  )
+  .option('--field <fields>', 'Prints only these fields of every entry, comma-separated: raw values, tab-separated.')
+  .option('--table', 'Prints a bordered table.')
+  .option('--json', 'Prints one JSON document of every entry.')
+  .description(
+    'Shows what fills the temporary directories of this host, and the RAM of a /tmp on tmpfs. With --apply: removes ' +
+      'the entries no process uses. Root covers the entries of every account.',
+  )
+  .action(temporaryFiles);
+
+program
   .command('ip')
   .argument('[ips]', 'Optional args comma-separated list of IP to process.')
   .option('--dhcp', 'Fetches and displays the current Dynamic Host Configuration Protocol server IP address.')
@@ -829,7 +888,7 @@ program
   .description('Displays the current public machine IP addresses.')
   .action(Underpost.ip.callback);
 
-Underpost.namespace
+const clusterCommand = Underpost.namespace
   .options(program.command('cluster'))
   .argument('[pod-name]', 'Optional: Filters information by a specific pod name.')
   .option(
@@ -901,7 +960,8 @@ Underpost.namespace
   )
   .option(
     '--control-plane-endpoint <endpoint>',
-    'Sets custom control plane endpoint for kubeadm cluster initialization (defaults to "localhost:6443").',
+    'The <host>:<port> of the API server for kubeadm cluster initialization. Without it, kubeadm uses the ' +
+      'advertise address of this host.',
   )
   .option(
     '--grafana',
@@ -909,9 +969,8 @@ Underpost.namespace
       'Equivalent to --prom; both converge the one stack.',
   )
   .option(
-    '--prom [hosts]',
-    'Initializes the cluster with the observability stack. Scrape targets are derived from each deploy conf.server.json; ' +
-      'the optional comma-separated hosts are scraped at /metrics in addition to them.',
+    '--prom',
+    'Initializes the cluster with the observability stack. It scrapes the pods of each deploy in conf.server.json.',
   )
   .option('--dev', 'Initializes a development-specific cluster configuration.')
   .option('--list-pods', 'Displays detailed information about all pods.')
@@ -920,11 +979,15 @@ Underpost.namespace
     '--init-host',
     'Installs the host tools of the cluster runtime named by --kubeadm or --k3s, or of every runtime (docker, podman, cri-o, kind, kubeadm, helm).',
   )
+  .option(
+    '--kubernetes-version <version>',
+    'With --init-host: installs exactly this kubelet, kubeadm and kubectl version (1.<minor>.<patch>).',
+  )
+  .option('--crio-version <version>', 'With --init-host: installs exactly this cri-o version.')
   .option('--uninstall-host', 'Uninstalls all host components installed by init-host.')
   .option('--config', 'Sets the base Kubernetes node configuration.')
   .option('--chown', 'Sets the appropriate ownership for Kubernetes kubeconfig files.')
   .option('--k3s', 'Initializes the cluster using K3s (Lightweight Kubernetes).')
-  .option('--hosts <hosts>', 'A comma-separated list of cluster hostnames or IP addresses.')
   .option('--remove-volume-host-paths', 'Removes specified volume host paths after execution.')
   .option(
     '--reset-mode <mode>',
@@ -939,10 +1002,92 @@ Underpost.namespace
   .action(Underpost.cluster.init)
   .description('Manages Kubernetes clusters, defaulting to Kind cluster initialization.');
 
+clusterCommand
+  .command('lifecycle')
+  .argument(
+    '<operation>',
+    'status: each node, each reference to the API server endpoint and the stages a plan needs, or with a plan id its ' +
+      'steps and the last log lines of the step it reached; prepare: write the ' +
+      'bindings and the node document a rename plan needs; plan: sign a plan of the selected stages; apply: run a ' +
+      'signed plan; resume: continue a plan whose run stopped; abort: end such a plan and return its drained nodes to ' +
+      'service; report: the steps and verification of a plan, signed ' +
+      'once it is complete; finish: retire the old name after a complete rename plan.',
+  )
+  .argument('[plan-id]', 'For status, apply, resume, abort, report and finish: the plan.')
+  .option('--env <env>', 'The environment of conf.cluster.json: production (the default), development or test.')
+  .option(
+    '--normalize-endpoint',
+    'For plan: move the API server endpoint to the management address of the control plane.',
+  )
+  .option(
+    '--upgrade-baseline <mode>',
+    'For plan: upgrade the Rocky Linux 9 packages of each node. live: only packages that need no reboot, and ' +
+      'never a reboot. reboot: every package, then one drain, reboot and uncordon per node, workers first.',
+  )
+  .option(
+    '--upgrade-calico <target>',
+    'For plan: upgrade the Calico that the Tigera operator installed, from pinned manifests. latest: the newest ' +
+      'pinned release tested with the running Kubernetes; or one pinned 3.<minor>.<patch> release. With ' +
+      '--upgrade-kubernetes it runs first, and the Kubernetes path counts on its release.',
+  )
+  .option(
+    '--upgrade-kubernetes <target>',
+    'For plan: upgrade Kubernetes and CRI-O one minor at a time. latest: the newest release every node can reach ' +
+      'within the tested range of Calico; or one 1.<minor>.<patch> release.',
+  )
+  .option(
+    '--rename-node <from=to>',
+    'For prepare and plan: rename the control plane and its Kubernetes node, re-pin its workloads and local volumes, and keep ' +
+      'the CA, etcd and WireGuard identity. A plan of its own, after the endpoint stage.',
+  )
+  .option(
+    '--delete-emptydir-data',
+    'For plan, with a stage that drains a node: let each drain delete the emptyDir data of the workloads the plan ' +
+      'names. The plan lists each pod and its volumes. Without it, such a pod stops the plan.',
+  )
+  .option(
+    '--follow',
+    'For status with a plan id: read again every 15 seconds and print the new log lines, until the run ends.',
+  )
+  .option('--dry-run', 'For prepare and finish: print the changes and write nothing.')
+  .option('--master-key <file>', 'For prepare, plan, report and finish: the master key that signs.')
+  .option('--json', 'Prints JSON.')
+  .description(
+    'The lifecycle of a kubeadm cluster as one signed plan of typed steps. status and plan change no node; prepare ' +
+      'and finish change only engine-private; apply ' +
+      'runs each step on the executor of its node from the state the plan recorded, after a backup; abort runs only ' +
+      'the uncordon steps of the plan. It never ' +
+      'regenerates the cluster CA, replaces a credential, resets kubeadm, recreates an etcd member, downgrades ' +
+      'Kubernetes or moves Rocky Linux to another major release.',
+  )
+  .action(Underpost.lifecycle.callback);
+
 Underpost.namespace
   .options(program.command('deploy'))
-  .argument('[deploy-list]', 'A comma-separated list of deployment IDs (e.g., "default-a,default-b").')
+  .argument('[deploy-list]', 'A comma-separated list of deployment IDs (e.g., "dd-core,dd-test").')
   .argument('[env]', 'Optional: The environment for deployment (e.g., "development", "production").', 'development')
+  .option('--all', 'Every deploy id of dd.routes, instead of the deploy list: deploy --all production --ls.')
+  .option(
+    '--ls',
+    'Lists the Deployments of the deploy list as plain text and changes nothing: deploy id, kind, name, state, reason, ' +
+      'ready pods, image and hosts. The reason is serving, not-ready, standby, unrouted or absent; --all adds the ' +
+      'Deployments no deploy id declares, with the reason undeclared.',
+  )
+  .option('--active', 'With --ls: only the Deployments that take the traffic with a ready pod.')
+  .option('--inactive', 'With --ls: only the Deployments that serve nothing, and the declared ones that are absent.')
+  .option(
+    '--logs <deployment>',
+    'Prints the log of each container of one Deployment of the deploy list, a DEPLOYMENT of --ls, and changes nothing.',
+  )
+  .option('--tail <lines>', 'With --logs: the last lines of each container, 100 by default.')
+  .option('--follow', 'With --logs: also print the new lines, until the containers end or 15 minutes pass.')
+  .option(
+    '--field <names>',
+    'With --ls: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no head. Also ' +
+      'gives colour, e.g. --ls --inactive --field deployment.',
+  )
+  .option('--table', 'With --ls: prints a bordered table.')
+  .option('--json', 'With --ls: prints one JSON document.')
   .option('--remove', 'Deletes specified deployments and their associated services.')
   .option('--sync', 'Synchronizes deployment environment variables, ports, and replica counts.')
   .option('--info-router', 'Displays the current router structure and configuration.')
@@ -953,7 +1098,7 @@ Underpost.namespace
   )
   .option(
     '--ssh-key-path <path>',
-    'Private key path for node SSH operations. Currently used when shipping a hostPath volume to a remote target node over SSH. Defaults to engine-private/deploy/id_rsa.',
+    "Private key path for node SSH operations. Currently used when shipping a hostPath volume to a remote target node over SSH. Empty uses the key of the node's peer connection.",
   )
   .option(
     '--build-manifest',
@@ -1060,8 +1205,42 @@ program
     '--build',
     'Builds a Docker image using Podman, optionally saves it as a tar archive, and loads it into a specified Kubernetes cluster (Kind, Kubeadm, or K3s).',
   )
-  .option('--ls', 'Lists all available Underpost Dockerfile images.')
-  .option('--rm <image-id>', 'Removes specified Underpost Dockerfile images.')
+  .option(
+    '--ls',
+    'Lists the images each node runtime holds as plain text: node, image, tag, id, size, state and the pods that use ' +
+      'it. The state is active (a container uses it, running or not), pinned (the runtime needs it) or inactive.',
+  )
+  .option('--active', 'With --ls: only the images in use, pinned ones included.')
+  .option('--inactive', 'With --ls: only the images nothing uses.')
+  .option(
+    '--prune',
+    'Removes the images nothing uses and prints the result of each. It keeps localhost/ images, which no registry ' +
+      'gives back, and the default image of the workloads and the CronJobs.',
+  )
+  .option(
+    '--include-local',
+    'With --prune: also removes the localhost/ images nothing uses, except the images of the active, rollback and ' +
+      'incoming private releases that the lifecycle store of this host records. Remove one of those with --rm <id>.',
+  )
+  .option(
+    '--active-only',
+    'With --prune --include-local: keeps the images of the active private releases alone; a rollback or an incoming ' +
+      'release must transfer its images again.',
+  )
+  .option(
+    '--keep-release <list>',
+    'With --prune --include-local: the retention the requesting host computed, as <release id>=<active|rollback|' +
+      'incoming> pairs or none. The host that runs the prune sends it to each other node.',
+  )
+  .option('--dry-run', 'With --prune: prints what it removes and changes nothing.')
+  .option(
+    '--field <names>',
+    'With --ls or --prune: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no ' +
+      'head. --ls also gives digest, e.g. --ls --inactive --field id.',
+  )
+  .option('--table', 'With --ls or --prune: prints a bordered table.')
+  .option('--json', 'With --ls or --prune: prints one JSON document.')
+  .option('--rm <image-id>', 'Removes an image from each node runtime, by id or reference.')
   .option('--path [path]', 'The path to the Dockerfile directory.')
   .option('--image-name [image-name]', 'Sets a custom name for the Docker image.')
   .option('--image-out-path [image-out-path]', 'Sets the output path for the tar image archive.')
@@ -1080,7 +1259,7 @@ program
   )
   .option('--podman-save', 'Exports the built image as a tar file using Podman.')
   .option('--pull-base', 'Ensures the baseline images (rockylinux/rockylinux:9) on the host; --build ensures them too.')
-  .option('--spec', 'Get current cached list of container images used by all pods')
+  .option('--spec', 'With --ls: lists the images the pod specifications name instead.')
   .option('--namespace <namespace>', 'Kubernetes namespace for image operations (defaults to "default").')
   .option('--kind', 'Set kind cluster env image context management.')
   .option('--kubeadm', 'Set kubeadm cluster env image context management.')
@@ -1088,8 +1267,9 @@ program
   .option('--docker-compose', 'Load the built image tar into the local Docker store for Docker Compose availability.')
   .option(
     '--nodes <node-names>',
-    'Comma-separated Kubernetes nodes that --ls, --rm, --pull-dockerhub, --digest, --release and --import-tar act on, ' +
-      'reached through their node identity in engine-private/deploy/nodes. Empty acts on this host, or on kind-worker with --kind.',
+    'Comma-separated Kubernetes nodes that --ls, --prune, --rm, --pull-dockerhub, --digest, --release and --import-tar ' +
+      'act on, reached through their node identity in engine-private/deploy/nodes. A service key runs the first three ' +
+      'as signed requests. Empty acts on this host, or on kind-worker with --kind.',
   )
   .option('--ssh-key-path <path>', 'Replaces the registered SSH key of each --nodes peer.')
   .option('--reset', 'Performs a build without using the cache.')
@@ -1107,14 +1287,16 @@ program
   )
   .description('Manages Docker images, including building, saving, and loading into Kubernetes clusters.')
   .action(async (options) => {
+    if (options.prune) routeLogsToStderr();
     const buildInputs = {
       buildArgs: options.buildArg,
       buildSecrets: Object.fromEntries(
         Object.entries(options.buildSecretEnv ?? {}).map(([id, variable]) => [id, process.env[variable]]),
       ),
     };
-    if (options.rm) Underpost.image.rm({ ...options, imageName: options.rm });
-    if (options.ls) Underpost.image.list({ ...options, log: true });
+    if (options.rm) await Underpost.image.rm({ ...options, imageName: options.rm });
+    if (options.ls) await Underpost.image.list(options);
+    if (options.prune) await Underpost.image.prune(options);
     if (options.pullBase) Underpost.image.ensureBaseImages();
     if (options.build) Underpost.image.build({ ...options, ...buildInputs });
     if (options.importTar) Underpost.image.importTar(options);
@@ -1137,11 +1319,27 @@ program
 
 const dbCommand = Underpost.namespace
   .options(program.command('db'))
-  .argument('[deploy-list]', 'A comma-separated list of deployment IDs (e.g., "default-a,default-b").')
+  .argument('[deploy-list]', 'A comma-separated list of deployment IDs (e.g., "dd-core,dd-test").')
+  .option('--all', 'Every deploy id of dd.routes, instead of the deploy list.')
   .option('--export', 'Backs up every database of each deployment to the object store.')
   .option('--import', 'Restores a backup of each deployment (default: the newest available one).')
   .option('--backup <backup-id>', 'Selects the backup that --import, --verify or --inspect reads.')
-  .option('--list', 'Lists the backups of each deployment, newest first, with the UTC time each one started.')
+  .option(
+    '--list',
+    'Lists the backups of each deployment as plain text, newest first: deploy id, backup id (the UTC time it ' +
+      'started), state, size and the result of its last verification.',
+  )
+  .option(
+    '--restore-point',
+    'With --list: only the newest available backup of each deployment that passed its last verification.',
+  )
+  .option(
+    '--field <names>',
+    'With --list: prints only these fields, comma-separated: raw values, tab-separated, distinct, with no head, ' +
+      'e.g. --list --restore-point --field id.',
+  )
+  .option('--table', 'With --list: prints a bordered table.')
+  .option('--json', 'With --list: prints one JSON document.')
   .option(
     '--inspect',
     'Prints one backup from its manifest, without reading its data: when it was taken, its last verification, and ' +
@@ -1431,11 +1629,11 @@ program
   .command('monitor')
   .argument(
     '[deploy-id]',
-    'The deployment configuration ID to monitor. With the observability flags it selects which deploys are scraped; ' +
-      '"dd" covers every deploy in dd.routes.',
-    'dd',
+    'A comma-separated list of deployment IDs to monitor. With the observability flags it selects which deploys are ' +
+      'scraped; by default dd.cron and every deploy of dd.routes.',
   )
   .argument('[env]', 'Optional: The environment to monitor (e.g., "development", "production").', 'development')
+  .option('--all', 'Every deploy id of dd.routes, instead of the deploy list.')
   .option('--ms-interval <ms-interval>', 'Sets a custom millisecond interval for monitoring checks.')
   .option('--now', 'Executes the monitor script immediately.')
   .option('--single', 'Disables recurrence, running the monitor script only once.')
@@ -1534,6 +1732,11 @@ program
     '--service-status',
     'Reports whether the underpost-event unit is active and enabled, and its latest dispatches and notification outcomes.',
   )
+  .option(
+    '--service-check',
+    'Checks that this account repairs and reports every event: its linked keys reach each target and it reads each ' +
+      'notification secret. --service runs it as the dispatcher account.',
+  )
   .option('--list', 'Lists the registered events with their resolved probe targets.')
   .option('--port <port>', 'Listening port for --serve and the generated unit (default: 39099).')
   .option('--cooldown-ms <ms>', 'Minimum interval between two dispatches of one event in --serve (default: 10000).')
@@ -1561,27 +1764,35 @@ program
 
 program
   .command('ssh')
-  .option('--generate', 'Generates new ssh credential and stores it in current private keys file storage.')
-  .option('--user <user>', 'Sets custom ssh user')
-  .option('--password <password>', 'Sets custom ssh password')
-  .option('--host <host>', 'Sets custom ssh host')
+  .argument(
+    '[node-id]',
+    'Log in to this fleet node as a person: the account binding of this user on the node, the login key linked on ' +
+      'this host and the pinned host key. It refuses a service binding and takes no password.',
+  )
+  .option('--user <user>', 'The Unix account (default: root; with a node id, the account of your binding).')
+  .option('--password <password>', 'For --user-add: the account password; generated unless --disable-password.')
   .option('--port <port>', 'Sets custom ssh port')
-  .option('--filter <filter>', 'Filters ssh user credentials from current private keys file storage.')
-  .option('--groups <groups>', 'Sets comma-separated ssh user groups for the ssh user credential.')
-  .option('--user-add', 'Adds a new ssh user credential to current private keys file storage.')
-  .option('--user-remove', 'Removes an existing ssh user credential from current private keys file storage.')
-  .option('--user-ls', 'Lists all ssh user credentials from current private keys file storage.')
-  .option('--start', 'Starts an SSH session with the specified credentials.')
+  .option('--filter <filter>', 'For --user-ls: filters the users and groups.')
+  .option('--groups <groups>', 'For --user-add: comma-separated Unix groups; none by default.')
+  .option(
+    '--user-add',
+    'Creates the Unix account and its ~/.ssh. Its login key and sudoers privilege come from its account binding (auth reconcile).',
+  )
+  .option('--user-remove', 'Removes the Unix account and its sudoers files.')
+  .option('--user-ls', 'Lists the Unix users and groups.')
+  .option(
+    '--start',
+    'Starts the SSH service of this host for an existing account; it authorizes no key and grants no sudo.',
+  )
   .option('--reset', 'Resets ssh configuration and deletes all stored credentials.')
   .option('--keys-list', 'Lists all ssh keys from current private keys file storage.')
   .option('--hosts-list', 'Lists all ssh hosts from current private keys file storage.')
   .option('--disable-password', 'Disables password authentication for the SSH session.')
-  .option('--key-test', 'Tests the SSH key using ssh-keygen.')
   .option('--stop', 'Stops the SSH service.')
   .option('--status', 'Checks the status of the SSH service.')
   .description(
-    'Manages cluster scoped SSH credentials and sessions for remote access to cluster nodes or services. ' +
-      'Users are registered in engine-private/deploy/conf.users.json and keys are stored in engine-private/deploy/users/<user>.',
+    'Manages the local SSH service and Unix accounts. The account bindings of the policy own login keys, sudoers rules and ' +
+      'connections: node bin auth users add, then node bin auth reconcile.',
   )
   .action(Underpost.ssh.callback);
 
@@ -1595,7 +1806,7 @@ const edgeCommandFactory = (name, description) =>
     .option(
       '--deploy-id <deploy-id>',
       'Deploy IDs whose conf.server.json/conf.instances.json define the routes. ' +
-        'Accepts one id or a comma-separated list; defaults to "dd", every deploy in dd.routes, ' +
+        'Accepts one id or a comma-separated list; defaults to every deploy of dd.routes, ' +
         'because the edge holds one pair of map files for the whole cluster.',
     )
     .option('--interface <name>', 'WireGuard interface name (default: "wg0").')
@@ -1623,10 +1834,40 @@ const edgeCommandFactory = (name, description) =>
       '--cidr <cidr>',
       'Hub interface address on a hub; overlay subnet routed through the hub on every other role.',
     )
-    .option('--peer-ip <ip>', 'Tunnel address used by --peer-add or to update the selected node during setup.')
+    .option(
+      '--peer-ip <ip>',
+      'Tunnel address used by --peer-add (the lowest free address of the hub network by default) or to update the ' +
+        'selected node during setup.',
+    )
     .option('--peer-id <peer-id>', 'Topology peer represented by a node identity of any role but hub.')
+    .option('--ssh-port <port>', 'For --node-config: the sshd port of the node, when it is not 22.')
+    .option(
+      '--node-capabilities <list>',
+      'For --node-config: the capabilities the node document assigns, which no role holds: baremetal-provisioning ' +
+        'makes the machine a MAAS provisioning controller; none removes them.',
+    )
+    .option(
+      '--provisioning-workflow <profile-id>',
+      'With --peer-add --build-conf: also records the node document of the peer with this workflow profile of ' +
+        'conf.baremetal.json, the input of its commissioning plan. Needs --node-name and --node-role. ' +
+        '"baremetal <node> --maas-reconcile" then records the MAC and the management address MAAS gives.',
+    )
+    .option(
+      '--provisioning-mac <mac-list>',
+      'With --provisioning-workflow: the comma-separated MAC addresses of the machine, the wired NIC first. ' +
+        'Optional: --maas-reconcile takes the MAC MAAS observes.',
+    )
+    .option(
+      '--provisioning-disk-action <action>',
+      'With --provisioning-workflow of an iso-ram profile: wipe-and-install, the explicit approval to wipe and ' +
+        'install the disk the plan selects.',
+    )
     .option('--public-key <key>', 'Public key used by off-host topology authoring or --peer-add.')
-    .option('--peer-add <peer-id>', 'Registers a spoke and applies it to the running hub without a restart.')
+    .option(
+      '--peer-add <peer-id>',
+      'Registers a spoke and applies it to the running hub without a restart. It refuses a key, an address or an ' +
+        'allowed IP another peer holds. With --build-conf and no --public-key it records the spoke off-host only.',
+    )
     .option('--peer-remove <peer-id>', 'Removes a peer from the selected topology and running hub.')
     .option('--allowed-ips <cidrs>', 'Comma-separated CIDRs routed to the spoke (e.g. "10.0.0.2/32,192.168.10.0/24").')
     .option('--hosts <hosts>', 'Comma-separated hostnames bound to the spoke, overriding instance resolution.')
@@ -1657,6 +1898,11 @@ const edgeCommandFactory = (name, description) =>
         're-running converges on the one service and restarts it only when the unit actually changed.',
     )
     .option(
+      '--forward-proxy-listen',
+      'Runs the forward proxy listener in the foreground. The underpost-forward-proxy unit that ' +
+        '--forward-proxy-server writes starts it.',
+    )
+    .option(
       '--forward-proxy-server-host <host>',
       'Address the forward proxy binds, overriding the selected hub tunnel address.',
     )
@@ -1668,8 +1914,16 @@ const edgeCommandFactory = (name, description) =>
     )
     .option(
       '--sync',
-      'Brings every registered node engine checkout up to date over its SSH identity: clean, pull, fix and install.',
+      'Converges every selected node through its executor, as the fleet-sync binding of root there: the pinned ' +
+        'engine and engine-private commits, the policy, its confirmation, the host source records and the steps ' +
+        'of the node role. The canary runs first; the fleet stops at the first node that fails.',
     )
+    .option(
+      '--confirm',
+      'Renews the policy confirmation of each selected node without a deployment: an account there acts only while ' +
+        'the confirmation is fresh enough for the operation (1h sensitive, 24h write, 7d read).',
+    )
+    .option('--canary <node-name>', 'The node --sync converges first; the others follow only when it succeeds.')
     .option(
       '--nodes <node-names>',
       'Comma-separated node documents --sync, --cmd, --node-exporter and --connect-uri act on. ' +
@@ -1677,15 +1931,16 @@ const edgeCommandFactory = (name, description) =>
     )
     .option(
       '--connect-uri',
-      'Prints the SSH command that reaches each node named by --nodes, joining the node document under ' +
-        'engine-private/deploy/nodes to the management address it is registered under in ' +
-        'engine-private/deploy/conf.users.json. Empty --nodes lists the whole fleet.',
+      'Prints the SSH command that reaches each node named by --nodes: the account and linked ssh-login key the ' +
+        'policy gives this host for the node document and its management address. Empty --nodes lists ' +
+        'the whole fleet.',
     )
     .option('--copy', 'Copies the --connect-uri or --wireguard-key output to the clipboard instead of printing it.')
     .option(
-      '--cmd <command-list>',
-      'Comma-separated custom commands to run on the selected nodes over their SSH identity. ' +
-        'Given with --sync, only these run in place of the sync steps.',
+      '--cmd <command>',
+      'One Underpost CLI invocation (words without the program name, e.g. "auth whoami") to send to the executor of ' +
+        'each selected node. Each node decides it for the fleet-sync binding, which never runs a root-only operation ' +
+        'such as auth reconcile.',
     )
     .option(
       '--node-exporter',
@@ -1693,13 +1948,37 @@ const edgeCommandFactory = (name, description) =>
         'tunnel address, so machines outside the cluster report hardware metrics like every cluster node.',
     )
     .option(
+      '--node-exporter-host <address>',
+      'With --node-exporter: installs the collector on this node, bound to this tunnel address.',
+    )
+    .option(
       '--repo-engine <repo>',
-      'Engine repository --sync pulls from, as owner/repo or a clone URL. Defaults to the configured account engine.',
+      'The private control-plane source --sync pulls from, as owner/repo or a clone URL. Defaults to ' +
+        'engine-control-private of the configured account; no other repository is accepted.',
     )
     .option(
       '--repo-engine-private <repo>',
-      'Private engine repository --sync pulls from, as owner/repo or a clone URL. ' +
-        'Defaults to the configured private repo derived from --repo-engine.',
+      'The private configuration --sync pulls from, as owner/repo or a clone URL. Defaults to engine-private of ' +
+        'the configured account; no other repository is accepted.',
+    )
+    .option(
+      '--expect-engine-head <commit>',
+      'Required by --sync: the control-plane commit a reviewed publication produced; a tip that moved stops the sync.',
+    )
+    .option(
+      '--expect-engine-private-head <commit>',
+      'Required by --sync: the engine-private commit a reviewed publication produced; a tip that moved stops the sync.',
+    )
+    .option(
+      '--branch <branch>',
+      'Required by --sync: the one release channel of both private repositories; it must exist on both, and the ' +
+        'local engine-private must track it. No branch is inferred.',
+    )
+    .option(
+      '--config-only',
+      'With --sync: sends a new engine-private commit with the control plane the fleet runs. The channel and the ' +
+        'control-plane commit come from the last fleet sync of this host, and the engine-private commit from its ' +
+        'checkout, which must be clean and published. It replaces --branch and both --expect options.',
     )
     .option('--wireguard-start', 'Enables and starts wg-quick@<interface> and the QUIC forward.')
     .option('--wireguard-restart', 'Restarts wg-quick@<interface> and restores the hub QUIC forward.')
@@ -1736,8 +2015,11 @@ program
   .option('--month <yyyy-mm>', 'Billing month to sum (default: the current UTC month).')
   .option('--all-dates', 'Sum every daily bucket the API returns instead of scoping to one month.')
   .option('--host <ip>', 'Edge VPS to block (default: VULTR_VPS_IP, then DEFAULT_SSH_HOST).')
-  .option('--user <user>', 'SSH user on the edge VPS (default: VULTR_SSH_USER, then DEFAULT_SSH_USER, then "root").')
-  .option('--key-path <path>', 'SSH private key (default: VULTR_SSH_KEY_PATH, then DEFAULT_SSH_KEY_PATH).')
+  .option('--user <user>', 'SSH user on the edge VPS (default: VULTR_SSH_USER, then "underpost-egress").')
+  .option(
+    '--key-path <path>',
+    'SSH private key (default: the projected Secret of the pod, else the account binding of the edge VPS).',
+  )
   .option('--port <port>', 'SSH port on the edge VPS (default: VULTR_SSH_PORT, then DEFAULT_SSH_PORT, then 22).')
   .option('--force', 'Re-apply the egress block even if it was already applied for this cycle.')
   .option('--auto-unblock', 'Restore egress automatically once consumption falls back under the threshold.')
@@ -1783,15 +2065,22 @@ Underpost.namespace
       'resolve: the namespace, node, context and source of each placed resource; env: shell assignments for deploy ' +
       'scripts; profile list, profile show ' +
       '<profile>: the placement profiles; nodes, nodes audit: the node groups against the node records and the ' +
-      'cluster; nodes identify <record>: record the Kubernetes node of a node record; ' +
+      'cluster; nodes identify <record>: record the Kubernetes node of a node record; nodes assign <record>, ' +
+      'nodes unassign <record>: add a node record to the --group of the environment, or take it out; ' +
       'audit: compare the cluster and the deployment endpoints with the placement (exit 3 on an error); ' +
       'capture: save a read-only, sanitized record of the live cluster; adopt: the placement a capture observes, ' +
       'written with --write-config; plan: plan the migration from a capture to --target; migrate: recreate each unit ' +
       'of a plan in its destination, or one --resource; reconcile: create and label the missing namespaces Underpost owns; repair: reconcile, and suspend the ' +
       'duplicate CronJobs outside the operations namespace. Every change is a server dry run unless --apply.',
   )
-  .argument('[action]', 'For resolve: one placed resource; for profile: list or show; for nodes: audit or identify.')
-  .argument('[name]', 'For profile show: a profile; for nodes identify: a node record of engine-private/deploy/nodes.')
+  .argument(
+    '[action]',
+    'For resolve: one placed resource; for profile: list or show; for nodes: audit, identify, assign or unassign.',
+  )
+  .argument(
+    '[name]',
+    'For profile show: a profile; for nodes identify, assign and unassign: a node record of engine-private/deploy/nodes.',
+  )
   .option('--namespace <namespace>', 'The legacy namespace override of the workloads.')
   .option(
     '--deploy-id <deploy-id>',
@@ -1805,6 +2094,7 @@ Underpost.namespace
   .option('--write-config', 'For adopt: write the section to conf.cluster.json, after a backup of the file.')
   .option('--target <target>', 'For plan: recommended (the default), legacy, another profile or configured.')
   .option('--kubernetes-node <node>', 'For nodes identify: the Kubernetes node of the record.')
+  .option('--group <group>', 'For nodes assign and unassign: the node group, for example workers.')
   .option('--plan <id>', 'For migrate: a plan id, or latest (the default).')
   .option(
     '--resource <unit>',
@@ -1824,7 +2114,8 @@ Underpost.namespace
   .option('--dry-run', 'Previews each change, the adoption, or the next operation of each unit. The default.')
   .option(
     '--apply',
-    'For reconcile, repair and migrate: make the changes, then verify them; for nodes identify: write the record.',
+    'For reconcile, repair and migrate: make the changes, then verify them; for nodes identify: write the record; ' +
+      'for nodes assign and unassign: write conf.cluster.json, after a backup of the file.',
   )
   .description(
     'Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, the DNS domain and the namespace ' +
@@ -1983,7 +2274,7 @@ Underpost.namespace
   .option(
     '--traffic <traffic>',
     'Blue/green colour. promote and instance-promote route to it and never select one; instance deploys it, and ' +
-      'without it deploys the colour that takes no traffic. `stop` accepts a comma list, e.g. blue,green.',
+      'without it deploys the colour that takes no traffic.',
   )
   .option('--git-clean', 'Runs git clean on volume mount paths before copying.')
   .option(
@@ -2009,6 +2300,10 @@ Underpost.namespace
     '--repo-engine-private <repo>',
     'Private configuration repository the pull runner checks out, as owner/repo or a clone URL. ' +
       'Defaults to the private repo derived from the engine source.',
+  )
+  .option(
+    '--branch <branch>',
+    'For pull: the branch both checkouts land on. Defaults to the default branch of each repository.',
   )
   .option(
     '--deployment <deployment-id>',
@@ -2066,11 +2361,6 @@ Underpost.namespace
   .option(
     '--pull-bundle',
     'Explicitly download the pre-built client bundle from Cloudinary inside the container (supported by: sync). Use together with --skip-full-build.',
-  )
-  .option('--test', 'Refused by ssh-deploy: use --engine-workflow.')
-  .option(
-    '--engine-workflow',
-    'For ssh-deploy: dispatches the CD workflow of the engine monorepo, not of the workload source repository.',
   )
   .option(
     '--cd',
@@ -2326,13 +2616,7 @@ program
   .action((vmId, options) => Underpost.lxd.callback(vmId, options));
 
 program
-  .command('baremetal [workflow-id]')
-  .option('--ip-address <ip-address>', 'The IP address of the control server or the local machine.')
-  .option('--hostname <hostname>', 'The hostname of the target baremetal machine.')
-  .option('--ip-file-server <ip-file-server>', 'The IP address of the file server (NFS/TFTP).')
-  .option('--ip-config <ip-config>', 'IP configuration string for the baremetal machine.')
-  .option('--netmask <netmask>', 'Netmask of network.')
-  .option('--dns-server <dns-server>', 'DNS server IP address.')
+  .command('baremetal [node-id]')
   .option('--control-server-install', 'Installs the baremetal control server.')
   .option('--control-server-uninstall', 'Uninstalls the baremetal control server.')
   .option('--control-server-restart', 'Restarts the baremetal control server.')
@@ -2362,124 +2646,178 @@ program
     'With --control-server-db-uninstall: also deletes the data directory, when it holds no database but the MAAS one.',
   )
   .option('--dry-run', 'With a --control-server-db-* option: reports each change without making it.')
-  .option('--create-machine', 'Creates a new baremetal machine entry in the database.')
-  .option(
-    '--mac <mac>',
-    'Specifies the MAC address for baremetal machine operations. Use "random" for random MAC, "hardware" to use device\'s actual MAC (no spoofing), or specify a MAC address.',
-  )
-  .option('--ipxe', 'Chainloads iPXE to normalize identity before commissioning.')
-  .option('--ipxe-rebuild', 'Forces rebuild of iPXE binary with embedded boot script.')
   .option(
     '--ipxe-build-iso <iso-path>',
-    'Builds a standalone iPXE ISO with embedded script for the specified workflow ID.',
+    'For a node of an iso-ram profile, as the root-workstation authority: checks the grants of each party, the ' +
+      'cluster of a join and the MAAS reservation of the management address, signs a plan of the node, builds the ' +
+      'iPXE ISO that binds the NIC of its MAC with its reserved address and boots only images the authority ' +
+      'signed, and sends the plan to its provisioning controller. "." writes ./ipxe-<node-id>.iso.',
   )
-  .option('--install-packer', 'Installs Packer CLI.')
+  .option('--remove-machines <system-ids>', 'Removes the MAAS machines of the comma-separated system IDs.')
   .option(
-    '--packer-maas-image-template <template-path>',
-    'Creates a new image folder from canonical/packer-maas template path (requires workflow-id).',
-  )
-  .option('--packer-workflow-id <workflow-id>', 'Specifies the workflow ID for Packer MAAS image operations.')
-  .option(
-    '--packer-maas-image-build',
-    'Builds a MAAS image using Packer for the workflow specified by --packer-workflow-id.',
-  )
-  .option(
-    '--packer-maas-image-upload',
-    'Uploads an existing MAAS image artifact without rebuilding for the workflow specified by --packer-workflow-id.',
+    '--network-normalize',
+    'Reads the management network of conf.baremetal.json on this host and in MAAS, and the MAAS inventory of the ' +
+      'live fleet (node documents and WireGuard peers): prints the gates, the blockers and each MAAS change that ' +
+      'converges them. It changes nothing.',
   )
   .option(
-    '--packer-maas-image-cached',
-    'Continue last build without removing artifacts (used with --packer-maas-image-build).',
-  )
-  .option('--remove-machines <system-ids>', 'Removes baremetal machines by comma-separated system IDs, or use "all"')
-  .option('--clear-discovered', 'Clears all discovered baremetal machines from the database.')
-  .option('--commission', 'Init workflow for commissioning a physical machine.')
-  .option(
-    '--install-disk [device]',
-    'Explicit target install disk for Rocky deployment (e.g. /dev/nvme0n1). Omit or leave empty to auto-detect the internal disk.',
+    '--apply',
+    'With --network-normalize or --maas-reconcile, on the MAAS controller: reads the state again and runs each ' +
+      'change no blocker stops. A live node goes in as a deployed MAAS machine with its reservation, its node ' +
+      'document and an onboarding record. A machine record with the status of another lifecycle is replaced. It ' +
+      'changes no host, router or firewall.',
   )
   .option(
-    '--no-auto-install',
-    'Disables the ephemeral runtime AUTO_INSTALL fallback (controller must trigger install).',
-  )
-  .option('--no-remote-install', 'Skips the controller-side remote install orchestration over SSH.')
-  .option(
-    '--worker',
-    'Post-install infra role: join the deployed node as a Kubernetes worker (requires --control <ip>). Without this flag the node is set up as a control-plane.',
-  )
-  .option('--control <ip>', 'Control-plane IP the worker node joins (used with --worker for kubeadm infra setup).')
-  .option(
-    '--ssh-key-dir <dir>',
-    'Directory holding the SSH key pair used for commissioning/orchestration (expects <dir>/id_rsa and <dir>/id_rsa.pub). Overrides the workflow "sshKeyDir"; defaults to engine-private/deploy/users/<user> for a non-root --user, otherwise engine-private/deploy. Supports a leading ~.',
+    '--onboard <node-id=architecture>',
+    'With --network-normalize: adds one live node that has no provisioning section to the inventory, as amd64 or ' +
+      'arm64. The plan takes the MAC that MAAS or this host observes at its live address. --apply writes the section.',
   )
   .option(
-    '--deploy-id <deploy-id>',
-    'Deployment ID used to resolve the private engine repo cloned onto the node (engine-<suffix>-private.',
+    '--maas-reconcile',
+    'For a node: plans its MAAS machine (deployed=true in service, commission=false in commissioning) and the ' +
+      'reservation of its management address. --enroll and --unenroll run it with --apply. The MAC ' +
+      'comes from its node document, --provisioning-mac, or the one new MAC MAAS observes while the machine boots ' +
+      'from the network. --apply runs the plan and records the MAC, the system id and the address.',
   )
   .option(
-    '--user <user>',
-    'SSH user whose cluster scoped key pair is used (engine-private/deploy/users/<user>/id_rsa) and the login user on an existing control-plane (defaults to root, whose key is engine-private/deploy/id_rsa). Mirrors the ssh command --user.',
+    '--provisioning-mac <mac>',
+    'With --maas-reconcile: the MAC of the management NIC, when MAAS observes more than one new MAC.',
   )
   .option(
-    '--engine-repo <url>',
-    'Custom engine repo cloned + normalized to /home/dd/engine on the node (default: <GITHUB_USERNAME>/engine).',
+    '--config-show',
+    'Prints the resolved configuration of a node with the source of each value and its digests; with no node, ' +
+      'the problems of each node document with a provisioning section.',
   )
-  .option('--engine-branch <branch>', 'Branch of the engine repo to clone on the node.')
+  .option('--baremetal-config <file>', 'The deployment policy in place of engine-private/deploy/conf.baremetal.json.')
   .option(
-    '--engine-private-repo <url>',
-    'Custom private repo cloned + normalized to /home/dd/engine/engine-private on the node (default: <GITHUB_USERNAME>/engine-<id>-private).',
-  )
-  .option('--engine-private-branch <branch>', 'Branch of the engine-private repo to clone on the node.')
-  .option(
-    '--bootstrap-http-server-run',
-    'Runs a temporary bootstrap HTTP server for generic purposes such as serving iPXE scripts or ISO images during commissioning.',
+    '--commission',
+    'From the workstation: starts the session of the newest plan of the node on its provisioning controller. ' +
+      'For an iso-ram node it streams the session and takes back its record. For a chroot-container node, ' +
+      'on this host: checks the release against its signed manifest, serves it to the one management address of ' +
+      'the node over TFTP and NFS, and waits for the MAAS discovery and the NFS mount of the node.',
   )
   .option(
-    '--bootstrap-http-server-path <path>',
-    'Sets a custom bootstrap HTTP server path for baremetal commissioning.',
+    '--commissioning-plan <node-id>',
+    'As the root-workstation authority: signs the commissioning plan of a node from its node document, its ' +
+      'WireGuard peer, its cluster group, the verified policy and the pinned pair (--branch, --expect-engine-head, ' +
+      '--expect-engine-private-head). A join is checked against the cluster first. It prints the plan directory.',
+  )
+  .option(
+    '--controller-key [key]',
+    'With --commissioning-plan or --ipxe-build-iso: the public key line of the controller; the MAAS controller ' +
+      'node gives it by default. Alone, on the control node: prints the controller key of this host, made once.',
+  )
+  .option(
+    '--commissioning-medium <directory>',
+    'As the authority: builds medium.iso beside a plan directory from the pinned Rocky boot ISO with mkksiso, and ' +
+      'sends the plan to the MAAS controller node. The medium carries the kickstart, the installer library, the ' +
+      'signer, the signed plan and the session token.',
+  )
+  .option(
+    '--boot-iso <file>',
+    'With --commissioning-medium or --ipxe-build-iso: a local copy of the boot ISO; its SHA-256 is checked.',
+  )
+  .option('--plan <directory>', 'With --commission: the signed plan directory; the newest plan of the node by default.')
+  .option(
+    '--management-ip <ip>',
+    'With --maas-reconcile: the management address to reserve for the node, in the reservation pool of ' +
+      'conf.baremetal.json. Without it, MAAS gives the first free address of the pool.',
+  )
+  .option(
+    '--without-cluster',
+    'With --ipxe-build-iso or --commissioning-plan: an OS and network test with no Kubernetes membership. Its ' +
+      'report is ready-without-cluster, never a worker.',
+  )
+  .option(
+    '--commissioning-status <directory>',
+    'Prints the recovery status of a plan directory: the last complete stage, whether a disk write began, the next ' +
+      'action.',
+  )
+  .option(
+    '--console-account <file>',
+    'With --commissioning-plan or --ipxe-build-iso: a file with one <user>:<SHA-512 crypt hash> line, for one more ' +
+      'console login, with no privilege.',
+  )
+  .option(
+    '--controller-address <ip>',
+    'With --commissioning-plan or --ipxe-build-iso: the address the target reaches its provisioning controller at; ' +
+      'by default the management address of the controller, or its one address in the management subnet.',
+  )
+  .option(
+    '--authority-address <ip>',
+    'With --commissioning-plan: the address the authority enrolls the node from; the management address of this ' +
+      'node by default.',
+  )
+  .option(
+    '--plan-lifetime <hours>',
+    'With --commissioning-plan, --ipxe-build-iso or --nfs-build: the hours the plan is valid (24, at most 168).',
+  )
+  .option(
+    '--enroll <directory>',
+    'As the root-workstation authority: enrolls the node of a plan directory. It takes the record of the MAAS ' +
+      'controller node, passes each authority stage of the workflow type, and stops at the first one that waits. Run ' +
+      'it again at any time: it continues from the live state of the node.',
+  )
+  .option(
+    '--unenroll <directory>',
+    'As the root-workstation authority: takes the worker of a plan directory out of its cluster and resets its ' +
+      'kubeadm state, only when it runs no workload. --enroll with the same directory joins it again.',
+  )
+  .option(
+    '--approve-hub-change',
+    'With --enroll: writes the WireGuard key the node made to its peer in conf.wireguard.json.',
+  )
+  .option(
+    '--master-key <file>',
+    'With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the master key that signs the plan, the ' +
+      'release manifest or the final report.',
+  )
+  .option('--repo-engine <repo>', 'With --commissioning-plan or --enroll: the private control-plane source.')
+  .option('--repo-engine-private <repo>', 'With --commissioning-plan or --enroll: the private configuration.')
+  .option(
+    '--expect-engine-head <commit>',
+    'With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the pinned control-plane commit; the ' +
+      'commit of the last fleet sync of this host by default.',
+  )
+  .option(
+    '--expect-engine-private-head <commit>',
+    'With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the pinned engine-private commit; the ' +
+      'commit of the last fleet sync of this host by default.',
+  )
+  .option(
+    '--branch <branch>',
+    'With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the release channel of both private ' +
+      'repositories; the channel of the last fleet sync of this host by default.',
   )
   .option(
     '--bootstrap-http-server-port <port>',
-    'Sets a custom bootstrap HTTP server port for baremetal commissioning.',
+    'With --commissioning-plan or --ipxe-build-iso: the port of the HTTP server of the provisioning controller; ' +
+      'maas.bootstrapHttpServerPort of conf.baremetal.json by default.',
   )
-  .option('--iso-url <url>', 'Uses a custom ISO URL for baremetal machine commissioning.')
-  .option('--nfs-build', 'Builds an NFS root filesystem for a workflow id config architecture using QEMU emulation.')
-  .option('--nfs-mount', 'Mounts the NFS root filesystem for a workflow id config architecture.')
-  .option('--nfs-reset', 'Resets the NFS server completely, closing all connections before reloading exports.')
-  .option('--nfs-unmount', 'Unmounts the NFS root filesystem for a workflow id config architecture.')
-  .option('--nfs-build-server', 'Builds the NFS server for a workflow id config architecture.')
-  .option('--nfs-sh', 'Copies QEMU emulation root entrypoint shell command to the clipboard.')
-  .option('--cloud-init', 'Sets the kernel parameters and sets the necessary seed users on the HTTP server.')
-  .option('--cloud-init-update', 'Updates cloud init for a workflow id config architecture.')
-  .option('--ubuntu-tools-build', 'Builds ubuntu tools for chroot environment.')
-  .option('--ubuntu-tools-test', 'Tests ubuntu tools in chroot environment.')
-  .option('--rocky-tools-build', 'Builds rocky linux tools for chroot environment.')
-  .option('--rocky-tools-test', 'Tests rocky linux tools in chroot environment.')
-  .option('--bootcmd <bootcmd-list>', 'Comma-separated list of boot commands to execute.')
-  .option('--runcmd <runcmd-list>', 'Comma-separated list of run commands to execute.')
   .option(
-    '--logs <log-id>',
-    `Displays logs for log id: ${[
-      'dhcp',
-      'dhcp-lease',
-      'dhcp-lan',
-      'cloud-init',
-      'cloud-init-machine',
-      'cloud-init-config',
-    ]}`,
+    '--nfs-build',
+    'For a node of a chroot-container profile, as the root-workstation authority on its provisioning controller: ' +
+      'checks the grants of each party, the cluster of a join and the MAAS reservation of its address, builds a new ' +
+      'release of the NFS root of the node from the pinned image and repositories, through QEMU on another ' +
+      'architecture, signs its manifest and signs the plan that serves it. It changes no published release.',
   )
+  .option(
+    '--nfs-sh',
+    'For a node of a chroot-container profile: copies the chroot command of its newest release to the clipboard.',
+  )
+  .option(
+    '--rocky-tools-test',
+    'For a node of a chroot-container profile: prints what its newest release holds. A change to a release ' +
+      'breaks its signed tree digest: build a new release.',
+  )
+  .option('--logs <log-id>', 'Displays the logs of the MAAS DHCP server: dhcp, dhcp-lease or dhcp-lan.')
   .option('--dev', 'Sets the development context environment for baremetal operations.')
   .option('--ls', 'Lists available boot resources and machines.')
-  .option(
-    '--resume-infra-setup',
-    'Skip commissioning, OS install, and all bootstrapping; resume only the SSH-based infra setup (kubeadm join/init) on a node that already has the OS installed and is reachable via SSH.',
-  )
-  .option(
-    '--resume-join',
-    'Skip everything except the kubeadm join command. Assumes engine, Node.js, CRI-O, kubelet, and kubeadm are already installed. Only retrieves a fresh join token from the control-plane and runs kubeadm join.',
-  )
   .description(
-    'Manages baremetal server operations, including installation, database setup, commissioning, and user management.',
+    'Manages the MAAS control server of this host, its management network and MAAS inventory, and the nodes of ' +
+      'two Rocky Linux 9 workflow profiles, both through the signed commissioning lifecycle that enrolls the node ' +
+      'as a WireGuard peer and a kubeadm worker: iso-ram installs a disk; chroot-container boots a node-specific ' +
+      'NFS root over TFTP, with its identity on a local state volume.',
   )
   .action(Underpost.baremetal.callback);
 
@@ -2514,10 +2852,15 @@ program
   .command('package')
   .argument(
     '[deploy-id]',
-    'Deploy id, or a comma-separated list, to act on. Defaults to every deploy id in the private configuration tree.',
+    'Deploy id, or a comma-separated list, to act on. --install needs one; --sync takes every deploy id of the private ' +
+      'configuration tree by default.',
   )
   .option('--sync', 'Regenerates each deploy manifest from the engine manifest and the deploy catalog (default).')
-  .option('--install', 'Installs the dependencies the deploy catalog pins into this checkout.')
+  .option(
+    '--install',
+    'Installs the dependencies that the catalogs of the named deploys pin into this checkout, in one npm run: for a ' +
+      'development checkout.',
+  )
   .option('--rename <name>', "Renames this checkout's package, in its manifest and its lockfile.")
   .option('--set-repo <owner/repo>', "Points this checkout's package at a repository.")
   .option('--dry-run', 'For --sync: resolves the manifests without writing them.')
@@ -2540,7 +2883,8 @@ program
   .option(
     '--image-context <dir>',
     'With --plan: writes the build context of the product image into an empty directory: the modules of the plan, ' +
-      'the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan.',
+      'the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. An ' +
+      'image that serves its routes takes the checkout commit and the repositories of its conf.server.json instead.',
   )
   .option(
     '--boundary <package>',
@@ -2581,6 +2925,11 @@ program
     '--write-manifest <file>',
     'Writes the package manifest of one deploy id under its product identity (the bin map of its catalog) to a ' +
       'file; nothing else changes.',
+  )
+  .option(
+    '--lockfile',
+    'With --write-manifest: also writes its package-lock.json beside it, the lockfile an image installs from with ' +
+      'npm ci. npm resolves it against the workspace packages and the lockfile of the checkout, with no install script.',
   )
   .option(
     '--runtime-map',
@@ -2736,7 +3085,7 @@ program
     '--github-env',
     'For --change-summary: also append CHANGE_SUMMARY (json) and CHANGE_MESSAGE (message) to the file GITHUB_ENV names.',
   )
-  .option('--cluster-manifests', 'Writes the deployment manifests of dd for both environments; reads no cluster.')
+  .option('--cluster-manifests', 'Writes the development manifests of every deploy id of dd.routes; reads no cluster.')
   .option(
     '--generic-target <deploy-id>',
     'Writes the CD workflow of a generic target from the template of deploy/lib/generic: create, update or ' +
@@ -2746,6 +3095,11 @@ program
     '--check-workflows',
     'Refuses a CD workflow that breaks the contract of its deployment, a member of the cluster with no workflow ' +
       'and a generic target that owns a lifecycle script.',
+  )
+  .option(
+    '--deployment-inventory',
+    'Prints the deployment and CD inventory as JSON: each route, deployment and instance family with its CD ' +
+      'workflow, CD identity, executor action, operations and grant scope. It fails on an incomplete inventory.',
   )
   .description(
     'Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change ' +
@@ -2769,9 +3123,11 @@ program
     if (options.clusterManifests) return Underpost.release.clusterManifests();
     if (options.genericTarget) return Underpost.release.genericTarget(options.genericTarget, options);
     if (options.checkWorkflows) return Underpost.release.checkWorkflows();
+    if (options.deploymentInventory) return Underpost.release.deploymentInventory();
     throw new Error(
       'Specify --build, --deploy, --ci-push, --pwa-build, --cli-docs, --changelog, --change-summary, ' +
-        '--cluster-manifests, --generic-target or --check-workflows (see underpost release --help)',
+        '--cluster-manifests, --generic-target, --check-workflows or --deployment-inventory ' +
+        '(see underpost release --help)',
     );
   });
 
@@ -2786,10 +3142,13 @@ program
     '<subject>',
     'The public repository (repository), the release id (job, workspace), or the release to keep (prune).',
   )
+  .argument(
+    '[command...]',
+    'For job, after --: the command line of the product CLI of the deployment. Its catalog must name the command.',
+  )
   .option('--channel <channel>', 'For repository: the source channel, public or private.', 'public')
   .option('--deploy-id <deploy-id>', 'For job: the deployment the release belongs to.')
   .option('--image <image>', 'For job: the container image the Job runs.')
-  .option('--cmd <command>', 'For job: the shell command line the Job runs.')
   .option('--env <env>', 'For job: the deployment environment.', 'production')
   .option(
     '--scope <scope>',
@@ -2802,7 +3161,12 @@ program
   )
   .option('--group <group-id>', 'For job: the release group that records the step of the Job.')
   .option('--step <step>', 'For job, with --group: the release step the Job is, e.g. data.runtime-indexes.')
-  .option('--set-env <list>', 'For job: plain environment values, as KEY=value,KEY=value.')
+  .option(
+    '--domain-origin <domain=origin>',
+    'For job: the https origin of a domain API the command reads, e.g. object-layer=https://objectlayer.org. Repeat ' +
+      'for each domain.',
+    collect,
+  )
   .option('--node-name <node-name>', 'For job: pins the Job to the node that holds the release store.')
   .option(
     '--namespace <namespace>',
@@ -2810,12 +3174,15 @@ program
   )
   .option(
     '--record <json>',
-    'For workspace: what the release is built from, a JSON object that names sourceRepository and sourceRevision.',
+    'For workspace: what the release is built from, a JSON object that names sourceRepository, which the source is ' +
+      'fetched from, and sourceRevision.',
   )
   .option(
-    '--fetch-from <repository>',
-    'For workspace: where the source is fetched from (owner/repo, a URL or a path); sourceRepository by default.',
+    '--private-release <release-id>',
+    'For workspace, with --source: the approved private release whose signed plan and acquired checkout give the ' +
+      'record and the source, instead of --record.',
   )
+  .option('--source <name>', 'For workspace, with --private-release: the product source it opens.')
   .option('--store <path>', 'For job, workspace and prune: the release store path on the node.')
   .option('--timeout <seconds>', 'For job: the deadline of the Job, in seconds.', '3600')
   .option('--image-pull-policy <policy>', 'For job: Always, IfNotPresent or Never.', 'IfNotPresent')
@@ -2840,15 +3207,27 @@ program
   )
   .argument(
     '<subject>',
-    'The deploy id (plan, show, rollback-target, group-plan, group-show, prune-*), the deployment id (build, record, ' +
-      'configure, verify, recover, show), the release group id (group-*), or the configuration mount (check-pod).',
+    'The deploy id (plan, show, record, recover, rollback-target, group-plan, group-show, group-recover, prune-*), ' +
+      'the deployment id (build, record, configure, verify, recover, show), the release group id (group-*), or the configuration mount (check-pod).',
   )
-  .option('--env <env>', 'For plan, show, rollback-target and the group operations: the environment.', 'production')
+  .option(
+    '--env <env>',
+    'For plan, show, record, recover, rollback-target and the group operations: the environment.',
+    'production',
+  )
   .option('--channel <channel>', 'For plan: the source channel, public or private.', 'private')
   .option('--instances <list>', 'For plan: the instances the deployment carries, comma-separated.')
-  .option('--nodes <list>', 'For plan: the workload nodes, comma-separated.')
+  .option(
+    '--nodes <list>',
+    'For plan: the workload nodes, comma-separated; the workload nodes of --release, else those of the placement, ' +
+      'by default.',
+  )
   .option('--replicas <n>', 'For plan: the replicas its rollout resolved; a later rollout of it keeps the count.')
-  .option('--state <state>', 'For record and verify: the state the deployment moves to.')
+  .option(
+    '--state <state>',
+    'For record and verify: the state the deployment moves to. For group-recover: the final state that closes a ' +
+      'stopped group by hand; it needs --error.',
+  )
   .option('--image <reference>', 'For record: the image reference with its digest, <name>@sha256:<hex>.')
   .option('--node-digests <list>', 'For record: the digest each workload node holds, <node>=sha256:<hex>,...')
   .option('--bundle <reference>', 'For record: the client bundle reference the pods restore.')
@@ -2859,7 +3238,7 @@ program
     '--previous-content-release <id>',
     'For record: the content release that served before the promotion started; a recovery restores it.',
   )
-  .option('--error <message>', 'For record: the failure of the state, stored redacted.')
+  .option('--error <message>', 'For record and group-recover --state: the reason of the state, stored redacted.')
   .option(
     '--intent <kind>',
     'For record: the side effect about to start, distribute or configure; its completing state records its result.',
@@ -2867,9 +3246,27 @@ program
   .option('--config-commit <commit>', 'For configure: the configuration repository commit; its default head otherwise.')
   .option('--except <deployment-id>', 'For rollback-target: a deployment that is not its own target.')
   .option('--field <path>', 'For show and group-show: print one value, e.g. sources.workload.commit.')
-  .option('--instance <family>', 'For plan: the instance family the deployment deploys, e.g. mmo-server.')
+  .option(
+    '--instance <family>',
+    'For plan, and for show, record and recover of a deploy id: the instance family of the deployment, e.g. ' +
+      'mmo-server.',
+  )
   .option('--group <group-id>', 'For plan: the release group the deployment belongs to.')
+  .option(
+    '--release <release-id>',
+    'For plan and group-plan: the signed private release it deploys; its sources and images come from the manifest.',
+  )
   .option('--ssh-key-path <path>', 'For build: replaces the registered SSH key of each workload node.')
+  .option(
+    '--engine-first',
+    'For group-plan: no colour of the deploy id serves, so the engine rolls out before its content candidate.',
+  )
+  .option('--operation <id>', 'For group-plan with --release: the supervised deploy operation the group belongs to.')
+  .option(
+    '--skip-content-release',
+    'For group-plan: the runtime keeps the content release that serves, with its live changes; the group has no ' +
+      'content step.',
+  )
   .option('--step <step>', 'For group-step: the release step, e.g. engine.built.')
   .option('--begin', 'For group-step: record the intent of the step before its side effect.')
   .option('--done', 'For group-step: record that the step ended.')
@@ -2889,4 +3286,482 @@ program
   )
   .action(Underpost.deployment.callback);
 
-export { program };
+program
+  .command('private-release')
+  .argument(
+    '<operation>',
+    'plan: pin every source of a production release from private repositories (unsigned); approve: sign the plan; ' +
+      'bundle: write a signed Git bundle of its control-plane source; acquire: read its sources and make its product ' +
+      'checkouts on the control host; prepare-context: install the packages of the product commands its deploy runs ' +
+      'on the control host, each context in its own sandbox and directory (nothing when the plan needs none); ' +
+      'dependencies: resolve its public dependencies and base images through the ' +
+      'egress proxy on the build node of the plan (public reads: approve it apart); build: build every image on ' +
+      'that build node, then check each archive and sign the manifest here; transfer: send each image to the ' +
+      'image-import action of each ' +
+      'node of the plan; verify: check signatures, control host, execution contexts and transfers; host-operation: ' +
+      'run one product command of the plan in its execution context, for the deploy; deploy: run the ' +
+      'release group of the workload on the control node; show: print the release; status: print its stages, ' +
+      'operations and release groups, and what resume does next (reads only); follow: print the log of an ' +
+      'operation until it ends (reads only); resume: from the workstation, follow an open operation or send the ' +
+      'stages the release still needs, never a deploy; cancel: stop an open operation; recover: close its stopped ' +
+      'release group; ' +
+      'publish-control-plane: publish one reviewed engine commit to a named branch of engine-control-private; the ' +
+      'commit need not be in the public engine; builders: rank the build node candidates of a deployment and say ' +
+      'what keeps each from building; prune: remove the archives, source packs, checkouts and context trees of the ' +
+      'releases of a deployment that no active, rollback or incoming release needs, and the builder layer cache, on this host ' +
+      '(the signed records stay); builder-check: print the build node report of this host and ' +
+      'fail when it cannot build; builder-setup: install the pinned tools of the build stage on this host (each ' +
+      'fleet sync runs it on a node that holds private-release-build); deployer-evidence: print the staging audit policy, or with --audit the ' +
+      'deployer Role, admission policy and checks that the staging audit log proves.',
+  )
+  .argument('[subject]', 'The deploy id (plan, builders and prune) or the release id (every other operation).')
+  .option(
+    '--workload-node <nodes>',
+    'For plan: the nodes that run the pods, comma-separated; every workload node of the production placement by ' +
+      'default. The plan keeps them: the images, the pods and the volumes of the release go there. The nodes of the ' +
+      'release Jobs take the images too, when the release group runs any.',
+  )
+  .option('--instances <list>', 'For plan: the instance families the release builds; every family by default.')
+  .option(
+    '--commit <list>',
+    'For plan: an exact commit per source, <source>=<sha>,...; the head of its branch otherwise.',
+  )
+  .option(
+    '--branch <branch>',
+    'For plan and publish-control-plane: the branch channel of the private engine sources (control plane, shared ' +
+      'configuration, workload source and configuration) instead of main. The plan reads products at the commits ' +
+      'of the deployment lock.',
+  )
+  .option(
+    '--profile <profile>',
+    'For plan: connected (default: dependencies read through the egress proxy) or offline (no network at build).',
+  )
+  .option(
+    '--build-node <node>',
+    'For plan: auto (the eligible node with the most free memory) or the id of an eligible node. The plan keeps it: ' +
+      'dependencies and build run there, and this coordinator checks and signs what it returns.',
+  )
+  .option(
+    '--json',
+    'For builders, prune and status: print one JSON document. For follow: one JSON line per log chunk with its ' +
+      'byte offset, then the result.',
+  )
+  .option('--operation <id>', 'For follow: the operation, the newest by default. For cancel: the operation to stop.')
+  .option('--from <offset>', 'For follow: the byte offset of the log to start from, 0 by default.')
+  .option('--active-only', 'For prune: keep the active releases alone; a rollback must build or transfer again.')
+  .option(
+    '--field <path>',
+    'For show: print one value, e.g. checkouts. For builders: print the named fields, e.g. node,eligibility. With ' +
+      '--node, for plan, show and approve: print one value of the plan alone on stdout, e.g. releaseId or digest; the ' +
+      'progress goes to stderr.',
+  )
+  .option('--audit <file>', 'For deployer-evidence: the JSON-lines audit log of the staging deploy and recover.')
+  .option('--namespace <namespace>', 'For deployer-evidence: the deployment namespace of the deployer.')
+  .option(
+    '--allow-service-accounts <list>',
+    'For deployer-evidence: the ServiceAccounts a release pod may run as, comma-separated.',
+  )
+  .option('--allow-secrets <list>', 'For deployer-evidence: the Secrets a release pod may mount, comma-separated.')
+  .option(
+    '--credential <id>',
+    'For approve, bundle and build: the linked identity credential that signs, when several are linked.',
+  )
+  .option(
+    '--node <node>',
+    'Sends the stage to the private-release runner of this control node, as the root-workstation authority: plan, ' +
+      'show, approve, acquire, prepare-context, dependencies, build, transfer and verify. plan needs --branch and --build-node; every ' +
+      'other stage needs --deploy-id; approve signs the plan here; each stage after approve needs --expect-plan. ' +
+      'deploy and cancel go to root of the control node instead; status and follow need --deploy-id only; resume ' +
+      'needs --deploy-id and --expect-plan. Ctrl-C ends the output here, never an operation the node accepted.',
+  )
+  .option(
+    '--restore-point <reference>',
+    'For deploy: the verified backup the release group records. Only a group with a step that cannot be undone needs ' +
+      'one. No deploy restores it.',
+  )
+  .option('--restore-point-verified-by <operator>', 'For deploy: the operator who verified the restore point.')
+  .option('--replicas <n>', 'For deploy: the pods of each component; --init and --recover need it.')
+  .option('--init', 'For deploy: start the first deployment of a target that has none.')
+  .option('--recover', 'For deploy: start from a stopped or inconsistent target.')
+  .option(
+    '--discard-live-changes <release>',
+    'For deploy: the active content release whose live changes stop serving, or active for the one the engine serves. ' +
+      'Without it, live changes stop the deploy. Needs --discard-reason.',
+  )
+  .option('--discard-reason <text>', 'For deploy: why the live changes stop serving, in one plain line.')
+  .option(
+    '--skip-content-release',
+    'For deploy: keep the content release that serves, with its live changes: no content candidate and no promotion.',
+  )
+  .option('--debug', 'For deploy: print every line of each step, here and in the log of the control node.')
+  .option('--host-operation <name>', 'For host-operation: the operation of the plan, e.g. validate-domains.')
+  .option('--deploy-id <deploy-id>', 'With --node: the deployment of the release.')
+  .option('--expect-plan <digest>', 'The plan digest the authority approved: a stage refuses another plan.')
+  .option('--plan-document', 'For show: print the exact plan document between markers.')
+  .option('--signature <file>', 'For approve: a signature of the plan made on a workstation; - reads stdin.')
+  .option('--bundle <file>', 'For acquire: a signed bundle of the control-plane source, instead of its remote.')
+  .option('--out <file>', 'For bundle: the bundle file to write.')
+  .option(
+    '--dry-run',
+    'For publish-control-plane: stage, scan and print the receipt; push nothing. For prune: measure, remove nothing.',
+  )
+  .option('--expect-head <commit>', 'For publish-control-plane: the remote head of the reviewed dry run, or empty.')
+  .option(
+    '--source-commit <commit>',
+    'For publish-control-plane: the engine commit of the reviewed dry run; HEAD must be it. A publication needs it.',
+  )
+  .option(
+    '--receipt <file>',
+    'For publish-control-plane: write the receipt to this new file and sign it with the master key.',
+  )
+  .option('--master-key <file>', 'For publish-control-plane with --receipt: the master key; the linked one otherwise.')
+  .description(
+    'A private production release: signed plan, private source acquisition, pinned public dependency reads, local ' +
+      'build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a ' +
+      'workflow or publishes a package or image.',
+  )
+  .action(Underpost.privateRelease.callback);
+
+const authCommand = program
+  .command('auth')
+  .description(
+    'Authentication and authorization: one signed policy (engine-private/deploy/conf.identity.json) with one ' +
+      'root-workstation authority and the account bindings of every other actor: (node, Unix account, one ssh-login ' +
+      'key) -> grants (role + scope) -> operations. Every command is decided before its action runs. OpenSSH and ' +
+      'sudoers take the bindings of each node (reconcile, which wireguard --sync runs on every node); Kubernetes, ' +
+      'GitHub and MAAS keep their own authorization.',
+  );
+
+authCommand
+  .command('bootstrap')
+  .option('--master-node <node-id>', 'The node document of the root workstation, this machine.')
+  .option('--master-user <user>', 'The Unix account of the authority: root.', 'root')
+  .option('--master-key <file>', 'The master SSH key: a private key, or its .pub with the key in the SSH agent.')
+  .option('--confirm-fingerprint <SHA256:...>', 'The fingerprint of the master key, read out of band.')
+  .option('--dry-run', 'Prints the checks and the fingerprint to confirm, writes nothing.')
+  .description(
+    'Creates the trust root once, as root on the root workstation: the policy with its one authority, the trust ' +
+      'anchor, the master key link and the applied state. A second authority is refused.',
+  )
+  .action((options) => Underpost.auth.bootstrap(options));
+
+authCommand
+  .command('login')
+  .argument('[profile]', 'The profile name.', 'default')
+  .option('--key <file>', 'The login key of the binding: a private key, or its .pub with the key in the SSH agent.')
+  .option('--ttl <duration>', 'The session lifetime: <n>m, <n>h or <n>d (8h for a human, 1h for a service).')
+  .description(
+    'Logs in the binding of this Unix account on this node: the login key signs a short-lived session. A revoked ' +
+      'key, a changed binding or a new policy revision ends it.',
+  )
+  .action((profile, options) => Underpost.auth.login(profile, options));
+
+authCommand
+  .command('profiles')
+  .description('Lists the auth profiles of this user and the selected one.')
+  .action(() => Underpost.auth.profiles());
+
+authCommand
+  .command('use')
+  .argument('<profile>', 'The profile to select.')
+  .description('Selects an auth profile of this user.')
+  .action((profile) => Underpost.auth.use(profile));
+
+authCommand
+  .command('logout')
+  .argument('[profile]', 'The profile; the selected one by default.')
+  .description('Ends a session of this user.')
+  .action((profile) => Underpost.auth.logout(profile));
+
+authCommand
+  .command('whoami')
+  .description('Prints the actor of this process: principal, node, Unix account, key, grants and policy revision.')
+  .action(() => Underpost.auth.whoami());
+
+authCommand
+  .command('status')
+  .description('Prints the auth state of this host: policy, authority, trust anchor, bindings of each node and links.')
+  .action(() => Underpost.auth.status());
+
+authCommand
+  .command('doctor')
+  .description('Checks the auth state of this host and prints the access that bypasses the policy.')
+  .action(() => Underpost.auth.doctor());
+
+authCommand
+  .command('check')
+  .argument('<operation>', 'An operation id (auth operations list).')
+  .option(
+    '--scope <dimension=values>',
+    'The target: deployIds, environments, instanceIds or nodeIds with comma-separated values. Repeat for each ' +
+      'dimension.',
+    collect,
+  )
+  .description('Prints the decision of one operation for this actor and one target. Records nothing.')
+  .action((operation, options) => Underpost.auth.check(operation, options));
+
+authCommand
+  .command('guard')
+  .argument('<cli>', 'The command of a product CLI: a key of the packageBin of its catalog.')
+  .argument('[argv...]', 'The command line of the product CLI, after --.')
+  .option('--deploy-id <deploy-id>', 'The deployment the command acts on: the target of the decision.')
+  .option('--env <env>', 'The environment the command acts on.')
+  .description(
+    'Decides one command line of a product CLI before it runs: its catalog names the operation. Records the decision; ' +
+      'a denial exits non-zero.',
+  )
+  .action((cli, argv, options) => Underpost.auth.guard(cli, argv, options));
+
+authCommand
+  .command('link')
+  .argument('<credential>', 'A credential id of the policy.')
+  .option('--key <file>', 'A .pub file (through the SSH agent) or the private key file.')
+  .option('--dry-run', 'Checks the key, writes nothing.')
+  .description('Links a credential of the policy to a local key of this user: a signing key, or a service login key.')
+  .action((credential, options) => Underpost.auth.link(credential, options));
+
+const authUsers = authCommand.command('users').description('The principals and their account bindings.');
+
+const policyChangeOptions = (command) =>
+  command
+    .option('--dry-run', 'Prints the change, writes nothing.')
+    .option('--master-key <file>', 'The master key that signs the change, instead of the linked one.');
+
+const bindingOptions = (command) =>
+  command
+    .option('--node <node-id>', 'The node document of the account binding.')
+    .option('--user <unix-user>', 'The Unix account of the binding on that node.');
+
+const grantOptions = (command) =>
+  command
+    .option('--grant <role>', 'One role of the binding (auth roles list), with its own --scope.')
+    .option(
+      '--scope <dimension=values>',
+      'The scope of --grant: deployIds, environments, instanceIds or nodeIds with comma-separated values. Repeat ' +
+        'for each dimension. A grant without a scope grants nothing.',
+      collect,
+    )
+    .option(
+      '--privilege <state>',
+      'The privilege of the account: none (default, no sudoers rule) or break-glass (a password-checked unrestricted sudoers rule).',
+    )
+    .option(
+      '--executor-actions <actions>',
+      'For a service binding: the comma-separated executor actions it may request (deploy-target, cli, ...).',
+    );
+
+authUsers
+  .command('list')
+  .description('Lists the principals with their keys and bindings.')
+  .action(() => Underpost.auth.users());
+
+authUsers
+  .command('show')
+  .argument('<principal>', 'A user:<name> or service:<name>.')
+  .description('Shows one principal and the SSH accounts reconcile writes for it.')
+  .action((principal) => Underpost.auth.users(principal));
+
+policyChangeOptions(
+  grantOptions(
+    bindingOptions(
+      authUsers
+        .command('add')
+        .argument('<principal>', 'A user:<name> or service:<name>.')
+        .option(
+          '--ssh-key <file>',
+          'The one ssh-login public key of the binding; the one active login key of the principal by default.',
+        )
+        .option('--approval-key <file>', 'A release-approval public key of a user: principal.')
+        .option('--manifest-key <file>', 'A release-manifest-signing public key of a service: principal.'),
+    ),
+  ),
+)
+  .description(
+    'Adds a principal, its keys and one account binding with its login key and one scoped grant, in one signed revision.',
+  )
+  .action((principal, options) => Underpost.auth.usersAdd(principal, options));
+
+policyChangeOptions(
+  grantOptions(bindingOptions(authUsers.command('grant').argument('<principal>', 'A user:<name> or service:<name>.'))),
+)
+  .description('Gives an account binding one more scoped grant, more scope values of a grant or another privilege.')
+  .action((principal, options) => Underpost.auth.usersGrant(principal, options));
+
+policyChangeOptions(
+  bindingOptions(
+    authUsers
+      .command('revoke')
+      .argument('[id]', 'A principal id or a credential id; optional with --scope.')
+      .option('--grant <role>', 'With --node and --user: only this grant of the binding.')
+      .option(
+        '--scope <dimension=values>',
+        'Removes only these scope values, for example deployIds=dd-old for a retired deployment: from the grants that ' +
+          'the id and the other options name, or from every grant and workload without them. Repeat for each dimension.',
+        collect,
+      )
+      .option('--reason <text>', 'Why it is revoked.'),
+  ),
+)
+  .description(
+    'Revokes a principal, a credential, a binding (--node --user), one grant of a binding or the values of a scope. ' +
+      'A revoked key never returns.',
+  )
+  .action((id, options) => Underpost.auth.usersRevoke(id, options));
+
+policyChangeOptions(
+  bindingOptions(
+    authUsers
+      .command('rotate-key')
+      .argument('<principal>', 'A user:<name> or service:<name>.')
+      .option('--ssh-key <file>', 'The new ssh-login public key.'),
+  ),
+)
+  .description('Replaces the login key of a binding in one revision; the old key is revoked when no binding uses it.')
+  .action((principal, options) => Underpost.auth.usersRotateKey(principal, options));
+
+const authRoles = authCommand.command('roles').description('The roles and the operations each grants.');
+authRoles
+  .command('list')
+  .description('Lists the roles, the credential purposes and the privileges.')
+  .action(() => Underpost.auth.roles());
+authRoles
+  .command('show')
+  .argument('<role>', 'A role.')
+  .description('Lists the operations a role grants.')
+  .action((role) => Underpost.auth.roles(role));
+
+const authOperations = authCommand.command('operations').description('The operation catalog of the CLI.');
+authOperations
+  .command('list')
+  .description('Prints every operation: class, effect, provider, risk, scopes, capabilities, roles and routes.')
+  .action(() => Underpost.auth.operations());
+authOperations
+  .command('map')
+  .argument('<domain>', 'An operation domain, e.g. cluster, network, baremetal, release.')
+  .description('Prints the operations of one domain.')
+  .action((domain) => Underpost.auth.operations(domain));
+
+authCommand
+  .command('reconcile')
+  .option('--dry-run', 'Prints each change, writes nothing.')
+  .description(
+    'Applies the verified policy on this host, as root: the applied state and the trust anchor, then the ' +
+      'account, authorized_keys block and sudoers file of each binding of this node. Unknown keys and sudoers rules ' +
+      'are reported, never removed; a node that holds one is not converged. wireguard --sync runs it on every node.',
+  )
+  .action((options) => Underpost.auth.reconcile(options));
+
+const authTrust = authCommand.command('trust').description('The authority keys this host trusts (root only).');
+authTrust
+  .command('install')
+  .option('--public-key <file>', 'The OpenSSH public key of the authority.')
+  .option('--fingerprint <SHA256:...>', 'Its fingerprint, read out of band on the root workstation.')
+  .option('--dry-run', 'Checks the key, writes nothing.')
+  .description('Adds the authority key to the trust anchor of this host.')
+  .action((options) => Underpost.auth.trustInstall(options));
+authTrust
+  .command('remove')
+  .option('--fingerprint <SHA256:...>', 'The key to remove.')
+  .option('--dry-run', 'Checks, writes nothing.')
+  .description('Removes an authority key from the trust anchor of this host; the last key stays.')
+  .action((options) => Underpost.auth.trustRemove(options));
+
+authCommand
+  .command('confirm')
+  .argument('<request>', 'The confirmation request a node wrote when it refused a destructive operation.')
+  .option('--ttl <duration>', 'How long the confirmation lives: <number>m, at most 30m (default 10m).')
+  .option('--master-key <file>', 'The master key that signs, instead of the linked one.')
+  .description(
+    'Signs one destructive invocation of one actor on one node with the master key: it expires and runs once.',
+  )
+  .action((request, options) => Underpost.auth.confirm(request, options));
+
+const authClusters = authCommand
+  .command('clusters')
+  .description('The clusters whose ServiceAccount tokens identify workloads.');
+policyChangeOptions(
+  authClusters
+    .command('pin')
+    .argument('<cluster>', 'The cluster id that workload ids name.')
+    .option('--issuer <url>', 'The issuer of its ServiceAccount tokens (the iss claim).')
+    .option('--jwks <file>', 'Its signing keys: the output of kubectl get --raw /openid/v1/jwks.')
+    .option(
+      '--max-token-seconds <seconds>',
+      'The longest lifetime of a workload token of the cluster, from 600 (the default) to 3600.',
+    )
+    .option(
+      '--max-pin-days <days>',
+      'The days the pin verifies tokens before it must be pinned again, from 1 to 90 (default 30).',
+    ),
+)
+  .description(
+    'Pins the issuer and the signing keys of a cluster in one signed revision, with the JWKS digest and capture ' +
+      'time. A key the JWKS no longer lists stays until the last token it signed expires.',
+  )
+  .action((cluster, options) => Underpost.auth.clustersPin(cluster, options));
+
+const authWorkloads = authCommand
+  .command('workloads')
+  .description('The workloads: a ServiceAccount of a pinned cluster and the exact operations it runs.');
+policyChangeOptions(
+  authWorkloads
+    .command('add')
+    .argument('<workload>', '<cluster>/<namespace>/<serviceAccount>.')
+    .option('--operations <ids>', 'The comma-separated workload operations it runs (auth operations list).')
+    .option(
+      '--scope <dimension=values>',
+      'The scope of its operations: deployIds, environments, instanceIds or nodeIds. Repeat for each dimension.',
+      collect,
+    ),
+)
+  .description('Registers a workload in one signed revision.')
+  .action((workload, options) => Underpost.auth.workloadsAdd(workload, options));
+policyChangeOptions(
+  authWorkloads
+    .command('revoke')
+    .argument('<workload>', '<cluster>/<namespace>/<serviceAccount>.')
+    .option('--reason <text>', 'Why it is revoked.'),
+)
+  .description('Revokes a workload in one signed revision: its token identifies no workload after it.')
+  .action((workload, options) => Underpost.auth.workloadsRevoke(workload, options));
+
+const authAuthority = authCommand
+  .command('authority')
+  .description('Rotates the master key of the root-workstation authority.');
+policyChangeOptions(
+  authAuthority
+    .command('stage')
+    .option('--successor-key <file>', 'The successor master key: a private key, or its .pub with the key in the agent.')
+    .option('--confirm-fingerprint <SHA256:...>', 'The fingerprint of the successor, read out of band.'),
+)
+  .description(
+    'The current master key signs a revision that names its successor; every host that applies it trusts both.',
+  )
+  .action((options) => Underpost.auth.authorityStage(options));
+authAuthority
+  .command('commit')
+  .option('--successor-key <file>', 'The staged successor key.')
+  .option('--dry-run', 'Prints the change, writes nothing.')
+  .description('The successor signs a revision in which it is the authority key; the old key is retired for good.')
+  .action((options) => Underpost.auth.authorityCommit(options));
+
+/**
+ * The invocation an argument vector of the CLI selects, parsed as the CLI parses it, without running it.
+ * @param {string[]} argv - The words after `underpost`.
+ * @returns {Promise<{path: string, args: Array<*>, options: object}>}
+ * @memberof UnderpostCLI
+ */
+const resolveInvocation = async (argv) => {
+  resolving = {};
+  try {
+    await program.parseAsync(argv, { from: 'user' });
+  } catch (error) {
+    if (error !== RESOLVED) throw error;
+  }
+  const { invocation } = resolving;
+  resolving = null;
+  if (!invocation) throw new Error(`[cli] ${argv.join(' ')} selects no command`);
+  return invocation;
+};
+
+export { program, resolveInvocation };

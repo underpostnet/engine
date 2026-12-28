@@ -54,7 +54,7 @@ describe('underpost package', () => {
       'scripts/',
       'manifests/',
       'baremetal/',
-      'packer/',
+      'underpost.baremetal.config.example.json',
       'README.md',
       'LICENSE',
     ]);

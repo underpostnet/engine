@@ -1,186 +1,69 @@
 /**
- * System provisioning module for Underpost CLI.
- * This module provides a factory for generating shell commands to provision systems based on their OS type.
- * It includes methods for basic system setup, user creation, timezone configuration, and keyboard layout settings.
- * The provisioning steps are tailored for both Ubuntu and Rocky Linux distributions, ensuring compatibility and ease of use.
+ * The shell commands that provision a Rocky Linux node: its baseline, time, keyboard, network, SSH and firewall.
+ * Each command works in a chroot and on a running host.
  * @module packages/underpost-cli/src/cli/system.js
  * @namespace UnderpostSystemProvisionig
  */
 
-import fs from 'fs-extra';
+import { selinuxEnforcingCommandsFactory, shellArgumentFactory } from '../server/security/selinux.js';
+import { NODEJS_STREAM, rockyPackages } from '../server/provisioning/rocky-baseline.js';
 import {
-  selinuxEnforcingCommandsFactory,
-  selinuxPackagesCommandFactory,
-  selinuxSshContextCommandsFactory,
-  shellArgumentFactory,
-} from '../server/security/selinux.js';
+  ROOT_LOGIN_DROP_IN,
+  ROOT_LOGIN_POLICY,
+  accountCommandOf,
+  sudoRuleOf,
+  sudoersPath,
+} from '../server/auth/ssh-access.js';
+
+/** The public NTP servers after the preferred servers of a node. */
+const NTP_POOL = Object.freeze(['0.pool.ntp.org', '1.pool.ntp.org', '2.pool.ntp.org', '3.pool.ntp.org']);
+
+const IANA_TIMEZONE = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/;
+const KEYBOARD_LAYOUT = /^[a-z]{2,8}(-[a-z0-9]{1,16})?$/;
+
+/** A host name or an IPv4 address, as one configuration word. */
+const hostOf = (value) => {
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(`${value}`)) throw new TypeError(`Invalid host '${value}'`);
+  return `${value}`;
+};
+
+/**
+ * The SSH baseline of every node: key-only logins, no forwarding. It sets no `PermitRootLogin`.
+ * @param {{port?: number}} [params]
+ * @returns {string[]} The lines of the drop-in.
+ */
+/** The sshd drop-in of the SSH baseline: it sorts before the drop-ins of the distribution, so its values win. */
+const SSHD_BASELINE_DROP_IN = '/etc/ssh/sshd_config.d/10-underpost-baseline.conf';
+
+const sshdBaselineFactory = ({ port = 22 } = {}) => {
+  const sshPort = Number(port);
+  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) throw new TypeError(`Invalid SSH port '${port}'`);
+  return [
+    `Port ${sshPort}`,
+    'PubkeyAuthentication yes',
+    'PasswordAuthentication no',
+    'KbdInteractiveAuthentication no',
+    'PermitEmptyPasswords no',
+    'X11Forwarding no',
+    'AllowAgentForwarding no',
+    'AllowTcpForwarding no',
+    'PermitTunnel no',
+  ];
+};
 
 /**
  * @class UnderpostSystemProvisionig
- * @description A class that encapsulates the system provisioning logic for Underpost CLI. It provides a structured way to generate shell commands for provisioning systems based on their OS type, including Ubuntu and Rocky Linux. The class contains a static API object with a factory for different provisioning steps, making it easy to extend and maintain.
+ * @description The system provider of Underpost: the provisioning commands of a Rocky Linux node.
  * @memberof UnderpostSystemProvisionig
  */
 class UnderpostSystemProvisionig {
   static API = {
     /**
      * @property {object} factory
-     * @description A factory object containing functions for system provisioning based on OS type.
-     * Each OS type (e.g., 'ubuntu') provides methods for base system setup, user creation,
-     * timezone configuration, and keyboard layout settings.
+     * @description The provisioning commands of each distribution: Rocky Linux only.
      * @memberof UnderpostSystemProvisionig
      */
     factory: {
-      /**
-       * @property {object} ubuntu
-       * @description Provisioning steps for Ubuntu-based systems.
-       * @memberof UnderpostSystemProvisionig
-       */
-      ubuntu: {
-        /**
-         * @method base
-         * @description Generates shell commands for basic Ubuntu system provisioning.
-         * This includes updating package lists, installing essential build tools,
-         * kernel modules, cloud-init, SSH server, and other core utilities.
-         * @param {object} params - The parameters for the function.
-         * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
-         */
-        base: () => [
-          // Configure APT sources for Ubuntu ports
-          `cat <<SOURCES | tee /etc/apt/sources.list
-deb http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
-deb http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
-deb http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
-SOURCES`,
-
-          // Update package lists and perform a full system upgrade
-          `apt update -qq`,
-          `apt -y full-upgrade`,
-
-          // Install all essential packages in one consolidated step
-          `DEBIAN_FRONTEND=noninteractive apt install -y build-essential xinput x11-xkb-utils usbutils uuid-runtime linux-image-generic systemd-sysv openssh-server sudo locales udev util-linux iproute2 netplan.io ca-certificates curl wget chrony apt-utils tzdata kmod keyboard-configuration console-setup iputils-ping`,
-
-          // Ensure systemd is the init system
-          `ln -sf /lib/systemd/systemd /sbin/init`,
-
-          // Clean up
-          `apt-get clean`,
-        ],
-        /**
-         * @method user
-         * @description Generates shell commands for creating a root user and configuring SSH access.
-         * This is a critical security step for initial access to the provisioned system.
-         * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
-         */
-        user: () => [
-          `useradd -m -s /bin/bash -G sudo root`, // Create a root user with bash shell and sudo privileges.
-          `echo 'root:root' | chpasswd`, // Set a default password for the root user (consider more secure methods for production).
-          `mkdir -p /home/root/.ssh`, // Create .ssh directory for authorized keys.
-          // Add the public SSH key to authorized_keys for passwordless login.
-          `echo '${fs.readFileSync(
-            `/home/dd/engine/engine-private/deploy/id_rsa.pub`,
-            'utf8',
-          )}' > /home/root/.ssh/authorized_keys`,
-          `chown -R root /home/root/.ssh`, // Set ownership for security.
-          `chmod 700 /home/root/.ssh`, // Set permissions for the .ssh directory.
-          `chmod 600 /home/root/.ssh/authorized_keys`, // Set permissions for authorized_keys.
-        ],
-        /**
-         * @method timezone
-         * @description Generates shell commands for configuring the system timezone and Chrony (NTP client).
-         * Accurate time synchronization is essential for logging, security, and distributed systems.
-         * @param {object} params - The parameters for the function.
-         * @param {string} params.timezone - The timezone string (e.g., 'America/New_York').
-         * @param {string} params.chronyConfPath - The path to the Chrony configuration file.
-         * @param {string} [alias='chrony'] - The alias for the chrony service.
-         * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
-         */
-        timezone: ({ timezone, chronyConfPath }, alias = 'chrony') => [
-          `export DEBIAN_FRONTEND=noninteractive`, // Set non-interactive mode for Debian packages.
-          `ln -fs /usr/share/zoneinfo/${timezone} /etc/localtime`, // Symlink timezone.
-          `sudo dpkg-reconfigure --frontend noninteractive tzdata`, // Reconfigure timezone data.
-          `sudo timedatectl set-timezone ${timezone}`, // Set timezone using timedatectl.
-          `sudo timedatectl set-ntp true`, // Enable NTP synchronization.
-
-          // Write the Chrony configuration file.
-          `echo '
-# Use public servers from the pool.ntp.org project.
-# Please consider joining the pool (http://www.pool.ntp.org/join.html).
-# pool 2.pool.ntp.org iburst
-server ${process.env.MAAS_NTP_SERVER} iburst
-
-# Record the rate at which the system clock gains/losses time.
-driftfile /var/lib/chrony/drift
-
-# Allow the system clock to be stepped in the first three updates
-# if its offset is larger than 1 second.
-makestep 1.0 3
-
-# Enable kernel synchronization of the real-time clock (RTC).
-rtcsync
-
-# Enable hardware timestamping on all interfaces that support it.
-#hwtimestamp *
-
-# Increase the minimum number of selectable sources required to adjust
-# the system clock.
-#minsources 2
-
-# Allow NTP client access from local network.
-#allow 192.168.0.0/16
-
-# Serve time even if not synchronized to a time source.
-#local stratum 10
-
-# Specify file containing keys for NTP authentication.
-keyfile /etc/chrony.keys
-
-# Get TAI-UTC offset and leap seconds from the system tz database.
-leapsectz right/UTC
-
-# Specify directory for log files.
-logdir /var/log/chrony
-
-# Select which information is logged.
-#log measurements statistics tracking
-' > ${chronyConfPath}`,
-          `systemctl stop ${alias}`, // Stop Chrony service before reconfiguring.
-
-          // Enable, restart, and check status of Chrony service.
-          `sudo systemctl enable --now ${alias}`,
-          `sudo systemctl restart ${alias}`,
-
-          // Wait for chrony to synchronize
-          `echo "Waiting for chrony to synchronize..."`,
-          `for i in {1..30}; do chronyc tracking | grep -q "Leap status     : Normal" && break || sleep 2; done`,
-
-          `sudo systemctl status ${alias}`,
-
-          // Verify Chrony synchronization.
-          `chronyc sources`,
-          `chronyc tracking`,
-
-          `chronyc sourcestats -v`, // Display source statistics.
-          `timedatectl status`, // Display current time and date settings.
-        ],
-        /**
-         * @method keyboard
-         * @description Generates shell commands for configuring the keyboard layout.
-         * This ensures correct input behavior on the provisioned system.
-         * @param {string} [keyCode='en'] - The keyboard layout code (e.g., 'en', 'es').
-         * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
-         */
-        keyboard: (keyCode = 'en') => [
-          `sudo locale-gen en_US.UTF-8`,
-          `sudo update-locale LANG=en_US.UTF-8`,
-          `sudo sed -i 's/XKBLAYOUT="us"/XKBLAYOUT="${keyCode}"/' /etc/default/keyboard`,
-          `sudo dpkg-reconfigure --frontend noninteractive keyboard-configuration`,
-          `sudo systemctl restart keyboard-setup.service`,
-        ],
-      },
       /**
        * @property {object} rocky
        * @description Provisioning steps for Rocky Linux-based systems.
@@ -188,158 +71,240 @@ logdir /var/log/chrony
        */
       rocky: {
         /**
-         * @method base
-         * @description Generates shell commands for basic Rocky Linux system provisioning.
-         * This includes installing Node.js, npm, and underpost CLI tools.
-         * @param {object} params - The parameters for the function.
+         * @method timezone
+         * @description The timezone and the chrony configuration. Each command works in a chroot and on a running
+         * host.
+         * @param {object} params
+         * @param {string} params.timezone - IANA timezone, e.g. 'America/Santiago'.
+         * @param {string} [params.chronyConfPath='/etc/chrony.conf']
+         * @param {string[]} [params.ntpServers=[]] - Preferred servers before the public pool.
          * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
+         * @returns {string[]}
          */
-        base: () => [
-          // Update system and install EPEL repository
-          `dnf -y update`,
-          `dnf -y install epel-release`,
-
-          // Install essential system tools (avoiding duplicates from container packages)
-          `dnf -y install --allowerasing bzip2 openssh-server nano vim-enhanced less openssl-devel git gnupg2 libnsl perl`,
-          selinuxPackagesCommandFactory(),
-          ...selinuxEnforcingCommandsFactory(),
-          `dnf clean all`,
-
-          // Install Node.js
-          `curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -`,
-          `dnf install -y nodejs`,
-          `dnf clean all`,
-
-          // Verify Node.js and npm versions
-          `node --version`,
-          `npm --version`,
-
-          // Install underpost ci/cd cli
-          `npm install -g underpost`,
-          `underpost --version`,
-        ],
-        /**
-         * @method user
-         * @description Generates shell commands for creating a root user and configuring SSH access on Rocky Linux.
-         * This is a critical security step for initial access to the provisioned system.
-         * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
-         */
-        user: ({ username = 'root', publicKeyPath = '/home/dd/engine/engine-private/deploy/id_rsa.pub' } = {}) => {
-          if (!/^[a-z_][a-z0-9_-]*[$]?$/i.test(username)) throw new TypeError('Invalid Rocky Linux username');
-          const home = username === 'root' ? '/root' : `/home/${username}`;
-          const sshDirectory = `${home}/.ssh`;
-          const publicKey = fs.readFileSync(publicKeyPath, 'utf8').trim();
-          const userCommand =
-            username === 'root'
-              ? `usermod -s /bin/bash root`
-              : `id -u ${shellArgumentFactory(username)} >/dev/null 2>&1 || useradd -m -s /bin/bash -G wheel ${shellArgumentFactory(username)}`;
+        timezone: ({ timezone, chronyConfPath = '/etc/chrony.conf', ntpServers = [] }) => {
+          if (!IANA_TIMEZONE.test(`${timezone}`)) throw new TypeError(`Invalid timezone '${timezone}'`);
+          const lines = [
+            '# Written by the Underpost system provider.',
+            ...ntpServers.map((server) => `server ${hostOf(server)} iburst prefer`),
+            ...NTP_POOL.map((server) => `server ${server} iburst`),
+            'driftfile /var/lib/chrony/drift',
+            'makestep 1.0 3',
+            'rtcsync',
+            'logdir /var/log/chrony',
+          ];
           return [
-            userCommand,
-            `install -d -m 0700 -o ${shellArgumentFactory(username)} -g ${shellArgumentFactory(username)} ${shellArgumentFactory(sshDirectory)}`,
-            `printf '%s\n' ${shellArgumentFactory(publicKey)} > ${shellArgumentFactory(`${sshDirectory}/authorized_keys`)}`,
-            `chown ${shellArgumentFactory(`${username}:${username}`)} ${shellArgumentFactory(`${sshDirectory}/authorized_keys`)}`,
-            `chmod 0600 ${shellArgumentFactory(`${sshDirectory}/authorized_keys`)}`,
-            ...selinuxSshContextCommandsFactory({ sshDirectory }),
+            `ln -sf ${shellArgumentFactory(`/usr/share/zoneinfo/${timezone}`)} /etc/localtime`,
+            `printf '%s\\n' ${shellArgumentFactory(timezone)} > /etc/timezone`,
+            `printf '%s\\n' ${lines.map(shellArgumentFactory).join(' ')} > ${shellArgumentFactory(chronyConfPath)}`,
+            `systemctl enable chronyd`,
+            `if [ "$UNDERPOST_LIVE" = 1 ]; then timedatectl set-timezone ${shellArgumentFactory(timezone)} && systemctl restart chronyd; fi`,
           ];
         },
         /**
-         * @method timezone
-         * @description Generates shell commands for configuring the system timezone on Rocky Linux.
-         * @param {object} params - The parameters for the function.
-         * @param {string} params.timezone - The timezone string (e.g., 'America/Santiago').
-         * @param {string} params.chronyConfPath - The path to the Chrony configuration file (optional).
+         * @method keyboard
+         * @description The console and X11 keyboard layout and the system locale. Each command works in a chroot
+         * and on a running host.
+         * @param {string} [keyCode='us'] - The keyboard layout code (e.g. 'us', 'es').
          * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
+         * @returns {string[]}
          */
-        timezone: ({ timezone, chronyConfPath = '/etc/chrony.conf' }) => [
-          // Set system timezone using both methods (for chroot and running system)
-          `ln -sf /usr/share/zoneinfo/${timezone} /etc/localtime`,
-          `echo '${timezone}' > /etc/timezone`,
-          `timedatectl set-timezone ${timezone} 2>/dev/null`,
-
-          // Configure chrony with local NTP server and common NTP pools
-          `echo '# Local NTP server' > ${chronyConfPath}`,
-          `echo 'server 192.168.1.1 iburst prefer' >> ${chronyConfPath}`,
-          `echo '' >> ${chronyConfPath}`,
-          `echo '# Fallback public NTP servers' >> ${chronyConfPath}`,
-          `echo 'server 0.pool.ntp.org iburst' >> ${chronyConfPath}`,
-          `echo 'server 1.pool.ntp.org iburst' >> ${chronyConfPath}`,
-          `echo 'server 2.pool.ntp.org iburst' >> ${chronyConfPath}`,
-          `echo 'server 3.pool.ntp.org iburst' >> ${chronyConfPath}`,
-          `echo '' >> ${chronyConfPath}`,
-          `echo '# Configuration' >> ${chronyConfPath}`,
-          `echo 'driftfile /var/lib/chrony/drift' >> ${chronyConfPath}`,
-          `echo 'makestep 1.0 3' >> ${chronyConfPath}`,
-          `echo 'rtcsync' >> ${chronyConfPath}`,
-          `echo 'logdir /var/log/chrony' >> ${chronyConfPath}`,
-
-          // Enable chronyd to start on boot
-          `systemctl enable chronyd 2>/dev/null`,
-
-          // Create systemd link for boot (works in chroot)
-          `mkdir -p /etc/systemd/system/multi-user.target.wants`,
-          `ln -sf /usr/lib/systemd/system/chronyd.service /etc/systemd/system/multi-user.target.wants/chronyd.service 2>/dev/null`,
-
-          // Start chronyd if systemd is running
-          `systemctl start chronyd 2>/dev/null`,
-
-          // Restart chronyd to apply configuration
-          `systemctl restart chronyd 2>/dev/null`,
-
-          // Force immediate time synchronization (only if chronyd is running)
-          `chronyc makestep 2>/dev/null`,
-
-          // Verify timezone configuration
-          `ls -l /etc/localtime`,
-          `cat /etc/timezone || echo 'No /etc/timezone file'`,
-          `timedatectl status 2>/dev/null || echo 'Timezone set to ${timezone} (timedatectl not available in chroot)'`,
-          `chronyc tracking 2>/dev/null || echo 'Chrony configured but not running (will start on boot)'`,
+        keyboard: (keyCode = 'us') => {
+          if (!KEYBOARD_LAYOUT.test(`${keyCode}`)) throw new TypeError(`Invalid keyboard layout '${keyCode}'`);
+          const x11 = [
+            'Section "InputClass"',
+            '    Identifier "system-keyboard"',
+            '    MatchIsKeyboard "on"',
+            `    Option "XkbLayout" "${keyCode}"`,
+            'EndSection',
+          ];
+          return [
+            `printf '%s\\n' 'KEYMAP=${keyCode}' 'FONT=latarcyrheb-sun16' > /etc/vconsole.conf`,
+            `printf '%s\\n' 'LANG=en_US.UTF-8' > /etc/locale.conf`,
+            `mkdir -p /etc/X11/xorg.conf.d`,
+            `printf '%s\\n' ${x11.map(shellArgumentFactory).join(' ')} > /etc/X11/xorg.conf.d/00-keyboard.conf`,
+            `if [ "$UNDERPOST_LIVE" = 1 ]; then localectl set-keymap ${keyCode} && localectl set-x11-keymap ${keyCode}; fi`,
+          ];
+        },
+        /**
+         * @method nodejs
+         * @description The Node.js stream of the CLI from the Rocky AppStream module, which the Rocky release key
+         * signs, then a check of its major version.
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string[]}
+         */
+        nodejs: () => [
+          `rpm -q nodejs >/dev/null 2>&1 || { dnf -y module reset nodejs && dnf -y module enable nodejs:${NODEJS_STREAM} && dnf -y install nodejs npm; }`,
+          `node --version | grep -q '^v${NODEJS_STREAM}\\.' || { echo "node is not v${NODEJS_STREAM}" >&2; exit 1; }`,
         ],
         /**
-         * @method keyboard
-         * @description Generates shell commands for configuring the keyboard layout on Rocky Linux.
-         * This uses localectl to set the keyboard layout for both console and X11.
-         * @param {string} [keyCode='us'] - The keyboard layout code (e.g., 'us', 'es').
+         * @method network
+         * @description The NetworkManager profile of the management interface, bound to its MAC address, with the
+         * MAAS-reserved address, the LAN gateway and the DNS servers of the management network as static values: the
+         * node needs no DHCP of the provisioning controller to keep its address.
+         * @param {{macAddress: string, address: string, prefix: number, gateway: string, dnsServers: string[]}} network
          * @memberof UnderpostSystemProvisionig
-         * @returns {string[]} An array of shell commands.
+         * @returns {string[]}
          */
-        keyboard: (keyCode = 'us') => [
-          // Configure vconsole.conf for console keyboard layout (persistent)
-          `echo 'KEYMAP=${keyCode}' > /etc/vconsole.conf`,
-          `echo 'FONT=latarcyrheb-sun16' >> /etc/vconsole.conf`,
-
-          // Configure locale.conf for system locale
-          `echo 'LANG=en_US.UTF-8' > /etc/locale.conf`,
-          `echo 'LC_ALL=en_US.UTF-8' >> /etc/locale.conf`,
-
-          // Set keyboard layout using localectl (works if systemd is running)
-          `localectl set-locale LANG=en_US.UTF-8 2>/dev/null`,
-          `localectl set-keymap ${keyCode} 2>/dev/null`,
-          `localectl set-x11-keymap ${keyCode} 2>/dev/null`,
-
-          // Configure X11 keyboard layout file directly
-          `mkdir -p /etc/X11/xorg.conf.d`,
-          `echo 'Section "InputClass"' > /etc/X11/xorg.conf.d/00-keyboard.conf`,
-          `echo '    Identifier "system-keyboard"' >> /etc/X11/xorg.conf.d/00-keyboard.conf`,
-          `echo '    MatchIsKeyboard "on"' >> /etc/X11/xorg.conf.d/00-keyboard.conf`,
-          `echo '    Option "XkbLayout" "${keyCode}"' >> /etc/X11/xorg.conf.d/00-keyboard.conf`,
-          `echo 'EndSection' >> /etc/X11/xorg.conf.d/00-keyboard.conf`,
-
-          // Load the keymap immediately (if not in chroot)
-          `loadkeys ${keyCode} 2>/dev/null || echo 'Keymap ${keyCode} configured (loadkeys not available in chroot)'`,
-
-          // Verify configuration
-          `echo 'Keyboard configuration files:'`,
-          `cat /etc/vconsole.conf`,
-          `cat /etc/locale.conf`,
-          `cat /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null || echo 'X11 config created'`,
-          `localectl status 2>/dev/null || echo 'Keyboard layout set to ${keyCode} (localectl not available in chroot)'`,
+        network: ({ macAddress, address, prefix, gateway, dnsServers }) => {
+          const profile = [
+            '[connection]',
+            'id=underpost',
+            'type=ethernet',
+            'autoconnect=true',
+            'autoconnect-priority=999',
+            '[ethernet]',
+            `mac-address=${macAddress}`,
+            '[ipv4]',
+            'method=manual',
+            `address1=${address}/${prefix},${gateway}`,
+            `dns=${dnsServers.join(';')};`,
+            '[ipv6]',
+            'method=ignore',
+          ];
+          const file = '/etc/NetworkManager/system-connections/underpost.nmconnection';
+          return [
+            `install -d -m 0755 /etc/NetworkManager/system-connections`,
+            `printf '%s\\n' ${profile.map(shellArgumentFactory).join(' ')} > ${file}`,
+            `chmod 0600 ${file}`,
+          ];
+        },
+        /**
+         * @method sshd
+         * @description The SSH baseline of every node, as one drop-in that the `Include` of `sshd_config` reads. It
+         * sets no `PermitRootLogin`: `rootPolicy` writes the root login drop-in that `auth reconcile` keeps.
+         * @param {{port?: number, rootPolicy?: boolean}} [params]
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string[]}
+         */
+        sshd: ({ port = 22, rootPolicy = false } = {}) => {
+          const drop = SSHD_BASELINE_DROP_IN;
+          return [
+            `install -d -m 0755 /etc/ssh/sshd_config.d`,
+            ...(rootPolicy
+              ? [
+                  `printf '%s' ${shellArgumentFactory(ROOT_LOGIN_POLICY)} > ${ROOT_LOGIN_DROP_IN}`,
+                  `chmod 0600 ${ROOT_LOGIN_DROP_IN}`,
+                ]
+              : []),
+            `grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf' /etc/ssh/sshd_config || { echo 'sshd_config reads no sshd_config.d drop-in' >&2; exit 1; }`,
+            `printf '%s\\n' ${sshdBaselineFactory({ port }).map(shellArgumentFactory).join(' ')} > ${drop}`,
+            `chmod 0600 ${drop}`,
+            ...(Number(port) === 22
+              ? []
+              : [
+                  `semanage port -a -t ssh_port_t -p tcp ${Number(port)} 2>/dev/null || semanage port -m -t ssh_port_t -p tcp ${Number(port)}`,
+                ]),
+            `ssh-keygen -A`,
+            `sshd -t`,
+            `systemctl enable sshd`,
+          ];
+        },
+        /**
+         * @method accounts
+         * @description The Unix account of each binding of the node beside root, with the sudoers file that `auth
+         * reconcile` keeps. An account gets no password and no login key here. A person gets a shell, a service a
+         * system account.
+         * @param {Array<{principalId: string, unixUsername: string, privilege: string}>} bindings
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string[]}
+         */
+        accounts: (bindings) =>
+          bindings
+            .filter(({ unixUsername }) => unixUsername !== 'root')
+            .flatMap(({ principalId, unixUsername, privilege }) => {
+              const user = shellArgumentFactory(unixUsername);
+              const rule = sudoRuleOf(unixUsername, privilege);
+              const file = shellArgumentFactory(sudoersPath(unixUsername));
+              return [
+                `id -u ${user} >/dev/null 2>&1 || ${accountCommandOf({ principalId, user: unixUsername })}`,
+                ...(rule
+                  ? [
+                      `printf '%s\\n' ${shellArgumentFactory(rule)} > ${file}`,
+                      `chmod 0440 ${file}`,
+                      `visudo -cf ${file} >/dev/null`,
+                    ]
+                  : []),
+              ];
+            }),
+        /**
+         * @method firewall
+         * @description firewalld on, with SSH open in its default zone. It never disables the firewall.
+         * @param {{port?: number}} [params]
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string[]}
+         */
+        firewall: ({ port = 22 } = {}) => [
+          `systemctl unmask firewalld`,
+          `systemctl enable firewalld`,
+          `firewall-offline-cmd --add-service=ssh`,
+          ...(Number(port) === 22 ? [] : [`firewall-offline-cmd --add-port=${Number(port)}/tcp`]),
+          `if [ "$UNDERPOST_LIVE" = 1 ]; then systemctl start firewalld && firewall-cmd --reload; fi`,
         ],
+        /**
+         * @method selinux
+         * @description The SELinux mode of the spec. Enforcing: a chroot labels the target at its first boot, and a
+         * running host switches at once. Disabled: an NFS root, whose NFSv3 files carry no labels.
+         * @param {'enforcing'|'disabled'} [mode='enforcing']
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string[]}
+         */
+        selinux: (mode = 'enforcing') =>
+          mode === 'disabled'
+            ? [`sed -i -E 's/^SELINUX=.*/SELINUX=disabled/' /etc/selinux/config`]
+            : [
+                `sed -i -E 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config`,
+                `if [ "$UNDERPOST_LIVE" = 1 ]; then ${selinuxEnforcingCommandsFactory().slice(1).join(' && ')}; else touch /.autorelabel; fi`,
+              ],
+        /**
+         * @method packages
+         * @description The packages of a node: the baseline the installer writes and the system provider checks.
+         * @memberof UnderpostSystemProvisionig
+         * @returns {{packages: string[], modules: string[]}}
+         */
+        packages: rockyPackages,
+        /**
+         * @method provisionScript
+         * @description The one script of the Rocky baseline of a node, from the `system`, `network`, `ssh` and
+         * `auth` sections of its provisioning spec. The installer runs it in the chroot of the target, the NFS root build
+         * in the chroot of the release, and a running host runs the same script. It installs only the packages that
+         * are missing. An NFS root keeps the interface its initramfs configured: a profile of its own would take
+         * the root down.
+         * @param {{hostname: string, system: object, network: object, ssh: {port: number},
+         *   auth: {bindings: object[]}, nfsRoot?: boolean}} spec
+         * @memberof UnderpostSystemProvisionig
+         * @returns {string}
+         */
+        provisionScript: ({ hostname, system, network, ssh, auth, nfsRoot = false }) => {
+          const rocky = UnderpostSystemProvisionig.API.factory.rocky;
+          const { packages } = rocky.packages();
+          const steps = [
+            `mapfile -t missing < <(rpm -q ${packages.join(' ')} | awk '/is not installed/ { print $2 }')`,
+            `[ "\${#missing[@]}" = 0 ] || dnf -y install "\${missing[@]}"`,
+            ...rocky.nodejs(),
+            `printf '%s\\n' ${shellArgumentFactory(hostname)} > /etc/hostname`,
+            ...(nfsRoot ? [] : rocky.network(network)),
+            ...rocky.timezone({ timezone: system.timezone, ntpServers: system.ntp }),
+            ...rocky.keyboard(system.keyboard),
+            ...rocky.selinux(system.selinux),
+            ...rocky.accounts(auth.bindings),
+            ...rocky.sshd({ port: ssh.port, rootPolicy: true }),
+            ...rocky.firewall({ port: ssh.port }),
+            `systemctl enable NetworkManager`,
+          ];
+          return [
+            '#!/bin/bash',
+            '# The Rocky baseline of one node, rendered by the Underpost system provider from its provisioning spec.',
+            'set -euo pipefail',
+            'if systemd-detect-virt --chroot >/dev/null 2>&1; then UNDERPOST_LIVE=0; else UNDERPOST_LIVE=1; fi',
+            ...steps,
+            '',
+          ].join('\n');
+        },
       },
     },
   };
 }
+
+export { SSHD_BASELINE_DROP_IN, sshdBaselineFactory };
 
 export default UnderpostSystemProvisionig;

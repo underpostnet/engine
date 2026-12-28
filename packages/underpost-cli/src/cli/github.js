@@ -19,7 +19,7 @@ import {
   reconcileRepositories,
   repositoryReferences,
 } from '../server/github/repository-catalog.js';
-import { githubSlug, remoteUrl } from '@underpostnet/runtime/git';
+import { credentialFileToken, githubSlug, remoteUrl } from '@underpostnet/runtime/git';
 
 /** The listing of each catalog owner: from `--observed` files when given, else from GitHub. */
 const observedListings = async (catalog, files = []) => {
@@ -137,11 +137,15 @@ class UnderpostGithub {
      * `underpost github repos observed`: lists every repository of an owner that the credential can read, and
      * whether the listing holds them all.
      * @param {string} owner - A user or organization login.
-     * @param {object} [options] - `json`: print the listing as one JSON document.
+     * @param {object} [options] - `json`: print the listing as one JSON document; `credential`: the purpose of the
+     *   credential file to read with, instead of `GITHUB_TOKEN`.
      * @memberof UnderpostGithub
      */
     async reposObserved(owner, options = {}) {
-      const listing = await ownerRepositories(owner);
+      const listing = await ownerRepositories(
+        owner,
+        options.credential ? { token: credentialFileToken(options.credential) } : {},
+      );
       if (options.json) {
         console.log(JSON.stringify(listing, null, 2));
         return listing;

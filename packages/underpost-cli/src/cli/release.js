@@ -39,6 +39,7 @@ import { cli, withExecutionProfile } from '../server/build/execution.js';
 import { syncDeployPackages } from '../server/build/package.js';
 import { deployRoutesExists } from '../server/network/router.js';
 import { scaffoldGenericTarget, workflowDefects } from '../server/release/generic-target.js';
+import { deploymentInventory, inventoryDefects } from '../server/release/deployment-inventory.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -754,7 +755,7 @@ class UnderpostRelease {
       // ── Downstream regenerations and manifest sync. ──
       buildCliDoc(version, newVersion);
       shellExec(`node bin package --sync`);
-      shellExec(`node bin/build dd`);
+      shellExec(`node bin/build --all`);
       shellExec(`node bin release --cluster-manifests`);
       shellExec(`node bin new --default-conf --conf-workflow-id template`);
       fs.removeSync('./engine-private/conf/dd-default');
@@ -946,8 +947,9 @@ class UnderpostRelease {
     },
 
     /**
-     * Writes the deployment manifests of `dd` for both environments, and mirrors them to the project. It reads no
-     * cluster: the hermetic build profile reaches both child processes through the environment.
+     * Writes the development manifests of every deployment of `dd.routes` and mirrors them to the project. It reads no cluster: the hermetic
+     * build profile reaches the child process through the environment. A production manifest comes only from a
+     * deployment descriptor (`deploy --deployment <id>`).
      * @method clusterManifests
      * @memberof UnderpostRelease
      */
@@ -957,9 +959,7 @@ class UnderpostRelease {
         await syncDeployPackages();
         // This checkout builds its own manifests: a global underpost reads other paths.
         const underpost = cli('underpost', { local: true });
-        const flags = '--build-manifest --sync --info-router';
-        shellExec(`${underpost} deploy ${flags} dd development`);
-        shellExec(`${underpost} deploy ${flags} dd production`);
+        shellExec(`${underpost} deploy --build-manifest --sync --info-router --all development`);
         if (deployRoutesExists()) Underpost.deploy.mirrorDefaultManifests();
       }),
 
@@ -988,6 +988,19 @@ class UnderpostRelease {
       if (defects.length)
         throw Object.assign(new Error(`CD workflow defects:\n${defects.join('\n')}`), { expected: true });
       logger.info('Each CD workflow agrees with the configuration and the catalogs');
+    },
+
+    /**
+     * Prints the deployment and CD inventory as JSON, with its defects, and refuses an incomplete one.
+     * @method deploymentInventory
+     * @memberof UnderpostRelease
+     */
+    async deploymentInventory() {
+      const inventory = await deploymentInventory();
+      const defects = inventoryDefects(inventory);
+      console.log(JSON.stringify({ ...inventory, defects }, null, 2));
+      if (defects.length)
+        throw Object.assign(new Error(`Deployment inventory defects:\n${defects.join('\n')}`), { expected: true });
     },
   };
 }

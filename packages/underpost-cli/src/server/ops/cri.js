@@ -70,12 +70,49 @@ const resolveCriSocket = (options = {}) => {
  * explicit PATH.
  * @param {string} args - crictl subcommand and arguments (e.g. `pull mongo:latest`).
  * @param {object} [options] - Forwarded to {@link CriEndpoint.resolveCriSocket}.
+ * @param {string} [options.timeout] - The limit of one runtime call, such as `10m`; `/etc/crictl.yaml` gives the default.
  * @returns {string} Full shell command.
  * @memberof CriEndpoint
  */
 const crictlCommandFactory = (args, options = {}) => {
   const socket = shellArgumentFactory(resolveCriSocket(options));
-  return `env PATH="$PATH:/usr/local/bin:/usr/bin" crictl --runtime-endpoint ${socket} --image-endpoint ${socket} ${args}`;
+  const timeout = options.timeout ? `--timeout ${options.timeout} ` : '';
+  return `env PATH="$PATH:/usr/local/bin:/usr/bin" crictl --runtime-endpoint ${socket} --image-endpoint ${socket} ${timeout}${args}`;
 };
 
-export { CRI_SOCKETS, CRICTL_PRIVILEGE, resolveCriSocket, crictlCommandFactory };
+/**
+ * The argument vector of a crictl call against the CRI socket: no shell reads it.
+ * @param {string[]} args
+ * @param {object} [options] - As for {@link resolveCriSocket}.
+ * @returns {string[]}
+ */
+const crictlArgvFactory = (args, options = {}) => {
+  const socket = resolveCriSocket(options);
+  return ['crictl', '--runtime-endpoint', socket, '--image-endpoint', socket, ...args];
+};
+
+/**
+ * The argument vector that imports an image archive file into the store a CRI reads. CRI-O reads root Podman's
+ * storage; containerd keeps the digests of the archive.
+ * @param {string} criSocket - One of {@link CRI_SOCKETS}.
+ * @param {string} archive - A file, or `-` for stdin (containerd and k3s).
+ * @param {string} [repository] - The repository of the one image of the archive. containerd then names the image
+ *   `<repository>@<manifest digest>` too: a CRI resolves exact names only. The transfer service of `ctr` names the
+ *   digest of the archive index, so the import is `--local`.
+ * @returns {string[]}
+ */
+const imageImportArgvFactory = (criSocket, archive, repository = '') => {
+  if (criSocket === CRI_SOCKETS.crio) return ['podman', 'load', '-i', archive];
+  if (criSocket === CRI_SOCKETS.k3s) return ['k3s', 'ctr', 'images', 'import', archive];
+  const named = repository ? ['--local', '--base-name', repository] : [];
+  return ['ctr', '-n', 'k8s.io', 'images', 'import', ...named, '--digests', archive];
+};
+
+export {
+  CRI_SOCKETS,
+  CRICTL_PRIVILEGE,
+  resolveCriSocket,
+  crictlArgvFactory,
+  crictlCommandFactory,
+  imageImportArgvFactory,
+};

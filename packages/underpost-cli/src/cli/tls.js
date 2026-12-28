@@ -98,7 +98,7 @@ const CHALLENGE_STUCK_MS = 10 * 60 * 1000;
 const READY_TIMEOUT = '3m';
 
 /** The operations of `underpost tls`. */
-const TLS_OPERATIONS = Object.freeze(['status', 'audit', 'reconcile', 'renew', 'issuer']);
+export const TLS_OPERATIONS = Object.freeze(['status', 'audit', 'reconcile', 'renew', 'issuer']);
 
 /** The labels of a TLS object a deployment owns. */
 const labelsOf = (owner) => ({ 'app.kubernetes.io/managed-by': 'underpost', 'deploy-id': owner });
