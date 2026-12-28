@@ -8,13 +8,13 @@
  * {@link publishPullRequest} is the pull request mode of `underpost run template-deploy`: it publishes
  * the checked out development branch and opens or updates its pull request. It never publishes the
  * default branch, never pushes private configuration and never dispatches a workflow.
- * @module src/server/github/development-lifecycle.js
+ * @module packages/underpost-cli/src/server/github/development-lifecycle.js
  * @namespace DevelopmentLifecycle
  */
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory, traceOperation } from '@underpost/runtime/logging';
+import { loggerFactory, traceOperation } from '@underpostnet/runtime/logging';
 import { environmentValueFactory } from '../runtime/environment.js';
 import {
   repositoryIdentityFactory,
@@ -25,7 +25,7 @@ import {
   pushRepository,
   remoteUrl,
   repositoryRoot,
-} from '@underpost/runtime/git';
+} from '@underpostnet/runtime/git';
 import { conventionalSubject } from '../release/commit-message.js';
 import {
   GithubError,

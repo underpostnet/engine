@@ -1,22 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { load } from 'js-yaml';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   RELEASE_PROFILES,
   SOURCE_CHANNELS,
   assertReleaseId,
   assertSourceChannel,
   assertSourceRevision,
-  channelRepository,
-} from '../../../src/server/release/source-release.js';
-import { releaseJobManifestFactory, releaseJobName } from '../../../src/server/release/release-job.js';
-import { podSchedulingFactory } from '../../../src/server/runtime/pod-scheduling.js';
+} from '@underpostnet/runtime/release';
+import { channelRepository } from '@underpostnet/runtime/repository';
+import {
+  releaseJobManifestFactory,
+  releaseJobName,
+} from '../../../packages/underpost-cli/src/server/release/release-job.js';
+import { podSchedulingFactory } from '../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 
 const hostLib = new URL('../../../deploy/lib/host.sh', import.meta.url).pathname;
 
 describe('source channels', () => {
-  it('resolve a product repository to itself on public and to its private mirror on private', () => {
+  it('resolve a product repository to itself on public and to its private counterpart on private', () => {
     expect(SOURCE_CHANNELS).toEqual(['public', 'private']);
     expect(Underpost.repo.sourceRepoFactory('underpostnet/cyberia-content')).toBe('underpostnet/cyberia-content');
     expect(Underpost.repo.sourceRepoFactory('underpostnet/cyberia-audio', 'private')).toBe(
@@ -31,12 +34,12 @@ describe('source channels', () => {
     expect(() => channelRepository('pwa-builder', 'private')).toThrow(/owner\/name/);
   });
 
-  it('refuse an unknown channel and a private mirror given as the public repository', () => {
+  it('refuse an unknown channel and a private counterpart given as the public repository', () => {
     expect(() => Underpost.repo.sourceRepoFactory('underpostnet/cyberia-content', 'staging')).toThrow(
       /Invalid source channel/,
     );
     expect(() => Underpost.repo.sourceRepoFactory('underpostnet/cyberia-content-private', 'private')).toThrow(
-      /private mirror/,
+      /private counterpart/,
     );
     expect(() => assertSourceChannel('test')).toThrow(/public or private/);
   });
@@ -47,7 +50,7 @@ describe('source channels', () => {
         encoding: 'utf8',
       });
     expect(engine('public')).toBe('underpostnet/engine-cyberia');
-    expect(engine('private')).toBe('underpostnet/engine-test-cyberia');
+    expect(engine('private')).toBe('underpostnet/engine-cyberia-private');
     for (const channel of SOURCE_CHANNELS)
       expect(`underpostnet/${Underpost.repo.engineSourceRepoFactory('dd-cyberia', channel)}`).toBe(engine(channel));
     expect(() => Underpost.repo.engineSourceRepoFactory('dd-cyberia', 'staging')).toThrow(/public or private/);
@@ -104,6 +107,8 @@ describe('the Release Job', () => {
     expect(job.spec.backoffLimit).toBe(0);
     const pod = job.spec.template.spec;
     expect(pod.restartPolicy).toBe('Never');
+    expect(pod.serviceAccountName).toBe('underpost-release');
+    expect(pod.automountServiceAccountToken).toBe(false);
     expect(pod.affinity).toEqual(podSchedulingFactory({ hostnames: ['node-1'] }).affinity);
     expect(pod.initContainers).toBeUndefined();
     const [container] = pod.containers;
