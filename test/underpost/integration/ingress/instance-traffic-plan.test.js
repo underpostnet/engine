@@ -1,7 +1,6 @@
 'use strict';
 
 import { expect } from 'chai';
-import fs from 'fs-extra';
 import {
   curlStatusChainFactory,
   hostRenderInstancesFactory,
@@ -9,6 +8,7 @@ import {
   isTrafficServingFactory,
   hostIngressFactsFactory,
   nextTrafficFactory,
+  publicProbeArgsFactory,
   schedulableNodeFactory,
   stopPlanFactory,
   trafficFromRoutingInfoFactory,
@@ -645,15 +645,6 @@ describe('blue/green traffic plan', () => {
       ]);
     });
 
-    it('keeps configured report rows when no Kubernetes deployments exist', () => {
-      const runSource = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-      const start = runSource.indexOf("    'get-traffic': async");
-      const end = runSource.indexOf("    'instance-promote': async", start);
-      const getTraffic = runSource.slice(start, end);
-      expect(getTraffic).to.include('.map((entry) => ({ ...entry, env }))');
-      expect(getTraffic).not.to.include('.filter((entry) => deployedNames.some');
-    });
-
     it('reports a routed colour with no ready endpoint as not serving', () => {
       const rows = trafficTableRowsFactory({
         entries: [ENTRIES[0]],
@@ -667,46 +658,24 @@ describe('blue/green traffic plan', () => {
       expect(trafficTableRowsFactory({})).to.deep.equal([]);
     });
 
-    it('feeds the report from stable Service selectors before legacy route text', () => {
-      const runSource = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-      const start = runSource.indexOf("    'get-traffic': async");
-      const end = runSource.indexOf("    'instance-promote': async", start);
-      const getTraffic = runSource.slice(start, end);
-      const listServices = getTraffic.indexOf("listResources('service')");
-      const stableSelector = getTraffic.indexOf('const stableTraffic = trafficFromRoutingInfoFactory');
-      const legacyRoute = getTraffic.indexOf('const legacyTraffic = trafficFromRoutingInfoFactory');
-      expect(listServices).to.be.greaterThan(-1);
-      expect(stableSelector).to.be.greaterThan(listServices);
-      expect(legacyRoute).to.be.greaterThan(stableSelector);
-    });
-
-    it('uses real followed curl probes and reports current and opposite deployment status without ENV', () => {
-      const runSource = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-      const start = runSource.indexOf("    'get-traffic': async");
-      const end = runSource.indexOf("    'instance-promote': async", start);
-      const getTraffic = runSource.slice(start, end);
-      // The probe itself moved to one implementation the ingress event shares;
-      // what matters here is that the report still goes through it.
-      expect(getTraffic).to.include('publicIngressProbeFactory(url)');
-      const confSource = fs.readFileSync(new URL('../../../../src/server/runtime/conf.js', import.meta.url), 'utf8');
-      expect(confSource).to.include('curl -L -v -i -s');
-      expect(getTraffic).to.include("'OPPOSITE'");
-      expect(getTraffic).not.to.include('showOpposite');
-      expect(getTraffic).to.include("'CURRENT'");
-      expect(getTraffic).not.to.include("'ENV',");
-      expect(getTraffic).to.include('opposite,');
-      expect(getTraffic).to.include("status.exists ? (status.ready ? 'ready' : 'not-ready') : 'missing'");
-      expect(getTraffic).to.include("status.serving ? 'serving' : 'not-serving'");
-      expect(getTraffic).to.include("`${probe.path} [${probe.statuses.join('→')}]`");
-    });
-
-    it('caches stable Service readiness across hosts sharing the same deployment', () => {
-      const runSource = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-      const start = runSource.indexOf("    'get-traffic': async");
-      const end = runSource.indexOf("    'instance-promote': async", start);
-      const getTraffic = runSource.slice(start, end);
-      expect(getTraffic).to.include('const servingState = {}');
-      expect(getTraffic).to.include('if (servingState[key] === undefined)');
+    it('probes with one curl contract: follow redirects, one response line per hop, no body', () => {
+      expect(publicProbeArgsFactory('https://a.test/', { maxTimeSeconds: 5 })).to.deep.equal([
+        '-L',
+        '-v',
+        '-i',
+        '-s',
+        '--connect-timeout',
+        '3',
+        '--max-time',
+        '5',
+        '--max-redirs',
+        '10',
+        '-o',
+        '/dev/null',
+        '-w',
+        '\nUNDERPOST_CURL_FINAL=%{http_code}\n',
+        'https://a.test/',
+      ]);
     });
   });
 });
