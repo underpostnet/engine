@@ -8,11 +8,12 @@ import fs from 'fs-extra';
 import { isIP } from 'node:net';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import { isDeepStrictEqual } from 'node:util';
 import { loadConfInstances } from '../server/runtime/conf.js';
 import { getConfFilePath, loadConfServerJson } from '@underpostnet/runtime/config';
 import { loadCronDeployEnv, parseList } from '../server/ops/cron.js';
-import { resolveDeployList } from '../server/network/router.js';
+import { assertDeployIds, routedDeployIds } from '../server/network/router.js';
 import {
   FORWARD_PROXY,
   forwardProxyCommandFactory,
@@ -25,6 +26,8 @@ import {
   forwardProxyUnitFactory,
 } from '../server/network/forward-proxy.js';
 import {
+  ASSIGNED_CAPABILITIES,
+  assignedCapabilitiesOf,
   NODE_ROLES,
   UNDERPOST_EDGE,
   assertRoleCapability,
@@ -32,7 +35,7 @@ import {
   roleHasCapability,
   tunnelAddressFactory,
 } from '@underpostnet/runtime/edge';
-import { loggerFactory, redactSensitiveText } from '@underpostnet/runtime/logging';
+import { loggerFactory, logsOnStderr, redactSensitiveText, routeLogsToStderr } from '@underpostnet/runtime/logging';
 import { missingWorkspacePathMessage } from '../server/runtime/environment.js';
 import { nodeExporterServiceScriptFactory } from '../server/ops/monitoring.js';
 import {
@@ -49,14 +52,38 @@ import {
   journalctlCommandFactory,
   runSystemdCommands,
   systemctlCommandFactory,
+  settledServiceState,
   systemdAvailableCommandFactory,
   systemdReloadIfActiveCommandFactory,
   systemdStatusCommandsFactory,
 } from '../server/ops/systemd.js';
 import Underpost from '../index.js';
-import { syncDeployPackages } from '../server/build/package.js';
-import { defaultBranch, githubCredential } from '@underpostnet/runtime/git';
-import { syncScript } from '../server/git/git.js';
+import { branchHead, gitOutput, headRevision } from '@underpostnet/runtime/git';
+import { workingTreeChanges } from '../server/git/git.js';
+import { sourcePairBranch } from '../server/git/source-pair.js';
+import { CONTROL_PLANE_SOURCE_NAME, parseRepositoryName } from '@underpostnet/runtime/repository';
+import { sshPublicKeyOf } from '../server/auth/policy.js';
+import {
+  CLUSTER_GROUP_OF_ROLE,
+  COMMISSIONED_ROLES,
+  MAC_ADDRESS,
+} from '../server/provisioning/node-provisioning-spec.js';
+import {
+  provisioningSchemaProblems,
+  readDeploymentConfig,
+  readWorkflowProfiles,
+} from '../server/provisioning/baremetal-config.js';
+import { catalogDigest, freshnessOf } from '../server/auth/operation-registry.js';
+import { policyStateReason, readAuthPolicy } from '../server/auth/auth-store.js';
+import { requestStatus, sendRequest } from '../server/auth/request-client.js';
+import { SOURCE_BUNDLE_ORDER, credentialFiles, sourceBundles } from '../server/git/source-bundle.js';
+import {
+  PAIR_STEP,
+  evidenceLines,
+  nodeEvidence,
+  recordStep,
+  writeFleetReport,
+} from '../server/release/fleet-report.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -66,43 +93,47 @@ const sshUriFactory = ({ user = '', host = '', port = 0, keyPath = '' } = {}) =>
     ? `ssh ${user}@${host}${keyPath ? ` -i ${nodePath.resolve(keyPath)}` : ''} -p ${port || UNDERPOST_EDGE.sshPort}`
     : '';
 
-/** Prints one line per node of a fleet-wide run and fails the process if any did. */
-const reportFleetOutcome = ({ ok, nodes }) => {
-  for (const node of nodes)
-    console.log(`  ${node.ok ? 'ok  '.green : 'FAIL'.red}  ${node.nodeName.padEnd(28)} ${node.via}`);
+/** Prints one progress line of a fleet run, off the stdout of a command that keeps it for a script. */
+const printProgress = (line) => (logsOnStderr() ? console.error(line) : console.log(line));
+
+/** Prints one line per node of a fleet-wide run, with its evidence after a sync, and fails the process if any did. */
+const reportFleetOutcome = ({ ok, nodes, report = '' }) => {
+  for (const node of nodes) {
+    printProgress(
+      `  ${node.ok ? 'ok  '.green : 'FAIL'.red}  ${node.nodeName.padEnd(28)} ${node.via}${node.step ? ` (${node.step})` : ''}`,
+    );
+    if (node.steps) for (const line of evidenceLines(node)) printProgress(`        ${line}`);
+  }
+  if (report) printProgress(`Report: ${report}`);
   if (!ok) process.exitCode = 1;
+};
+
+/** The account of the fleet-sync binding on each node: every fleet request of this host goes to it. */
+const FLEET_ACCOUNT = 'root';
+
+/** The verified policy of this host, as a fleet request names it. */
+const authorityPolicy = () => {
+  const verified = readAuthPolicy();
+  if (verified.state !== 'verified') throw edgeSourceError(policyStateReason(verified));
+  return { revision: verified.policy.revision, digest: verified.digest };
+};
+
+/**
+ * Runs one request of the authority to a node on a fresh policy: `confirm` renews the policy confirmation of the node
+ * once, before `work`. The executor checks the request when it accepts it, and its delegation bounds the rest.
+ * @param {() => Promise<boolean>} confirm - Resolves true when the node renewed its confirmation; never rejects.
+ * @param {() => Promise<*>} work - Sends the request.
+ * @param {string} node
+ * @returns {Promise<*>} What `work` returns.
+ * @throws {Error} When the renewal fails: `work` does not run.
+ */
+const withFreshConfirmation = async (confirm, work, node) => {
+  if (!(await confirm())) throw new Error(`${node} did not renew its policy confirmation: nothing was sent`);
+  return work();
 };
 
 /** Where the dispatcher's unit lives once `underpost event --service` has installed it. */
 const EVENT_SERVICE_UNIT_PATH = '/etc/systemd/system/underpost-event.service';
-
-/**
- * @constant ENGINE_SYNC_STEPS
- * @description Sequence of steps to bring a node's checkout up to date.
- *
- * Both checkouts switch with plain git before the node runs its CLI: the CLI of an older checkout can
- * refuse the configuration of the newer one, so it never runs between the two switches. The deploy install
- * follows, and every later step runs the new CLI. Each step can run again, so a rerun completes an
- * interrupted sync.
- *
- * @memberof UnderpostWireguard
- */
-const ENGINE_SYNC_STEPS = [
-  {
-    command: '<engine-private-switch>',
-    label: 'switch ./engine-private to <engine-private> <engine-private-branch>',
-    halt: true,
-  },
-  { command: '<engine-switch>', label: 'switch . to <engine> <engine-branch>', halt: true },
-  { command: '<package-install-command>', halt: true },
-  { command: 'node bin host set GITHUB_TOKEN <github-token>' },
-  { command: 'node bin host set ENGINE_SRC_REPO <engine>', halt: true },
-  { command: 'node bin host set ENGINE_SRC_PRIVATE_REPO <engine-private>', halt: true },
-  { command: '<tunnel-command>', halt: false },
-  { command: '<cron-reconcile-command>', halt: false },
-  { command: `test -f ${EVENT_SERVICE_UNIT_PATH} && <event-service-command>`, halt: false },
-  { command: `test -f ${FORWARD_PROXY.unitPath} && <forward-proxy-command>`, halt: false },
-];
 
 /**
  * @method deployIdFactory
@@ -113,43 +144,19 @@ const ENGINE_SYNC_STEPS = [
  */
 const deployIdFactory = (deployId) => {
   const value = `${deployId || ''}`.trim();
-  // `dd` is the meta id every runner reads as "all of dd.routes"; prefixing it
-  // would turn it into a deploy that does not exist.
-  if (!value || value === 'dd') return value;
-  return value.startsWith('dd-') ? value : `dd-${value}`;
-};
-
-/**
- * @method packageInstallCommandFactory
- * @description How a node installs against the source a switch landed: the package operation of the deploy that
- * source belongs to, which installs the manifest of the deploy and links the CLI. A source of no deploy installs the
- * manifest of the checkout.
- * @param {string} engine - Engine source repository the node is switched onto.
- * @returns {string} The install command for that source.
- * @memberof UnderpostWireguard
- */
-const packageInstallCommandFactory = (engine = '') => {
-  const deployId = deployIdFactory(Underpost.repo.confIdFactory(engine));
-  return deployId ? `bash ./deploy/target.sh ${deployId} package` : 'npm install';
+  return !value || value.startsWith('dd-') ? value : `dd-${value}`;
 };
 
 /**
  * @method deployListFactory
- * @description The deploys whose hostnames a run publishes.
- *
- * `dd` expands through the same `dd.routes` read every other runner uses, so
- * the edge routes exactly the set the cluster deploys — a hostname cannot be
- * live in the cluster and absent from the edge because two lists drifted.
- * @param {string} deployId - Deploy id, comma-separated list, or `dd`.
+ * @description The deploys a list names.
+ * @param {string} deployId - Deploy id or comma-separated list, with or without the prefix.
  * @returns {Array<string>} Normalized deploy ids.
+ * @throws {Error} On an unknown id.
  * @memberof UnderpostWireguard
  */
-const deployListFactory = (deployId) => {
-  const value = `${deployId || ''}`.trim();
-  if (!value) return [];
-  if (value === 'dd') return resolveDeployList('dd').map(deployIdFactory).filter(Boolean);
-  return value.split(',').map(deployIdFactory).filter(Boolean);
-};
+const deployListFactory = (deployId) =>
+  assertDeployIds(`${deployId || ''}`.split(',').map(deployIdFactory).filter(Boolean));
 
 /**
  * @constant EDGE_TOPOLOGY_PATH
@@ -179,49 +186,36 @@ const KUBERNETES_NODE_NAME = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\
 
 /**
  * @constant NODE_ROLE_STEPS
- * @description The supervised work each node role owns, as the command that reconciles it.
+ * @description The supervised work each node role owns, as the CLI invocation that reconciles it. A step with
+ * `installed` runs only when the node holds that systemd unit.
  *
- * A role owns a subsystem or it does not, and every one of these runs the checkout a sync
- * replaces. The control node is the cluster's control plane, so it alone publishes the CronJobs —
- * elsewhere that step rewrote the cron deploy's manifests and relabeled host directories before
- * failing on a cluster it cannot reach. It is also the only node the dispatcher may run on, and
- * the hub the only one the forward proxy may run on; both refuse to configure themselves
- * anywhere else. A role that does not own the dispatcher withdraws it, rather than leaving a unit
- * that holds a port and answers with code no one reconciles.
- *
- * Each is reconciled through its own generator rather than `systemctl restart`, because the units
- * are generated: their `ExecStart` names a Node binary probed under systemd's own constraints,
- * and a checkout switch can leave that path unexecutable. Restarting reruns a broken unit until
- * systemd rate-limits it; only the generator re-probes, rewrites and clears the failed state — or
- * says why no Node on the node can run the service.
+ * The control node is the control plane of the cluster, so it alone publishes the CronJobs and runs the dispatcher;
+ * the hub alone runs the forward proxy. A role that does not own the dispatcher withdraws it. Each unit is reconciled
+ * through its generator, which probes the Node binary the unit runs, rather than through `systemctl restart`.
  * @memberof UnderpostWireguard
  */
 const NODE_ROLE_STEPS = Object.freeze({
-  control: {
-    '<cron-reconcile-command>': 'node bin cron --setup-start --apply',
-    '<event-service-command>': 'node bin event --service',
-  },
-  hub: {
-    '<tunnel-command>': 'node bin wireguard --wireguard-setup',
-    '<event-service-command>': 'node bin event --service-stop',
-    '<forward-proxy-command>': 'node bin wireguard --forward-proxy-server',
-  },
-  worker: { '<event-service-command>': 'node bin event --service-stop' },
+  control: [
+    { argv: ['cron', '--setup-start', '--apply'] },
+    { argv: ['event', '--service'], installed: nodePath.basename(EVENT_SERVICE_UNIT_PATH) },
+  ],
+  hub: [
+    { argv: ['wireguard', '--wireguard-setup'] },
+    { argv: ['event', '--service-stop'], installed: nodePath.basename(EVENT_SERVICE_UNIT_PATH) },
+    { argv: ['wireguard', '--forward-proxy-server'], installed: nodePath.basename(FORWARD_PROXY.unitPath) },
+  ],
+  worker: [{ argv: ['event', '--service-stop'], installed: nodePath.basename(EVENT_SERVICE_UNIT_PATH) }],
 });
 
 /**
- * @method nodeRoleStepsFactory
- * @description {@link NODE_ROLE_STEPS} for one role, with every step a role does not own resolved
- * to nothing so the sequence drops it rather than running it empty.
- * @param {string} nodeRole - One of the node roles.
- * @returns {Object<string, string>} One value per role-scoped step.
+ * @constant NODE_CAPABILITY_STEPS
+ * @description The supervised work of each capability a node document assigns, after the steps of its role. A build
+ * node holds the pinned tools of the release builder.
  * @memberof UnderpostWireguard
  */
-const nodeRoleStepsFactory = (nodeRole = '') => {
-  const owned = NODE_ROLE_STEPS[nodeRole] || {};
-  const steps = [...new Set(Object.values(NODE_ROLE_STEPS).flatMap((role) => Object.keys(role)))];
-  return Object.fromEntries(steps.map((step) => [step, owned[step] || '']));
-};
+const NODE_CAPABILITY_STEPS = Object.freeze({
+  'private-release-build': [{ argv: ['private-release', 'builder-setup'] }],
+});
 
 /** The node role a sync target carries: a hub is its own role, a spoke's is in its node document. */
 const targetRoleFactory = (target = {}) => `${target.nodeRole || target.role || ''}`.trim();
@@ -306,19 +300,85 @@ const topologyFactory = (topology = {}) =>
       .sort(([a], [b]) => a.localeCompare(b)),
   );
 
+/**
+ * The `provisioning` section of a node document as `baremetal/schemas/node.schema.json` defines it, with lowercase
+ * MACs and its empty fields left out. A field the schema does not name is refused, never dropped.
+ */
+const provisioningFactory = (source) => {
+  if (!source) return null;
+  const macs = source.machine?.macAddresses;
+  const provisioning = Array.isArray(macs)
+    ? { ...source, machine: { ...source.machine, macAddresses: macs.map((mac) => `${mac}`.toLowerCase()) } }
+    : source;
+  const problems = provisioningSchemaProblems(provisioning);
+  if (problems.length) throw new Error(`[wireguard] ${problems.join('; ')}`);
+  const { workflow, workflowStatus, machine, disk, network } = provisioning;
+  return {
+    ...(workflow ? { workflow, ...(workflowStatus ? { workflowStatus } : {}) } : {}),
+    machine: {
+      macAddresses: [...machine.macAddresses],
+      ...(machine.maasSystemId ? { maasSystemId: machine.maasSystemId } : {}),
+      ...(machine.architecture ? { architecture: machine.architecture } : {}),
+    },
+    disk: { ...(disk.byId ? { byId: disk.byId } : {}), ...(disk.action ? { action: disk.action } : {}) },
+    network: network.managementAddress ? { managementAddress: network.managementAddress } : {},
+  };
+};
+
+/** The lifecycle of a node that the fleet does not use yet. A node document without a lifecycle is in service. */
+const COMMISSIONING_LIFECYCLE = 'commissioning';
+
+/** True when the fleet probes, repairs, syncs and places a node without naming it. */
+const nodeInService = (node = {}) => node.lifecycle !== COMMISSIONING_LIFECYCLE;
+
+/** The document that answers for one machine: the one in service. A node rename gives a machine two for a time. */
+const servingNodeOf = (nodes) => nodes.find(nodeInService) ?? nodes[0];
+
 const nodeIdentityFactory = (identity = {}) => {
   const role = NODE_ROLES.includes(`${identity.role || ''}`.trim()) ? `${identity.role}`.trim() : '';
+  const lifecycle = `${identity.lifecycle || ''}`.trim();
+  if (lifecycle && (lifecycle !== COMMISSIONING_LIFECYCLE || role === 'hub'))
+    throw new Error(
+      `[wireguard] '${lifecycle}' is no lifecycle of a ${role || 'node'}: give ${COMMISSIONING_LIFECYCLE} or none`,
+    );
   const kubernetesNodeName = `${identity.kubernetesNodeName || ''}`.trim();
   if (kubernetesNodeName && !KUBERNETES_NODE_NAME.test(kubernetesNodeName))
     throw new Error(`[wireguard] '${kubernetesNodeName}' is not a Kubernetes node name`);
+  const sshPort = Number(identity.sshPort) || 0;
+  if (sshPort && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535))
+    throw new Error(`[wireguard] '${identity.sshPort}' is not an SSH port`);
+  const sshHostKeys = (Array.isArray(identity.sshHostKeys) ? identity.sshHostKeys : []).map((key) => {
+    try {
+      return sshPublicKeyOf(key).key;
+    } catch (error) {
+      throw new Error(`[wireguard] sshHostKeys: ${error.message}`);
+    }
+  });
   return {
     nodeName: nodeNameFactory(identity.nodeName),
     role,
+    lifecycle,
     hubHost: endpointHostFactory(identity.hubHost || identity.hub),
     peerId: role === 'hub' ? '' : `${identity.peerId || ''}`.trim(),
     kubernetesNodeName,
+    sshPort,
+    sshHostKeys: [...new Set(sshHostKeys)].sort(),
+    capabilities: assignedCapabilitiesOf({ role, capabilities: identity.capabilities }),
+    provisioning: role === 'hub' ? null : provisioningFactory(identity.provisioning),
   };
 };
+
+/** The SSH host public keys of this machine, which `--node-config` pins in its node document. */
+const localHostKeysFactory = (directory = '/etc/ssh') =>
+  (fs.existsSync(directory) ? fs.readdirSync(directory) : [])
+    .filter((name) => /^ssh_host_[a-z0-9]+_key\.pub$/.test(name))
+    .flatMap((name) => {
+      try {
+        return [sshPublicKeyOf(fs.readFileSync(nodePath.join(directory, name), 'utf8')).key];
+      } catch {
+        return [];
+      }
+    });
 
 const readTopology = () => {
   if (!fs.existsSync(EDGE_TOPOLOGY_PATH)) return {};
@@ -402,6 +462,40 @@ const hostNodeNameFactory = () => {
   return candidates.find((name) => fs.existsSync(nodeConfigPathFactory(name))) || candidates[0] || '';
 };
 
+/** The record of the last fleet sync this host drove, in its state root. */
+const lastSyncFile = () => nodePath.join(storageRootsFactory().stateRoot, 'fleet', 'last-sync.json');
+
+/**
+ * Records the channel and the pair a fleet sync sent, and the nodes that took it. Only a sync that sent a pair and
+ * converged every selected node records one: a dry run, a `--cmd` or `--confirm` run and a failed sync record none.
+ * @param {{set: object, nodes: Array<{nodeName: string}>, now?: Date}} params
+ * @returns {object} The record.
+ * @memberof UnderpostWireguard
+ */
+const recordFleetSync = ({ set, nodes, now = new Date() }) => {
+  const record = {
+    branch: set.engine.branch,
+    engine: { repository: set.engine.repository, commit: set.engine.commit },
+    enginePrivate: { repository: set.enginePrivate.repository, commit: set.enginePrivate.commit },
+    policy: set.policy,
+    nodes: nodes.map(({ nodeName }) => nodeName),
+    syncedAt: now.toISOString(),
+  };
+  const file = lastSyncFile();
+  fs.mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${file}.${process.pid}.tmp`, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(`${file}.${process.pid}.tmp`, file);
+  return record;
+};
+
+/**
+ * The last fleet sync this host drove, or null: the pair a command takes when the operator pins none.
+ * @returns {object|null}
+ * @memberof UnderpostWireguard
+ */
+const lastFleetSync = () =>
+  fs.existsSync(lastSyncFile()) ? JSON.parse(fs.readFileSync(lastSyncFile(), 'utf8')) : null;
+
 /**
  * @method readNodeIdentity
  * @description This machine's identity: the tracked node document named after it.
@@ -430,9 +524,14 @@ const writeNodeIdentity = (identity, { dryRun = false } = {}) => {
   const content = `${JSON.stringify(
     {
       role: normalized.role,
+      ...(normalized.lifecycle ? { lifecycle: normalized.lifecycle } : {}),
       hubHost: normalized.hubHost,
       ...(normalized.role === 'hub' ? {} : { peerId: normalized.peerId }),
       ...(normalized.kubernetesNodeName ? { kubernetesNodeName: normalized.kubernetesNodeName } : {}),
+      ...(normalized.sshPort ? { sshPort: normalized.sshPort } : {}),
+      ...(normalized.sshHostKeys.length ? { sshHostKeys: normalized.sshHostKeys } : {}),
+      ...(normalized.capabilities.length ? { capabilities: normalized.capabilities } : {}),
+      ...(normalized.provisioning ? { provisioning: normalized.provisioning } : {}),
     },
     null,
     2,
@@ -441,6 +540,154 @@ const writeNodeIdentity = (identity, { dryRun = false } = {}) => {
   fs.writeFileSync(`${target}.${process.pid}.tmp`, content, 'utf8');
   fs.renameSync(`${target}.${process.pid}.tmp`, target);
   return normalized;
+};
+
+/**
+ * The node document of a node under its new name: a copy in commissioning, so the old document serves the machine until
+ * the rename is done. The peer, the SSH host keys and the capabilities stay.
+ * @param {{from: string, to: string}} names - Node ids.
+ * @param {{dryRun?: boolean}} [options]
+ * @returns {{file: string, changed: boolean}}
+ * @memberof UnderpostWireguard
+ */
+const prepareRenamedNode = ({ from, to }, { dryRun = false } = {}) => {
+  const current = readNodeConfig(from);
+  const held = readNodeConfig(to);
+  if (!current.role) throw new Error(`[wireguard] ${nodeConfigPathFactory(from)} does not exist`);
+  if (held.role && (held.hubHost !== current.hubHost || held.peerId !== current.peerId))
+    throw new Error(`[wireguard] ${nodeConfigPathFactory(to)} is another peer: choose another name`);
+  if (held.role && nodeInService(held))
+    throw new Error(`[wireguard] ${nodeConfigPathFactory(to)} is in service already`);
+  const next = { ...current, nodeName: to, kubernetesNodeName: to, lifecycle: COMMISSIONING_LIFECYCLE };
+  const changed = !isDeepStrictEqual(writeNodeIdentity(next, { dryRun: true }), held);
+  if (changed) writeNodeIdentity(next, { dryRun });
+  return { file: nodeConfigPathFactory(to), changed };
+};
+
+/**
+ * Ends a node rename in the node documents: the new document goes in service, then the old one goes.
+ * @param {{from: string, to: string}} names - Node ids.
+ * @param {{dryRun?: boolean}} [options]
+ * @returns {{file: string, removed: string, changed: boolean}} `removed`: the old document, or empty when it is gone.
+ * @memberof UnderpostWireguard
+ */
+const finishRenamedNode = ({ from, to }, { dryRun = false } = {}) => {
+  const held = readNodeConfig(to);
+  const old = nodeConfigPathFactory(from);
+  if (!held.role) throw new Error(`[wireguard] ${nodeConfigPathFactory(to)} does not exist`);
+  const removed = fs.existsSync(old) ? old : '';
+  const current = removed ? readNodeConfig(from) : held;
+  if (held.hubHost !== current.hubHost || held.peerId !== current.peerId)
+    throw new Error(`[wireguard] ${old} and ${nodeConfigPathFactory(to)} are two peers: no rename joins them`);
+  const changed = !nodeInService(held) || Boolean(removed);
+  if (changed && !dryRun) {
+    writeNodeIdentity({ ...held, lifecycle: '' });
+    fs.rmSync(old, { force: true });
+  }
+  return { file: nodeConfigPathFactory(to), removed, changed };
+};
+
+/**
+ * The pins of a fleet sync that sends a new configuration only: the channel, the repositories and the control-plane
+ * commit of the last fleet sync of this host, and the commit of the local engine-private.
+ * @param {object} options - CLI options; a pin beside `configOnly` is refused.
+ * @returns {object} The options with each pin.
+ * @memberof UnderpostWireguard
+ */
+const configurationPinsOf = (options) => {
+  const pins = ['repoEngine', 'repoEnginePrivate', 'branch', 'expectEngineHead', 'expectEnginePrivateHead'];
+  const given = pins.filter((name) => options[name]);
+  if (given.length) throw new Error(`[wireguard] --config-only takes its pins itself: leave out ${given.join(', ')}`);
+  const synced = lastFleetSync();
+  if (!synced)
+    throw new Error(
+      `[wireguard] this host recorded no fleet sync: run --sync with its pins first (${lastSyncFile()} is absent)`,
+    );
+  return {
+    ...options,
+    repoEngine: synced.engine.repository,
+    repoEnginePrivate: synced.enginePrivate.repository,
+    branch: synced.branch,
+    expectEngineHead: synced.engine.commit,
+    expectEnginePrivateHead: headRevision('./engine-private'),
+  };
+};
+
+/**
+ * Why a node document cannot take the hub and the peer of an identity: the document is another peer, or another
+ * document holds the hub or the peer. Empty when it can.
+ * @param {object} identity - {@link nodeIdentityFactory} output.
+ * @param {object} current - The document of the same node as it is.
+ * @returns {string}
+ */
+const nodeAssignmentProblem = (identity, current) => {
+  if (current.role && (current.hubHost !== identity.hubHost || current.peerId !== identity.peerId))
+    return (
+      `node '${identity.nodeName}' is ${current.peerId ? `peer '${current.peerId}'` : 'the hub'} on ` +
+      `${current.hubHost}; give the machine its own node name (hostnamectl set-hostname <name>), or remove this ` +
+      'document first'
+    );
+  const duplicate = readNodeConfigs().find(
+    (node) =>
+      node.nodeName !== identity.nodeName &&
+      node.hubHost === identity.hubHost &&
+      (identity.role === 'hub' ? node.role === 'hub' : node.peerId === identity.peerId),
+  );
+  if (!duplicate) return '';
+  const held = identity.role === 'hub' ? `hub '${identity.hubHost}'` : `peer '${identity.peerId}'`;
+  return `${held} is already assigned to node '${duplicate.nodeName}'`;
+};
+
+/**
+ * The node document that `--peer-add --build-conf --provisioning-workflow` records with its peer: the input of the
+ * commissioning plan of the node. The MACs are optional: `baremetal <node> --maas-reconcile` takes the MAC MAAS
+ * observes and the management address MAAS reserves. The document keeps its SSH port, host keys, capabilities, disk,
+ * MAAS system id and management address.
+ * @param {{options: object, hubHost: string, peer: object}} params
+ * @returns {object} The {@link nodeIdentityFactory} output.
+ * @memberof UnderpostWireguard
+ */
+const provisionedNodeFactory = ({ options, hubHost, peer }) => {
+  const workflowId = `${options.provisioningWorkflow}`.trim();
+  if (options.buildConf !== true)
+    throw new Error('[wireguard] --provisioning-workflow records a node document off-host: add --build-conf');
+  const profiles = readWorkflowProfiles();
+  if (!profiles[workflowId] || !readDeploymentConfig({ profiles }).profiles.includes(workflowId))
+    throw new Error(`[wireguard] --provisioning-workflow '${workflowId}' is no profile conf.baremetal.json enables`);
+  const nodeName = nodeNameFactory(options.nodeName);
+  if (!nodeName) throw new Error('[wireguard] --provisioning-workflow needs --node-name: the node id of the document');
+  const role = `${options.nodeRole || ''}`.trim();
+  if (!COMMISSIONED_ROLES.includes(role))
+    throw new Error(`[wireguard] --provisioning-workflow needs --node-role ${COMMISSIONED_ROLES.join(', ')}`);
+  const current = readNodeConfig(nodeName);
+  const known = current.provisioning?.machine ?? { macAddresses: [] };
+  const given = (csvFactory(options.provisioningMac) ?? []).map((mac) => mac.toLowerCase());
+  if (!given.every((mac) => MAC_ADDRESS.test(mac)))
+    throw new Error('[wireguard] --provisioning-mac takes the MAC addresses of the machine, the wired NIC first');
+  if (given.length && known.macAddresses.length && given.join() !== known.macAddresses.join())
+    throw new Error(
+      `[wireguard] ${nodeName} has the MACs ${known.macAddresses.join(', ')}: a MAC change is a new node`,
+    );
+  const action = `${options.provisioningDiskAction || ''}`.trim();
+  const disk = { ...(current.provisioning?.disk ?? {}), ...(action ? { action } : {}) };
+  const identity = nodeIdentityFactory({
+    ...current,
+    role,
+    lifecycle: fs.existsSync(nodeConfigPathFactory(nodeName)) ? current.lifecycle : COMMISSIONING_LIFECYCLE,
+    hubHost,
+    peerId: peer.id,
+    kubernetesNodeName: CLUSTER_GROUP_OF_ROLE[role] ? current.kubernetesNodeName || nodeName : '',
+    provisioning: {
+      workflow: workflowId,
+      workflowStatus: 'verified',
+      machine: { ...known, macAddresses: given.length ? given : known.macAddresses },
+      disk,
+      network: current.provisioning?.network ?? {},
+    },
+  });
+  const problem = nodeAssignmentProblem(identity, current);
+  if (problem) throw new Error(`[wireguard] ${problem}`);
+  return identity;
 };
 
 const edgeContextFactory = ({ topology = {}, identity = {} } = {}) => {
@@ -669,6 +916,48 @@ const allowedIpsConflictsFactory = ({ peers = [] } = {}) => {
     .filter(([, ids]) => ids.length > 1)
     .map(([cidr, ids]) => ({ cidr, peers: ids.sort() }))
     .sort((a, b) => a.cidr.localeCompare(b.cidr));
+};
+
+/**
+ * Why a peer cannot join the peers of its hub; an empty list when it can. Another peer holds its public key, its
+ * tunnel address or one of its allowed IPs.
+ * @param {object} peer
+ * @param {Array<object>} peers - The peers of the hub; the entry of the same id is the one it replaces.
+ * @returns {string[]}
+ * @memberof UnderpostWireguard
+ */
+const peerConflictsFactory = (peer, peers = []) => {
+  const candidate = peerFactory(peer);
+  const others = peers.map(peerFactory).filter(({ id }) => id !== candidate.id);
+  const problems = [];
+  const sameKey = candidate.publicKey && others.find(({ publicKey }) => publicKey === candidate.publicKey);
+  if (sameKey) problems.push(`peer ${sameKey.id} holds this public key`);
+  const sameAddress = others.find(({ address }) => address === candidate.address);
+  if (sameAddress) problems.push(`peer ${sameAddress.id} holds address ${candidate.address}`);
+  for (const { cidr, peers: ids } of allowedIpsConflictsFactory({ peers: [...others, candidate] }))
+    if (ids.includes(candidate.id))
+      problems.push(`allowed IP ${cidr} is of ${ids.filter((id) => id !== candidate.id).join(', ')}`);
+  return problems;
+};
+
+/**
+ * The lowest host address of the tunnel network of a hub that neither the hub nor a peer holds.
+ * @param {{address: string, peers: Array<object>}} hub - `address`: the hub interface CIDR, such as `10.0.0.1/24`.
+ * @returns {string}
+ * @memberof UnderpostWireguard
+ */
+const nextPeerAddressFactory = (hub) => {
+  const [hubAddress, prefixText] = `${hub.address || ''}`.split('/');
+  const prefix = Number(prefixText);
+  const toNumber = (ip) => ip.split('.').reduce((value, octet) => value * 256 + Number(octet), 0);
+  const toIp = (value) => [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.');
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(hubAddress) || !(prefix >= 8 && prefix <= 30))
+    throw new Error(`[wireguard] the hub address '${hub.address}' is no IPv4 CIDR`);
+  const size = 2 ** (32 - prefix);
+  const network = Math.floor(toNumber(hubAddress) / size) * size;
+  const used = new Set([hubAddress, ...(hub.peers || []).map((peer) => peerFactory(peer).address)]);
+  for (let value = network + 1; value < network + size - 1; value++) if (!used.has(toIp(value))) return toIp(value);
+  throw new Error(`[wireguard] the tunnel network ${toIp(network)}/${prefix} has no free address`);
 };
 
 /**
@@ -1144,7 +1433,8 @@ const peerPolicyRulesFactory = ({
           `iptables -A ${chain} -s ${address} -j DROP`,
           `iptables -A ${chain} -d ${address} -m conntrack --ctstate NEW -j DROP`,
         ]),
-      ...jumps.map((jump) => `iptables -D ${jump} 2>/dev/null; iptables -I ${jump}`),
+      // `|| true`: wg-quick runs each hook under `set -e`, and a stop removes the jump.
+      ...jumps.map((jump) => `iptables -D ${jump} 2>/dev/null || true; iptables -I ${jump}`),
     ],
     down: [
       ...jumps.map((jump) => `iptables -D ${jump} 2>/dev/null || true`),
@@ -1666,16 +1956,17 @@ class UnderpostWireguard {
      * @param {string} interfaceName - Interface name.
      * @param {boolean} [dryRun] - Skip generation.
      * @returns {{privateKeyPath: string, publicKeyPath: string, publicKey: string, generated: boolean}} Key pair locations and the public key.
+     * @throws {Error} When this process cannot read the key directory: only an absent pair is generated.
      * @memberof UnderpostWireguard
      */
     ensureKeyPair(interfaceName, dryRun = false) {
       const privateKeyPath = `${UNDERPOST_EDGE.wireguardDir}/${interfaceName}.key`;
       const publicKeyPath = `${UNDERPOST_EDGE.wireguardDir}/${interfaceName}.pub`;
       const exists =
-        shellExec(`sudo test -s ${privateKeyPath} && sudo test -s ${publicKeyPath}`, {
-          silent: true,
-          silentOnError: true,
-        }).code === 0;
+        shellExec(
+          `if test -s ${shellArgumentFactory(privateKeyPath)} && test -s ${shellArgumentFactory(publicKeyPath)}; then echo present; fi`,
+          { silent: true, stdout: true, privileged: `reads the WireGuard key pair of ${interfaceName}` },
+        ).trim() === 'present';
       if (!exists) {
         if (dryRun) {
           logger.info(`[dry-run] generate wireguard key pair for ${interfaceName}`);
@@ -1718,33 +2009,50 @@ class UnderpostWireguard {
 
     /**
      * @method nodeConfig
-     * @description Records the node document of one machine: its role and its hub and peer.
+     * @description Records the node document of this machine: its role, its hub and peer, and its SSH host keys,
+     * which every connection to it pins.
      *
      * A document keeps its hub and peer: the hostname selects the document, so a second machine with
      * the same hostname needs its own hostname. A peer outside the fleet routes no hostname and claims
      * only its own address.
-     * @param {object} [options] - CLI options (`nodeName`, `nodeRole`, `hubHost`, `peerId`, `dryRun`). The
-     *   Kubernetes node of the document stays: `node bin namespace nodes identify` owns it.
+     * @param {object} [options] - CLI options (`nodeName`, `nodeRole`, `hubHost`, `peerId`, `sshPort`, `dryRun`).
+     *   The Kubernetes node of the document stays: `node bin namespace nodes identify` owns it.
      * @returns {object} The saved identity.
      * @memberof UnderpostWireguard
      */
     nodeConfig(options = {}) {
       const nodeName = nodeNameFactory(options.nodeName || os.hostname());
       const current = readNodeConfig(nodeName);
+      const capabilities =
+        options.nodeCapabilities === undefined ? (current.capabilities ?? []) : parseList(options.nodeCapabilities);
+      const unknown = capabilities.filter(
+        (capability) => capability !== 'none' && !Object.hasOwn(ASSIGNED_CAPABILITIES, capability),
+      );
+      if (unknown.length)
+        throw new Error(
+          `[wireguard] --node-capabilities takes ${Object.keys(ASSIGNED_CAPABILITIES).join(', ')} or none, not ` +
+            unknown.join(', '),
+        );
+      // The document keeps what this command does not set: its assigned capabilities and its provisioning section.
       const identity = nodeIdentityFactory({
         nodeName,
         role: options.nodeRole || current.role,
         hubHost: options.hubHost || current.hubHost,
         peerId: options.peerId || current.peerId,
         kubernetesNodeName: current.kubernetesNodeName,
+        sshPort: options.sshPort || current.sshPort,
+        // Only this machine pins its own host keys: a document of another node keeps the keys it holds.
+        sshHostKeys:
+          nodeName === os.hostname() && localHostKeysFactory().length ? localHostKeysFactory() : current.sshHostKeys,
+        capabilities,
+        provisioning: current.provisioning,
       });
+      const refused = capabilities.filter((c) => c !== 'none' && !identity.capabilities.includes(c));
+      if (refused.length) throw new Error(`[wireguard] a ${identity.role} node cannot hold ${refused.join(', ')}`);
       if (!identity.role) throw new Error(`[wireguard] --node-role must be one of: ${NODE_ROLES.join(', ')}`);
       if (isIP(identity.hubHost) !== 4) throw new Error('[wireguard] --hub-host must be the hub static IPv4 address');
-      if (current.role && (current.hubHost !== identity.hubHost || current.peerId !== identity.peerId))
-        throw new Error(
-          `[wireguard] node '${nodeName}' is ${current.peerId ? `peer '${current.peerId}'` : 'the hub'} on ${current.hubHost}; ` +
-            'give this machine its own hostname (hostnamectl set-hostname <name>), or remove this document first',
-        );
+      const problem = nodeAssignmentProblem(identity, current);
+      if (problem) throw new Error(`[wireguard] ${problem}`);
       const topology = readTopology();
       const hub = topology[identity.hubHost];
       if (!hub) throw new Error(`[wireguard] hub '${identity.hubHost}' is not registered in ${EDGE_TOPOLOGY_PATH}`);
@@ -1756,18 +2064,6 @@ class UnderpostWireguard {
           `[wireguard] peer '${identity.peerId}' is not registered on ${identity.hubHost}; add it with --peer-add first`,
         );
       if (peer) assertPeerFitsRole(peer, identity.role);
-      const others = readNodeConfigs().filter((node) => node.nodeName !== identity.nodeName);
-      const duplicate = others.find(
-        (node) =>
-          node.hubHost === identity.hubHost &&
-          ((identity.role === 'hub' && node.role === 'hub') ||
-            (identity.role !== 'hub' && node.peerId === identity.peerId)),
-      );
-      if (duplicate)
-        throw new Error(
-          `[wireguard] ${identity.role === 'hub' ? `hub '${identity.hubHost}'` : `peer '${identity.peerId}'`} ` +
-            `is already assigned to node '${duplicate.nodeName}'`,
-        );
       const saved = writeNodeIdentity(identity, options);
       logger.info(options.dryRun ? '[dry-run] WireGuard node identity' : 'WireGuard node identity configured', saved);
       return saved;
@@ -1933,6 +2229,9 @@ class UnderpostWireguard {
      * interface still claiming the same `AllowedIPs`, and longest-prefix match
      * could keep handing that traffic to an identity the spoke no longer holds.
      * It is dropped first, which is what makes a reconnect leave no trace.
+     *
+     * With `--build-conf --provisioning-workflow` it also records the node document of the peer: see
+     * {@link provisionedNodeFactory}.
      * @param {object} options - CLI options.
      * @returns {object} The updated hub topology.
      * @memberof UnderpostWireguard
@@ -1946,11 +2245,15 @@ class UnderpostWireguard {
       if (state && (state.role !== 'hub' || state.hubHost !== hubHost))
         throw new Error('[wireguard] live peer changes can run only on the selected hub; use --build-conf off-host');
       const id = `${options.peerAdd || ''}`.trim();
-      const address = `${options.peerIp || ''}`.trim();
+      const current = hub.peers.find((entry) => entry.id === id) || {};
+      const address = `${options.peerIp || ''}`.trim() || current.address || nextPeerAddressFactory(hub);
       const publicKey = `${options.publicKey || ''}`.trim();
       if (!id) throw new Error('[wireguard] --peer-add requires a peer id');
-      if (!address) throw new Error('[wireguard] --peer-add requires --peer-ip');
-      if (!publicKey) throw new Error('[wireguard] --peer-add requires --public-key');
+      // A peer without a key is recorded off-host only: the hub admits it once the node made its key.
+      if (!publicKey && options.buildConf !== true)
+        throw new Error(
+          '[wireguard] a live --peer-add requires --public-key; record a peer without one with --build-conf',
+        );
       // Only flags that were actually passed override the stored entry, so
       // re-registering a spoke to correct its key does not silently drop the
       // subnets and bindings a previous run gave it.
@@ -1963,10 +2266,12 @@ class UnderpostWireguard {
           ['default', options.default === true ? true : undefined],
         ].filter(([, value]) => value !== undefined),
       );
-      const current = hub.peers.find((entry) => entry.id === id) || {};
       const peer = peerFactory({ ...current, id, address, publicKey, ...overrides });
-      const nodes = readNodeConfigs().filter((node) => node.hubHost === hubHost);
-      const [policy] = peerPoliciesFactory({ peers: [peer], nodes });
+      const conflicts = peerConflictsFactory(peer, hub.peers);
+      if (conflicts.length) throw new Error(`[wireguard] peer ${id} conflicts: ${conflicts.join('; ')}`);
+      const node = options.provisioningWorkflow ? provisionedNodeFactory({ options, hubHost, peer }) : null;
+      const nodes = readNodeConfigs().filter((entry) => entry.hubHost === hubHost && entry.nodeName !== node?.nodeName);
+      const [policy] = peerPoliciesFactory({ peers: [peer], nodes: node ? [...nodes, node] : nodes });
       assertPeerFitsRole(peer, policy.role);
       const supersededKey = current.publicKey && current.publicKey !== publicKey ? current.publicKey : '';
       const peers = [...hub.peers.filter((entry) => entry.id !== id), peer].sort((a, b) => a.id.localeCompare(b.id));
@@ -1982,7 +2287,13 @@ class UnderpostWireguard {
         reconcileHubInterface({ state, peers, dryRun: options.dryRun });
       }
       if (!options.dryRun) writeTopology({ ...topology, [hubHost]: nextHub });
-      logger.info(options.buildConf === true ? 'Peer recorded; host untouched' : 'Peer registered', {
+      const document = node && writeNodeIdentity(node, options);
+      const outcome = options.dryRun
+        ? 'Dry run: no peer and no node document written'
+        : options.buildConf === true
+          ? 'Peer recorded; host untouched'
+          : 'Peer registered';
+      logger.info(outcome, {
         id,
         hubHost,
         address,
@@ -1990,6 +2301,7 @@ class UnderpostWireguard {
         allowedIPs: peer.allowedIPs,
         policy: policy.policy,
         rekeyed: supersededKey !== '',
+        ...(document && { node: nodeConfigPathFactory(document.nodeName), provisioning: document.provisioning }),
       });
       if (!policy.role)
         logger.warn('The hub restricts this peer until a node document names its role', {
@@ -2075,16 +2387,14 @@ class UnderpostWireguard {
      * conf of an unrelated deploy is not a precondition for publishing the ones
      * that are present.
      *
-     * Omitting the id means `dd` — the whole of `dd.routes`. The edge holds one
-     * pair of map files for the cluster, so a complete table is the only default
-     * that publishes a working edge; narrowing it is the deliberate act.
-     * @param {string} [deployId] - Deploy id, comma-separated list, or `dd` (the default).
+     * The edge holds one pair of map files for the cluster, so a complete table is the default.
+     * @param {string} [deployId] - Deploy id or comma-separated list; every deploy of `dd.routes` by default.
      * @returns {{routes: Array<object>, unresolved: Array<object>, conflicts: Array<object>, peers: Array<object>, deployList: Array<string>, missing: Array<string>}} Merged table.
      * @throws {Error} When no requested deploy has a readable configuration.
      * @memberof UnderpostWireguard
      */
     routeTable(deployId) {
-      const deployList = deployListFactory(deployId || 'dd');
+      const deployList = deployId ? deployListFactory(deployId) : routedDeployIds();
       if (deployList.length === 0) throw new Error('[wireguard] --deploy-id resolved to no deploys');
       const state = readEdgeContext();
       const tables = [];
@@ -2095,12 +2405,11 @@ class UnderpostWireguard {
           missing.push(id);
           continue;
         }
-        const instancesPath = `./engine-private/conf/${id}/conf.instances.json`;
         tables.push({
           deployId: id,
           ...edgeRouteTableFactory({
             confServer: loadConfServerJson(confServerPath),
-            instances: fs.existsSync(instancesPath) ? loadConfInstances(id) : [],
+            instances: loadConfInstances(id),
             peers: state.peers,
           }),
         });
@@ -2423,9 +2732,6 @@ class UnderpostWireguard {
      * @memberof UnderpostWireguard
      */
     forwardProxyServer(options = {}) {
-      if (`${process.env[FORWARD_PROXY.supervisedEnv] || ''}`.trim())
-        return UnderpostWireguard.API.forwardProxyListen(options);
-
       const read = (command) => shellExec(command, { stdout: true, silent: true, silentOnError: true }).trim();
       const ok = (command) => shellExec(command, { silent: true, silentOnError: true }).code === 0;
       const withdrawBrokenUnit = () => {
@@ -2498,9 +2804,13 @@ class UnderpostWireguard {
         });
         return null;
       }
-      const statusCommands = systemdStatusCommandsFactory(FORWARD_PROXY.serviceName);
-      const state = read(statusCommands.active);
-      const enabled = read(statusCommands.enabled);
+      const { active: state, settled } = settledServiceState({
+        name: FORWARD_PROXY.serviceName,
+        restartSeconds: FORWARD_PROXY.restartSeconds,
+        read,
+        sleep: sleepSync,
+      });
+      const enabled = read(systemdStatusCommandsFactory(FORWARD_PROXY.serviceName).enabled);
       logger.info('Forward proxy service reconciled', {
         service: FORWARD_PROXY.serviceName,
         address: config.address,
@@ -2508,14 +2818,14 @@ class UnderpostWireguard {
         node: node.path,
         unitChanged: changed,
         state,
+        settled,
         enabled,
         logs: journalctlCommandFactory({ name: FORWARD_PROXY.serviceName, follow: true }),
       });
-      const running = state === 'active' || state === 'activating';
-      if (!running) {
-        logger.error('Forward proxy service did not come up', {
+      if (!settled) {
+        logger.error('Forward proxy service did not stay up', {
           state: state || '(unknown)',
-          likely: `${config.host} does not exist yet, so the listener cannot bind — bring the tunnel up with --wireguard-start`,
+          likely: `the listener exits at each start, for example while ${config.host} does not exist (bring the tunnel up with --wireguard-start)`,
           check: journalctlCommandFactory({ name: FORWARD_PROXY.serviceName, lines: 20 }),
         });
         process.exitCode = 1;
@@ -2525,7 +2835,8 @@ class UnderpostWireguard {
 
     /**
      * @method forwardProxyListen
-     * @description Starts the authenticated listener on the resolved hub address.
+     * @description Starts the authenticated listener on the resolved hub address: what the unit that
+     * {@link UnderpostWireguard.forwardProxyServer} writes runs.
      * @param {object} [options] - CLI options.
      * @returns {object} The listening server.
      * @throws {Error} When run on a spoke, or with no key configured.
@@ -2735,8 +3046,8 @@ class UnderpostWireguard {
 
     /**
      * @method syncTargets
-     * @description Every node the engine is deployed on, with the identity that
-     * reaches it.
+     * @description Every node the engine is deployed on, with the fleet-sync
+     * binding of {@link FLEET_ACCOUNT} that reaches it.
      *
      * Both registries are joined through the same resolvers remediation uses,
      * so a node the engine can be synced on is exactly a node it can be repaired
@@ -2759,11 +3070,17 @@ class UnderpostWireguard {
         ...Underpost.event
           .hubs()
           .filter((hub) => selected(hub.nodeName, hub.hubHost))
-          .map((hub) => ({ ...Underpost.event.hubTarget(hub.hubHost), nodeName: hub.nodeName || hub.hubHost })),
+          .map((hub) => ({
+            ...Underpost.event.hubTarget(hub.hubHost, { user: FLEET_ACCOUNT }),
+            nodeName: hub.nodeName || hub.hubHost,
+          })),
         ...Underpost.event
-          .spokes()
+          .spokes({ commissioning: selectors.length > 0 })
           .filter((spoke) => selected(spoke.nodeName, spoke.id))
-          .map((spoke) => ({ ...Underpost.event.spokeTarget(spoke.id), nodeName: spoke.nodeName || spoke.id })),
+          .map((spoke) => ({
+            ...Underpost.event.spokeTarget(spoke.id, { user: FLEET_ACCOUNT }),
+            nodeName: spoke.nodeName || spoke.id,
+          })),
       ];
 
       const unknown = selectors.filter((selector) => !matched.has(selector));
@@ -2778,10 +3095,10 @@ class UnderpostWireguard {
      *
      * A node is named by its document (`deploy/nodes/<node-name>.json`), and the
      * address that document resolves to — a hub's public host, a spoke's
-     * management host — is the key `conf.users.json` is registered under, so the
-     * URI is the connection the cluster already holds rather than one composed
-     * by hand. A node that is this machine resolves to no URI: there is no hop
-     * to make.
+     * management host — selects the account binding and linked key the policy
+     * gives this host for that node, so the URI is the connection of the policy
+     * rather than one composed by hand. A node that is this machine resolves to
+     * no URI: there is no hop to make.
      * @param {object} [options] - CLI options (`nodes`).
      * @returns {Array<{nodeName: string, via: string, uri: string}>} One entry per selected node, hubs first.
      * @throws {Error} When no node is registered, or a selector matches none.
@@ -2806,12 +3123,18 @@ class UnderpostWireguard {
      * Only hubs: every cluster node already runs the collector as a DaemonSet
      * pod, so a second copy there would bind a port the pod holds. The
      * collector listens on the node's tunnel address, which is the address
-     * Prometheus already scrapes it at.
-     * @param {object} [options] - CLI options (`nodes`, `dryRun`).
+     * Prometheus already scrapes it at. With `--node-exporter-host` it installs the collector on this node; else
+     * it sends that request to the executor of each selected hub.
+     * @param {object} [options] - CLI options (`nodes`, `interface`, `nodeExporterHost`, `dryRun`).
      * @returns {Promise<{ok: boolean, nodes: Array<object>}>} Per-node outcome.
      * @memberof UnderpostWireguard
      */
     async nodeExporter(options = {}) {
+      const interfaceName = options.interface || 'wg0';
+      if (options.nodeExporterHost) {
+        shellExec(nodeExporterServiceScriptFactory({ host: options.nodeExporterHost, interfaceName }));
+        return { ok: true, nodes: [{ nodeName: readNodeIdentity().nodeName, via: 'local', ok: true }] };
+      }
       const targets = Underpost.wireguard.syncTargets(options).filter((target) => target.role === 'hub');
       if (targets.length === 0)
         throw new Error(
@@ -2824,7 +3147,7 @@ class UnderpostWireguard {
       for (const target of targets) {
         logger.info('Provisioning host metrics collector', { node: target.nodeName, address: target.address });
         const result = await Underpost.event.runCommand(
-          nodeExporterServiceScriptFactory({ host: target.address, interfaceName: options.interface || 'wg0' }),
+          ['wireguard', '--node-exporter', '--node-exporter-host', target.address, '--interface', interfaceName],
           { ...options, user: target.user, host: target.host },
         );
         if (!result.ok)
@@ -2837,7 +3160,6 @@ class UnderpostWireguard {
 
       return { ok: nodes.every((node) => node.ok), nodes };
     },
-
     /**
      * @method localRole
      * @description This machine's node role, or `''` when it is not a fleet node.
@@ -2858,126 +3180,318 @@ class UnderpostWireguard {
     },
 
     /**
-     * @method syncCommands
-     * @description The sync sequence, bound to the repositories it pulls from.
-     *
-     * `--repo-engine` accepts `owner/repo` or a clone URL and defaults to the
-     * configured GitHub account's `engine`. The private repository is derived
-     * from the conf id the two share rather than named separately, so syncing a
-     * node onto `engine-static-private` brings `engine-static-config-private` with it —
-     * the pair {@link UnderpostRun.pull} resolves, resolved the same way.
-     * `--repo-engine-private` overrides that derivation with its own
-     * `owner/repo` or clone URL.
-     *
-     * `--cmd` replaces the whole sequence with the given comma-separated
-     * commands, each running as a fail-fast step, so `--sync --cmd 'uptime'` is
-     * a fleet-wide shell over the same SSH identity rather than a sync.
-     *
-     * Both default branches are resolved here, once, and named explicitly in the
-     * commands. The node is about to replace the checkout it is running from, so
-     * asking it to work out which branch to fetch would depend on the very
-     * tooling the step exists to renew: a node carrying an older `underpost`
-     * resolves it differently, or not at all, and fetches a ref that does not
-     * exist — after origin has already been repointed.
-     * @param {object} [options] - CLI options (`cmd`, `repoEngine`, `repoEnginePrivate`), plus the
-     *   `nodeRole` of the node the steps are for.
-     * @returns {Array<{command: string, label?: string, halt: boolean}>} Steps in execution order; `label`
-     *   stands for a command in the progress line.
+     * @method fleetSourcePair
+     * @description The two repositories a fleet node runs: the private control-plane projection
+     * (`engine-control-private`) and the private configuration (`engine-private`) of the GitHub account. A public,
+     * workload or product repository never reaches a node.
+     * @param {object} [options] - CLI options (`repoEngine`, `repoEnginePrivate`).
+     * @returns {{engine: string, enginePrivate: string}} `owner/name` slugs.
+     * @throws {Error} When a repository is not of its role.
      * @memberof UnderpostWireguard
      */
-    syncCommands(options = {}) {
-      const custom = parseList(options.cmd);
-      if (custom.length > 0) return custom.map((command) => ({ command, halt: true }));
-      const { engine, enginePrivate } = Underpost.repo.enginePairFactory({
-        engine: options.repoEngine,
-        enginePrivate: options.repoEnginePrivate,
-      });
-      const branches = {
-        enginePrivate: defaultBranch(enginePrivate),
-        engine: defaultBranch(engine),
+    fleetSourcePair(options = {}) {
+      const owner = process.env.GITHUB_USERNAME || 'underpostnet';
+      const slug = (value, name) => Underpost.repo.repoSlugFactory(`${value || ''}`.trim() || `${owner}/${name}`);
+      const pair = {
+        engine: slug(options.repoEngine, CONTROL_PLANE_SOURCE_NAME),
+        enginePrivate: slug(options.repoEnginePrivate, 'engine-private'),
       };
-      const values = {
-        '<engine-private-switch>': syncScript({
-          repository: enginePrivate,
-          path: './engine-private',
-          branch: branches.enginePrivate,
-        }),
-        '<engine-switch>': syncScript({ repository: engine, path: '.', branch: branches.engine }),
-        '<engine-private-branch>': branches.enginePrivate,
-        '<engine-private>': enginePrivate,
-        '<engine-branch>': branches.engine,
-        '<engine>': engine,
-        '<package-install-command>': packageInstallCommandFactory(engine),
-        ...nodeRoleStepsFactory(options.nodeRole),
-        '<github-token>': githubCredential()?.token ?? '',
+      const nameOf = (repository) => {
+        try {
+          return parseRepositoryName(repository).name;
+        } catch {
+          return '';
+        }
       };
-      const entries = Object.entries(values);
-      const bind = (text) =>
-        entries.reduce((bound, [placeholder, value]) => bound.replaceAll(placeholder, value), text);
-      return ENGINE_SYNC_STEPS.filter(({ command }) =>
-        entries.every(([placeholder, value]) => value || !command.includes(placeholder)),
-      ).map(({ label, ...step }) => ({
-        ...step,
-        command: bind(step.command),
-        ...(label ? { label: bind(label) } : {}),
-      }));
+      const refuse = (finding) => {
+        throw new Error(`[wireguard] ${finding}`);
+      };
+      if (nameOf(pair.engine) !== CONTROL_PLANE_SOURCE_NAME)
+        refuse(`${pair.engine} is not the private control-plane source ${CONTROL_PLANE_SOURCE_NAME}`);
+      if (nameOf(pair.enginePrivate) !== 'engine-private')
+        refuse(`${pair.enginePrivate} is not the private configuration engine-private`);
+      if (pair.engine.split('/')[0] !== pair.enginePrivate.split('/')[0])
+        refuse(`${pair.engine} and ${pair.enginePrivate} belong to two accounts`);
+      return pair;
     },
 
     /**
-     * @method syncScript
-     * @description The whole sequence as one command.
+     * @method deploymentSet
+     * @description The pinned pair a fleet sync deploys: the tip commit of the branch of each repository of
+     * {@link UnderpostWireguard.fleetSourcePair}, the policy of this host and the operation catalog of this CLI.
      *
-     * A node is reached once, not once per step: each SSH session re-reads the
-     * credential store, re-authenticates and re-enters the checkout, so running
-     * six of them per host is six times the handshake for one unit of work — and
-     * a step could land on a different session than the one before it. `&&`
-     * carries the halt order; the advisory step is neutralized in place so a
-     * remaining audit finding cannot stop the install behind it.
-     * When `--cmd` is set the label becomes `[cmd]` so a fleet run reads as what
-     * it actually executed rather than a sync.
-     * @param {object} [options] - CLI options (`cmd`, `repoEngine`, `repoEnginePrivate`), plus the
-     *   `nodeRole` of the node the script is for.
-     * @returns {string} Composed remote command.
+     * `--branch` names the one release channel of both repositories; it must exist on both, and no branch is inferred.
+     * `--expect-engine-head` and `--expect-engine-private-head` pin the commits a reviewed publication produced: both
+     * are required, and a tip that moved stops the sync before any node changes. The private checkout of this host
+     * must track that branch of engine-private and stand at the pinned commit with no change, so the policy the set
+     * names is the policy each node verifies. With `configOnly` the pins are {@link configurationPinsOf}; every check
+     * stays.
+     * @param {object} [given] - CLI options (`repoEngine`, `repoEnginePrivate`, `branch`, `expectEngineHead`,
+     *   `expectEnginePrivateHead`, `configOnly`).
+     * @returns {{engine: object, enginePrivate: object, policy: {revision: number, digest: string}, catalog: string,
+     *   channel: string}} `engine` and `enginePrivate`: `{repository, branch, commit}`.
      * @memberof UnderpostWireguard
      */
-    syncScript(options = {}) {
-      const commands = Underpost.wireguard.syncCommands(options);
-      const label = parseList(options.cmd).length > 0 ? 'cmd' : 'sync';
-      return commands
-        .map(
-          ({ command, label: step = command, halt }) =>
-            `echo ${shellArgumentFactory(`[${label}] ${redactSensitiveText(step)}`)} && ${halt ? command : `{ ${command} || true; }`}`,
-        )
-        .join(' && ');
+    deploymentSet(given = {}) {
+      const options = given.configOnly === true ? configurationPinsOf(given) : given;
+      const { engine, enginePrivate } = Underpost.wireguard.fleetSourcePair(options);
+      if (!options.branch)
+        throw new Error('[wireguard] name the release channel of both private repositories: --branch <branch>');
+      const channel = sourcePairBranch([engine, enginePrivate], options.branch);
+      const checkout = (repository, expected, flag) => {
+        if (!/^[0-9a-f]{40}$/.test(`${expected ?? ''}`))
+          throw new Error(`[wireguard] pin the published commit of ${repository}: ${flag} <full commit>`);
+        const commit = branchHead(repository, channel);
+        if (!commit) throw edgeSourceError(`${repository} has no branch ${channel}: publish it first`);
+        if (commit !== expected)
+          throw new Error(`[wireguard] ${repository} ${channel} is at ${commit}, not at the expected ${expected}`);
+        return { repository, branch: channel, commit };
+      };
+      const set = {
+        engine: checkout(engine, options.expectEngineHead, '--expect-engine-head'),
+        enginePrivate: checkout(enginePrivate, options.expectEnginePrivateHead, '--expect-engine-private-head'),
+      };
+      const upstream = gitOutput(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
+        cwd: './engine-private',
+        allowFailure: true,
+      });
+      const origin = gitOutput(['remote', 'get-url', 'origin'], { cwd: './engine-private', allowFailure: true });
+      if (upstream !== `origin/${channel}` || Underpost.repo.repoSlugFactory(origin) !== enginePrivate)
+        throw edgeSourceError(
+          `./engine-private tracks ${upstream || 'no upstream'} of ${origin || 'no origin'}, not origin/${channel} of ` +
+            `${enginePrivate}: check out ${channel} with its upstream first`,
+        );
+      const local = headRevision('./engine-private');
+      if (local !== set.enginePrivate.commit || workingTreeChanges('./engine-private').length > 0)
+        throw edgeSourceError(
+          `./engine-private is at ${local || 'no commit'} with ${workingTreeChanges('./engine-private').length} ` +
+            `changes, not at the tip ${set.enginePrivate.commit} of ${set.enginePrivate.branch}: commit and push it first`,
+        );
+      const credentials = credentialFiles({ dir: './engine-private', commit: local });
+      if (credentials.length)
+        throw edgeSourceError(
+          `engine-private ${local} holds a GitHub credential in ${credentials.join(', ')}: every node would receive ` +
+            'it. Remove it, commit and push, and revoke the token at GitHub',
+        );
+      return { ...set, policy: authorityPolicy(), catalog: catalogDigest(), channel };
+    },
+
+    /**
+     * @method syncSteps
+     * @description The requests that converge one node after its deployment set, which records the source pair: the
+     * steps of its role. No step carries a credential: the pair arrives in bundles, and only the control host holds a
+     * GitHub credential, in its own root-owned files.
+     * @param {{role: string, capabilities?: string[], units?: string[]}} params - `capabilities`: the capabilities
+     *   its node document assigns; `units`: the Underpost systemd units the node holds.
+     * @returns {Array<{action: string, args: object, label: string}>}
+     * @memberof UnderpostWireguard
+     */
+    syncSteps({ role, capabilities = [], units = [] }) {
+      return [
+        ...(NODE_ROLE_STEPS[role] ?? []),
+        ...assignedCapabilitiesOf({ role, capabilities }).flatMap(
+          (capability) => NODE_CAPABILITY_STEPS[capability] ?? [],
+        ),
+      ]
+        .filter(({ installed }) => !installed || units.includes(installed))
+        .map(({ argv }) => ({ action: 'cli', args: { argv }, label: argv.join(' ') }));
+    },
+
+    /**
+     * @method syncNode
+     * @description Converges one node through its executor, as the fleet-sync binding of root there: the deployment
+     * set with the Git bundles of its pair (thin against the commits the node reports), the confirmation of the
+     * policy, then every step of {@link UnderpostWireguard.syncSteps}; or, with `argv`, only that CLI invocation.
+     * Each request is signed for this node and runs once. A failed role step fails the node; the steps after it run.
+     * @param {{target: object, set: object|null, argv: string[]|null, policy: object, dryRun?: boolean}} params
+     * @returns {Promise<{nodeName: string, via: string, ok: boolean, step?: string}>} `step`: what failed. A
+     *   deployment set adds {@link nodeEvidence}.
+     * @memberof UnderpostWireguard
+     */
+    async syncNode({ target, set, argv, policy, dryRun = false }) {
+      const role = targetRoleFactory(target);
+      const steps = [];
+      let before = null;
+      let after = null;
+      const outcome = (ok, step = '') => ({
+        nodeName: target.nodeName,
+        via: target.via,
+        ok,
+        ...(step ? { step } : {}),
+        ...(set && !dryRun ? nodeEvidence({ role, set, before, after, steps }) : {}),
+      });
+      const record = async (step, request) => {
+        const sent = await recordStep(steps, step, request);
+        if (!sent.ok)
+          logger.error('A step of the node failed', { node: target.nodeName, step, reason: steps.at(-1).reason });
+        return sent;
+      };
+      const { nodeConfirmation, nodeConnection, knownHostsFiles, invocationOperations } = await import('./auth.js');
+      const connection = nodeConnection({ node: target.nodeName, user: FLEET_ACCOUNT });
+      if (!connection) {
+        logger.error('No linked key of a root binding reaches the node: link the fleet-sync key with auth link', {
+          node: target.nodeName,
+        });
+        return outcome(false, 'connection');
+      }
+      const reach = { ...connection, knownHosts: knownHostsFiles() };
+      const send = async ({ action, args, label, body = [], stream = true }) => {
+        printProgress(`[sync] ${target.nodeName}: ${redactSensitiveText(label)}`);
+        if (dryRun) return { ok: true, status: { units: [] } };
+        const { resolveInvocation } = await import('./index.js');
+        return sendRequest({
+          connection: reach,
+          action,
+          args,
+          body,
+          stream,
+          expect: (status) => {
+            if (status.nodeId !== target.nodeName)
+              throw new Error(`[wireguard] ${connection.host} is node ${status.nodeId}, not ${target.nodeName}`);
+          },
+          operations:
+            action === 'cli'
+              ? async (status) =>
+                  invocationOperations({ ...(await resolveInvocation(args.argv)), node: status.nodeId }).map(
+                    ({ operation, scope }) => ({ operation, scope }),
+                  )
+              : undefined,
+        });
+      };
+      // Its answer stays off stdout: the output of a node command is the only text there.
+      const confirm = () =>
+        send({
+          action: 'confirm',
+          args: { policy },
+          label: `confirm policy revision ${policy.revision}`,
+          stream: false,
+        });
+      try {
+        if (argv) {
+          const { resolveInvocation } = await import('./index.js');
+          const label = argv.join(' ');
+          const invocation = await resolveInvocation(argv);
+          const { confirmation, reason } = nodeConfirmation({
+            invocation,
+            node: target.nodeName,
+            principalId: connection.principalId,
+          });
+          if (reason) {
+            logger.warn(`[sync] ${target.nodeName}: ${label} needs a confirmation`, { reason });
+            return outcome(false, label);
+          }
+          const args = { argv, ...(confirmation ? { confirmation } : {}) };
+          const request = () => send({ action: 'cli', args, label });
+          // A read renews nothing: its freshness tier holds without a new confirmation.
+          const reads = invocationOperations({ ...invocation, node: target.nodeName }).every(
+            ({ operation }) => !['write', 'sensitive'].includes(freshnessOf(operation)),
+          );
+          const sent = reads
+            ? await request()
+            : await withFreshConfirmation(
+                () =>
+                  confirm().then(
+                    ({ ok }) => ok,
+                    () => false,
+                  ),
+                request,
+                target.nodeName,
+              );
+          const held = sent.status?.catalog;
+          if (!sent.ok && held && held !== catalogDigest())
+            logger.error(
+              `[sync] ${target.nodeName} runs operation catalog ${held.slice(0, 12)}, this checkout ` +
+                `${catalogDigest().slice(0, 12)}: publish and sync the control plane, then send the request again`,
+            );
+          return sent.ok ? outcome(true) : outcome(false, label);
+        }
+        if (set) {
+          const { channel, ...args } = set;
+          const label = `deployment set ${args.engine.commit.slice(0, 12)} / ${args.enginePrivate.commit.slice(0, 12)}`;
+          if (dryRun) await send({ action: 'deployment-set', args, label });
+          else {
+            const sent = await record(PAIR_STEP, async () => {
+              before = await requestStatus({ connection: reach });
+              const bundles = await sourceBundles({ set: args, held: before.checkouts ?? {} });
+              try {
+                const sizes = SOURCE_BUNDLE_ORDER.map((name) => bundles.args[name].bundle.size).join(' + ');
+                return await send({
+                  action: 'deployment-set',
+                  args: { ...args, ...bundles.args },
+                  label: `${label} (bundles ${sizes} bytes)`,
+                  body: bundles.files,
+                });
+              } finally {
+                bundles.cleanup();
+              }
+            });
+            if (!sent.ok) {
+              after = await requestStatus({ connection: reach }).catch(() => null);
+              return outcome(false, PAIR_STEP);
+            }
+          }
+        }
+        const confirmed = await record('confirm', confirm);
+        after = confirmed.status ?? null;
+        if (!confirmed.ok) return outcome(false, 'confirm');
+        if (!set) return outcome(true);
+        const failed = [];
+        for (const step of Underpost.wireguard.syncSteps({
+          role,
+          capabilities: target.capabilities ?? [],
+          units: confirmed.status.units ?? [],
+        })) {
+          const { ok } = await record(step.label, () => send(step));
+          if (!ok) failed.push(step.label);
+        }
+        return outcome(!failed.length, failed.join(', '));
+      } catch (error) {
+        logger.error('Sync failed', { node: target.nodeName, error: `${error.message}`.slice(-1500) });
+        return outcome(false, 'request');
+      }
+    },
+
+    /**
+     * @method withConfirmation
+     * @description Runs one request of the root-workstation authority to a node on a fresh policy: the fleet-sync
+     * binding of the node renews its policy confirmation once, before the request. The node checks the request when
+     * it accepts it, so a release that runs for its whole delegation needs no other renewal.
+     * @param {string} node - The node name.
+     * @param {() => Promise<*>} work - Sends the request.
+     * @returns {Promise<*>} What `work` returns.
+     * @throws {Error} When the node does not renew its confirmation: `work` does not run.
+     * @memberof UnderpostWireguard
+     */
+    async withConfirmation(node, work) {
+      const [target] = Underpost.wireguard.syncTargets({ nodes: node });
+      const policy = authorityPolicy();
+      const confirm = async () => (await Underpost.wireguard.syncNode({ target, set: null, argv: null, policy })).ok;
+      return withFreshConfirmation(confirm, work, node);
     },
 
     /**
      * @method sync
-     * @description Brings every node's engine checkout to the current sources,
-     * over the SSH identity registered for it.
+     * @description Converges the fleet from the root workstation: every selected node, the canary first, one at a
+     * time, each through its executor ({@link UnderpostWireguard.syncNode}). The fleet stops at the first node that
+     * fails; the nodes after it are reported as not run. `--confirm` renews only the policy confirmation of each node;
+     * `--cmd` sends only its CLI invocation. A sync writes the evidence of every node ({@link writeFleetReport}), and
+     * one that converged every node records its pair ({@link lastFleetSync}).
      *
-     * One node failing does not stop the others: they are independent hosts, and
-     * a partially synced fleet is reported rather than hidden. Each node is one
-     * session, and the `[sync]` line it last echoed names the step it stopped at. The dispatcher
-     * step each node receives is the one its own role calls for.
-     * @param {object} [options] - CLI options (`cmd`, `nodes`, `repoEngine`, `repoEnginePrivate`, `dryRun`).
-     * @returns {Promise<{ok: boolean, nodes: Array<object>}>} Per-node outcome.
+     * The machine that drives the sync is its source and never a destination: a node is this machine when its
+     * management address is one of the addresses of this host.
+     * @param {object} [options] - CLI options (`cmd`, `confirm`, `canary`, `nodes`, `repoEngine`, `repoEnginePrivate`,
+     *   `branch`, `configOnly`, `dryRun`).
+     * @returns {Promise<{ok: boolean, nodes: Array<object>, report?: string}>} Per-node outcome, and the report file.
      * @memberof UnderpostWireguard
      */
     async sync(options = {}) {
+      const startedAt = new Date().toISOString();
       // The engine repositories are private, and their credentials live in the
       // cron deploy environment rather than the host's.
       loadCronDeployEnv();
       const allTargets = Underpost.wireguard.syncTargets(options);
       if (allTargets.length === 0)
         throw edgeSourceError(`no node is registered in ${nodePath.resolve(EDGE_TOPOLOGY_PATH)}`);
-
-      // This sequence repoints origin and hard-resets the checkout it runs in, so the machine
-      // driving it is the source and never a destination. Which machine that is, is decided
-      // under the hub by the address a peer is registered at — `managementHost` is unique,
-      // where a hostname is not: the control plane and a workstation are both
-      // `localhost.localdomain`, and matching on that name would aim the switch at whichever
-      // of them happened to run the command. Dispatch is SSH-only for the same reason.
       const addresses = hostAddressesFactory();
       const runsHere = (target) => !target.user || addresses.has(`${target.host || ''}`.trim());
       const targets = allTargets.filter((target) => !runsHere(target));
@@ -2985,55 +3499,50 @@ class UnderpostWireguard {
         logger.warn('Skipping the node this command runs from; it is the sync source, not a destination', {
           node: target.nodeName,
           via: target.via,
-          hint: 'update this checkout with git, or run the sync from another node',
         });
       if (targets.length === 0)
-        throw new Error(
-          `[wireguard] every selected node resolves to this machine, which is the sync source; ` +
-            `nothing would be synced.`,
-        );
+        throw new Error('[wireguard] every selected node resolves to this machine, which is the sync source.');
 
-      const custom = parseList(options.cmd).length > 0;
-      if (!custom && options.dryRun !== true) {
-        const { engine } = Underpost.repo.enginePairFactory({
-          engine: options.repoEngine,
-          enginePrivate: options.repoEnginePrivate,
+      const argv = options.cmd ? options.cmd.split(/\s+/).filter(Boolean) : null;
+      let set = null;
+      if (!argv && options.confirm !== true) {
+        set = Underpost.wireguard.deploymentSet(options);
+        logger.info('Deployment set', {
+          engine: `${set.engine.repository}@${set.engine.commit}`,
+          enginePrivate: `${set.enginePrivate.repository}@${set.enginePrivate.commit}`,
+          policy: set.policy.revision,
+          catalog: set.catalog,
         });
-        const deployId = deployIdFactory(Underpost.repo.confIdFactory(engine));
-        if (deployId) await syncDeployPackages({ deployIds: [deployId] });
       }
+      const policy = authorityPolicy();
 
-      // One script per role, not per node: the branches it names are resolved against the remotes,
-      // and every node of a role is sent the same sequence.
-      const scripts = new Map();
-      const scriptFor = (nodeRole) => {
-        if (!scripts.has(nodeRole)) scripts.set(nodeRole, Underpost.wireguard.syncScript({ ...options, nodeRole }));
-        return scripts.get(nodeRole);
-      };
+      const canary = `${options.canary || ''}`.trim();
+      if (canary && !targets.some(({ nodeName }) => nodeName === canary))
+        throw new Error(`[wireguard] canary ${canary} is not a selected node`);
+      const ordered = canary
+        ? [
+            ...targets.filter(({ nodeName }) => nodeName === canary),
+            ...targets.filter(({ nodeName }) => nodeName !== canary),
+          ]
+        : targets;
       const nodes = [];
-
-      for (const target of targets) {
-        logger.info(custom ? 'Running custom commands' : 'Syncing engine checkout', {
+      for (const target of ordered) {
+        if (nodes.some(({ ok }) => !ok)) {
+          nodes.push({ nodeName: target.nodeName, via: target.via, ok: false, step: 'not run' });
+          continue;
+        }
+        logger.info(argv ? 'Running a CLI request' : 'Converging node', {
           node: target.nodeName,
           via: target.via,
         });
-        const result = await Underpost.event.runCommand(scriptFor(targetRoleFactory(target)), {
-          ...options,
-          user: target.user,
-          host: target.host,
-          requireRemote: true,
-        });
-        if (!result.ok)
-          logger.error('Sync failed', {
-            node: target.nodeName,
-            output: `${result.error || result.output || ''}`.trim().slice(-1500),
-          });
-        nodes.push({ nodeName: target.nodeName, via: target.via, ok: result.ok });
+        nodes.push(await Underpost.wireguard.syncNode({ target, set, argv, policy, dryRun: options.dryRun === true }));
       }
-
-      return { ok: nodes.every((node) => node.ok), nodes };
+      const ok = nodes.every((node) => node.ok);
+      if (!set || options.dryRun === true) return { ok, nodes };
+      if (ok) recordFleetSync({ set, nodes });
+      const evidence = nodes.map((node, index) => ({ role: targetRoleFactory(ordered[index]), ...node }));
+      return { ok, nodes, report: writeFleetReport({ set, nodes: evidence, startedAt }).file };
     },
-
     /**
      * @method callback
      * @description CLI entry point for both `underpost wireguard` and
@@ -3054,8 +3563,12 @@ class UnderpostWireguard {
       // than reconciling this one, so they never fall through to a host action.
       // `--cmd` alone is a fleet run too; given with `--sync` it replaces the
       // sync steps inside the same `sync()` runner, so one dispatch covers both.
-      if (options.sync === true || options.cmd) return reportFleetOutcome(await UnderpostWireguard.API.sync(options));
+      // The output of a node command is the only text on stdout: a script reads it.
+      if (options.cmd) routeLogsToStderr();
+      if (options.sync === true || options.cmd || options.confirm === true)
+        return reportFleetOutcome(await UnderpostWireguard.API.sync(options));
       if (options.nodeExporter === true) return reportFleetOutcome(await UnderpostWireguard.API.nodeExporter(options));
+      if (options.forwardProxyListen === true) return void UnderpostWireguard.API.forwardProxyListen(options);
       if (options.connectUri === true) {
         const entries = UnderpostWireguard.API.connectUri(options);
         // One node prints a pasteable command and nothing else; a fleet listing
@@ -3129,8 +3642,11 @@ class UnderpostWireguard {
 export {
   EDGE_NODES_PATH,
   EDGE_TOPOLOGY_PATH,
-  ENGINE_SYNC_STEPS,
+  NODE_CAPABILITY_STEPS,
+  NODE_ROLE_STEPS,
   allowedIpsConflictsFactory,
+  nextPeerAddressFactory,
+  peerConflictsFactory,
   assertEdgeIdentity,
   backendNameFactory,
   defaultPeerFactory,
@@ -3142,19 +3658,27 @@ export {
   haproxyConfFactory,
   haproxyMapsFactory,
   hostProxyEntriesFactory,
+  hubConfPeersFactory,
   hubLivePeersFactory,
   hubTunnelAddressFactory,
   instanceProxyEntriesFactory,
   localPeerFactory,
   mergeRouteTablesFactory,
+  nodeInService,
+  servingNodeOf,
   peerFactory,
   peerPoliciesFactory,
   peerPolicyRulesFactory,
   quicForwardCommandsFactory,
   readEdgeContext,
   readEdgeHealth,
+  finishRenamedNode,
+  lastFleetSync,
+  lastSyncFile,
+  prepareRenamedNode,
   readNodeConfig,
   readNodeConfigs,
+  recordFleetSync,
   readNodeIdentity,
   readTopology,
   redirectHostFactory,
@@ -3168,6 +3692,7 @@ export {
   wireguardStatusFactory,
   topologyFactory,
   hubFactory,
+  localHostKeysFactory,
   nodeIdentityFactory,
   nodeNameCandidatesFactory,
   writeNodeIdentity,

@@ -184,6 +184,12 @@ describe('the pod command of a deployment configuration', () => {
     ]);
   });
 
+  it('only runs the client an image holds: no install, no build, no bundle', () => {
+    const command = configurationCommand({ deployId: 'dd-test', env: 'production', items, client: 'image' });
+    expect(command.at(-1)).to.equal('underpost start dd-test production --run');
+    expect(command[0]).to.equal(`underpost deployment check-pod ${CONFIGURATION_MOUNT}`);
+  });
+
   it('clones nothing and refuses a bundle reference that is not one', () => {
     const command = configurationCommand({ deployId: 'dd-test', env: 'production', items }).join('\n');
     expect(command).to.not.match(/clone|git |GITHUB/);

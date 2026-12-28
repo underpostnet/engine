@@ -185,6 +185,26 @@ describe('the immutable configuration of a deployment', () => {
     expect(git(remote, 'rev-parse', 'main')).to.equal(before);
   });
 
+  it('refuses a bundle for an image that holds its client, before it fetches', () => {
+    const fetch = () => {
+      throw new Error('fetched');
+    };
+    expect(() =>
+      materializeConfiguration({
+        deployId: 'dd-x',
+        env: 'production',
+        namespace: 'apps',
+        config: { repository: SLUG, url: 'unused', commit: 'a'.repeat(40) },
+        engine: { root: 'unused', commit: 'b'.repeat(40) },
+        bundle: `v1-abc/client-1@sha256:${'d'.repeat(64)}`,
+        client: 'image',
+        scratch: 'unused',
+        secrets: {},
+        fetch,
+      }),
+    ).to.throw('The image of dd-x holds its client: record no bundle');
+  });
+
   it('materializes the configuration at an exact commit into immutable objects, by stdin only', async () => {
     await publishWorkloadConfig('dd-x', { owner: OWNER, metadata: live() });
     const created = [];
@@ -366,6 +386,30 @@ describe('the immutable configuration of a deployment', () => {
         'dd-x: unclassified keys (conf/dd-x/.env.production: FIXTURE_UNKNOWN_SETTING)',
       );
       expect(fs.existsSync(nodePath.join(enginePrivate, 'secrets/production/workloads/dd-x.enc.yaml'))).to.equal(false);
+    });
+
+    it('seals the endpoint layer of app apply: each endpoint names its Service in the namespace where it runs', async () => {
+      writeTree(enginePrivate, { 'conf/dd-x/.env.production.oci': 'IPFS_API_URL=http://ipfs-cluster:5001\n' });
+      const report = await Underpost.secret.sealWorkload({ deployId: 'dd-x', env: 'production' });
+      const [workload] = report.consumers;
+      expect(workload.files).to.deep.equal(['conf/dd-x/.env.production', 'conf/dd-x/.env.production.oci']);
+      expect(workload.endpoints).toEqual([
+        {
+          directory: 'conf/dd-x',
+          key: 'IPFS_API_URL',
+          resource: 'ipfs',
+          from: ['ipfs-cluster'],
+          to: [expect.stringMatching(/^ipfs-cluster\.[a-z0-9-]+\.svc\.cluster\.local$/)],
+        },
+      ]);
+      const commit = commitAll(enginePrivate, 'seal');
+      const version = Underpost.secret.workloadRevision({ deployId: 'dd-x', env: 'production', commit });
+      const data = Underpost.secret.readWorkload({ deployId: 'dd-x', env: 'production', version });
+      // The overlay a pod reads last carries the layer once; its base keeps its own values.
+      expect(data['conf__dd-x__.env.production.oci']).to.match(
+        /^IPFS_API_URL=http:\/\/ipfs-cluster\.[a-z0-9-]+\.svc\.cluster\.local:5001\n$/,
+      );
+      expect(data['conf__dd-x__.env.production']).to.not.include('IPFS_API_URL');
     });
   });
 });
