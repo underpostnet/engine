@@ -130,6 +130,7 @@ import {
   contentReleaseRowFactory,
   failContentRelease,
   importArtifactContent,
+  liveChangeRefusal,
   liveChanges,
   materializeWorkspace,
   promoteContentRelease,
@@ -145,7 +146,9 @@ import {
   validateContentRelease,
 } from '../src/projects/cyberia/content/content-release.js';
 import {
+  credentialFileToken,
   declareSafeDirectory,
+  fetchRepository,
   fetchRevision,
   githubSlug,
   gitOutput,
@@ -185,9 +188,11 @@ import {
   graphPaths,
   graphifyEnabled,
   lockedSource,
+  productCheckoutPath,
   readSourceLockFile,
   releaseGraphs,
   verifyLockedSource,
+  workspaceRecordFactory,
   writeSourceLockFile,
 } from '@underpostnet/runtime/release';
 import { channelRepository } from '@underpostnet/runtime/repository';
@@ -228,11 +233,13 @@ import nodePath from 'path';
 import { MongooseDB } from '../src/db/mongo/mongoose-db.js';
 import { MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
 import cyberiaCatalog from '../src/projects/cyberia/catalog-cyberia.js';
+import { IpfsClient } from '../src/api/ipfs/ipfs.client.js';
 import {
   clusterPlacement,
   edgeContext,
   edgeState,
   forwardDeployPrimary,
+  guardCommandLine,
   isUnderpostCommand,
   runUnderpostCommand,
   sandboxState,
@@ -1091,7 +1098,7 @@ async function runIdentityMigration(models, context) {
     logger.info(`Linked ${materialized.linked} materialization(s) to their definition by cid`);
   if (materialized.unowned > 0)
     logger.warn(
-      `Removed ${materialized.unowned} materialization(s) no definition referenced; sweep their Files with "node bin db --clean-fs-collection"`,
+      `Removed ${materialized.unowned} materialization(s) no definition referenced; sweep their Files with "node bin db dd-cyberia --clean-fs-collection"`,
     );
   for (const [name, Model] of Object.entries(materializations)) {
     const indexesDropped = await Model.syncIndexes();
@@ -1194,12 +1201,14 @@ const checkoutRepository = (dir) => {
 };
 
 /**
- * The absolute checkout of a product repository: the content and deployment roots, else the nested checkout.
+ * The absolute checkout of a product repository: the content and deployment roots, else the product checkout of the
+ * private release the host deploys, else the nested checkout.
  * @param {string} name - A `releaseRepositories` name.
  * @returns {string}
  */
 const checkoutDir = (name) =>
-  ({ [CONTENT_SOURCE]: contentRoot(), [DEPLOYMENT_SOURCE]: deploymentRoot() })[name] || nodePath.resolve(name);
+  ({ [CONTENT_SOURCE]: contentRoot(), [DEPLOYMENT_SOURCE]: deploymentRoot() })[name] ||
+  nodePath.resolve(productCheckoutPath(name));
 
 const deploymentLockPath = (root = deploymentRoot()) => nodePath.join(root, SOURCE_LOCK_FILE);
 
@@ -4499,7 +4508,12 @@ try {
               ?.digest ?? '',
         }
       : undefined;
-    const validation = await validateContentRelease(models, { options: { host, path, consumes }, artifact });
+    // A release of a product that declares IPFS proves a Cluster pin of each render it serves.
+    const ipfs =
+      release && cyberiaCatalog.capabilities?.ipfs
+        ? { status: IpfsClient.clusterPinStatus, endpoint: IpfsClient.getClusterApiUrl() }
+        : undefined;
+    const validation = await validateContentRelease(models, { options: { host, path, consumes }, artifact, ipfs });
     printChecks(validation);
     return validation;
   };
@@ -4682,8 +4696,8 @@ try {
   const discardOption = (command) =>
     command
       .option(
-        '--discard-live-changes <active-release-id>',
-        'Promote although this active release serves live changes its build does not hold: they stop serving',
+        '--discard-live-changes <release-id>',
+        'Promote although the active release, by its id or as `active`, serves live changes its build does not hold: they stop serving',
       )
       .option('--discard-reason <reason>', 'Why the live changes stop serving; the release ledger records it');
 
@@ -4698,25 +4712,6 @@ try {
       ? `serves live changes its build does not hold: ${changed.join(', ')}`
       : 'records no build fingerprint, so its live changes are unknown';
     return { release, known, changed, notice: `Release ${release.releaseId} ${what}` };
-  };
-
-  const exportHint = (releaseId) =>
-    `Capture a baseline of ${releaseId} with \`cyberia content baseline capture\`, export it with ` +
-    `\`cyberia content source export-live\` on a development host and commit the change to cyberia-content`;
-
-  /**
-   * Why the live changes of the active release block the next promotion: '' when it serves none, or
-   * when `--discard-live-changes` names that active release and `--discard-reason` says why.
-   */
-  const liveChangeRefusal = ({ release, notice }, options) => {
-    if (!notice) return '';
-    const discard = `--discard-live-changes ${release.releaseId} --discard-reason <why>`;
-    if (!options.discardLiveChanges)
-      return `${notice}. A promotion stops serving them. ${exportHint(release.releaseId)}, or pass ${discard}`;
-    if (options.discardLiveChanges !== release.releaseId)
-      return `--discard-live-changes names ${options.discardLiveChanges}, but the active release is ${release.releaseId}: pass ${discard}`;
-    if (!String(options.discardReason ?? '').trim()) return `${notice}. Say why they stop serving: ${discard}`;
-    return '';
   };
 
   /** Promotes a release once {@link liveChangeRefusal} lets it replace the active one. */
@@ -4778,14 +4773,14 @@ try {
       const { repository, revision, artifact } = lockedSource(deploymentLock(), CONTENT_SOURCE);
       if (!artifact) throw new Error(`${deploymentLockPath()} pins no ${CONTENT_SOURCE} artifact`);
       const sourceRepository = channelRepository(repository, assertSourceChannel(options.channel));
-      const record = {
+      const record = workspaceRecordFactory({
         repository,
-        sourceRevision: revision,
+        revision,
         digest: artifact.digest,
         channel: options.channel,
         sourceRepository,
         sources: resolvedSources(),
-      };
+      });
       runUnderpostCommand([
         'source-release',
         'workspace',
@@ -7514,23 +7509,6 @@ try {
   });
 
   runner
-    .command('sync-cluster')
-    .option('--build')
-    .action((options) => {
-      for (const deployId of ['dd-cyberia', 'dd-core'])
-        runCommandSync(process.execPath, ['bin/build.js', deployId, '--channel', 'private', '--source-sync'], { inherit: true });
-      if (options.build) return;
-      runUnderpostCommand([
-        'wireguard',
-        '--sync',
-        '--repo-engine',
-        'underpostnet/engine-cyberia-private',
-        '--repo-engine-private',
-        'underpostnet/engine-private',
-      ]);
-    });
-
-  runner
     .command('test')
     .option('--n-con <connections>', 'Number of concurrent WebSocket connections')
     .option('--duration <ms>', 'Load test duration in milliseconds')
@@ -7753,7 +7731,8 @@ try {
     fs.copyFileSync(`./src/client/public/docs/cyberia/explanation/${docs[name]}`, `${dir}/README.md`);
     for (const dockerfile of ['Dockerfile', 'Dockerfile.dev'])
       fs.copyFileSync(`./src/runtime/${name}/${dockerfile}`, `${dir}/${dockerfile}`);
-    fs.copyFileSync(`./.github/workflows/${name}.cd.yml`, `${dir}/.github/workflows/${name}.cd.yml`);
+    for (const workflow of [`${name}.cd.yml`, `docker-image.${name}.ci.yml`, `docker-image.${name}.dev.ci.yml`])
+      fs.copyFileSync(`./.github/workflows/${workflow}`, `${dir}/.github/workflows/${workflow}`);
   };
 
   /**
@@ -7784,8 +7763,8 @@ try {
       'conf.instances.json',
     ])
       fs.copyFileSync(`./engine-private/conf/dd-cyberia/${file}`, `${conf}/${file}`);
-    // The deploy's package manifest under the product identity, from the builder of every generated manifest.
-    runUnderpostCommand(['package', 'dd-cyberia', '--write-manifest', `${conf}/package.json`]);
+    // The deploy's package manifest under the product identity, and the lockfile the engine image installs from.
+    runUnderpostCommand(['package', 'dd-cyberia', '--write-manifest', `${conf}/package.json`, '--lockfile']);
     // The public env of an image: the placeholders of the stack, and the base port of its environment.
     const composeEnv = fs.readFileSync('./src/runtime/engine-cyberia/compose.env.example', 'utf8');
     for (const env of ['production', 'development', 'test'])
@@ -7887,13 +7866,15 @@ try {
   /**
    * Pushes a checkout to a repository, then tracks that repository as origin.
    * @param {{dir:string, target:string}} checkout
-   * @param {boolean} [force] - Push with `-f`, which can rewrite the history of the repository.
+   * @param {object} [options]
+   * @param {boolean} [options.force] - Push with `-f`, which can rewrite the history of the repository.
+   * @param {string} [options.token] - The credential of the push; the one of the environment otherwise.
    * @returns {boolean} False when the push fails; the origin then stays.
    */
-  const publishCheckout = ({ dir, target }, force = false) => {
+  const publishCheckout = ({ dir, target }, { force = false, token } = {}) => {
     declareSafeDirectory(dir);
     try {
-      pushRepository({ path: dir, repository: target, force });
+      pushRepository({ path: dir, repository: target, force, token });
     } catch (error) {
       logger.error(`${dir} not pushed to ${target}: its origin stays (${error.reason})`);
       return false;
@@ -8068,6 +8049,7 @@ try {
               graphify,
             );
           const channel = assertSourceChannel(options.channel);
+          const token = channel === 'private' ? credentialFileToken('source-write') : undefined;
           const checkouts = [...lockedRepositories(), releaseRepository(DEPLOYMENT_SOURCE)]
             .filter(({ name }) => published(name))
             .map(({ name, repository }) => ({
@@ -8079,13 +8061,15 @@ try {
             for (const { dir, target } of checkouts) {
               const branch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir });
               const url = remoteUrlFactory(target);
-              const remoteHead = gitOutput(['ls-remote', '--', url, 'HEAD'], { remote: url, allowFailure: true }).split(/\s/)[0];
+              const remoteHead = gitOutput(['ls-remote', '--', url, 'HEAD'], { remote: url, token }).split(/\s/)[0];
               logger.info(
                 `${dir} → ${target} ${branch}: ${remoteHead || '(empty)'} → ${headRevision(dir)}${force ? ' (force)' : ''}`,
               );
               declareSafeDirectory(dir);
               setOrigin({ path: dir, repository: target });
-              runUnderpostCommand(['status', dir, '--log', '--unpushed']);
+              fetchRepository({ path: dir, prune: true, token });
+              const lacking = ['log', '--format=%h %cs %s', 'HEAD', '--not', '--remotes=origin'];
+              console.log(gitOutput(lacking, { cwd: dir }) || 'It lacks no commit');
             }
             return { summary: { channel, dryRun: true, checkouts: checkouts.map(({ name }) => name) } };
           }
@@ -8094,7 +8078,7 @@ try {
             if (checkout.name === DEPLOYMENT_SOURCE && failed.length) {
               logger.error(`${checkout.dir} not pushed: its lock pins ${failed.join(', ')}`);
               failed.push(checkout.dir);
-            } else if (!publishCheckout(checkout, force)) failed.push(checkout.dir);
+            } else if (!publishCheckout(checkout, { force, token })) failed.push(checkout.dir);
           }
           if (failed.length) throw failure('failed', `Not published: ${failed.join(', ')}`);
           return { summary: { channel, published: checkouts.map(({ name }) => name) } };
@@ -8122,6 +8106,9 @@ try {
         runUnderpostCommand(['discard', dir, '--force', '--root']);
       }
     });
+
+  // The authorization of each command line, before its action: the engine decides it against the signed policy.
+  program.hook('preAction', () => guardCommandLine(program.rawArgs.slice(2)));
 
   // An unknown command that `underpost` serves names that command, and never runs it.
   program.on('command:*', ([name]) => {

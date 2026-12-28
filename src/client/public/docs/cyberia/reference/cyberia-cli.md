@@ -609,9 +609,9 @@ digest and revision. A release carries the worlds the deploy serves: one instanc
 production runtime promotes only a release built from an exact source revision.
 
 A promotion stops serving the live changes of the active release. `promote` and `build --promote`
-refuse while there are any, unless the operator discards them by name:
-`--discard-live-changes <active-release-id> --discard-reason <reason>`. The id must be the active
-release, and the reason must not be empty. The ledger records both with the changes in an audit
+refuse while there are any, unless the operator discards them:
+`--discard-live-changes <release-id> --discard-reason <reason>`. It takes the id of the active
+release, or `active`, and the reason must not be empty. The ledger records both with the changes in an audit
 entry. To keep the changes, export them first with `content source export-live`.
 
 ```bash
@@ -1057,7 +1057,7 @@ database of the host, so Studio lists them whichever content release the host se
 
 ```bash
 cyberia cache status --dev
-cyberia cache status --metrics-url http://localhost:4008/metrics --dev
+cyberia cache status --metrics-url http://localhost:4000/metrics --dev
 cyberia cache clear --scope content --dry-run --dev
 cyberia cache clear --scope content --dev
 cyberia cache clear --dev

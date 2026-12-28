@@ -389,6 +389,23 @@ const runUnderpostCommand = (args, { env = process.env, cwd } = {}) =>
   runCommandSync(...commandOf(underpostExecutable({ env }), args), { env, cwd, inherit: true });
 
 /**
+ * Asks the engine to decide one command line of the cyberia CLI before its action runs (`underpost auth guard`), for
+ * the deployment and the environment of this process. It writes nothing on the streams of this process.
+ * @param {string[]} argv - The command line after the CLI name.
+ * @param {{env?: object}} [options]
+ * @throws {Error} When the engine denies the command line: the error holds its decision record.
+ * @memberof UnderpostCli
+ */
+const guardCommandLine = (argv, { env = process.env } = {}) => {
+  const target = [
+    ...(env.DEFAULT_DEPLOY_ID ? ['--deploy-id', env.DEFAULT_DEPLOY_ID] : []),
+    ...(env.NODE_ENV ? ['--env', env.NODE_ENV] : []),
+  ];
+  const args = ['auth', 'guard', 'cyberia', ...target, '--', ...argv];
+  runCommandSync(...commandOf(underpostExecutable({ env }), args), { env, disableLog: true });
+};
+
+/**
  * Runs an `underpost` command whose stdout is a documented machine output, and returns that output. Its log lines
  * stay off the result.
  * @param {string[]} args
@@ -510,6 +527,7 @@ export {
   edgeContext,
   edgeState,
   forwardDeployPrimary,
+  guardCommandLine,
   isUnderpostCommand,
   namespaceOverrides,
   runUnderpostCapability,

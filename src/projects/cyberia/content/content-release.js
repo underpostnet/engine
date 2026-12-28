@@ -15,7 +15,7 @@ import canonicalize from 'canonicalize';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { clearDomainCache, domainOrigin } from '../../../runtime/express/domain/domain-client.js';
-import { publishObjectLayer, resolveObjectLayer } from '../../../runtime/express/domain/object-layer-resolver.js';
+import { publishObjectLayer, resolveObjectLayer } from '../../../api/object-layer/object-layer.resolver.js';
 import { cacheCanonical } from '../../../api/object-layer/object-layer.publication.js';
 import {
   claimTask,
@@ -170,6 +170,63 @@ const identityDefect = (doc) => {
   return '';
 };
 
+/** How long the `ipfs` check waits for the Cluster to pin every render of a release. */
+export const IPFS_PIN_DEADLINE_MS = Number(process.env.CYBERIA_IPFS_PIN_DEADLINE_MS ?? 120_000);
+
+/** How many Cluster status reads the `ipfs` check runs at once. */
+const IPFS_STATUS_CONCURRENCY = 8;
+
+/**
+ * The `ipfs` check of a release: each render CID it serves is tracked by the IPFS Cluster and pinned on the peers its
+ * replication factor needs. It waits a bounded time for pins in progress, then fails with one summary.
+ * @param {string[]} cids
+ * @param {{status: (cid: string) => Promise<Object|null>, endpoint: string, deadlineMs?: number, pollMs?: number}}
+ *   [ipfs] - The Cluster of a product that requires IPFS (`capabilities.ipfs`); absent, the check is skipped.
+ * @returns {Promise<{name:string,ok:boolean,count:number,findings:string[]}>}
+ * @memberof CyberiaContentRelease
+ */
+export async function ipfsDurabilityCheck(cids, ipfs) {
+  const entry = check('ipfs');
+  if (!ipfs) {
+    entry.findings.push('skipped: the product requires no IPFS Cluster pin');
+    return entry;
+  }
+  const { status, endpoint, deadlineMs = IPFS_PIN_DEADLINE_MS, pollMs = 2000 } = ipfs;
+  let pending = [...new Set(cids.filter(Boolean))];
+  entry.count = pending.length;
+  const deadline = Date.now() + deadlineMs;
+  let last = new Map();
+  for (;;) {
+    last = new Map();
+    for (let at = 0; at < pending.length; at += IPFS_STATUS_CONCURRENCY)
+      for (const [cid, found] of await Promise.all(
+        pending.slice(at, at + IPFS_STATUS_CONCURRENCY).map(async (cid) => [cid, await status(cid)]),
+      ))
+        last.set(cid, found);
+    if ([...last.values()].some((found) => found === null)) {
+      fail(entry, `the IPFS Cluster at ${endpoint} does not answer: no render of the release is proven pinned`);
+      return entry;
+    }
+    pending = pending.filter((cid) => !last.get(cid).durable);
+    if (!pending.length || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  if (pending.length) {
+    const untracked = pending.filter((cid) => !last.get(cid).tracked).length;
+    fail(
+      entry,
+      `${pending.length} of ${entry.count} render CID(s) are not pinned on enough peers of ${endpoint} ` +
+        `(${untracked} not tracked): the import of the release pins each render, so check that its Jobs reach IPFS`,
+    );
+    for (const cid of pending.slice(0, MAX_FINDINGS)) {
+      const { pinnedPeers, requiredPeers, pendingPeers } = last.get(cid);
+      const waiting = pendingPeers.length ? `, pending ${pendingPeers.join(', ')}` : '';
+      fail(entry, `${cid}: ${pinnedPeers}/${requiredPeers} peers${waiting}`);
+    }
+  }
+  return entry;
+}
+
 /**
  * Validates a release's content. Every check runs; the report says which failed and why.
  *
@@ -191,6 +248,7 @@ const identityDefect = (doc) => {
  * - `economy`: every conf names an active economy, every item policy is valid and names bound labels,
  *   and the worlds of each universe of the host hold one wallet.
  * - `schema`: every content document passes its schema.
+ * - `ipfs`: with `ipfs`, each render the release serves is pinned on enough IPFS Cluster peers.
  *
  * @param {Object} models - Content models of the release: `CyberiaItemCatalog`, `CyberiaGlobalContent`,
  *   `ObjectLayer`, `AtlasSpriteSheet`, `File`, `CyberiaQuest`, `CyberiaAction`, `CyberiaMap`,
@@ -201,10 +259,14 @@ const identityDefect = (doc) => {
  * @param {{db:import('mongodb').Db, digest:string}} [params.artifact] - The release database and the
  *   content digest the release records; absent for the workspace.
  * @param {boolean} [params.canonical=true] - Run the canonical check; content that is not published skips it.
+ * @param {Object} [params.ipfs] - The IPFS Cluster of a product that requires it: {@link ipfsDurabilityCheck}.
  * @returns {Promise<{ok:boolean,checkedAt:Date,checks:Array<{name:string,ok:boolean,count:number,findings:string[]}>,manifest:Object,dependencies:string[]}>}
  * @memberof CyberiaContentRelease
  */
-export async function validateContentRelease(models, { options, resolveCanonical, artifact, canonical = true } = {}) {
+export async function validateContentRelease(
+  models,
+  { options, resolveCanonical, artifact, canonical = true, ipfs } = {},
+) {
   const checks = [];
 
   const artifactCheck = check('artifact');
@@ -338,6 +400,13 @@ export async function validateContentRelease(models, { options, resolveCanonical
     }
   }
   checks.push(globalCheck);
+
+  checks.push(
+    await ipfsDurabilityCheck(
+      [...cached.values()].flatMap((doc) => [doc.data?.render?.cid, doc.data?.render?.metadataCid]),
+      ipfs,
+    ),
+  );
 
   const instancesCheck = check('instances');
   const instances = await models.CyberiaInstance.find({}, { code: 1, conf: 1, cyberiaMapCodes: 1 }).lean();
@@ -499,6 +568,29 @@ export async function liveChanges({ CyberiaContentRelease, connection }) {
     // A build that predates an API records no fingerprint of it.
     changed: LIVE_CONTENT_APIS.filter((api) => api in release.fingerprint && current[api] !== release.fingerprint[api]),
   };
+}
+
+/**
+ * Why the live changes of the active release block the next promotion: '' when it serves none, or when
+ * `discardLiveChanges` names that release, by its id or as `active`, and `discardReason` says why.
+ * @param {{release: Object|null, notice: string}} live - `notice` names the live changes; empty with none.
+ * @param {{discardLiveChanges?: string, discardReason?: string}} [options]
+ * @returns {string}
+ * @memberof CyberiaContentRelease
+ */
+export function liveChangeRefusal({ release, notice }, { discardLiveChanges = '', discardReason = '' } = {}) {
+  if (!notice) return '';
+  const { releaseId } = release;
+  const discard = `--discard-live-changes ${releaseId} --discard-reason <why>`;
+  if (!discardLiveChanges)
+    return (
+      `${notice}. A promotion stops serving them. Capture a baseline of ${releaseId} with ` +
+      '`cyberia content baseline capture`, export it with `cyberia content source export-live` on a development ' +
+      `host and commit the change to cyberia-content, or pass ${discard}`
+    );
+  if (!['active', releaseId].includes(discardLiveChanges))
+    return `--discard-live-changes names ${discardLiveChanges}, but the active release is ${releaseId}: pass ${discard}`;
+  return `${discardReason}`.trim() ? '' : `${notice}. Say why they stop serving: ${discard}`;
 }
 
 /** The retry policy of one publication: attempts in all, and the backoff between them. */

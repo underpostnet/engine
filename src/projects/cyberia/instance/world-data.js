@@ -30,7 +30,7 @@ import { loggerFactory } from '@underpostnet/runtime/logging';
 import { resolveMapOwner } from './map-registry.js';
 import { playerSpawnConfig } from './entry-spawn.js';
 import { domainOrigin } from '../../../runtime/express/domain/domain-client.js';
-import { resolveLedgerBindings } from '../../../runtime/express/domain/object-layer-resolver.js';
+import { resolveLedgerBindings } from '../../../api/object-layer/object-layer.resolver.js';
 import { findAllBoundDefinitions, findBoundDefinition, findBoundDefinitions } from '../catalog/object-layer-catalog.js';
 import {
   CYBERIA_INSTANCE_CONF_DEFAULTS as FALLBACK_CONFIG_DEFAULTS,

@@ -29,6 +29,50 @@ describe('the cyberia command and the underpost commands', () => {
   );
 });
 
+const GUARD = new URL('../support/underpost-guard.cjs', import.meta.url).pathname;
+
+// Each action runs after `underpost auth guard` decided its command line for the deployment of the process.
+describe('the authorization of a cyberia command line', () => {
+  const cli = new URL('../../../bin/cyberia.js', import.meta.url).pathname;
+
+  it.skipIf(!fs.existsSync(cli))(
+    'asks the engine before the action and runs nothing when it denies',
+    () => {
+      const scratch = fs.mkdtempSync(`${os.tmpdir()}/cyberia-guard-`);
+      try {
+        const log = `${scratch}/guard.log`;
+        const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'content', 'status'], {
+          cwd: scratch,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UNDERPOST_BIN: GUARD,
+            GUARD_LOG: log,
+            GUARD_EXIT: '1',
+            DEFAULT_DEPLOY_ID: 'dd-x',
+            NODE_ENV: 'development',
+          },
+          timeout: 50000,
+        });
+        expect(status).to.not.equal(0);
+        expect(`${stdout}${stderr}`).to.not.match(/content artifact/i);
+        expect(
+          fs
+            .readFileSync(log, 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line)),
+        ).to.deep.equal([
+          ['auth', 'guard', 'cyberia', '--deploy-id', 'dd-x', '--env', 'development', '--', 'content', 'status'],
+        ]);
+      } finally {
+        fs.removeSync(scratch);
+      }
+    },
+    60000,
+  );
+});
+
 // A pod has no env file: its environment arrives from a Secret, and the data commands read it there.
 describe('data commands without an env file', () => {
   const cli = new URL('../../../bin/cyberia.js', import.meta.url).pathname;
@@ -57,6 +101,7 @@ describe('data commands without an env file', () => {
               DEFAULT_DEPLOY_PATH: '/',
               // An empty global npm root: the host's underpost store `.env` overrides the process env.
               npm_config_prefix: `${pod}/npm-global`,
+              UNDERPOST_BIN: GUARD,
             },
             timeout: 50000,
           },

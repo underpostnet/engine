@@ -40,7 +40,7 @@ const fixture = () => ({
       apiExtensions: { 'object-layer': 'cyberia', 'atlas-sprite-sheet': 'cyberia' },
       db: { name: 'cyberia', partitions: { content: { name: 'cyberia-content', apis: [...CONTENT, ...OL] } } },
     }),
-    'www.cyberiaonline.com': { '/': { client: 'cyberia-public', runtime: 'nodejs', apis: [], origins: [] } },
+    'www.cyberiaonline.com': { '/': { client: 'cyberia-public', runtime: 'express', apis: [], origins: [] } },
   },
   confClient: {
     underpost: { components: { core: ['Docs'] }, services: ['user'], views: [{ path: '/' }, { path: '/docs' }] },

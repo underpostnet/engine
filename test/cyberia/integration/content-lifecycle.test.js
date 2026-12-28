@@ -681,6 +681,7 @@ describe.skipIf(!mongodBinary)('the content lifecycle CLI across nodes', () => {
         CYBERIA_DEPLOYMENT_ROOT: path.join(root, 'no-deployment'),
         UNDERPOST_OBJECT_STORE: `file:${path.join(root, 'store')}`,
         npm_config_prefix: path.join(root, 'npm-global'),
+        UNDERPOST_BIN: process.env.UNDERPOST_BIN || new URL('../support/underpost-guard.cjs', import.meta.url).pathname,
       };
       for (const key of ['DB_USER', 'DB_PASSWORD', 'DB_AUTH_SOURCE', 'DB_REPLICA_SET', SHARE_ENV]) delete env[key];
       Object.assign(env, added);

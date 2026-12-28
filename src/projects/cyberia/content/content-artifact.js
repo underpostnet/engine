@@ -17,6 +17,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { productCheckoutPath } from '@underpostnet/runtime/release';
 import { isObjectLayerCid, objectLayerIdentity } from '../../../api/object-layer/object-layer.identity.js';
 import {
   collectInstanceItemIds,
@@ -58,13 +59,15 @@ export const CONTENT_FAMILIES = Object.freeze({
 const ENGINE_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 
 /**
- * A checkout the engine works with: the path its variable names, or the one nested in the engine.
+ * A checkout the engine works with: the path its variable names, else the product checkout of the private release the
+ * host deploys, else the one nested in the engine.
  * @param {string} variable - The environment variable that overrides it.
  * @param {string} name - The directory of the nested checkout.
  * @returns {string}
  * @memberof CyberiaContentArtifact
  */
-export const checkoutRoot = (variable, name) => path.resolve(process.env[variable] || path.join(ENGINE_ROOT, name));
+export const checkoutRoot = (variable, name) =>
+  path.resolve(process.env[variable] || productCheckoutPath(name, ENGINE_ROOT));
 
 /**
  * The content artifact root: `CYBERIA_CONTENT_ROOT`, or the nested `cyberia-content` checkout.

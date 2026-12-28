@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in of the underpost executable for `db <deploy-id> --forward-primary`: it publishes the endpoint of the
 // test MongoDB (`FORWARD_HOST`) and holds it until the caller ends it, writing `forward` and `close` lines to
-// `FORWARD_LOG`. Every other command runs the CLI of this checkout.
+// `FORWARD_LOG`. Every other command runs the guard stand-in.
 'use strict';
 
 const fs = require('node:fs');
@@ -10,8 +10,8 @@ const { spawnSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
 if (!args.includes('--forward-primary')) {
-  const cli = path.resolve(__dirname, '../../../packages/underpost-cli/bin/index.js');
-  process.exit(spawnSync(process.execPath, [cli, ...args], { stdio: 'inherit' }).status ?? 1);
+  const next = path.resolve(__dirname, 'underpost-guard.cjs');
+  process.exit(spawnSync(process.execPath, [next, ...args], { stdio: 'inherit' }).status ?? 1);
 }
 const log = (line) => fs.appendFileSync(process.env.FORWARD_LOG, `${line}\n`);
 const end = () => {

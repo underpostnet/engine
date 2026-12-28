@@ -199,7 +199,7 @@ pictures do not count. `content release live-changes` compares the active releas
 fingerprint and names each API that changed. `promote` and `build --promote` refuse while there
 is a change, because the promotion stops serving it. Export the changed worlds, commit them to
 `cyberia-content`, and build the next release from that revision. To promote anyway, name the
-active release with `--discard-live-changes <active-release-id>` and say why with
+active release with `--discard-live-changes <active-release-id>`, or with `active`, and say why with
 `--discard-reason <reason>`; the ledger records both in an audit entry. The changes then stay in the
 retired release database until a prune drops it. A
 release that records no fingerprint has unknown live changes and needs the same choice. A rollback

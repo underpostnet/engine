@@ -12,8 +12,12 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o server ./cmd/cyberia-se
 # --- Runtime Image ---
 FROM rockylinux/rockylinux:9 AS runtime
 ARG NODE_VERSION=24.15.0
+# The pinned Node archive of the dependency policy, for the platform of the build.
+ARG NODE_SHA256
 
 RUN set -eux; \
+    sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+      /etc/yum.repos.d/rocky*.repo; \
     dnf install -y git tar xz; \
     arch="$(uname -m)"; \
     case "$arch" in \
@@ -21,8 +25,11 @@ RUN set -eux; \
       aarch64) node_arch=arm64 ;; \
       *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
-      | tar -xJ -C /usr/local --strip-components=1; \
+    curl -fsSL -o /tmp/node.tar.xz \
+      "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    echo "${NODE_SHA256:?the pinned sha256 of the Node archive of this platform}  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+    rm -f /tmp/node.tar.xz; \
     node --version; npm --version; \
     dnf clean all; rm -rf /var/cache/dnf
 

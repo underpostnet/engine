@@ -40,8 +40,9 @@ node bin host load
 
 `sync` replaces the checkout with the engine release, for example
 `underpostnet/engine-cyberia-private`. `npm install` installs the packages its manifest declares:
-without them, the CLI does not load (`Cannot find package 'pngjs'`). `host load` loads the
-production host configuration.
+without them, the CLI does not load (`Cannot find package 'pngjs'`). A fleet sync replaces this
+checkout with the Core CLI: do this step again after one. `host load` loads the production host
+configuration.
 
 The `.env` that `host load` writes names the deploy of the host (`dd-core`), not the Cyberia deploy.
 Each `node bin/cyberia` command on the control node names the Cyberia deploy with
@@ -293,9 +294,9 @@ node bin/cyberia content lifecycle verify runtime-verify --cycle <cycle-id> \
   --env-path ./engine-private/conf/dd-cyberia/.env.production
 ```
 
-`RUN_QUIET_DEBUG=1` prints every line of the deploy. The reason must not contain quotes, `$`,
-backticks or backslashes. `runtime-verify` waits for every ready game server to report the new
-release: run it again until it passes. Then the cycle is `completed`. See
+`RUN_QUIET_DEBUG=1` prints every line of the deploy. The reason holds letters, digits,
+spaces and `._:/=,@+-` only, and does not start with `-`. `runtime-verify` waits for every ready
+game server to report the new release: run it again until it passes. Then the cycle is `completed`. See
 [Deploy a Cyberia release](deploy-a-release.md) for the stages of the deploy.
 
 ## Run the control node stages in one command

@@ -13,7 +13,7 @@ deploy_step() { shift; "$@"; }
   'host.sh': 'ENGINE_ROOT=/engine\n',
   'content-release.sh': `live_image() { echo engine:1; }
 apply_release_secret() { echo secret; return "\${SECRET_STATUS:-0}"; }
-release_job() { echo "job: $1 | $2 | $3"; }
+release_job() { local id="$1" image="$2"; shift 2; echo "job: $id | $image | $*"; }
 `,
 };
 
@@ -48,7 +48,7 @@ describe('deploy/dd-cyberia/player.sh', () => {
     const result = run(['player', ...args]);
     expect(result.status).toBe(0);
     expect(result.stdout.indexOf('secret')).toBeLessThan(result.stdout.indexOf('job:'));
-    expect(result.stdout).toContain(`job: player-${args[0]} | engine:1 | node bin/cyberia player ${args.join(' ')}`);
+    expect(result.stdout).toContain(`job: player-${args[0]} | engine:1 | player ${args.join(' ')}`);
   });
 
   it('stops before the Release Job when credential setup fails', () => {

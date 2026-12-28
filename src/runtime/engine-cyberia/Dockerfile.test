@@ -137,8 +137,8 @@ RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf 
 # Copy ONLY the scrubbed runtime tree — no .git, no token, no caches.
 COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
 
-RUN chmod +x /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh && \
-    /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh
+RUN chmod +x /home/dd/engine/packages/underpost-cli/scripts/rpmfusion-ffmpeg-setup.sh && \
+    /home/dd/engine/packages/underpost-cli/scripts/rpmfusion-ffmpeg-setup.sh
 
 # Explicit re-chown: PVC-backed mounts under src/client/public land here at
 # pod start and may override the COPY --chown above with root ownership.

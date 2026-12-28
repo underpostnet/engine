@@ -24,7 +24,7 @@ import {
 import { objectLayerIdentity } from '../../../api/object-layer/object-layer.identity.js';
 import { publishObjectLayerBundle } from '../../../api/object-layer/object-layer.ipfs.js';
 import { AtlasSpriteSheetStore } from '../../../api/atlas-sprite-sheet/atlas-sprite-sheet.store.js';
-import { resolveObjectLayer } from '../../../runtime/express/domain/object-layer-resolver.js';
+import { resolveObjectLayer } from '../../../api/object-layer/object-layer.resolver.js';
 import { CacheService } from '../../../runtime/express/storage/cache.js';
 import { DataQuery } from '../../../runtime/express/storage/data-query.js';
 
