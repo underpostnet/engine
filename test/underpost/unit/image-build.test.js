@@ -3,9 +3,9 @@ import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'path';
 import shell from 'shelljs';
-import Underpost from '../../../src/index.js';
-import UnderpostImage from '../../../src/cli/image.js';
-import { STAGED_CLI_PACKAGE } from '../../../src/server/build/package.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import UnderpostImage from '../../../packages/underpost-cli/src/cli/image.js';
+import { STAGED_CLI_PACKAGE } from '../../../packages/underpost-runtime/src/release.js';
 
 describe('image build', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -39,26 +39,36 @@ describe('image build', () => {
 describe('image build base images', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /** Builds a context holding `dockerfile`; podman holds the images in `held`. */
-  const build = (dockerfile, held = []) => {
-    const path = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'image-base-'));
-    fs.writeFileSync(nodePath.join(path, 'Dockerfile'), dockerfile);
+  const BASELINE = 'docker.io/rockylinux/rockylinux:9';
+
+  /** Records the podman commands while podman holds the images in `held`. */
+  const podman = (held) => {
     const commands = [];
     vi.spyOn(shell, 'exec').mockImplementation((command) => {
       commands.push(command);
       const missing = command.includes('image exists') && !held.some((image) => command.includes(`'${image}'`));
       return { code: missing ? 1 : 0, stdout: '', stderr: '', toString: () => '' };
     });
+    const after = (verb) =>
+      commands.filter((command) => command.includes(` ${verb} `)).map((command) => command.split(` ${verb} `)[1]);
+    return { commands, pulls: () => after('pull'), tags: () => after('tag') };
+  };
+
+  /** Builds a context holding `dockerfile`; podman holds the images in `held`. */
+  const build = (dockerfile, held = []) => {
+    const path = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'image-base-'));
+    fs.writeFileSync(nodePath.join(path, 'Dockerfile'), dockerfile);
+    const recorded = podman(held);
     try {
       UnderpostImage.API.build({ path, imageName: 'engine:v1' });
     } finally {
       fs.removeSync(path);
     }
-    return commands.filter((command) => command.includes(' pull ')).map((command) => command.split(' pull ')[1]);
+    return recorded;
   };
 
-  it('pulls the qualified base of every stage that is not held, before the build', () => {
-    const pulls = build(
+  it('pulls the baseline and the qualified base of every stage that is not held, before the build', () => {
+    const { commands, pulls } = build(
       [
         'ARG BUILD_MODE=RELEASE',
         'FROM golang:1.25 AS builder',
@@ -69,17 +79,35 @@ describe('image build base images', () => {
         'FROM source-${SOURCE} AS other',
       ].join('\n'),
     );
-    expect(pulls).toEqual([
+    expect(pulls()).toEqual([
+      `'${BASELINE}'`,
       `'docker.io/library/golang:1.25'`,
       `'docker.io/emscripten/emsdk:5.0.6'`,
       `'quay.io/org/base:1'`,
     ]);
+    const buildAt = commands.findIndex((command) => command.includes('podman build'));
+    expect(commands.findLastIndex((command) => command.includes(' pull '))).toBeLessThan(buildAt);
   });
 
-  it('skips a base that podman holds', () => {
-    expect(build('FROM golang:1.25\nFROM rockylinux/rockylinux:9', ['docker.io/library/golang:1.25'])).toEqual([
-      `'docker.io/rockylinux/rockylinux:9'`,
+  it('pulls a base once when the Dockerfile names the baseline, and skips a held base', () => {
+    const { pulls } = build('FROM golang:1.25\nFROM rockylinux/rockylinux:9 AS runtime', [
+      'docker.io/library/golang:1.25',
     ]);
+    expect(pulls()).toEqual([`'${BASELINE}'`]);
+  });
+
+  it('tags a pulled base under the short name the Dockerfile writes', () => {
+    const { pulls, tags } = build('FROM rockylinux/rockylinux:9 AS runtime', [BASELINE]);
+    expect(pulls()).toEqual([]);
+    expect(tags()).toEqual([`'${BASELINE}' 'rockylinux/rockylinux:9'`]);
+  });
+
+  it('ensures only the baseline without a Dockerfile', () => {
+    const { commands, pulls, tags } = podman(['rockylinux/rockylinux:9']);
+    UnderpostImage.API.ensureBaseImages();
+    expect(pulls()).toEqual([`'${BASELINE}'`]);
+    expect(tags()).toEqual([]);
+    expect(commands.some((command) => command.includes('podman build'))).toBe(false);
   });
 });
 
@@ -157,6 +185,42 @@ describe('container release', () => {
     expect(commands.some((command) => / ctr | podman save /.test(command))).toBe(false);
     expect(stagedAtBuild).toEqual([true]);
     expect(fs.existsSync(nodePath.join(checkout, STAGED_CLI_PACKAGE))).toBe(false);
+  });
+
+  it('passes the build arguments of a private build, and no build secret at all', () => {
+    const previous = process.env.GITHUB_USERNAME;
+    process.env.GITHUB_USERNAME = 'fixture-owner';
+    try {
+      const { run, commands } = release({
+        runtime: 'crio',
+        digests: ['localhost/cyberia-server@sha256:def'],
+        path: checkoutFactory(),
+        buildArgs: { WORKLOAD_COMMIT: REVISION },
+        buildSecrets: { github_token: 'build-secret-value' },
+      });
+      run();
+      const build = commands.find((command) => command.includes('podman build'));
+      expect(build).toContain(`--build-arg 'WORKLOAD_COMMIT=${REVISION}'`);
+      expect(build).not.toContain('--secret');
+    } finally {
+      if (previous === undefined) delete process.env.GITHUB_USERNAME;
+      else process.env.GITHUB_USERNAME = previous;
+    }
+  });
+
+  it('checks the local build before any other node gets it, and stops there on a throw', () => {
+    const checked = [];
+    const { run } = release({
+      runtime: 'crio',
+      digests: ['localhost/cyberia-server@sha256:def'],
+      path: checkoutFactory(),
+      check: (reference) => {
+        checked.push(reference);
+        throw new Error('not clean');
+      },
+    });
+    expect(run).toThrow('not clean');
+    expect(checked).toEqual([`localhost/cyberia-server:${REVISION}`]);
   });
 
   it('removes the staged CLI package when the checkout build fails', () => {
