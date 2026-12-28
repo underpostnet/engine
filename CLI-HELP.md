@@ -70,7 +70,7 @@
 | [`wireguard`](#underpost-wireguard) | Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in front of it. |
 | [`haproxy`](#underpost-haproxy) | Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as `underpost wireguard`). |
 | [`vultr`](#underpost-vultr) | Meters the edge VPS bandwidth against its Vultr plan quota and blocks egress before overage accrues. |
-| [`sandbox`](#underpost-sandbox) | The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. It never resets a cluster, a database or a volume, and never stops a process it did not start. |
+| [`sandbox`](#underpost-sandbox) | The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. Only reset removes a cluster or data, and nothing stops a process the sandbox did not start. |
 | [`namespace`](#underpost-namespace) | Kubernetes placement from engine-private/deploy/conf.cluster.json: the context, the DNS domain and the namespace of each resource, the live cluster against it, and its migration. Capture is not a backup. Only migrate moves a resource: it deletes the source installation, installs it again in its destination and restarts its consumers, one unit at a time; until a unit is ready in its destination every command reaches its source. Nothing here deletes a namespace or rewrites an environment file. |
 | [`tls`](#underpost-tls) | TLS lifecycle: the ACME ClusterIssuer, the cert-manager Certificates, the TLS Secrets and self-signed TLS of the hosts the deployments declare. environments.<env>.tls of conf.cluster.json sets the mode. It never deletes a Certificate or a TLS Secret to renew it, and never changes a workload. |
 | [`ingress`](#underpost-ingress) | Routing: which deployment declares each host, the Gateway or HTTPProxy that serves it, and the routing objects a deployment leaves where it no longer runs. It never removes a shared object or one it cannot prove it owns. |
@@ -1177,9 +1177,9 @@ Manages Kubernetes clusters, defaulting to Kind cluster initialization.
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
 | `--calico-node-internal-ip` | Sets the Calico node address of a kubeadm cluster to the Kubernetes node InternalIP and restarts calico-node. |
 | `--info-capacity` | Prints the allocatable CPU and memory of --node-name, or of this node. It changes nothing. |
-| `--reset` | Removes the cluster runtime of this host: the kubeadm or K3s state, or with --kind the one Kind cluster --kind-cluster names. |
-| `--kind-cluster <name>` | For --reset --kind: the one Kind cluster to delete. The current context must be kind-<name> and reach its API server; no other Kind cluster changes. |
-| `--reset-mongodb` | Performs a hard cleanup of only MongoDB-related resources (StatefulSet, PVCs/PVs, Secrets, ConfigMaps, caches) without restarting the whole node. Combined with --mongodb it instead wipes the retained hostPath volumes as part of that deploy, so the replica set starts from empty data. |
+| `--reset` | Removes one cluster of this host: the Kind cluster --kind-cluster names, or with --kubeadm or --k3s the state of that runtime. |
+| `--kind-cluster <name>` | For --reset: the one Kind cluster to delete (default kind). The context must be kind-<name> and reach its API server; no other Kind cluster changes. |
+| `--reset-mongodb` | Performs a hard cleanup of only MongoDB-related resources (StatefulSet, PVCs/PVs, Secrets, ConfigMaps, caches) without restarting the whole node. Combined with --mongodb it instead wipes the retained hostPath volumes as part of that deploy, so the replica set starts from empty data. Combined with --reset of a Kind cluster, the MongoDB data of this host goes with the cluster; without it, that data stays. |
 | `--mariadb` | Initializes the cluster with a MariaDB statefulset. |
 | `--mysql` | Initializes the cluster with a MySQL statefulset. |
 | `--mongodb` | Initializes the cluster with a MongoDB statefulset. |
@@ -1198,6 +1198,7 @@ Manages Kubernetes clusters, defaulting to Kind cluster initialization.
 | `--node-name <k8s-node-name>` | The Kubernetes node of every resource this run installs; overrides the scheduling of conf.cluster.json. |
 | `--cert-manager` | Installs cert-manager and reconciles the Let's Encrypt ClusterIssuer (node bin tls issuer reconcile). |
 | `--dedicated-gpu` | Initializes the cluster with dedicated GPU base resources and environment settings. |
+| `--kind` | Acts on a Kind cluster: the default without --kubeadm and --k3s. |
 | `--kubeadm` | Initializes the cluster using kubeadm for control plane management. |
 | `--pod-network-cidr <cidr>` | Sets custom pod network CIDR for kubeadm cluster initialization (defaults to "192.168.0.0/16"). |
 | `--control-plane-endpoint <endpoint>` | The <host>:<port> of the API server for kubeadm cluster initialization. Without it, kubeadm uses the advertise address of this host. |
@@ -2054,7 +2055,7 @@ Meters the edge VPS bandwidth against its Vultr plan quota and blocks egress bef
 
 ## underpost sandbox
 
-The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. It never resets a cluster, a database or a volume, and never stops a process it did not start.
+The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. Only reset removes a cluster or data, and nothing stops a process the sandbox did not start.
 
 **Usage:** `underpost sandbox [options] <operation> [cluster-name]`
 
@@ -2062,7 +2063,7 @@ The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed o
 
 | Argument | Description |
 | --- | --- |
-| `operation` | up: create the Kind cluster when it is missing, provision MongoDB and Valkey when they are missing, and hold their loopback forwards until Ctrl+C; dev: up, then the API, client and path proxy development servers of --deploy-id; status: the identity, session and service checks (JSON); down: stop the session. |
+| `operation` | up: create the Kind cluster when it is missing, provision MongoDB and Valkey when they are missing, and hold their loopback forwards until Ctrl+C; dev: up, then the API, client and path proxy development servers of --deploy-id; status: the identity, session and service checks (JSON); down: stop the session and keep the cluster; reset: stop the session and delete the Kind cluster. |
 | `cluster-name` | The Kind cluster of the Development Sandbox. (default: "kind") |
 
 ### Options
@@ -2083,6 +2084,7 @@ The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed o
 | `--namespace-envoy-gateway <namespace>` | The namespace of Envoy Gateway; overrides conf.cluster.json. |
 | `--namespace-cert-manager <namespace>` | The namespace of cert-manager; overrides conf.cluster.json. |
 | `--namespace <namespace>` | The namespace of the sandbox services; without it, the development section of conf.cluster.json places each one. |
+| `--reset-mongodb` | For reset: also removes the MongoDB data of the cluster from this host. Without it, that data stays and the next up starts on it. |
 | `--ipfs` | For up: also provision and expose the IPFS Cluster (API 5001, Cluster API 9094, gateway 8080). |
 | `--deploy-id <deploy-id>` | For dev: the deployment (default dd-default). |
 | `--sub-conf <sub-conf>` | For dev: the server sub-configuration (default local). |
@@ -2409,8 +2411,6 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 | `--pod-name <pod-name>` | Waits for this cluster object to reach --pod-status instead of running tests. |
 | `--pod-status <pod-status>` | Status --pod-name waits for (default: "Running"). |
 | `--kind-type <kind-type>` | Kind --pod-name queries (default: "pods"). |
-| `--playwright <script>` | Runs this Playwright script in the cluster and copies the file it writes to the host, instead of running tests. |
-| `--artifact <pod-path[,host-path]>` | For --playwright: the file the script writes, and its host copy. |
 | `-h, --help` | display help for command |
 
 ---
