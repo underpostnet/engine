@@ -42,9 +42,9 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -52,7 +52,7 @@ jobs:
           dnf install nodejs -y
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Set git global credentials
         env:
@@ -86,6 +86,7 @@ jobs:
           rm -rf ./.git
           mv ../engine-core.git ./.git
           mv ../engine/engine-private ./engine-private
+          # The assembled product has a new manifest: this install resolves its lockfile.
           npm install
           node bin new --default-conf --deploy-id dd-core
           mv ./underpost.config.dd-core.js ./underpost.config.js

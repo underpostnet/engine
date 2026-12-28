@@ -34,9 +34,9 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -45,7 +45,7 @@ jobs:
 
       - name: Install dependencies and set repo configuration
         run: |
-          npm install
+          npm ci
           node ./bin package --rename @underpostnet/underpost
           node ./bin package --set-repo underpostnet/pwa-microservices-template-ghpkg
 
@@ -56,18 +56,7 @@ jobs:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
           CHANGE_SUMMARY: ${{ github.event.head_commit.message }}
-        run: |
-          CHANGE_SUMMARY=$(node ./bin release --change-summary --fallback "update package")
-          CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node ./bin release --change-summary --format message)
-          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
-          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
-          {
-            echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<$DELIMITER"
-            echo "$CHANGE_MESSAGE"
-            echo "$DELIMITER"
-          } >> "$GITHUB_ENV"
-          echo "[INFO] Change summary: $CHANGE_SUMMARY"
+        run: node ./bin release --change-summary --fallback "update package" --github-env
 
       - name: Set git global credentials
         env:
@@ -120,9 +109,9 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -130,7 +119,7 @@ jobs:
           dnf install nodejs -y
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Resolve canonical github package repo
         env:
@@ -152,18 +141,7 @@ jobs:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
           CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
-        run: |
-          CHANGE_SUMMARY=$(node bin release --change-summary --fallback "Update canonical github package repo")
-          CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
-          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
-          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
-          {
-            echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<$DELIMITER"
-            echo "$CHANGE_MESSAGE"
-            echo "$DELIMITER"
-          } >> "$GITHUB_ENV"
-          echo "[INFO] Change summary: $CHANGE_SUMMARY"
+        run: node bin release --change-summary --fallback "Update canonical github package repo" --github-env
 
       - name: Set git global credentials
         env:

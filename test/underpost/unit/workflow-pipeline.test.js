@@ -156,6 +156,27 @@ describe('workflow security', () => {
         expect(line.trim(), file).to.match(/uses: [\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
   });
 
+  it('never deploys from a publication: a deployment is its own request', () => {
+    const publishers = workflows.filter(({ source }) => /\bnpm publish\b/.test(source));
+    expect(publishers.length).to.be.greaterThan(0);
+    for (const { file, source } of publishers)
+      expect(source, file).to.not.match(/(github dispatch|uses:)[^\n]*\.cd\.yml/);
+  });
+
+  it('trusts the checkout path in Git, never every directory', () => {
+    for (const { file, source } of workflows) {
+      expect(source, file).to.not.match(/safe\.directory\s+['"]?\*/);
+      for (const [line] of source.matchAll(/^.*safe\.directory.*$/gm))
+        expect(line.trim(), file).to.equal('run: git config --global --add safe.directory "$GITHUB_WORKSPACE"');
+    }
+  });
+
+  it('installs a checkout from its committed lockfile', () => {
+    for (const { file, document } of workflows)
+      for (const [id, job] of Object.entries(document.jobs ?? {}))
+        for (const { run } of job.steps ?? []) expect(run?.trim(), `${file}#${id}`).to.not.equal('npm install');
+  });
+
   it('never expands a pull request title or body, or a dispatch input, inside a run script', () => {
     const untrusted = /\$\{\{[^}]*(github\.event\.(inputs|pull_request|issue|head_commit)\.|github\.head_ref)[^}]*\}\}/;
     for (const { file, document } of workflows)
@@ -174,5 +195,22 @@ describe('workflow security', () => {
     const runs = protocol.steps.map(({ run }) => run ?? '').join('\n');
     expect(runs).to.include('node bin github pr-check --branch="$PR_BRANCH" --title="$PR_TITLE" --body="$PR_BODY"');
     expect(runs).to.not.match(/\b(push|dispatch|publish|deploy)\b/);
+  });
+
+  it('runs a Node 26 lane with a read-only token, native packages first', () => {
+    const lane = workflow('pull-request.ci.yml').document.jobs['node-26'];
+    expect(lane.permissions).to.deep.equal({ contents: 'read' });
+    expect(lane.steps.find(({ uses }) => uses?.startsWith('actions/setup-node@')).with['node-version']).to.equal(
+      '26.x',
+    );
+    expect(lane.steps.find(({ uses }) => uses?.startsWith('actions/checkout@')).with['persist-credentials']).to.equal(
+      false,
+    );
+    const runs = lane.steps.map(({ run }) => run ?? '');
+    expect(runs).to.include('npm ci');
+    expect(runs.findIndex((run) => run.includes("import('sharp')"))).to.be.lessThan(
+      runs.findIndex((run) => run.includes('node bin test')),
+    );
+    expect(runs.join('\n')).to.not.match(/\b(push|dispatch|publish|deploy)\b|secrets\./);
   });
 });

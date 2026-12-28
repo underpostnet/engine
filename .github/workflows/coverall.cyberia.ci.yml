@@ -37,9 +37,9 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -59,7 +59,7 @@ jobs:
           echo "UNDERPOST_MONGOD_BIN=/opt/mongodb-linux-x86_64-rhel93-8.0.14/bin/mongod" >> "$GITHUB_ENV"
 
       - name: Install project dependencies
-        run: npm install
+        run: npm ci
 
       # The cyberia tier imports the packages its catalog pins, which the engine manifest
       # does not carry.
