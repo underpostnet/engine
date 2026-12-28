@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Underpost bare-metal workflow profile",
+  "description": "A reusable provisioning capability. Its file name is its id. It names no machine, address, MAC or disk.",
+  "type": "object",
+  "required": ["type", "architecture", "os", "system"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "enum": ["iso-ram", "chroot-container"] },
+    "architecture": { "enum": ["amd64", "arm64"] },
+    "os": {
+      "type": "object",
+      "required": ["distribution", "version", "release", "repositories", "gpgKey"],
+      "additionalProperties": false,
+      "properties": {
+        "distribution": { "const": "rocky" },
+        "version": { "const": 9 },
+        "release": { "type": "string", "pattern": "^9\\.[0-9]{1,2}$" },
+        "repositories": {
+          "type": "object",
+          "required": ["baseos", "appstream"],
+          "additionalProperties": false,
+          "properties": { "baseos": { "$ref": "#/$defs/httpsUrl" }, "appstream": { "$ref": "#/$defs/httpsUrl" } }
+        },
+        "bootIso": { "$ref": "#/$defs/pinnedFile" },
+        "gpgKey": {
+          "type": "object",
+          "required": ["url", "fingerprint"],
+          "additionalProperties": false,
+          "properties": {
+            "url": { "$ref": "#/$defs/httpsUrl" },
+            "fingerprint": { "type": "string", "pattern": "^[0-9A-F]{40}$" }
+          }
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "required": ["selectionPolicy", "onAmbiguous"],
+      "additionalProperties": false,
+      "properties": { "selectionPolicy": { "const": "primary-internal-v1" }, "onAmbiguous": { "const": "fail" } }
+    },
+    "rootfs": {
+      "type": "object",
+      "required": ["image", "tftpPrefix", "menuentry", "interface"],
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
+        },
+        "tftpPrefix": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "menuentry": { "type": "string", "pattern": "^[A-Za-z0-9 .()_-]{1,120}$" },
+        "interface": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,14}$" },
+        "firmware": { "$ref": "#/$defs/pinnedFile" }
+      }
+    },
+    "system": { "$ref": "#/$defs/system" }
+  },
+  "$defs": {
+    "httpsUrl": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/\\S*$" },
+    "pinnedFile": {
+      "type": "object",
+      "required": ["url", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "url": { "$ref": "#/$defs/httpsUrl" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timezone": { "type": "string", "pattern": "^[A-Za-z0-9_+-]{1,32}(/[A-Za-z0-9_+-]{1,32}){0,2}$" },
+        "keyboard": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" }
+      }
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Underpost node document",
+  "description": "engine-private/deploy/nodes/<node-id>.json: the identity of one machine. Its provisioning section is the physical identity, the selected workflow profile, the disk authorization and the MAAS-reserved management address.",
+  "type": "object",
+  "required": ["role"],
+  "additionalProperties": false,
+  "properties": {
+    "role": {
+      "enum": ["hub", "control", "worker", "workstation"]
+    },
+    "lifecycle": {
+      "description": "commissioning: the fleet probes, repairs, syncs and places the node only when a command names it. Without it the node is in service.",
+      "enum": ["commissioning"]
+    },
+    "hubHost": {
+      "type": "string"
+    },
+    "peerId": {
+      "type": "string"
+    },
+    "kubernetesNodeName": {
+      "type": "string"
+    },
+    "sshPort": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "sshHostKeys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "provisioning": {
+      "type": "object",
+      "required": ["machine", "disk", "network"],
+      "additionalProperties": false,
+      "properties": {
+        "workflow": {
+          "$ref": "deployment.schema.json#/$defs/profileId"
+        },
+        "workflowStatus": {
+          "enum": ["verified", "incomplete"]
+        },
+        "machine": {
+          "type": "object",
+          "required": ["macAddresses"],
+          "additionalProperties": false,
+          "properties": {
+            "macAddresses": {
+              "type": "array",
+              "items": {
+                "$ref": "deployment.schema.json#/$defs/mac"
+              }
+            },
+            "maasSystemId": {
+              "type": "string",
+              "pattern": "^[a-z0-9]{4,16}$"
+            },
+            "architecture": {
+              "description": "The CPU architecture MAAS records for a node that runs no workflow profile, such as a live control plane.",
+              "enum": ["amd64", "arm64"]
+            }
+          }
+        },
+        "disk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "byId": {
+              "type": "string",
+              "pattern": "^/dev/disk/by-id/[A-Za-z0-9._:-]+$"
+            },
+            "action": {
+              "const": "wipe-and-install"
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "managementAddress": {
+              "$ref": "deployment.schema.json#/$defs/ipv4"
+            }
+          }
+        }
+      }
+    }
+  }
+}

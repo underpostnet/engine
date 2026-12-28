@@ -7,7 +7,7 @@ set -euo pipefail
 
 VACUUM_SIZE="200M"          # journalctl vacuum target
 LARGE_LOG_SIZE="+100M"      # threshold for truncation (find syntax)
-TMP_AGE_DAYS=1              # remove files older than this from /tmp and /var/tmp
+TMP_AGE_HOURS=24            # remove unused entries of /tmp and /var/tmp older than this
 CACHE_AGE_DAYS=5           # remove caches older than this from /var/cache
 KEEP_KERNELS=2              # keep this many latest kernels
 REMOVE_OPT=0                # ALWAYS allow removing /opt entries (user requested)
@@ -26,7 +26,7 @@ fi
 log "=== Starting Rocky Linux 9 automated cleanup (batch mode) ==="
 log "Command line: $0 $*"
 log "REMOVE_OPT=$REMOVE_OPT"
-log "VACUUM_SIZE=$VACUUM_SIZE, LARGE_LOG_SIZE=$LARGE_LOG_SIZE, TMP_AGE_DAYS=$TMP_AGE_DAYS, CACHE_AGE_DAYS=$CACHE_AGE_DAYS"
+log "VACUUM_SIZE=$VACUUM_SIZE, LARGE_LOG_SIZE=$LARGE_LOG_SIZE, TMP_AGE_HOURS=$TMP_AGE_HOURS, CACHE_AGE_DAYS=$CACHE_AGE_DAYS"
 
 # Report current disk usage
 log "Disk usage before cleanup:"
@@ -50,10 +50,10 @@ find /var/log -type f -size "$LARGE_LOG_SIZE" -print0 2>/dev/null | while IFS= r
     : > "$f" || echo "Failed to truncate $f"
 done
 
-# 4) Clean /tmp and /var/tmp older than TMP_AGE_DAYS
-log "Removing files older than ${TMP_AGE_DAYS} days from /tmp and /var/tmp..."
-find /tmp -mindepth 1 -mtime +"$TMP_AGE_DAYS" -print0 2>/dev/null | xargs -0r rm -rf --
-find /var/tmp -mindepth 1 -mtime +"$TMP_AGE_DAYS" -print0 2>/dev/null | xargs -0r rm -rf --
+# 4) Clean what no process uses in /tmp and /var/tmp
+log "Removing entries unused for ${TMP_AGE_HOURS} hours from /tmp and /var/tmp..."
+CLI="$(dirname "$(readlink -f "$0")")/../bin/index.js"
+node "$CLI" tmp --apply --min-age "$TMP_AGE_HOURS" || log "The cleanup of the temporary directories failed"
 
 # 5) Clean /var/cache older than CACHE_AGE_DAYS (but not all cache immediately)
 log "Removing entries in /var/cache older than ${CACHE_AGE_DAYS} days..."

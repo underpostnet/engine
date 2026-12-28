@@ -56,8 +56,13 @@ fi
 # RHEL/Rocky only. An underpost node is an SELinux-Enforcing RHEL host: the storage labeling,
 # the systemd units and the CRI bring-up below are all written against that policy, so a
 # package manager that is merely present is not evidence the rest of this script applies.
-# Commissioning a Debian/Ubuntu machine that is not an underpost node is `underpost baremetal`.
 # ---------------------------------------------------------------------------
+# A K3s membership never runs on a kubeadm node: a bare-metal kubeadm member holds /etc/kubernetes/kubelet.conf.
+if [ -e /etc/kubernetes/kubelet.conf ] || [ -e /etc/kubernetes/admin.conf ]; then
+    echo "ERROR: this node is a kubeadm cluster member: a K3s membership refuses it" >&2
+    exit 1
+fi
+
 if ! command -v dnf >/dev/null 2>&1; then
     echo "ERROR: underpost nodes are RHEL/Rocky only; dnf was not found" >&2
     exit 1

@@ -1,0 +1,21 @@
+{
+  "profiles": ["rocky9-amd64-iso-ram", "rocky9-arm64-chroot-nfs"],
+  "maas": {
+    "controller": "provisioning-controller",
+    "bootstrapHttpServerPort": 8888
+  },
+  "network": {
+    "subnet": "192.0.2.0/24",
+    "gateway": "192.0.2.1",
+    "dnsServers": ["192.0.2.1"],
+    "reservations": { "start": "192.0.2.100", "end": "192.0.2.149" },
+    "dynamicRange": { "start": "192.0.2.150", "end": "192.0.2.199" },
+    "dhcpAuthority": "maas",
+    "egress": "lan-gateway",
+    "isolation": "shared-lan"
+  },
+  "system": {
+    "timezone": "UTC",
+    "keyboard": "us"
+  }
+}
