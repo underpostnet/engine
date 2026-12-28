@@ -45,7 +45,7 @@ const definition = {
   data: { item: { id: 'hatchet', type: 'weapon' }, stats: {} },
 };
 const { cid } = objectLayerDomain ? objectLayerIdentity(definition) : {};
-const consumer = { host: 'services.cyberiaonline.com', path: '/', consumes: { 'object-layer': 'object-layer' } };
+const consumer = { host: 'studio.cyberiaonline.com', path: '/', consumes: { 'object-layer': 'object-layer' } };
 
 let calls = [];
 const respond = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -162,16 +162,16 @@ describe('cross-domain credentials', () => {
 
   it('acts as a moderator of the receiving host, never as a user', () => {
     const principal = servicePrincipal(
-      { headers: { 'x-domain-origin': 'services.cyberiaonline.com<script>' } },
+      { headers: { 'x-domain-origin': 'studio.cyberiaonline.com<script>' } },
       {
         host: 'objectlayer.org',
         path: '/',
       },
     );
     expect(principal).toEqual({
-      _id: 'service:services.cyberiaonline.comscript',
+      _id: 'service:studio.cyberiaonline.comscript',
       role: 'moderator',
-      username: 'services.cyberiaonline.comscript',
+      username: 'studio.cyberiaonline.comscript',
       host: 'objectlayer.org',
       path: '/',
       service: true,
@@ -188,7 +188,7 @@ describe('documentation ownership', () => {
       const authenticate = (req, res, next) => next();
       const documented = (consumes) => {
         const context = testApiContext(ApiModule, {
-          host: 'services.cyberiaonline.com',
+          host: 'studio.cyberiaonline.com',
           authenticate,
           consumes,
           extension,
@@ -303,7 +303,7 @@ describe.skipIf(!objectLayerDomain)('one canonical writer', () => {
       ...content,
       ...objectLayerIdentity(content),
       origin: 'canonical',
-      createdBy: 'service:services.cyberiaonline.com',
+      createdBy: 'service:studio.cyberiaonline.com',
       createdAt: '2026-10-27T00:00:00.000Z',
     };
     /** The fields of `stored` an inclusion projection keeps. */
@@ -395,7 +395,7 @@ describe('local domain addresses', () => {
     'www.underpost.net': { '/': { apis: ['core'] } },
     'objectlayer.org': { '/': { apis: ['object-layer'] }, '/docs': { apis: [], singleReplica: true } },
     'itemledger.com': { '/': { apis: ['item-ledger'] } },
-    'services.cyberiaonline.com': {
+    'studio.cyberiaonline.com': {
       '/': { apis: ['object-layer', 'cyberia-instance'], consumes: { 'object-layer': 'object-layer' }, peer: true },
     },
   };
@@ -418,10 +418,10 @@ describe('local domain addresses', () => {
     process.env.PORT = '4000';
     deploy.conf = conf;
     const ports = hostPortsFactory(conf);
-    expect(domainOrigin('cyberia-instance')).toBe(`http://127.0.0.1:${ports['services.cyberiaonline.com/']}`);
-    expect(domainHost('cyberia-instance')).toBe('services.cyberiaonline.com');
-    vi.stubEnv('CYBERIA_INSTANCE_API_ORIGIN', 'https://services.cyberiaonline.com');
-    expect(domainOrigin('cyberia-instance')).toBe('https://services.cyberiaonline.com');
+    expect(domainOrigin('cyberia-instance')).toBe(`http://127.0.0.1:${ports['studio.cyberiaonline.com/']}`);
+    expect(domainHost('cyberia-instance')).toBe('studio.cyberiaonline.com');
+    vi.stubEnv('CYBERIA_INSTANCE_API_ORIGIN', 'https://studio.cyberiaonline.com');
+    expect(domainOrigin('cyberia-instance')).toBe('https://studio.cyberiaonline.com');
     expect(domainOrigin('cyberia')).toBe('');
   });
 
@@ -448,8 +448,8 @@ describe('local domain addresses', () => {
     process.env.PORT = '4000';
     const ports = hostPortsFactory(conf);
     expect(localHostAddress(conf, 'objectlayer.org')).toBe(`localhost:${ports['objectlayer.org/']}`);
-    expect(localHostAddress(conf, 'services.cyberiaonline.com', '/peer')).toBe(
-      `localhost:${ports['services.cyberiaonline.com/peer']}`,
+    expect(localHostAddress(conf, 'studio.cyberiaonline.com', '/peer')).toBe(
+      `localhost:${ports['studio.cyberiaonline.com/peer']}`,
     );
     expect(localHostAddress(conf, 'objectlayer.org', '/docs')).toBe('');
     expect(localHostAddress(conf, 'cryptokoyn.net')).toBe('');

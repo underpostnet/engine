@@ -27,15 +27,15 @@ const { ObjectLayerService } = await import('../../../src/api/object-layer/objec
 const owner = new Types.ObjectId();
 const admin = { _id: String(new Types.ObjectId()), role: 'admin' };
 const other = { _id: String(new Types.ObjectId()), role: 'moderator' };
-const service = { _id: 'service:services.cyberiaonline.com', role: 'moderator', service: true };
+const service = { _id: 'service:studio.cyberiaonline.com', role: 'moderator', service: true };
 const authority = { host: 'objectlayer.org', path: '/', consumes: {} };
-const consumer = { host: 'services.cyberiaonline.com', path: '/', consumes: { 'object-layer': 'object-layer' } };
+const consumer = { host: 'studio.cyberiaonline.com', path: '/', consumes: { 'object-layer': 'object-layer' } };
 
 describe('owner or admin', () => {
   it('lets the owner and an admin act, as a user id or as a domain principal', () => {
     expect(() => assertOwnerOrAdmin({ _id: String(owner), role: 'user' }, owner)).not.toThrow();
     expect(() => assertOwnerOrAdmin(admin, owner)).not.toThrow();
-    expect(() => assertOwnerOrAdmin(service, 'service:services.cyberiaonline.com')).not.toThrow();
+    expect(() => assertOwnerOrAdmin(service, 'service:studio.cyberiaonline.com')).not.toThrow();
   });
 
   it('refuses everyone else with 403, and a resource with no owner to all but an admin', () => {
