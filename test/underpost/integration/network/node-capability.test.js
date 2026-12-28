@@ -25,6 +25,7 @@ import {
   assertRoleCapability,
   nodeCapabilitiesOf,
   roleHasCapability,
+  runsCollectorService,
 } from '../../../../packages/underpost-runtime/src/edge.js';
 import { engineMirrorContentsFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
 
@@ -211,6 +212,12 @@ describe('the import of a release image is a capability of each host of a Kubern
       'hypervisor',
     ]);
     expect(roleHasCapability('hypervisor', 'kubernetes-node')).to.equal(false);
+  });
+});
+
+describe('the host metrics collector runs as a service where no DaemonSet reaches', () => {
+  it('belongs to a hub and a hypervisor', () => {
+    expect(NODE_ROLES.filter(runsCollectorService)).to.deep.equal(['hub', 'hypervisor']);
   });
 });
 

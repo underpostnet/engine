@@ -1763,6 +1763,7 @@ Manages health server monitoring, the cluster observability stack, and host dash
 | `--promote` | Promotes the deployment after monitoring. |
 | `--observability` | Deploys or converges the cluster observability stack (Prometheus, Alertmanager, Blackbox Exporter, Grafana), ensuring the Gateway API metrics source and local-path storage provisioner are ready. |
 | `--sync-prom` | Regenerates the scrape configuration, alert rules and Alertmanager route from the live deploy configuration and event registry, applies Grafana admin credentials, then reloads or rolls only the affected component. |
+| `--metrics-access <file>` | Stores the access of Prometheus to the LXD metrics of a hypervisor; - reads stdin. baremetal --cluster-access sends it to the control node, and the next sync of the stack uses it. |
 | `--events <event-ids>` | Comma-separated event ids to provision; empty provisions every registered event. |
 | `--webhook-url <url>` | URL Alertmanager delivers events to (defaults to the node address of `event --serve`). |
 | `--extra-targets <targets>` | Comma-separated additional "host:port" scrape targets. |
@@ -1917,7 +1918,7 @@ Manages the WireGuard L3 hub-and-spoke transport and the HAProxy edge gateway in
 | `--connect-uri` | Prints the SSH command that reaches each node named by --nodes: the account and linked ssh-login key the policy gives this host for the node document and its management address. Empty --nodes lists the whole fleet. |
 | `--copy` | Copies the --connect-uri or --wireguard-key output to the clipboard instead of printing it. |
 | `--cmd <command>` | One Underpost CLI invocation (words without the program name, e.g. "auth whoami") to send to the executor of each selected node. Each node decides it for the fleet-sync binding, which never runs a root-only operation such as auth reconcile. |
-| `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hub nodes, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
+| `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hubs and hypervisors, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
 | `--node-exporter-host <address>` | With --node-exporter: installs the collector on this node, bound to this tunnel address. |
 | `--repo-engine <repo>` | The private control-plane source --sync pulls from, as owner/repo or a clone URL. Defaults to engine-control-private of the configured account; no other repository is accepted. |
 | `--repo-engine-private <repo>` | The private configuration --sync pulls from, as owner/repo or a clone URL. Defaults to engine-private of the configured account; no other repository is accepted. |
@@ -1996,7 +1997,7 @@ Manages the HAProxy edge gateway over the WireGuard transport (same subsystem as
 | `--connect-uri` | Prints the SSH command that reaches each node named by --nodes: the account and linked ssh-login key the policy gives this host for the node document and its management address. Empty --nodes lists the whole fleet. |
 | `--copy` | Copies the --connect-uri or --wireguard-key output to the clipboard instead of printing it. |
 | `--cmd <command>` | One Underpost CLI invocation (words without the program name, e.g. "auth whoami") to send to the executor of each selected node. Each node decides it for the fleet-sync binding, which never runs a root-only operation such as auth reconcile. |
-| `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hub nodes, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
+| `--node-exporter` | Provisions the host metrics collector as a systemd service on the selected hubs and hypervisors, bound to their tunnel address, so machines outside the cluster report hardware metrics like every cluster node. |
 | `--node-exporter-host <address>` | With --node-exporter: installs the collector on this node, bound to this tunnel address. |
 | `--repo-engine <repo>` | The private control-plane source --sync pulls from, as owner/repo or a clone URL. Defaults to engine-control-private of the configured account; no other repository is accepted. |
 | `--repo-engine-private <repo>` | The private configuration --sync pulls from, as owner/repo or a clone URL. Defaults to engine-private of the configured account; no other repository is accepted. |
@@ -2537,7 +2538,7 @@ Manages the MAAS control server of this host, its management network and MAAS in
 | `--topology-show` | For a hypervisor: the declared cluster, network and VMs, the state of its newest signed topology plan with the file of its run log, how the live VMs differ, the nodes of its cluster, and its MAAS VM host. It changes nothing. |
 | `--topology-plan` | For a hypervisor, as the root-workstation authority: checks the declared topology and the capacity of the live host, pins the digest of the VM image, and signs the plan. A plan that holds the topology stays. |
 | `--topology-reconcile` | For a hypervisor: prints --topology-show. --apply runs the stages of the signed plan from the next one of its record: LXD, the VM network, the VMs with their identities, and the K3s cluster. It works in the LXD project underpost-k3s only, changes no VM that exists, and gives MAAS the hypervisor and its VMs to read. The run log keeps the output of each stage. --enroll runs it after the operating system is ready. |
-| `--cluster-access <node>` | For a hypervisor, as the root-workstation authority: gives root of this node the administrator access to the K3s cluster of the hypervisor, over the WireGuard tunnel. The kubeconfig context has the id of the cluster. Run it again once a year: K3s renews its certificate. |
+| `--cluster-access <node>` | For a hypervisor, as the root-workstation authority: gives root of this node the administrator access to the K3s cluster of the hypervisor, over the WireGuard tunnel. The kubeconfig context has the id of the cluster. The control node also gets the access of Prometheus to the LXD metrics of the hypervisor. Run it again once a year: K3s renews its certificate. |
 | `--topology-remove <names>` | With --topology-reconcile --apply: first deletes these VMs and unused volumes of the LXD project underpost-k3s, separated by commas. A declared VM is then made again and joins its cluster. The server VM of a live cluster is refused. |
 | `--disk-action <action>` | With --configure of an iso-ram profile: wipe-and-install, the explicit approval to erase the internal disk. |
 | `--disk-by-id <path>` | With --configure of an iso-ram profile: the /dev/disk/by-id name of the disk to install, for a machine with more than one internal disk. Without it, the installer takes the only internal disk, or it stops. |

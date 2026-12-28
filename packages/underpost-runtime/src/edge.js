@@ -68,7 +68,13 @@ const NODE_CAPABILITIES = Object.freeze({
     'release-import',
     'node-metrics',
   ]),
-  hypervisor: Object.freeze(['host-configuration', 'wireguard-spoke', 'fleet-member', 'release-import']),
+  hypervisor: Object.freeze([
+    'host-configuration',
+    'wireguard-spoke',
+    'fleet-member',
+    'release-import',
+    'node-metrics',
+  ]),
   workstation: Object.freeze(['host-configuration', 'wireguard-spoke']),
 });
 
@@ -136,6 +142,14 @@ const assertNodeCapability = ({ node, capability, operation }) => {
  * @returns {boolean} True when the role holds it; false for an unknown role.
  */
 const roleHasCapability = (role, capability) => (NODE_CAPABILITIES[role] || []).includes(capability);
+
+/**
+ * Whether a role runs the host metrics collector as a service: no DaemonSet of the cluster reaches it.
+ * @param {string} role - One of {@link NODE_ROLES}.
+ * @returns {boolean} True for a hub and a hypervisor.
+ */
+const runsCollectorService = (role) =>
+  roleHasCapability(role, 'node-metrics') && !roleHasCapability(role, 'kubernetes-node');
 
 /**
  * Refuses an operation the role does not hold the capability for. An unknown role holds nothing.
@@ -222,5 +236,6 @@ export {
   hostAddressesFactory,
   nodeCapabilitiesOf,
   roleHasCapability,
+  runsCollectorService,
   tunnelAddressFactory,
 };

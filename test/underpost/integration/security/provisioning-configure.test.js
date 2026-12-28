@@ -552,7 +552,7 @@ describe.skipIf(!state.uid)('the declaration of a node', () => {
     expect(document('nodes/node-1.json').lifecycle).toBe('commissioning');
     expect(vmKeys()).toEqual(['key-k3s-control']);
     // MAAS reads the host also while its topology waits.
-    expect(world.maasAccess).toMatchObject({ certificate: CERTIFICATE, controller: '192.0.2.2' });
+    expect(world.readers.maas).toMatchObject({ certificate: CERTIFICATE, source: '192.0.2.2' });
 
     world.hub = ['k3s-control'];
     expect((await run()).record.state).toBe('ready');

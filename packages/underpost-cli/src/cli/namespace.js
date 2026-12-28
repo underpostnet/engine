@@ -1796,6 +1796,19 @@ class UnderpostNamespace {
     },
 
     /**
+     * The further clusters of an environment whose VMs exist, each with its deployments and its identity.
+     * @param {{environment?:string, options?:Object, path?:string}} [params]
+     * @returns {Array<{clusterId:string, deployIds:string[], cluster:{fingerprint:string, servers:string[]}}>}
+     * @memberof UnderpostNamespace
+     */
+    furtherClusters({ environment, options = {}, path = CLUSTER_CONF_PATH } = {}) {
+      const { clusters } = environmentSectionOf(readClusterConf(path), environmentOf({ environment, options }));
+      return Object.values(clusters)
+        .filter(({ cluster }) => cluster)
+        .map(({ clusterId, deployIds, cluster }) => ({ clusterId, deployIds, cluster }));
+    },
+
+    /**
      * The WireGuard peers that hold the ingress of a deployment: the VMs of the platform nodes of its cluster, none
      * before the cluster has such a VM. Null for a deployment in the cluster of the environment, whose ingress is the
      * default peer of the hub.

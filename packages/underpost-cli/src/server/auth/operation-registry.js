@@ -1717,6 +1717,7 @@ const ROUTES = Object.freeze({
       promote: 'monitor.promote',
       observability: 'monitor.observability',
       syncProm: 'monitor.observability',
+      metricsAccess: 'monitor.observability',
       metricsServer: 'monitor.observability',
       exposeGrafana: 'monitor.observability',
       webhookToken: 'monitor.credentials',

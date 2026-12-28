@@ -474,13 +474,13 @@ The same registered accounts are what `node bin event <event-id> --e2e-test` use
 
 ```bash
 node bin wireguard --node-exporter
-node bin wireguard --node-exporter --nodes vultr
+node bin wireguard --node-exporter --nodes hp-envy-iso-ram-rocky9-0
 node bin wireguard --node-exporter --dry-run
 ```
 
-A cluster node reports CPU, memory, disk and interface counters through the `node-exporter` DaemonSet. The hub is a VPS the cluster cannot schedule onto, so it runs the same collector as the `underpost-node-exporter` systemd service, installed over the SSH identity `--sync` uses and selected by the same `--nodes`. Only hubs are provisioned: a second collector on a cluster node would bind the port its pod already holds.
+A cluster node reports CPU, memory, disk and interface counters through the `node-exporter` DaemonSet. The cluster cannot schedule onto a hub or a hypervisor, so each runs the same collector as the `underpost-node-exporter` systemd service, installed over the SSH identity `--sync` uses and selected by the same `--nodes`. A cluster node is refused: a second collector there would bind the port its pod already holds.
 
-The service listens on the node's tunnel address alone, which is where Prometheus already scrapes it (`node-exporter-hub`), so the counters never reach the public address. It is bound to `wg-quick@<interface>` and reads the same textfile directory the Vultr bandwidth guard writes to, so the hub's quota rides in with the rest of its metrics. Re-running is convergent: the pinned binary is downloaded only when the host is not already running that version, and the run fails if the service does not come up.
+The service listens on the node's tunnel address alone, which is where Prometheus already scrapes it (`node-exporter-hub`, `node-exporter-hypervisor`), so the counters never reach another address. The firewall of a hypervisor does not trust the tunnel, so the command opens port 9100 there for the tunnel network only. It is bound to `wg-quick@<interface>` and reads the same textfile directory the Vultr bandwidth guard writes to, so the hub's quota rides in with the rest of its metrics. Re-running is convergent: the pinned binary is downloaded only when the host is not already running that version, and the run fails if the service does not come up.
 
 ## Connecting to a node
 

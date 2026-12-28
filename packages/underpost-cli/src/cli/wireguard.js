@@ -34,6 +34,7 @@ import {
   assertRoleCapability,
   hostAddressesFactory,
   roleHasCapability,
+  runsCollectorService,
   tunnelAddressFactory,
 } from '@underpostnet/runtime/edge';
 import { loggerFactory, logsOnStderr, redactSensitiveText, routeLogsToStderr } from '@underpostnet/runtime/logging';
@@ -3230,11 +3231,11 @@ class UnderpostWireguard {
      * @description Provisions the host metrics collector on the nodes the
      * cluster cannot schedule it onto.
      *
-     * Only hubs: every cluster node already runs the collector as a DaemonSet
+     * Only hubs and hypervisors: every cluster node already runs the collector as a DaemonSet
      * pod, so a second copy there would bind a port the pod holds. The
      * collector listens on the node's tunnel address, which is the address
      * Prometheus already scrapes it at. With `--node-exporter-host` it installs the collector on this node; else
-     * it sends that request to the executor of each selected hub.
+     * it sends that request to the executor of each selected node.
      * @param {object} [options] - CLI options (`nodes`, `interface`, `nodeExporterHost`, `dryRun`).
      * @returns {Promise<{ok: boolean, nodes: Array<object>}>} Per-node outcome.
      * @memberof UnderpostWireguard
@@ -3245,12 +3246,14 @@ class UnderpostWireguard {
         shellExec(nodeExporterServiceScriptFactory({ host: options.nodeExporterHost, interfaceName }));
         return { ok: true, nodes: [{ nodeName: readNodeIdentity().nodeName, via: 'local', ok: true }] };
       }
-      const targets = Underpost.wireguard.syncTargets(options).filter((target) => target.role === 'hub');
+      const targets = Underpost.wireguard
+        .syncTargets(options)
+        .filter((target) => runsCollectorService(targetRoleFactory(target)));
       if (targets.length === 0)
         throw new Error(
-          `[wireguard] no hub node ${
+          `[wireguard] no hub or hypervisor ${
             parseList(options.nodes).length > 0 ? 'matches --nodes' : `is registered in ${EDGE_TOPOLOGY_PATH}`
-          }; cluster nodes run the collector as a DaemonSet, so only hubs are provisioned here`,
+          }; cluster nodes run the collector as a DaemonSet`,
         );
       const nodes = [];
 
