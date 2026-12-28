@@ -16,6 +16,7 @@ export const RELEASE_PROFILES = Object.freeze({
   'data-release': 'Content built in a Release Job, ingested into its own database, validated and activated.',
   'container-release': 'An OCI image, pulled from CI or built on the host, deployed by digest.',
   'source-sync': 'The exact revision checked out on the node.',
+  'package-release': 'A Core or Builder package: built, tested, packed, verified and attested; it never deploys.',
 });
 
 /** Release ids name a database suffix and a Job name: lower-case letters, digits and dashes. */
@@ -46,6 +47,21 @@ export function assertSourceChannel(channel) {
   if (!SOURCE_CHANNELS.includes(channel))
     throw new Error(`Invalid source channel "${channel}": use ${SOURCE_CHANNELS.join(' or ')}`);
   return channel;
+}
+
+/**
+ * The repository a channel fetches a public repository from: itself, or its `-private` mirror.
+ * @param {string} repository - The public `owner/name`.
+ * @param {string} [channel]
+ * @returns {string}
+ * @memberof SourceRelease
+ */
+export function channelRepository(repository, channel = 'public') {
+  assertSourceChannel(channel);
+  const slug = String(repository ?? '').trim();
+  if (!/^[^/\s]+\/[^/\s]+$/.test(slug)) throw new Error(`Invalid repository "${repository}": give owner/name`);
+  if (slug.endsWith('-private')) throw new Error(`"${repository}" is a private mirror; give the public repository`);
+  return channel === 'private' ? `${slug}-private` : slug;
 }
 
 /**

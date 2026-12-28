@@ -224,6 +224,21 @@ describe('generated deploy package manifests', () => {
     },
   );
 
+  it('builds the catalog-exact manifest of a product runtime: its own dependencies and entry point', () => {
+    const manifest = buildDeployPackageJson({
+      deployId: 'dd-lampp',
+      enginePackageJson,
+      catalog: { runtime: 'lampp', entryPoints: ['src/projects/lampp/runtime/server.js'] },
+      dependencies: { winston: '^3.19.0' },
+    });
+    expect(manifest.dependencies).to.deep.equal({ winston: '^3.19.0' });
+    expect(manifest.scripts.start).to.equal('node src/projects/lampp/runtime/server.js');
+    // Without the exact dependencies the generator keeps the engine start.
+    expect(
+      buildDeployPackageJson({ deployId: 'dd-lampp', enginePackageJson, catalog: { runtime: 'lampp' } }).scripts.start,
+    ).to.equal('node --max-old-space-size=8192 src/server dd-lampp');
+  });
+
   it('keeps a start script the deploy already declared', () => {
     // dd-cron starts a cron applier, not the engine server; regenerating must not overwrite it.
     const manifest = buildDeployPackageJson({
@@ -364,6 +379,14 @@ describe('the package command is the one entry point to these manifests', () => 
       '--rename',
       '--set-repo',
       '--dry-run',
+      '--dependency-inventory',
+      '--plan',
+      '--lock',
+      '--image-context',
+      '--boundary',
+      '--export',
+      '--out',
+      '--json',
     ]);
     expect(command.registeredArguments.map((argument) => argument.name())).to.deep.equal(['deploy-id']);
   });
