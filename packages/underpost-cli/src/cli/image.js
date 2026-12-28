@@ -27,10 +27,14 @@ import {
   retentionArgument,
   storeRetention,
 } from '../server/release/release-retention.js';
+import { machineCommand } from '../server/hypervisor/lxd-provider.js';
+import { hostedMachinesOf } from '../server/hypervisor/topology.js';
 import { stageCliPackage } from '../server/build/package.js';
 import { parseList } from '../server/ops/cron.js';
 import { principalTypeOf } from '../server/auth/policy.js';
 import { listPrinter, rowsInState } from '../server/runtime/list-output.js';
+import { sizeText } from '../server/runtime/progress.js';
+import { readNodeIdentity } from './wireguard.js';
 
 const logger = loggerFactory(import.meta);
 const refusal = (message) => Object.assign(new Error(`[image] ${message}`), { expected: true });
@@ -59,13 +63,6 @@ const PRUNE_COLUMNS = Object.freeze({
   result: 'RESULT',
   reason: 'REASON',
 });
-
-/** A size in bytes as `crictl` prints it: decimal units and three digits. */
-const sizeText = (bytes) => {
-  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
-  const unit = Math.min(Math.floor(Math.log10(Math.max(bytes, 1)) / 3), units.length - 1);
-  return `${Number((bytes / 1000 ** unit).toPrecision(3))}${units[unit]}`;
-};
 
 /** What both image lists give besides their columns. */
 const IMAGE_OUTPUT = Object.freeze({ fields: ['digest'], format: { size: sizeText } });
@@ -151,10 +148,16 @@ const hostRuntimeFactory = ({ k3s = false } = {}) => ({
   criSocket: resolveCriSocket({ k3s }),
 });
 
+/** A shell command that a hypervisor runs in one of its VMs. */
+const machineShellCommand = (vm, command) => {
+  const { argv, env } = machineCommand(vm, ['sh', '-c', command]);
+  return ['env', `PATH=${env.PATH}`, ...argv].map(shellArgumentFactory).join(' ');
+};
+
 /**
  * How this host drives the container runtime of a Kubernetes node: in a kind node container, or through
- * the node identity of `deploy/nodes`, here or on its peer over SSH. A service key opens no shell: its node carries
- * `signed`, the connection that takes signed CLI requests only.
+ * the node identity of `deploy/nodes`, here or on its peer over SSH. The hypervisor of a VM drives its K3s. A service
+ * key opens no shell: its node carries `signed`, the connection that takes signed CLI requests only.
  * @param {string} node - A Kubernetes node name.
  * @param {{kind?:boolean, k3s?:boolean, sshKeyPath?:string}} [cluster] - `sshKeyPath` replaces the key of the peer.
  * @returns {{node:string, local:boolean, run?:(command:string)=>string, criSocket?:string, signed?:object}}
@@ -167,25 +170,35 @@ const nodeRuntimeFactory = (node, { kind = false, k3s = false, sshKeyPath = '' }
       run: (command) => `docker exec -i ${shellArgumentFactory(node)} sh -c ${shellArgumentFactory(command)}`,
       criSocket: CRI_SOCKETS.containerd,
     };
-  const target = Underpost.event.kubernetesNodeTarget(node);
-  if (target.via === 'local') return { ...hostRuntimeFactory({ k3s }), node };
-  if (!sshKeyPath && target.principalId && principalTypeOf(target.principalId) === 'service')
+  const target = Underpost.event.kubernetesNodeTarget(node, { vms: true });
+  const here = target.via === 'local';
+  if (here && !target.vm) return { ...hostRuntimeFactory({ k3s }), node };
+  if (!here && !sshKeyPath && target.principalId && principalTypeOf(target.principalId) === 'service')
     return { node, local: false, signed: target };
-  const run = (command) =>
-    Underpost.ssh.rootSshCommandFactory({ ...target, keyPath: sshKeyPath || target.keyPath }, command);
-  return { node, local: false, run, criSocket: resolveCriSocket({ k3s, run }) };
+  const onHost = (command) =>
+    here ? command : Underpost.ssh.rootSshCommandFactory({ ...target, keyPath: sshKeyPath || target.keyPath }, command);
+  if (target.vm) {
+    const run = (command) => onHost(machineShellCommand(target.vm, command));
+    return { node, local: false, run, criSocket: CRI_SOCKETS.k3s };
+  }
+  return { node, local: false, run: onHost, criSocket: resolveCriSocket({ k3s, run: onHost }) };
 };
 
 /**
- * The node runtimes an image operation acts on: those of `nodes`, else the default node of the cluster,
- * {@link DEFAULT_KIND_NODE} for kind and this host otherwise.
- * @param {{nodes?:string|string[], kind?:boolean, k3s?:boolean, sshKeyPath?:string}} [selection]
+ * The node runtimes an image operation acts on: those of the nodes that `nodes` and `deployId` select
+ * (`UnderpostNamespace.selectNodes`), else the default nodes of the cluster: {@link DEFAULT_KIND_NODE} for kind, the VMs
+ * of this host for K3s on a hypervisor, and this host otherwise.
+ * @param {{nodes?:string|string[], deployId?:string, dev?:boolean, kind?:boolean, k3s?:boolean,
+ *   sshKeyPath?:string}} [selection]
  * @returns {Array<ReturnType<typeof nodeRuntimeFactory>>}
  */
-const nodeRuntimesFactory = ({ nodes, kind = false, k3s = false, sshKeyPath = '' } = {}) => {
-  const names = parseList(nodes);
-  if (names.length) return names.map((node) => nodeRuntimeFactory(node, { kind, k3s, sshKeyPath }));
-  return [kind ? nodeRuntimeFactory(DEFAULT_KIND_NODE, { kind }) : hostRuntimeFactory({ k3s })];
+const nodeRuntimesFactory = ({ nodes, deployId, dev, kind = false, k3s = false, sshKeyPath = '' } = {}) => {
+  const selected = Underpost.namespace.selectNodes({ nodes, deployId, dev });
+  const hosted = k3s && !selected.length ? hostedMachinesOf(readNodeIdentity().nodeName) : [];
+  const names = [selected, kind ? [DEFAULT_KIND_NODE] : [], hosted].find(({ length }) => length) ?? [];
+  return names.length
+    ? names.map((node) => nodeRuntimeFactory(node, { kind, k3s, sshKeyPath }))
+    : [hostRuntimeFactory({ k3s })];
 };
 
 /** The node runtimes of a selection, for an operation that needs a shell on each node. */
@@ -267,11 +280,11 @@ const runtimeImages = (runtime) => {
  * @param {string[]} argv - The options of the operation.
  * @returns {Promise<object[]>}
  */
-const signedRows = async ({ node, signed: { host, user } }, argv) => {
+const signedRows = async ({ node, signed: { host, user, vm } }, argv) => {
   const stdout = await Underpost.ssh
     .runRequest({
       action: 'cli',
-      args: { argv: ['image', ...argv, '--json'] },
+      args: { argv: ['image', ...argv, ...(vm ? ['--nodes', vm] : []), '--json'] },
       remote: true,
       host,
       user,
@@ -746,10 +759,11 @@ class UnderpostImage {
         logger.error('image --import-tar: archive not found', { importTar });
         return;
       }
-      const cluster = kubeadm || selection.kind || selection.k3s || parseList(selection.nodes).length > 0;
+      const { kind, k3s, deployId, nodes } = selection;
+      const cluster = kubeadm || kind || k3s || deployId || parseList(nodes).length > 0;
       if (!cluster && !dockerCompose) {
         logger.warn(
-          'image --import-tar: no target; combine with --kind, --kubeadm, --k3s, --nodes or --docker-compose',
+          'image --import-tar: no target; combine with --kind, --kubeadm, --k3s, --nodes, --deploy-id or --docker-compose',
         );
         return;
       }
@@ -844,15 +858,12 @@ class UnderpostImage {
      */
     async rm({ imageName, ...selection }) {
       for (const runtime of nodeRuntimesFactory(selection)) {
-        if (runtime.signed)
-          await Underpost.ssh.runRequest({
-            action: 'cli',
-            args: { argv: ['image', '--rm', imageName, ...(selection.k3s ? ['--k3s'] : [])] },
-            remote: true,
-            host: runtime.signed.host,
-            user: runtime.signed.user,
-          });
-        else crictl(runtime, `rmi ${shellArgumentFactory(imageName)}`, { timeout: IMAGE_REMOVE_TIMEOUT });
+        if (runtime.signed) {
+          const { host, user, vm } = runtime.signed;
+          const node = [...(selection.k3s ? ['--k3s'] : []), ...(vm ? ['--nodes', vm] : [])];
+          const argv = ['image', '--rm', imageName, ...node];
+          await Underpost.ssh.runRequest({ action: 'cli', args: { argv }, remote: true, host, user });
+        } else crictl(runtime, `rmi ${shellArgumentFactory(imageName)}`, { timeout: IMAGE_REMOVE_TIMEOUT });
       }
     },
     /**

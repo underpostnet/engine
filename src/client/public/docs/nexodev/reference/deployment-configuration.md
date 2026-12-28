@@ -183,7 +183,7 @@ step succeeded on the pinned image and data-release Secret. The group state deri
 `promoted`, `verified`. `group-recover` records `failed-before-*` when no step promoted anything and none cannot be
 undone (a component whose deployment closed as `failed-before-*` promoted nothing), `rolled-back` when every promoted
 component rolled back, `rollback-started` when each can, and
-`recovery-required` otherwise: an open step, the runtime-indexes Job done, or a promoted component without a previous
+`recovery-required` otherwise: an open step of a deployment that is not closed, the runtime-indexes Job done, or a promoted component without a previous
 verified deployment. A group that is `recovery-required` stays open and refuses the next plan. After you check it,
 close it with `group-recover <id | group> --state <final state> --error <what you checked>`. The group is no transaction: it never claims to undo a data change. A writer that read an older
 revision of the group is refused.

@@ -46,6 +46,7 @@ import {
   assertStaticAssets,
   hostServerConfFactory,
   installGatewayConf,
+  publishGatewayRoot,
   underpostGatewayManifestsFactory,
   staticLocationFactory,
   statusPageAssetPathFactory,
@@ -449,8 +450,6 @@ EOF
           deployId,
           env,
           items: [...configuration.configMap.items, ...configuration.secret.items],
-          bundle: configuration.bundle,
-          client: configuration.client,
         });
       if (!cmd && !imageEntry)
         // One command, and deliberately only `start`. This string is executed by whatever
@@ -1289,7 +1288,11 @@ ${grpcPortsList}
       return listDeployments({
         env,
         undeclared: all === true,
-        deployList: selectDeployIds({ deployList, all }),
+        deployList: selectDeployIds({
+          deployList,
+          all,
+          routes: Underpost.namespace.deployments({ environment: env, options }),
+        }),
         namespace: Underpost.namespace.of('workloads', { environment: env, options }),
         stableServiceOf: Underpost.deploy.trafficServiceNameFactory,
         legacyRoutingTextOf: (host, routeObjectOf) =>
@@ -1456,14 +1459,19 @@ ${grpcPortsList}
     },
 
     /**
-     * Node directory backing the static utility's volume, following the same
-     * `HOST_VOLUME_ROOT/<pv>` convention as every other hostPath volume.
+     * Directory of this host with the static root of the gateway, following the same
+     * `HOST_VOLUME_ROOT/<pv>` convention as every other hostPath volume. A further cluster has its own one,
+     * which {@link UnderpostGateway.publishGatewayRoot} sends to its gateway.
      * @param {object} [options] - Deploy/run options.
      * @returns {string} Absolute host path.
      * @memberof UnderpostDeploy
      */
     underpostGatewayRootFactory(options = {}) {
-      return options.underpostGatewayRoot || `${HOST_VOLUME_ROOT}/${UNDERPOST_GATEWAY.volumeName}`;
+      const { clusterId } = Underpost.namespace.cluster({ options });
+      return (
+        options.underpostGatewayRoot ||
+        [HOST_VOLUME_ROOT, clusterId, UNDERPOST_GATEWAY.volumeName].filter(Boolean).join('/')
+      );
     },
 
     /**
@@ -1719,6 +1727,7 @@ ${grpcPortsList}
       // every one of them. Register the mapping for the volume root and restore this subtree, so
       // the files this pass created carry the shared container label.
       prepareContainerStorage(hostRoot);
+      publishGatewayRoot({ hostRoot, namespace: Underpost.namespace.of('platform', { environment: env, options }) });
       logger.info('Static edge documents placed', {
         deployId,
         podName: podName || '(no running workload; placed from this checkout)',
@@ -1809,22 +1818,26 @@ ${grpcPortsList}
      * Renders the static utility workload, resolving its placement from the
      * deploy options the way every other hostPath volume is resolved — the
      * documents are written to a node directory, so the pod has to land on the
-     * node that holds them.
+     * node that holds them. A further cluster provisions the volume on one of its own nodes.
      * @param {object} [options] - Deploy/run options (namespace, node, cluster flags).
      * @returns {string} Multi-document YAML.
      * @memberof UnderpostDeploy
      */
     underpostGatewayYamlFactory(options = {}) {
       const namespace = Underpost.namespace.of('platform', { options });
+      const volume = Underpost.namespace.cluster({ options }).clusterId
+        ? {}
+        : {
+            hostPath: Underpost.deploy.underpostGatewayRootFactory(options),
+            nodeName: Underpost.namespace.soleNode(
+              Underpost.deploy.resolveDeployNodes({ ...options, node: options.nodeName, resource: 'platform' }),
+              'The Underpost gateway',
+            ),
+          };
       return `${underpostGatewayManifestsFactory({
         namespace,
-        hostPath: Underpost.deploy.underpostGatewayRootFactory(options),
-        nodeName: Underpost.namespace.soleNode(
-          Underpost.deploy.resolveDeployNodes({ ...options, node: options.nodeName, resource: 'platform' }),
-          'The Underpost gateway',
-        ),
-        tolerations: Underpost.namespace.podScheduling({ resource: 'platform', options, node: options.nodeName })
-          .tolerations,
+        ...volume,
+        scheduling: Underpost.namespace.podScheduling({ resource: 'platform', options, node: options.nodeName }),
         resolver: Underpost.deploy.clusterDnsFactory(),
       })}${Underpost.ingress.referenceGrantYamlFactory({
         namespace,
@@ -1941,7 +1954,8 @@ ${grpcPortsList}
     ) {
       if (options.ls) return void (await Underpost.deploy.list(deployList, env, options));
       if (options.logs) return void (await Underpost.deploy.logs(deployList, env, options));
-      const deployIds = selectDeployIds({ deployList, all: options.all });
+      const routes = Underpost.namespace.deployments({ environment: env, options });
+      const deployIds = selectDeployIds({ deployList, all: options.all, routes });
       options = { ...options, gatewayApi: Underpost.ingress.provider({ environment: env, options }) === 'gateway-api' };
       // Each deployment resolves its own placement: a migration can move one deployment alone.
       const namespaceOf = (deployId = '') =>

@@ -1359,7 +1359,7 @@ describe('deploy pipeline', () => {
 
   it('restores what served before when the deploy fails after its switch, and never after its commit', () => {
     const revert = script.slice(script.indexOf('revert_release() {'), script.indexOf('main() {'));
-    const run = (state, previousRelease, status = 1) =>
+    const run = (state, previousRelease, { status = 1, moved = ':' } = {}) =>
       spawnSync(
         'bash',
         [
@@ -1367,6 +1367,7 @@ describe('deploy pipeline', () => {
           `deploy_step() { echo "step: $1"; shift; "$@"; }
           content_release_job() { echo "job: $*"; }
           live_colour() { echo green; }
+          moved_traffic() { ${moved}; }
           sudo() { echo "host: \${@: -1}"; }
           engine_shell() { sudo -n -- /bin/bash -lc "$@"; }
           DEPLOY_ID=dd-cyberia DEPLOY_ENV=production DEPLOY_IMAGE=engine:1 ENGINE_ROOT=/engine ROUTING_FLAGS='--kubeadm'
@@ -1389,6 +1390,8 @@ describe('deploy pipeline', () => {
     expect(switched.stdout).not.toContain('rollback --from');
     expect(switched.stdout).toContain('run promote --deployment dep-20261206T000000000Z-abcdef --rollback');
     expect(run('promoting', 'v2').stdout).not.toContain('rollback --from');
+    // A rollout that stopped before its promotion has nothing to restore, and the run still fails.
+    expect(run('switched', '', { moved: 'return 1' })).toMatchObject({ status: 1, stdout: '' });
     // The exit of a run calls the revert only between the switch and the commit.
     const finish = script.slice(script.indexOf('finish_deployment() {'), script.indexOf('revert_release() {'));
     expect(finish).toMatch(/elif \[ "\$RELEASE_STATE" = committed \]; then\n\s+deployment record --error/);

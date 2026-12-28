@@ -98,6 +98,29 @@ describe.skipIf(!shipsDeployIds)('every deploy ships a package script for its ow
   });
 });
 
+describe('moved_traffic reads from the record whether a failed rollout has a route to restore', () => {
+  /** `states` are the states the record answers, in order: a recover moves it to the next one. */
+  const run = (...states) => {
+    const script = `source "${hostLib}"
+DEPLOYMENT_ID=dep-1 STATES=(${states.join(' ')}) RECOVERED="$(mktemp -u)"
+deployment() { case "$1" in recover) touch "$RECOVERED" ;; *) [ -e "$RECOVERED" ] && echo "\${STATES[1]}" || echo "\${STATES[0]}" ;; esac; }
+moved_traffic 2>/dev/null && echo moved || echo held
+[ ! -e "$RECOVERED" ] || { rm "$RECOVERED"; echo recovered; }`;
+    return execFileSync('bash', ['-c', script], { encoding: 'utf8' }).trim().split('\n');
+  };
+
+  it('holds none after a stop before the promotion, and one after it', () => {
+    expect(run('failed-before-promotion')).to.deep.equal(['held']);
+    for (const state of ['promoted', 'rollback-started', 'recovery-required'])
+      expect(run(state)).to.deep.equal(['moved']);
+  });
+
+  it('closes a rollout that a signal ended before it decides', () => {
+    expect(run('ready', 'failed-before-promotion')).to.deep.equal(['held', 'recovered']);
+    expect(run('applied', 'rollback-started')).to.deep.equal(['moved', 'recovered']);
+  });
+});
+
 describe('node bootstrap installs a runtime a unit can execute', () => {
   // Regression: both scripts said "home-directory runtimes cannot be used by hardened systemd
   // services under SELinux" and then gated on `command -v node`, which an nvm runtime under $HOME

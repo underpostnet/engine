@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
+import { PRIVILEGED_GROUPS } from '../auth/host-accounts.js';
 import { runCommandSync } from '../runtime/process.js';
 import { canonicalJson } from '../runtime/canonical-json.js';
 import { hostCapacityFactory, megabytes, resourceBudgetFactory } from '../runtime/resource-governor.js';
@@ -102,9 +103,6 @@ const refusesBuilder = (ruleset, { uid, account }) => {
     new RegExp(`${who} oifname "lo" .*${verdict}`).test(ruleset)
   );
 };
-
-/** The groups that give a host privilege; the builder holds none. */
-const PRIVILEGED_GROUPS = Object.freeze(['root', 'wheel', 'sudo', 'adm', 'docker', 'podman', 'libvirt', 'kvm', 'disk']);
 
 /** What the builder must not reach: `read` it can neither read nor write (keys, kubeconfigs, root sockets), `write` it
  * can read but not change (the executor, the trust anchor, the cluster configuration). */

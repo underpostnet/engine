@@ -461,6 +461,7 @@ describe('the private release', () => {
             component: 'engine',
             repository: 'underpost/engine-x',
             source: 'workload',
+            with: ['workloadConfig'],
             routes: resolved.routes,
             resources: RESOURCES,
           },
@@ -485,6 +486,11 @@ describe('the private release', () => {
     const [build] = releaseBuildPlans({ plan, directory, engineRoot: engine });
     expect(build.sources.at(-1)).toMatchObject({ at: 'sites/site-my-site', repository: `${OWNER}/my_site`, commit });
     expect(JSON.parse(build.files['sites/routes.json'])).toEqual(resolved.routes);
+    expect(build.sources.find(({ at }) => at === 'workloadConfig')).toMatchObject({
+      repository: resolved.sources.workloadConfig.repository,
+      commit: resolved.sources.workloadConfig.commit,
+    });
+    expect(build.buildArgs).toMatchObject({ WORKLOAD_DEPLOY_ID: 'dd-x' });
     expect(build.buildArgs).not.toHaveProperty('NODE_VERSION');
   });
 
@@ -563,6 +569,7 @@ describe('the private release', () => {
         sha256: archiveSha,
         size: fs.statSync(archive).size,
         platform: 'linux/amd64',
+        vm: '',
       });
       expect(file).toBe(archive);
       imported.push(node);

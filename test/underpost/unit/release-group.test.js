@@ -281,6 +281,12 @@ describe('the release group', () => {
       expect(groupRecoveryOf(stopped, { engine: { state: 'failed-before-promotion' } })).toEqual(closed);
       const previous = { deploymentId: 'dep-before' };
       expect(groupRecoveryOf(stopped, { engine: { state: 'failed-before-promotion', previous } })).toEqual(closed);
+      // A killed run records no result of its step: the closed deployment is the proof.
+      expect(groupRecoveryOf(begun, { engine: { state: 'failed-before-promotion' } })).toEqual(closed);
+      expect(groupRecoveryOf(begun, { engine: { state: 'configured' } })).toMatchObject({
+        state: 'recovery-required',
+        reason: 'the step engine.candidate-ready began and recorded no result',
+      });
       expect(groupRecoveryOf(stopped, { engine: { state: 'recovery-required' } })).toMatchObject({
         state: 'recovery-required',
         reason: 'engine has no previous verified deployment',

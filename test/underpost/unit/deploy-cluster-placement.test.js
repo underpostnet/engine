@@ -53,6 +53,13 @@ describe('the placement of a deploy script', () => {
     }
   });
 
+  it('gives the type of the cluster of the deployment, and none when the CLI fails', () => {
+    const further = `echo "${PLACEMENT} UNDERPOST_CLUSTER_ID='shop-k3s'"`;
+    expect(run('cluster_flag').stdout).toBe('--kubeadm');
+    expect(run('cluster_flag', further).stdout).toBe('--k3s');
+    expect(run('flag="$(cluster_flag)"; echo "$flag"', 'return 3')).toMatchObject({ status: 1, stdout: '' });
+  });
+
   it('runs kubectl as root in the pinned context, which sudo would drop', () => {
     const { stdout, status } = run('cluster_placement; cluster_kubectl get pods -n "$UNDERPOST_NAMESPACE_WORKLOADS"');
     expect(status).toBe(0);

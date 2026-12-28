@@ -14,6 +14,7 @@ import {
 } from '../../../packages/underpost-cli/src/server/release/private-release.js';
 
 const deployRoot = new URL('../../../deploy/', import.meta.url).pathname;
+const hostLib = fs.readFileSync(path.join(deployRoot, 'lib/host.sh'), 'utf8');
 const shipsStatic = fs.existsSync(new URL('../../../src/projects/static/catalog-static.js', import.meta.url));
 const shipsCyberia = fs.existsSync(new URL('../../../src/projects/cyberia/catalog-cyberia.js', import.meta.url));
 const GROUP = 'grp-20261222T000000000Z-abcdef';
@@ -30,19 +31,25 @@ const hostStub = `release_cli() {
     "deployment plan"*) echo ${DEPLOYMENT} ;;
     "deployment group-show"*) echo verified ;;
     *"--field artifacts.image.reference") echo localhost/dd-core@sha256:abc ;;
-    *"--field state") echo "\${DEPLOYMENT_STATE:-promoted}" ;;
+    *"--field state")
+      if grep -q '^deployment recover' "$CALLS"; then echo failed-before-promotion; else echo "\${DEPLOYMENT_STATE:-promoted}"; fi ;;
     *"--field previous.deploymentId") [ -z "\${UNVERIFIED:-}" ] ;;
-    "run sync"*) [ -z "\${FAIL_SYNC:-}" ] ;;
+    "run sync"*)
+      [ -z "\${CANCEL:-}" ] || kill -TERM $$
+      [ -z "\${FAIL_SYNC:-}" ] ;;
   esac
 }
 prepare_release_host() { echo "prepare $2" >> "$CALLS"; }
 cluster_placement() { :; }
+cluster_flag() { echo --kubeadm; }
 require_deploy_state() {
   echo "state $1" >> "$CALLS"
   ! grep -q '^deployment plan' "$CALLS"
 }
 serving_colour() { echo "\${SERVING:-}"; }
 wait_for_http() { echo "probe $1" >> "$CALLS"; }
+${hostLib.match(/^trap .* TERM$/m)[0]}
+${hostLib.match(/^moved_traffic\(\) \{\n[\s\S]*?^\}$/m)[0]}
 `;
 
 /** Runs the generic release group script on stub libraries; returns its exit status and its CLI calls. */
@@ -62,7 +69,7 @@ const runGroup = (env = {}) => {
       path.join(engine, 'engine-private/conf/dd-core/conf.server.json'),
       JSON.stringify({
         'example.org': { '/': { redirect: 'https://www.example.org' } },
-        'www.example.org': { '/': {} },
+        'www.example.org': { '/': {}, '/single': { singleReplica: true, replicas: ['/r1'] } },
       }),
     );
     const calls = path.join(root, 'calls');
@@ -120,6 +127,8 @@ describe('the Express baseline of a private release', () => {
       calls.join('\n'),
     ).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // A single-replica path runs as its own deployment.
+    expect(calls.join('\n')).not.toContain('/single');
     expect(calls.find((call) => call.startsWith('run sync'))).toContain('--image-pull-policy Never --skip-full-build');
     // The deployment of this run is open until its verification: the state of the target is read before it only.
     expect(calls.filter((call) => call.startsWith('state '))).toEqual(['state --sync']);
@@ -175,6 +184,20 @@ describe('the Express baseline of a private release', () => {
     }
   });
 
+  it('records the end of a cancelled deploy, and routes nothing back before the promotion', () => {
+    for (const SERVING of ['', 'blue']) {
+      const { status, calls } = runGroup({ CANCEL: '1', SERVING, DEPLOYMENT_STATE: 'configured' });
+      expect(status).toBe(143);
+      expect(calls.slice(calls.findIndex((call) => call.startsWith('run sync')) + 1)).toEqual([
+        `deployment group-step ${GROUP} --step engine.candidate-ready --failed --error exit 143`,
+        `deployment show ${DEPLOYMENT} --field state`,
+        `deployment recover ${DEPLOYMENT}`,
+        `deployment show ${DEPLOYMENT} --field state`,
+        `deployment group-recover ${GROUP}`,
+      ]);
+    }
+  });
+
   it('refuses a content release flag before it changes anything', () => {
     for (const env of [{ SKIP_CONTENT_RELEASE: '1' }, { DISCARD_LIVE_CHANGES: 'active' }]) {
       const { status, stderr, calls } = runGroup(env);
@@ -194,11 +217,19 @@ describe('the access of a release to its target', () => {
   });
   const importer = (nodeId, deployIds, fields) =>
     account(nodeId, 'underpost-import', 'private-release-importer', { deployIds, nodeIds: [nodeId] }, fields);
+  const FLEET = [
+    { nodeName: 'control', role: 'control' },
+    { nodeName: 'worker-a', role: 'worker' },
+    { nodeName: 'worker-b', role: 'worker' },
+    { nodeName: 'hv-0', role: 'hypervisor' },
+    { nodeName: 'desk', role: 'workstation' },
+  ];
   const problems = (deployId, importers, nodes = ['worker-a', 'worker-b', 'control']) =>
     releaseAccessProblems({
       deployId,
       nodes,
       controlNode: 'control',
+      fleet: FLEET,
       policy: {
         principals: [
           {
@@ -219,6 +250,13 @@ describe('the access of a release to its target', () => {
     expect(problems('dd-shop', [importer('worker-a', ['dd-shop']), importer('worker-b', ['dd-shop'])])).toEqual([]);
     expect(problems('dd-shop', [importer('worker-a', ['dd-shop']), importer('worker-b', ['dd-other'])])).toEqual([
       'underpost-import@worker-b: deployIds dd-shop is outside the private-release-importer grant',
+    ]);
+  });
+
+  it('takes a hypervisor, which imports for its VMs, and names a node that can import no image', () => {
+    expect(problems('dd-shop', [importer('hv-0', ['dd-shop'])], ['hv-0'])).toEqual([]);
+    expect(problems('dd-shop', [importer('desk', ['dd-shop'])], ['desk'])).toEqual([
+      'underpost-import@desk: node role workstation lacks release-import',
     ]);
   });
 
@@ -252,10 +290,10 @@ describe('the release group of a deploy', () => {
 
   it('reaches the workload nodes, and the Release Job nodes only for a group that runs a Release Job', () => {
     const placement = { workloads: ['worker-a', 'worker-b'], releases: ['control-a'] };
-    const nodesOf = (resource) => placement[resource] ?? [];
     const core = { components: [] };
     const cyberia = { components: ['data', 'content'] };
-    const of = (deployId, group, requested) => releaseNodesFactory({ deployId, group, nodesOf, requested });
+    const of = (deployId, group, workloadNodes = placement.workloads, releases = placement.releases) =>
+      releaseNodesFactory({ deployId, group, workloadNodes, jobNodesOf: () => releases });
     expect(of('dd-core', core)).toEqual({ workloadNodes: ['worker-a', 'worker-b'], nodes: ['worker-a', 'worker-b'] });
     // The release Jobs run on another node, which takes the images and no pod of the workload.
     expect(of('dd-cyberia', cyberia, ['worker-b'])).toEqual({
@@ -263,13 +301,7 @@ describe('the release group of a deploy', () => {
       nodes: ['worker-b', 'control-a'],
     });
     expect(of('dd-core', core, ['worker-b'])).toEqual({ workloadNodes: ['worker-b'], nodes: ['worker-b'] });
-    expect(() => of('dd-core', core, ['worker-b', 'control-a'])).toThrow(
-      '--workload-node control-a is no workload node of the placement: worker-a, worker-b',
-    );
-    const unplaced = (requested) =>
-      releaseNodesFactory({ deployId: 'dd-core', group: core, nodesOf: () => [], requested });
-    expect(() => unplaced()).toThrow('names no workload node: pass --workload-node');
-    expect(unplaced(['n']).nodes).toEqual(['n']);
+    expect(() => of('dd-cyberia', cyberia, ['worker-b'], [])).toThrow('names no node of its Release Jobs');
   });
 
   it('names each runtime dependency block, and each field or sealed key it lacks', () => {

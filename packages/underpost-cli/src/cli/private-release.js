@@ -27,6 +27,7 @@ import { megabytes } from '../server/runtime/resource-governor.js';
 import { installToolchainOf } from '../server/build/evidence.js';
 import { prepareContexts, preparedContextProblems, runHostOperation } from '../server/release/context-preparation.js';
 import { BUILD_PROFILES, dependencyPolicyOf } from '../server/release/dependency-policy.js';
+import { contextSourcesOf } from '../server/release/image-build.js';
 import { releaseContextsFactory } from '../server/release/release-context.js';
 import { groupOpen, groupState, releaseGroups } from '../server/release/release-group.js';
 import {
@@ -698,7 +699,10 @@ const releasePreflight = async (deployId, { sources, serverConfig, nodes, policy
         problems: [`${sources.workloadConfig.repository} holds no conf/${deployId}/conf.server.json`],
         dependencies: [],
       };
-  problems.push(...runtime.problems, ...releaseAccessProblems({ policy, deployId, nodes, controlNode: thisNode() }));
+  problems.push(
+    ...runtime.problems,
+    ...releaseAccessProblems({ policy, deployId, nodes, controlNode: thisNode(), fleet: fleetNodes() }),
+  );
   for (const problem of problems) logger.error(`private release: ${problem}`);
   if (problems.length) throw new Error(`${deployId} cannot be planned: ${problems.length} problems`);
   logger.info('Private release preflight passed', { deployId, secrets, dependencies: runtime.dependencies });
@@ -711,13 +715,15 @@ const releasePreflight = async (deployId, { sources, serverConfig, nodes, policy
  * @param {string[]} [requested] - The nodes of `--workload-node`.
  * @returns {Promise<{workloadNodes: string[], nodes: string[]}>}
  */
-const releaseNodesOf = async (deployId, requested = []) =>
-  releaseNodesFactory({
+const releaseNodesOf = async (deployId, requested = []) => {
+  const placement = { environment: 'production', deployId };
+  return releaseNodesFactory({
     deployId,
     group: await releaseGroupOf(deployId),
-    nodesOf: (resource) => Underpost.namespace.schedule({ resource, environment: 'production' }).nodes,
-    requested,
+    workloadNodes: Underpost.namespace.workloadNodes({ ...placement, nodes: requested }),
+    jobNodesOf: () => Underpost.namespace.schedule({ ...placement, resource: 'releases' }).nodes,
   });
+};
 
 /**
  * The arguments of one deploy of an approved release, checked: the `release-deploy` request names them, and the control
@@ -828,7 +834,7 @@ const componentsOf = async (deployId, families) => {
       repository: build.image,
       source: 'workload',
       dockerfile: build.dockerfile,
-      with: build.sources ?? [],
+      with: contextSourcesOf(build),
       buildArgs: { UNDERPOST_VERSION: Underpost.version },
     },
     ...products,

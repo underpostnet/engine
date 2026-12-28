@@ -29,6 +29,7 @@ const ARGS = Object.freeze({
   sha256: crypto.createHash('sha256').update(ARCHIVE).digest('hex'),
   size: ARCHIVE.length,
   platform: 'linux/amd64',
+  vm: '',
 });
 
 describe('the image-import action of a worker', () => {
@@ -86,6 +87,8 @@ describe('the image-import action of a worker', () => {
     ]);
     expect(problems({ platform: 'windows/amd64' })).toEqual(['platform is not linux/amd64 or linux/arm64']);
     expect(problems({ sha256: undefined })).toEqual(['args has no sha256']);
+    expect(problems({ vm: 'k3s-worker' })).toEqual([]);
+    expect(problems({ vm: '--all' })).toEqual(['vm is no VM name']);
     expect(EXECUTOR_ACTIONS['image-import'].operations(ARGS, { nodeId: 'worker-1' })).toEqual([
       { operation: 'private-release.import', scope: { deployIds: ['dd-cyberia'], nodeIds: ['worker-1'] } },
     ]);
@@ -110,6 +113,22 @@ describe('the image-import action of a worker', () => {
     await expect(
       receive({ digest: `sha256:${'e'.repeat(64)}`, reference: `localhost/x@sha256:${'e'.repeat(64)}` }),
     ).rejects.toThrow('imported engine as sha256:ddd');
+  });
+
+  it('imports into the K3s runtime of a VM of the hypervisor, with a receipt of the VM', async () => {
+    const sent = [];
+    const inVm = (command, args, { inputFile } = {}) => {
+      expect([command, ...args.slice(0, 5)]).toEqual(['lxc', '--project', 'underpost-k3s', 'exec', 'k3s-worker', '--']);
+      const [program, ...rest] = args.slice(5);
+      if (inputFile) sent.push(fs.readFileSync(inputFile));
+      return program === 'k3s' ? run('ctr', [...rest.slice(1, -1), inputFile]) : run(program, rest);
+    };
+    const receipt = await receive({ vm: 'k3s-worker' }, [ARCHIVE], { run: inVm, criSocket: undefined });
+    expect(receipt).toMatchObject({ nodeId: 'k3s-worker', vm: 'k3s-worker', result: 'imported' });
+    expect(sent).toEqual([ARCHIVE]);
+    expect(calls[0].slice(0, 5)).toEqual(['ctr', '-n', 'k8s.io', 'images', 'import']);
+    expect(calls[1]).toContain(CRI_SOCKETS.k3s);
+    expect(fs.readdirSync(releaseDir())).toEqual(['k3s-worker.engine.json']);
   });
 
   it('refuses a longer, shorter or other archive before any import, and leaves no file', async () => {

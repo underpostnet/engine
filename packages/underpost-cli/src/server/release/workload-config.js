@@ -19,7 +19,6 @@ import {
   configPathClass,
   configProblemsSummary,
   configTreeProblems,
-  generatedConfigPath,
 } from '../runtime/config-guard.js';
 import { workloadKeyClass } from '../runtime/config-scope.js';
 
@@ -327,34 +326,28 @@ const configurationVolume = ({ configMap, secret }) => ({
 
 /**
  * The pod command of a deployment configuration: the mounted configuration becomes `engine-private`, then the
- * engine of the image starts with no source or configuration pull.
+ * engine of the image runs. The image holds the installed engine and the built client: a pod builds and pulls nothing.
  * @param {object} params
  * @param {string} params.deployId
  * @param {string} params.env
  * @param {Array<{path: string}>} params.items - Every item of the volume.
- * @param {string} [params.bundle] - The client bundle the pod restores.
- * @param {string} [params.client] - `image`: the image holds the built client, so the pod builds and restores nothing.
  * @returns {string[]}
  * @memberof WorkloadConfig
  */
-const configurationCommand = ({ deployId, env, items, bundle = '', client = '' }) => {
+const configurationCommand = ({ deployId, env, items }) => {
   const identityRoot = IDENTITY_PATHS.config.split('/')[0];
   const roots = [...new Set(items.map(({ path }) => path.split('/')[0]))]
     .filter((root) => root !== identityRoot)
     .sort();
   if (!roots.length || roots.some((root) => !/^[a-z]+$/.test(root)))
     throw new Error(`The configuration of ${deployId} has no valid top-level directory`);
-  if (bundle && !/^[\w.-]+\/[\w.-]+@sha256:[0-9a-f]{64}$/.test(bundle))
-    throw new Error(`Invalid client bundle ${bundle}`);
   return [
     `underpost deployment check-pod ${CONFIGURATION_MOUNT}`,
     `rm -rf ${IMAGE_ENGINE_ROOT}/engine-private`,
     `mkdir -p ${IMAGE_ENGINE_ROOT}/engine-private`,
     `cp -rL ${roots.map((root) => `${CONFIGURATION_MOUNT}/${root}`).join(' ')} ${IMAGE_ENGINE_ROOT}/engine-private/`,
     `cd ${IMAGE_ENGINE_ROOT}`,
-    client === 'image'
-      ? `underpost start ${deployId} ${env} --run`
-      : `underpost start ${deployId} ${env} --build --run --skip-pull-repo-base --skip-pull-private-repo${bundle ? ` --bundle ${bundle}` : ''}`,
+    `underpost start ${deployId} ${env} --run`,
   ];
 };
 
@@ -408,8 +401,6 @@ const createImmutable = ({ manifest, namespace, annotation, run = kubectl }) => 
  * @param {{repository: string, url: string, commit: string}} params.config - The configuration repository.
  * @param {{root: string, commit: string}} params.engine - The engine-private checkout and commit of the sealed
  *   environment.
- * @param {string} [params.bundle] - The client bundle reference the ConfigMap carries.
- * @param {string} [params.client] - `image` when the image holds the built client (`capabilities.build.client`).
  * @param {string} params.scratch - An empty private directory for the fetched commit.
  * @param {object} params.secrets - The secret domain (`Underpost.secret`): `workloadRevision` and `readWorkload`.
  * @param {(scratch: string, url: string, commit: string) => void} params.fetch - Fetches one commit into scratch.
@@ -426,8 +417,6 @@ const materializeConfiguration = ({
   namespace,
   config,
   engine,
-  bundle = '',
-  client = '',
   scratch,
   secrets,
   fetch,
@@ -438,14 +427,11 @@ const materializeConfiguration = ({
 }) => {
   const { commit } = config;
   if (!/^[0-9a-f]{40}$/.test(`${commit}`)) throw new Error(`${config.repository} names no exact commit`);
-  if (bundle && client === 'image') throw new Error(`The image of ${deployId} holds its client: record no bundle`);
   fetch(scratch, config.url, commit);
   const files = configTreeAt({ checkout: scratch, commit, deployId });
   if (!files.some(({ path }) => path === `conf/${deployId}/conf.server.json`))
     throw new Error(`${config.repository}@${commit.slice(0, 12)} holds no conf/${deployId}/conf.server.json`);
-  if (bundle)
-    files.push({ path: generatedConfigPath(deployId), content: `${JSON.stringify({ reference: bundle })}\n` });
-  const problems = configTreeProblems({ files, deployId, allow: ['runtime', 'generated'] });
+  const problems = configTreeProblems({ files, deployId });
   if (problems.length)
     throw new Error(
       `${config.repository}@${commit.slice(0, 12)} is not publishable: ${configProblemsSummary(problems)}`,
@@ -494,8 +480,6 @@ const materializeConfiguration = ({
     configMap: { name: configMap.name, uid: configObject?.uid ?? '', items: configMap.items },
     secret: secretSection({ name: secret.name, uid: secretObject?.uid ?? '', version, items: secret.items }),
     release: { namespace: releaseNamespace, secret: releaseSection },
-    bundle,
-    client,
     dryRun,
   };
 };

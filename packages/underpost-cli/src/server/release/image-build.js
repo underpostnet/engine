@@ -522,6 +522,20 @@ const archiveCheck = ({ archive, run = runCommandSync }) => {
   };
 };
 
+/** The source section that holds the published configuration of a deploy. */
+const CONFIGURATION_SOURCE = 'workloadConfig';
+
+/**
+ * The sources the context of a workload image carries beside the workload source, each at the directory of its name:
+ * the release repositories its catalog build names, and for the image of the platform runtime the published
+ * configuration its client is built from.
+ * @param {{strategy: string, sources?: string[]}} build - The `build` capability of the catalog.
+ * @returns {string[]}
+ * @memberof ImageBuild
+ */
+const contextSourcesOf = ({ strategy, sources = [] }) =>
+  strategy === 'framework-default' ? [...sources, CONFIGURATION_SOURCE] : sources;
+
 /**
  * Stages the build context of an image from exact sources and refuses it unless it is clean: no forbidden path, no
  * credential, no forbidden Dockerfile instruction, no gitleaks finding.
@@ -737,6 +751,7 @@ const exportSbomPaths = ({ reference, target, run = runCommandSync }) => {
 export {
   BUILD_LIMITATIONS,
   BUILD_TYPE,
+  CONFIGURATION_SOURCE,
   FORBIDDEN_INSTRUCTIONS,
   IMAGE_ARCHIVE,
   archiveCheck,
@@ -745,6 +760,7 @@ export {
   buildInputProblems,
   configProblems,
   contextProblems,
+  contextSourcesOf,
   dockerfileProblems,
   exportSbomPaths,
   filesUnder,

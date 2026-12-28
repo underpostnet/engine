@@ -10,7 +10,6 @@
 
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { colourServiceName } from '@underpostnet/runtime/service-dns';
-import { readDeployRoutes } from '../network/router.js';
 import { descriptorOfColour, readDescriptor } from '../release/deployment-descriptor.js';
 import { assertDeployState, observeDeployState } from './deploy-state.js';
 import { withRolloutOperation } from './operation.js';
@@ -37,7 +36,8 @@ const promotionTargets = (input) => {
       );
     return [{ deployId, env }];
   }
-  const deployIds = input.mode === 'all' ? readDeployRoutes() : [input.deployId];
+  const deployIds =
+    input.mode === 'all' ? Underpost.namespace.deployments({ environment: input.env }) : [input.deployId];
   if (!deployIds.length) throw refusal('The route table names no deployment: --all has no target');
   return [...new Set(deployIds)].sort().map((deployId) => ({ deployId: assertDeployment(deployId), env: input.env }));
 };

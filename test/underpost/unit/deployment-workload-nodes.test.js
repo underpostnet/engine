@@ -23,6 +23,8 @@ vi.mock('../../../packages/underpost-cli/src/cli/auth.js', async (importOriginal
 
 const { default: Underpost } = await import('../../../packages/underpost-cli/src/index.js');
 
+const FINGERPRINT = '11111111-1111-4111-8111-111111111111';
+
 describe('the workload nodes of a deployment', () => {
   const cwd = process.cwd();
   const previous = process.env.XDG_STATE_HOME;
@@ -71,6 +73,39 @@ describe('the workload nodes of a deployment', () => {
   it('takes the requested nodes, else the placement, without a release', async () => {
     expect(await nodesOf({ env: 'test', nodes: 'worker-1' })).toEqual(['worker-1']);
     expect(await nodesOf({ env: 'development' })).toEqual(['worker-1', 'worker-2']);
+  });
+
+  it('selects the nodes of a command by name, by deployment, and by both, also in a further cluster', () => {
+    const { environments } = fs.readJsonSync('engine-private/deploy/conf.cluster.json');
+    environments.production.clusters = { lab: { deployIds: ['dd-lab'] } };
+    fs.outputJsonSync('engine-private/deploy/conf.cluster.json', { environments });
+    fs.outputJsonSync('engine-private/deploy/conf.hypervisor.json', {
+      clusters: { lab: { fingerprint: FINGERPRINT } },
+      hypervisors: { host: { cluster: 'lab' } },
+      machines: {
+        'vm-0': { hypervisor: 'host', role: 'server' },
+        'vm-1': { hypervisor: 'host', role: 'agent' },
+        'vm-2': { hypervisor: 'host', role: 'agent' },
+      },
+    });
+    const select = (options) => Underpost.namespace.selectNodes(options);
+    expect(select({})).toEqual([]);
+    expect(select({ nodes: 'vm-0' })).toEqual(['vm-0']);
+    expect(select({ deployId: 'dd-lab' })).toEqual(['vm-1', 'vm-2']);
+    expect(select({ deployId: 'dd-lab', nodes: 'vm-2' })).toEqual(['vm-2']);
+    expect(select({ deployId: 'dd-other' })).toEqual(['worker-1', 'worker-2']);
+    expect(() => select({ deployId: 'dd-lab', nodes: 'vm-0' })).toThrow(
+      'vm-0 is no workload node of dd-lab: vm-1, vm-2',
+    );
+    fs.outputFileSync('engine-private/deploy/dd.routes', 'dd-lab');
+    expect(() => select({ deployId: 'dd-typo' })).toThrow('is no deploy id');
+  });
+
+  it('refuses a deployment whose pods the scheduler places, until the command names a node', () => {
+    vi.spyOn(Underpost.namespace, 'schedule').mockReturnValue({ nodes: [] });
+    const of = (nodes) => Underpost.namespace.workloadNodes({ deployId: 'dd-lab', nodes });
+    expect(() => of()).toThrow('the placement of dd-lab names no workload node');
+    expect(of(['n'])).toEqual(['n']);
   });
 
   it('requires the nodes of the deployment in its pod template', () => {
