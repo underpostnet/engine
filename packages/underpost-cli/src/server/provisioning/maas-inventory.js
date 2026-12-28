@@ -3,7 +3,8 @@
  * network, matched by a verified MAC, with its system id in the node document. A MAAS machine record is inventory,
  * never a commissioning: a live node goes in as `deployed=true`, a node to commission as `commission=false`, so MAAS
  * runs no lifecycle of its own. MAAS gives these statuses only to a new record, so the record of a node that changed
- * its lifecycle is replaced. Nothing here deletes a reservation or a discovery.
+ * its lifecycle is replaced. The record and the reservation of a node to commission are also replaced when its document
+ * has a corrected MAC. Nothing here deletes a discovery.
  * @module packages/underpost-cli/src/server/provisioning/maas-inventory.js
  * @namespace MaasInventory
  */
@@ -13,10 +14,13 @@ import { cidrContains, managementAddressChoiceOf, reservationOf } from './manage
 /** The MAAS states that hold a machine for an OS install of MAAS. */
 const MAAS_INSTALL_STATES = Object.freeze(['Commissioning', 'Deploying', 'Testing', 'Releasing', 'Rescue mode']);
 
-/** The MAAS record of each mode: the option that creates it, and the statuses of a record that it replaces. */
+/**
+ * The MAAS record of each mode: the option that creates it, the statuses of a record that it replaces, and how it deletes
+ * that record. A new install also ends the VM host of the machine: MAAS keeps such a machine without `force`.
+ */
 const MACHINE_RECORDS = Object.freeze({
-  onboard: { option: 'deployed=true', replaces: ['New', 'Ready'] },
-  commission: { option: 'commission=false', replaces: ['Deployed'] },
+  onboard: { option: 'deployed=true', replaces: ['New', 'Ready'], deletion: '' },
+  commission: { option: 'commission=false', replaces: ['Deployed'], deletion: ' force=true' },
 });
 
 const ARCHITECTURES = Object.freeze({ amd64: 'amd64/generic', arm64: 'arm64/generic' });
@@ -60,6 +64,36 @@ const machineMacsOf = (machine) =>
   [...new Set([machine.boot_interface?.mac_address, ...(machine.interface_set ?? []).map((i) => i.mac_address)])]
     .filter(Boolean)
     .map(macOf);
+
+/**
+ * The MAAS command that makes the record of a machine which MAAS never installs.
+ * @param {{name: string, macAddress: string, architecture?: string, mode?: 'onboard'|'commission'}} params
+ * @returns {string}
+ * @memberof MaasInventory
+ */
+const machineCreateCommandOf = ({ name, macAddress, architecture = ARCHITECTURES.amd64, mode = 'onboard' }) =>
+  `machines create architecture=${architecture} mac_addresses=${macAddress} hostname=${name} ` +
+  `power_type=manual ${MACHINE_RECORDS[mode].option}`;
+
+/**
+ * The MAAS commands that give each VM of a hypervisor its `Deployed` record. MAAS commissions a VM that it does not know,
+ * so the records come before MAAS reads the VMs. A VM that was made again keeps its record: a record whose MAC is gone
+ * makes MAAS delete the VM of that name. A VM that MAAS commissions gets a new record: LXD refuses MAAS the deletion of
+ * the VM itself.
+ * @param {{vms: Array<{name: string, macAddress: string}>, machines: object[]}} params - `machines`: `machines read`.
+ * @returns {string[]}
+ * @memberof MaasInventory
+ */
+const vmRecordCommandsOf = ({ vms, machines }) =>
+  vms.flatMap(({ name, macAddress }) => {
+    const holdsMac = (machine) => machineMacsOf(machine).includes(macOf(macAddress));
+    const held = machines.find(holdsMac) ?? machines.find(({ hostname }) => hostname === name);
+    const create = machineCreateCommandOf({ name, macAddress });
+    if (!held) return [create];
+    if (held.pod && held.status_name !== 'Deployed') return [`machine delete ${held.system_id}`, create];
+    if (holdsMac(held)) return [];
+    return [`interface update ${held.system_id} ${held.boot_interface.id} mac_address=${macAddress}`];
+  });
 
 /**
  * The physical nodes of the management network: each node document with a provisioning section, except the MAAS
@@ -164,6 +198,81 @@ const newDiscoveriesOf = ({ discoveries, machines, reserved, fleetMacs, since })
 };
 
 /**
+ * The MAAS VM host of a hypervisor, by the address of its LXD API.
+ * @param {{hosts: Array<{id: number, name: string, powerAddress: string, project: string}>, address: string}} params
+ * @returns {{id: number, name: string, project: string}|null} null when MAAS manages no LXD at that address.
+ * @memberof MaasInventory
+ */
+const vmHostOf = ({ hosts, address }) => {
+  const hostOf = (value) => URL.parse(value.includes('://') ? value : `https://${value}`)?.hostname ?? '';
+  const found = hosts.find(({ powerAddress }) => hostOf(`${powerAddress}`) === address);
+  return found ? { id: found.id, name: found.name, project: found.project } : null;
+};
+
+/**
+ * Why MAAS does not show the VMs of a hypervisor; empty when it does.
+ * @param {{vmHost: {machines: Array<{name: string, status: string}>}|null, vms: string[]}} params - `vms`: the names of
+ *   the live VMs.
+ * @returns {string}
+ * @memberof MaasInventory
+ */
+const vmHostProblem = ({ vmHost, vms }) => {
+  const shown = (vmHost?.machines ?? []).filter(({ status }) => status === 'Deployed').map(({ name }) => name);
+  const absent = vms.filter((name) => !shown.includes(name));
+  return absent.length
+    ? `MAAS does not show ${absent.join(', ')} as Deployed: --topology-reconcile --apply registers the VMs`
+    : '';
+};
+
+/** Whether an image of MAAS gives it an architecture. A boot loader of the architecture gives none. */
+const imageGives = ({ name, architecture, subarches }, wanted) => {
+  const [arch, subarch] = `${architecture}`.split('/');
+  return (
+    `${name}`.startsWith('ubuntu/') &&
+    [subarch, ...`${subarches ?? ''}`.split(',')].some((value) => `${arch}/${value.trim()}` === wanted)
+  );
+};
+
+/**
+ * Whether MAAS holds an architecture, from its images that give it. MAAS refuses a machine of an architecture for which
+ * it holds no complete image, also a machine that it never installs.
+ * @param {object[]} images - `boot-resource read` of each image of {@link imageGives}.
+ * @returns {{held: boolean, progress: number}} `progress`: the percentage of the import that is the nearest to its end.
+ * @memberof MaasInventory
+ */
+const imageStateOf = (images) => {
+  const sets = images.flatMap(({ sets: versions }) => Object.values(versions ?? {}));
+  return {
+    held: sets.some(({ complete }) => complete === true),
+    progress: Math.floor(Math.max(0, ...sets.map(({ progress }) => Number(progress) || 0))),
+  };
+};
+
+/**
+ * The MAAS commands that import the image of an architecture. MAAS permits one selection for each release, so the
+ * architecture goes into a selection that exists. An import that runs with the right selection is not started again.
+ * @param {{architecture: string, sources: Array<{id: number, selections: object[]}>, importing: boolean}} params
+ * @returns {{problems: string[], commands: string[]}}
+ * @memberof MaasInventory
+ */
+const imagePlanOf = ({ architecture, sources, importing }) => {
+  const [arch] = architecture.split('/');
+  const selections = sources.flatMap(({ id: source, selections: held }) =>
+    held.filter(({ os }) => os === 'ubuntu').map((selection) => ({ ...selection, source })),
+  );
+  if (!selections.length)
+    return { problems: [`MAAS selects no Ubuntu image, so it can hold no ${architecture} machine`], commands: [] };
+  if (selections.some(({ arches }) => arches.includes(arch) || arches.includes('*')))
+    return { problems: [], commands: importing ? [] : ['boot-resources import'] };
+  const [{ source, id, arches }] = selections;
+  const values = [...arches, arch].map((value) => `arches=${value}`).join(' ');
+  return {
+    problems: [],
+    commands: [`boot-source-selection update ${source} ${id} ${values}`, 'boot-resources import'],
+  };
+};
+
+/**
  * The inventory plan of one node: its MAC, its MAAS machine and its reservation, each `unchanged` or with the one
  * MAAS command that makes it, and the node document fields it ends with. Any problem leaves no command.
  * @param {{entry: object, mode: 'onboard'|'commission', facts: object, machines: object[], deployment: object,
@@ -204,7 +313,7 @@ const inventoryPlanOf = ({
   const { macAddress } = mac;
   const matches = machines.filter((machine) => machineMacsOf(machine).includes(macAddress));
   const named = machines.filter((machine) => machine.hostname === entry.nodeId);
-  const machine = { action: 'unchanged', systemId: '', status: '' };
+  const machine = { action: 'unchanged', systemId: '', status: '', architecture };
   if (matches.length > 1) problems.push(`${matches.length} MAAS machines hold ${macAddress}`);
   else if (matches.length === 1) {
     const [found] = matches;
@@ -215,7 +324,14 @@ const inventoryPlanOf = ({
     else if (mode === 'onboard' ? found.status_name !== 'Deployed' : MAAS_INSTALL_STATES.includes(found.status_name))
       problems.push(`MAAS holds machine ${found.system_id} for its own lifecycle (${found.status_name})`);
     else if (found.hostname !== entry.nodeId) Object.assign(machine, { action: 'rename', hostname: found.hostname });
-  } else if (named.length)
+  } else if (
+    mode === 'commission' &&
+    named.length === 1 &&
+    named[0].system_id === entry.maasSystemId &&
+    !MAAS_INSTALL_STATES.includes(named[0].status_name)
+  )
+    Object.assign(machine, { action: 'replace', systemId: named[0].system_id, status: named[0].status_name });
+  else if (named.length)
     problems.push(`MAAS machine '${entry.nodeId}' (${named[0].system_id}) has no MAC ${macAddress}`);
   else machine.action = 'create';
   // A document can name a replaced record: only a record that MAAS still holds is a conflict.
@@ -242,17 +358,16 @@ const inventoryPlanOf = ({
         fleet: others,
         live: mode === 'onboard',
       })
-    : { problems: [], reservation: null, reserve: null };
+    : { problems: [], reservation: null, reserve: null, superseded: null };
   problems.push(...reservation.problems);
   if (problems.length) return { nodeId: entry.nodeId, mode, problems, commands: [] };
   const commands = [];
   if (machine.action === 'rename') commands.push(`machine update ${machine.systemId} hostname=${entry.nodeId}`);
-  if (machine.action === 'replace') commands.push(`machine delete ${machine.systemId}`);
+  if (machine.action === 'replace')
+    commands.push(`machine delete ${machine.systemId}${MACHINE_RECORDS[mode].deletion}`);
   if (['create', 'replace'].includes(machine.action))
-    commands.push(
-      `machines create architecture=${architecture} mac_addresses=${macAddress} hostname=${entry.nodeId} ` +
-        `power_type=manual ${MACHINE_RECORDS[mode].option}`,
-    );
+    commands.push(machineCreateCommandOf({ name: entry.nodeId, macAddress, architecture, mode }));
+  if (reservation.superseded) commands.push(`reserved-ip delete ${reservation.superseded.id}`);
   if (reservation.reserve) {
     const { ip, subnet, comment } = reservation.reserve;
     commands.push(`reserved-ips create ip=${ip} mac_address=${macAddress} subnet=${Number(subnet)} comment=${comment}`);
@@ -266,7 +381,9 @@ const inventoryPlanOf = ({
     address: address.address,
     addressSource: address.source === 'node-document' ? entry.addressSource : address.source,
     machine,
-    reservation: reservation.reservation ? { action: 'unchanged', ...reservation.reservation } : { action: 'create' },
+    reservation: reservation.reservation
+      ? { action: 'unchanged', ...reservation.reservation }
+      : { action: reservation.superseded ? 'replace' : 'create' },
     commands,
   };
 };
@@ -379,10 +496,16 @@ export {
   fleetClassesOf,
   fleetInventoryOf,
   fleetResultsOf,
+  imageGives,
+  imagePlanOf,
+  imageStateOf,
   inventoryPlanOf,
   machineMacsOf,
   macChoiceOf,
   newDiscoveriesOf,
   onboardedNodesOf,
   onboardingOf,
+  vmHostOf,
+  vmHostProblem,
+  vmRecordCommandsOf,
 };
