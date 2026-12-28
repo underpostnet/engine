@@ -67,4 +67,4 @@ underpost site add-component ColorPaletteElement --deploy-id dd-cyberia --client
 
 A route that exists with other content is a conflict. The command writes nothing and names the route. `--replace` replaces the conflicting site routes; it changes no other resource. A client that exists with other content is always a conflict.
 
-A change set records a journal in `.underpost/change-sets/` before its first file changes. When a process stops in the middle, the next site operation that writes restores the previous files first.
+A change set records a journal in the `change-sets/` directory of the state root before its first file changes. When a process stops in the middle, the next site operation that writes restores the previous files first.

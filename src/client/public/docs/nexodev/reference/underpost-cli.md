@@ -10,6 +10,8 @@
 | --- | --- |
 | `-V, --version` | output the version number |
 | `--profile <profile>` | Execution profile. One of: LIVE_CLUSTER, HERMETIC_BUILD, OFFLINE_DRY_RUN. LIVE_CLUSTER Full access: cluster and host mutation permitted. HERMETIC_BUILD Build outputs only: no cluster, host or network side effects. OFFLINE_DRY_RUN Nothing executes; every command is reported as intent. |
+| `--config-dir <path>` | The host configuration root: the directory of the host configuration store (.env). Default: UNDERPOST_CONFIG_DIR, else the global installation of underpost, else the user configuration root. |
+| `--project-dir <path>` | The workspace root of this command. Default: UNDERPOST_PROJECT_DIR of the shell, then the nearest workspace at or above the working directory, then UNDERPOST_PROJECT_DIR of the host configuration (underpost host set). A project command runs from the workspace root, so its relative paths resolve from there. The repository commands (new, clone, fetch, pull, push, sync, discard, init, status, cmt, merge-dependabot, github dispatch, github repo, github pr-check, root) act on the working directory. |
 | `--context <context>` | The kubeconfig context this command and each command it starts reach, instead of environments.<env>.context of conf.cluster.json. No kubeconfig changes. |
 | `--current-context` | Reach the current kubeconfig context when conf.cluster.json names no context for the environment. The first change verifies the cluster against environments.<env>.cluster and prints it. |
 | `-h, --help` | display help for command |
@@ -34,6 +36,7 @@
 | [`merge-dependabot`](#underpost-merge-dependabot) | Fetches origin and merges each origin/dependabot/* branch into the base branch, one at a time, and prints ok or failed for each. Local changes are stashed and come back, with the branch you were on; nothing is pushed. |
 | [`github`](#underpost-github) | GitHub automation: workflows, repository metadata and pull request checks. |
 | [`static`](#underpost-static) | Manages static build of page, bundles, and documentation with comprehensive customization options. |
+| [`permissions`](#underpost-permissions) | Audits and repairs the permissions of the private trees of a workspace: engine-private, .underpost and the .env files of its root. A file is classified by its content; a repair only removes permissions. |
 | [`root`](#underpost-root) | Displays the root path of the npm installation. |
 | [`ip`](#underpost-ip) | Displays the current public machine IP addresses. |
 | [`cluster`](#underpost-cluster) | Manages Kubernetes clusters, defaulting to Kind cluster initialization. |
@@ -755,6 +758,93 @@ Manages static build of page, bundles, and documentation with comprehensive cust
 
 ---
 
+## underpost permissions
+
+**Usage:** `underpost permissions [options] [command]`
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-h, --help` | display help for command |
+
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `audit [options] [paths...]` | Reports each entry whose mode or ACL allows more than its class needs. Reads only; exits 3 on a finding. |
+| `repair [options] [paths...]` | Prints the repair plan. With --apply: one transaction under the state root (lock, backup, record, checkpoints), removes the permissions the plan names, audits again and prints the rollback command. |
+| `rollback [options] <backup-directory>` | Restores the owners, modes, flags and ACLs of a repair from its backup, then compares them with it. |
+| `help [command]` | display help for command |
+
+---
+
+## underpost permissions audit
+
+Reports each entry whose mode or ACL allows more than its class needs. Reads only; exits 3 on a finding.
+
+**Usage:** `underpost permissions audit [options] [paths...]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `paths` | Files or directories; the private trees of the workspace by default. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--json` | Prints JSON. |
+| `--shared <paths>` | Comma-separated directories approved as group collaboration roots: they keep group write, the set-group-ID bit and default ACL entries. A secret in them stays owner-only. Default: none. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost permissions repair
+
+Prints the repair plan. With --apply: one transaction under the state root (lock, backup, record, checkpoints), removes the permissions the plan names, audits again and prints the rollback command.
+
+**Usage:** `underpost permissions repair [options] [paths...]`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `paths` | Files or directories; the private trees of the workspace by default. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--json` | Prints JSON. |
+| `--shared <paths>` | Comma-separated directories approved as group collaboration roots: they keep group write, the set-group-ID bit and default ACL entries. A secret in them stays owner-only. Default: none. |
+| `--apply` | Applies the plan after the backup. Changes host files. |
+| `-h, --help` | display help for command |
+
+---
+
+## underpost permissions rollback
+
+Restores the owners, modes, flags and ACLs of a repair from its backup, then compares them with it.
+
+**Usage:** `underpost permissions rollback [options] <backup-directory>`
+
+### Arguments
+
+| Argument | Description |
+| --- | --- |
+| `backup-directory` | The directory a repair printed. |
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `--json` | Prints JSON. |
+| `-h, --help` | display help for command |
+
+---
+
 ## underpost root
 
 Displays the root path of the npm installation.
@@ -765,6 +855,7 @@ Displays the root path of the npm installation.
 
 | Option | Description |
 | --- | --- |
+| `--json` | Prints JSON: the execution context (the package root, the workspace root and its source, the host configuration root, the storage roots and the working directory). |
 | `-h, --help` | display help for command |
 
 ---
@@ -1778,7 +1869,7 @@ Runs specified scripts using various runners.
 
 | Argument | Description |
 | --- | --- |
-| `runner-id` | The runner ID to run. Options: status,expose,metadata,svc-ls,svc-rm,node-move,cluster-build,template-deploy,template-deploy-local,docker-image,clean,pull,ssh-deploy,ide,crypto-policy,set-inotify,sync,net-tables,stop,tz,get-traffic,restore-mongo,ingress-refresh,instance-promote,instance,deploy-key,instance-build-manifest,ls-deployments,host-update,install-crio,dd-container,ip-info,db-client,git-conf,promote,cluster,gateway-status,deploy,disk-clean,disk-devices,disk-usage,dev,service,etc-hosts,log,ps,pid-info,background,ports,deploy-test,tf-vae-test,spark-template,kill,generate-pass,gpu-env,tf-gpu-test,playwright,deploy-job,push-bundle,pull-bundle,verify-bundle,prune-bundles,kubeadm-wireguard,build-cluster-deployment-manifests,monitor-ui,shared-dir,shared-dir-add-user. |
+| `runner-id` | The runner ID to run. Options: status,expose,metadata,svc-ls,svc-rm,node-move,cluster-build,template-deploy,template-deploy-local,docker-image,clean,pull,ssh-deploy,crypto-policy,set-inotify,sync,net-tables,stop,tz,get-traffic,restore-mongo,ingress-refresh,instance-promote,instance,deploy-key,instance-build-manifest,ls-deployments,host-update,install-crio,dd-container,ip-info,db-client,git-conf,promote,cluster,gateway-status,deploy,disk-clean,disk-devices,disk-usage,dev,service,etc-hosts,log,ps,pid-info,background,ports,deploy-test,tf-vae-test,spark-template,kill,generate-pass,gpu-env,tf-gpu-test,playwright,deploy-job,push-bundle,pull-bundle,verify-bundle,prune-bundles,kubeadm-wireguard,build-cluster-deployment-manifests,monitor-ui,shared-dir,shared-dir-add-user. |
 | `path` | The input value, identifier, or path for the operation. |
 
 ### Options
@@ -1876,6 +1967,12 @@ Runs specified scripts using various runners.
 | `--monitor-status-delta-ms <milliseconds>` | Sets the polling interval in milliseconds for status monitoring (default: 1000). |
 | `--monitor-status-max-attempts <attempts>` | Sets the maximum number of status check attempts (default: 600). |
 | `--dry-run` | Preview operations without executing them. |
+| `--json` | For get-traffic: prints the report as one JSON document on stdout; progress goes to stderr. |
+| `--no-probe` | For get-traffic: prints the cluster inventory and probes no public URL. |
+| `--probe-concurrency <n>` | For get-traffic: public URLs probed at once (default: 8). Each URL is probed once per run. |
+| `--probe-timeout <seconds>` | For get-traffic: limit of each public probe, redirects included (default: 12). |
+| `--probe-budget <seconds>` | For get-traffic: limit of the whole probe phase; the probes it stops show as over-budget (default: 0, none). |
+| `--max-probes <n>` | For get-traffic: probes at most this many URLs and reports the rest as skipped (default: 0, every URL). |
 | `--from-n-commit <n>` | Number of commits back to use for message propagation in template-deploy (default: 1, last commit only). |
 | `--create-job-now` | After applying cron manifests, immediately create a Job from each CronJob (forwarded to cron runner). |
 | `--host-aliases <host-aliases>` | Adds entries to the Pod /etc/hosts via hostAliases. Format: semicolon-separated entries of "ip=hostname1,hostname2" (e.g., "127.0.0.1=foo.local,bar.local;10.1.2.3=foo.remote,bar.remote"). |
@@ -1888,6 +1985,14 @@ Runs specified scripts using various runners.
 | `--pr` | For template-deploy: publishes the checked out development branch and opens or updates its pull request into the default branch, and dispatches no workflow. Needs --issue; --force replaces a diverged branch with a lease. |
 | `--issue <reference>` | For template-deploy --pr: the open Issue the development records: 123, owner/repo#123 or its URL. |
 | `--keep-issue-open` | For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes). |
+| `--plan` | For template-deploy: reads every input and stores only the lifecycle plan record; pushes, publishes and deploys nothing. |
+| `--execute` | For template-deploy: runs the local stages of a stored plan (--plan-id) into a run directory. |
+| `--deploy` | For template-deploy: checks a validation deployment of one deploy id of a plan; applies nothing. |
+| `--plan-id <plan-id>` | For template-deploy --execute and --deploy: the plan id. |
+| `--channel <channel>` | For template-deploy --plan: the source channel, public or private. |
+| `--environment <environment>` | For template-deploy: validation, development or production. |
+| `--all-configs` | For template-deploy --plan: every deploy id of the private configuration. |
+| `--build-images` | For template-deploy --execute: builds the product images in local container storage. |
 | `-h, --help` | display help for command |
 
 ---
@@ -1902,7 +2007,7 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 
 | Argument | Description |
 | --- | --- |
-| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
+| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
 
 ### Options
 
@@ -2122,6 +2227,14 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 | `--rename <name>` | Renames this checkout's package, in its manifest and its lockfile. |
 | `--set-repo <owner/repo>` | Points this checkout's package at a repository. |
 | `--dry-run` | For --sync: resolves the manifests without writing them. |
+| `--dependency-inventory` | Prints the ownership evidence of every dependency: the import groups that reach it (cli-startup, cli-command, client-build, app-runtime, browser, service-worker, product), its importers, the client configurations that copy it, and how the CLI loads it at startup. Reads only. |
+| `--plan` | Prints the exact dependency plan of one deploy id: what its entry points and configuration load, what its client configuration copies, its system tools, and the difference from its generated manifest. Reads only. |
+| `--lock` | With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its complete plan. npm resolves the lockfile without install scripts; nothing else changes. |
+| `--image-context <dir>` | With --plan: writes the build context of the product image into an empty directory: the modules of the plan, the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. |
+| `--boundary <package>` | Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move with it, become a dependency or load through a workspace contract before the sources move. Reads only. |
+| `--export <package>` | Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git repository with no remote and no commit. |
+| `--out <dir>` | For --export: an absent or empty directory outside the checkout. |
+| `--json` | With --dependency-inventory, --plan, --boundary or --export: prints JSON. |
 | `-h, --help` | display help for command |
 
 ---
@@ -2139,7 +2252,7 @@ Security audit through the Socket.dev free plan: dependency security (advisories
 | `--audit` | Audits the checkout (default). Dependency security: segregation, npm audit, the Socket patch scan and, with SOCKET_CLI_API_TOKEN set, the Socket full scan of the dependency manifests. Source code risk: with SOCKET_CLI_API_TOKEN set, the alerts Socket's registry analysis raises on this project's own published package, as refactoring tasks. Writes the JSON and Markdown reports. |
 | `--ci` | Audits, then exits non-zero when the Socket scan fails or violates the organization policy, or a finding the policy does not ignore or monitor remains at --fail-on. |
 | `--fail-on <severity>` | Severity --ci fails at. One of: critical, high, moderate, low, info. Defaults to high. |
-| `--fix` | Runs the remediation pass before the audit: npm audit fix, every available free Socket patch, socket patch apply. |
+| `--fix` | Runs the remediation pass before the audit: npm audit fix, every available free Socket patch, socket patch apply. Refused over uncommitted changes to package.json, package-lock.json or .socket/manifest.json. The pass stays only when the audit after it passes --fail-on; else those files are restored. |
 | `--patch-scan` | Lists the free Socket patches available for the installed packages. |
 | `--patch-get <identifier>` | Downloads one patch (UUID, CVE, GHSA or PURL) into .socket/manifest.json and applies it. |
 | `--patch-apply` | Applies the patch manifest; the prepare hook. A host without the Socket CLI skips it. |
@@ -2201,6 +2314,7 @@ Release orchestrator for building new versions and deploying releases of the Und
 | `--since <revision>` | For --change-summary: a new summary covers the commits after this revision, as a push names what it brought; a revision HEAD does not hold falls back to --from-n-commit. |
 | `--fallback <message>` | For --change-summary: the only entry of the summary when none is received and the latest commits hold none. |
 | `--format <format>` | For --change-summary: json (to forward), message (to commit: one line per entry, then the trailer) or markdown. (default: "json") |
+| `--github-env` | For --change-summary: also append CHANGE_SUMMARY (json) and CHANGE_MESSAGE (message) to the file GITHUB_ENV names. |
 | `-h, --help` | display help for command |
 
 ---

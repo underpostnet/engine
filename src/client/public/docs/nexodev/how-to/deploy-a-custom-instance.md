@@ -504,10 +504,35 @@ server.cyberiaonline.com  /FOREST  instance  dd-cyberia-mmo-server-forest-develo
 underpost.net             /        pwa       dd-cyberia-development-blue 1/1 ready serving                              dd-cyberia-development-green 1/1 ready
 ```
 
-Only deployments that actually exist in the namespace are listed, so the table
-reports what is running rather than what the conf declares. Both environments are
-scanned for the same reason — reporting a single environment chosen by a flag
-would show a `development` cluster as entirely unrouted.
+Each host and path the conf declares is a row, deployed or not: a row with no
+deployment is what a half-finished promote looks like.
+
+The report has two phases:
+
+1. **Inventory.** Seven list calls read the cluster, whatever the number of hosts:
+   Deployments, EndpointSlices, traffic Services, HTTPRoutes, HTTPProxies, Gateways
+   and ClientTrafficPolicies. The table prints at once, each probe `[pending]`.
+2. **Probes.** Each public URL is probed once, 8 at a time. A progress line goes to
+   stderr for each probe, and the table prints again with the response chain in
+   `PATH`, for example `/ [301→200]`.
+
+Press Ctrl+C to stop the probes. The report then prints what finished, marks the
+rest `canceled`, and exits with code 130.
+
+`ROUTE` names the route kind, and the controller state when the route does not
+serve: `HTTPRoute(not-accepted)`, `HTTPRoute(not-programmed)`, `HTTPProxy(invalid)`.
+A cluster read that fails is reported on stderr with its cause (`forbidden`,
+`unauthorized`, `no-context`, `timeout`, `unreachable`), its facts show `unknown`,
+and the command exits with code 3. A resource type the cluster does not serve, such
+as the CRD of the other routing stack, is not a failure.
+
+| Option                      | Effect                                                                      |
+| --------------------------- | --------------------------------------------------------------------------- |
+| `--no-probe`                | Prints the inventory only.                                                  |
+| `--probe-concurrency <n>`   | Probes `n` URLs at a time (default 8).                                      |
+| `--probe-timeout <seconds>` | Limit of each probe, redirects included (default 12).                       |
+| `--max-probes <n>`          | Probes the first `n` URLs and reports the rest `skipped`.                   |
+| `--json`                    | Prints the report as one JSON document on stdout; progress stays on stderr. |
 
 `CURRENT` is the deployment receiving traffic and includes its replica readiness
 plus the stable Service's `serving` state. `OPPOSITE` always shows the other

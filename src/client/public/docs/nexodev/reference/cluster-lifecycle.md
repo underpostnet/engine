@@ -87,6 +87,8 @@ The `env:` pointer resolves from the deploy's `.env.<env>`, keeping repository U
 
 `lampp` clones the repository straight into `directory`; `wp` resolves its own site root under `/opt/lampp/htdocs/wp/<host>` and falls back to a fresh WordPress install when the remote is unreachable or the checkout has no `wp-config.php`. Both go through `UnderpostRepository.provisionSiteRoot`, which clones only when the directory is absent, so a restart never re-clones a provisioned host. The checkout keeps its `.git`, which is what lets `node bin db --backup` commit and push a site back to its repository; the generated vhost denies `.git` over HTTP.
 
+A fresh install unpacks the WordPress archive that `catalog-lampp.js` pins (`artifacts`), never `latest.zip`. Then it installs each pinned plugin from its verified archive and activates it. The security plugins are required: when one does not end active at its pinned version, the install stops and the site stays down. An optional plugin (WP Mail SMTP) logs a warning. WordPress updates the plugins afterwards. `wp-config.php` belongs to root, with the XAMPP Apache group as its reader, at mode 0640. The product image (`src/projects/lampp/image`) holds the verified archives; a host without them downloads each one and checks it against its pin.
+
 ### OCI runtime overlay
 
 Values that only hold when a deployment runs as a container image — cluster-internal service names, in-cluster database endpoints — live in a sibling overlay file rather than in the base env file:
@@ -594,7 +596,7 @@ node bin run cluster --deploy-id dd-cyberia --dev
 
 - **The routing provider of `development`** decides the stack: `environments.development.routing.provider` of `conf.cluster.json`, `gateway-api` (Envoy Gateway) or `contour`.
 - **HTTP/3 (QUIC) is on by default**, alongside HTTP/2 and HTTP/1.1. Each route advertises it with `Alt-Svc: h3=":443"`, and one `ClientTrafficPolicy` targets every hostname-scoped HTTPS listener in the merged data plane. QUIC has no cleartext transport, so this only exists where TLS does.
-- **TLS follows the policy of `development`**; with `{"mode": "self-signed"}` it is locally trusted. `node bin tls reconcile` issues a certificate for every host the deploy declares from `scripts/ssl.sh` (mkcert, which installs its root CA into the system and NSS trust stores), keeps it in the local store `.underpost/ssl`, and applies it as a `kubernetes.io/tls` secret named after the host.
+- **TLS follows the policy of `development`**; with `{"mode": "self-signed"}` it is locally trusted. `node bin tls reconcile` issues a certificate for every host the deploy declares from `scripts/ssl.sh` (mkcert, which installs its root CA into the system and NSS trust stores), keeps it in the development TLS root, and applies it as a `kubernetes.io/tls` secret named after the host.
 - **`/etc/hosts` is mapped** for those same hosts in a single rewrite, so `https://www.cyberiaonline.com` resolves to the local data plane. In development Envoy binds 80/443 on the host network, so no port-forward is involved.
 - **The gateway static tier is seeded** with each deploy's status pages and intercepted contexts before the routes are applied. See [Gateway infrastructure service](#gateway-infrastructure-service).
 
