@@ -14,27 +14,19 @@
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'path';
-import {
-  chownHostPath,
-  hostOwner,
-  installHostFile,
-  moveHostPath,
-  removeHostPath,
-  runCommandSync,
-  shellExec,
-  writeHostFile,
-} from '../../../server/runtime/process.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { runCommandSync } from '@underpost/runtime/process';
+import { chownTree, installFile, ownerIds } from './files.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { ARTIFACTS, WORDPRESS_PLUGINS, pluginArtifact, systemToolPath, withVerifiedArtifact } from './artifacts.js';
 import { Lampp } from './lampp.js';
 import { withClientOptionFile } from './mysql-option-file.js';
-import { initLocalRepo, persistSiteRoot, provisionSiteRoot } from '../../../server/git/site-root.js';
+import { initLocalRepo } from '@underpost/runtime/git';
+import { persistSiteRoot, provisionSiteRoot } from './site-root.js';
 
 const logger = loggerFactory(import.meta);
 
 const WP_BASE_DIR = '/opt/lampp/htdocs/wp';
-// XAMPP ships its own PHP binary under /opt/lampp/bin which is not on the default
-// PATH for non-login shells spawned by shellExec. Prepend it to every wp-cli call.
+// XAMPP ships its own PHP binary under /opt/lampp/bin, which is not on the default PATH: every WP-CLI call prepends it.
 const LAMPP_BIN = '/opt/lampp/bin';
 /** The owner and mode of wp-config.php: root writes it, the Apache group of XAMPP reads it. */
 const WP_CONFIG_OWNER = 'root:daemon';
@@ -75,7 +67,7 @@ class WpService {
     } catch {
       logger.info(`WP-CLI not found: installing ${ARTIFACTS['wp-cli'].version} to ${target}`);
     }
-    withVerifiedArtifact(ARTIFACTS['wp-cli'], (phar) => installHostFile({ source: phar, target, mode: '0755' }));
+    withVerifiedArtifact(ARTIFACTS['wp-cli'], (phar) => installFile({ source: phar, target, mode: '0755' }));
   }
 
   /**
@@ -92,7 +84,7 @@ class WpService {
     } catch {
       logger.info('sendmail stub missing — creating no-op at /usr/sbin/sendmail');
     }
-    writeHostFile({ target: sendmailPath, content: '#!/bin/sh\ncat > /dev/null\n', mode: '0755' });
+    installFile({ target: sendmailPath, content: '#!/bin/sh\ncat > /dev/null\n', mode: '0755' });
   }
 
   /**
@@ -158,11 +150,7 @@ class WpService {
 
     // Make the site writable by the XAMPP Apache process (runs as daemon:daemon).
     // This is required for plugins like Wordfence WAF and Sucuri that write config/upload files.
-    chownHostPath(vhostDir, {
-      owner: hostOwner('daemon:daemon'),
-      modes: { directory: '0755', file: '0644' },
-      reason: 'gives the site to the Apache user of XAMPP',
-    });
+    chownTree(vhostDir, { owner: 'daemon:daemon', modes: { directory: '0755', file: '0644' } });
     WpService.protectWpConfig({ siteRoot: wpDir });
 
     // Wire up Apache VirtualHost via Lampp — DocumentRoot is always vhostDir;
@@ -205,7 +193,7 @@ class WpService {
     // initLocalRepo is left to createApp so both provisioning paths converge on one call.
     if (!fs.existsSync(path.join(siteRoot, 'wp-config.php'))) {
       logger.warn(`${host}: wp-config.php not found — wiping site root and running fresh install`);
-      removeHostPath(siteRoot, { reason: 'removes a site root that holds no WordPress' });
+      fs.removeSync(siteRoot);
       return WpService.provisionFresh({ host, siteRoot, db, wp, subDir });
     }
 
@@ -234,18 +222,13 @@ class WpService {
       withVerifiedArtifact(ARTIFACTS.wordpress, (zip) => runCommandSync('unzip', ['-q', zip, '-d', extractDir]));
       // The archive holds one directory: wordpress/.
       const extracted = path.join(extractDir, 'wordpress');
-      const reason = 'installs WordPress into the site root';
-      removeHostPath(siteRoot, { reason });
+      fs.removeSync(siteRoot);
       fs.mkdirSync(path.dirname(siteRoot), { recursive: true });
-      moveHostPath(extracted, siteRoot, { reason });
+      fs.moveSync(extracted, siteRoot);
     } finally {
       fs.removeSync(extractDir);
     }
-    chownHostPath(siteRoot, {
-      owner: hostOwner('daemon:daemon'),
-      modes: { directory: '0755', file: '0755' },
-      reason: 'gives the WordPress files to the Apache user of XAMPP',
-    });
+    chownTree(siteRoot, { owner: 'daemon:daemon', modes: { directory: '0755', file: '0755' } });
 
     if (db) {
       WpService.createDatabase(db);
@@ -341,7 +324,7 @@ class WpService {
   static protectWpConfig({ siteRoot }) {
     const target = path.join(siteRoot, 'wp-config.php');
     if (!fs.existsSync(target)) return false;
-    const { uid, gid } = hostOwner(WP_CONFIG_OWNER);
+    const { uid, gid } = ownerIds(WP_CONFIG_OWNER);
     fs.chownSync(target, uid, gid);
     fs.chmodSync(target, WP_CONFIG_MODE);
     return true;

@@ -17,7 +17,7 @@
 
 import sharp from 'sharp';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { counter, gauge } from '../../../server/ops/metrics.js';
 import { CacheService } from '../../../server/storage/cache.js';
 import { renderFileBytes } from '../../../api/atlas-sprite-sheet/atlas-sprite-sheet.service.js';

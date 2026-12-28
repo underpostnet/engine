@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import cyberiaCatalog from '../../../src/projects/cyberia/catalog-cyberia.js';
 import { RELEASE_PROFILES } from '../../../src/server/release/source-release.js';
-import { EMPTY_CATALOG } from '../../../src/server/build/catalog.js';
+import { EMPTY_CATALOG } from '@underpost/runtime/catalog';
 import { graphifyEnabled, releaseGraphs } from '../../../src/server/release/graphify.js';
 
 describe('the Cyberia release repositories', () => {

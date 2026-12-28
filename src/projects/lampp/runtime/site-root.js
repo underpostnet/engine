@@ -1,62 +1,24 @@
 /**
- * The document root of a repository-backed runtime: its checkout, its commit identity and its `origin`.
- * @module src/server/git/site-root.js
- * @namespace SiteRoot
+ * The document root of a repository-backed site: its checkout at the root, and the push of its changes.
+ * @module src/projects/lampp/runtime/site-root.js
+ * @namespace LamppSiteRoot
  */
-'use strict';
 
 import fs from 'fs-extra';
-import nodePath from 'node:path';
-import { githubCredential, isGithubHttpsUrl } from '../github/github-credential.js';
-import { loggerFactory } from '../ops/logger.js';
-import { environmentValueFactory } from '../runtime/environment.js';
-import { chownHostPath, hostOwner } from '../runtime/process.js';
-import { repositoryIdentityFactory } from '../storage/repository.js';
 import {
   cloneRepository,
   commitChanges,
-  declareSafeDirectory,
+  githubCredential,
+  isGithubHttpsUrl,
   isReachable,
   pushRepository,
-  remoteUrl,
   remoteUrlFactory,
   runGit,
-} from './git.js';
+} from '@underpost/runtime/git';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { chownTree } from './files.js';
 
 const logger = loggerFactory(import.meta);
-
-/**
- * The commit identity of this host: `user.name` from the repository owner, `user.email` from `GITHUB_EMAIL`.
- * @returns {Array<[string, string]>} Set `git config` entries.
- * @memberof SiteRoot
- */
-const gitIdentity = () =>
-  Object.entries({
-    'user.name': repositoryIdentityFactory().owner,
-    'user.email': environmentValueFactory('GITHUB_EMAIL'),
-  }).filter(([, value]) => value);
-
-/**
- * Initializes a git repository at a path, or keeps the one there, and sets the commit identity and `origin`.
- * @param {{path: string, origin?: string}} options - The repository path, and `owner/repo` or a clone URL.
- * @returns {void}
- * @memberof SiteRoot
- */
-const initLocalRepo = ({ path: repoPath, origin }) => {
-  const dir = nodePath.resolve(repoPath);
-  // The web server user owns a document root; git refuses another owner's tree until it is declared safe.
-  declareSafeDirectory(dir);
-  if (!fs.existsSync(`${dir}/.git`)) {
-    fs.mkdirpSync(dir);
-    runGit(['init', '--quiet', dir]);
-  }
-  for (const [key, value] of gitIdentity()) runGit(['config', key, value], { cwd: dir });
-  runGit(['config', 'core.filemode', 'false'], { cwd: dir });
-  if (!origin) return;
-  const url = remoteUrlFactory(origin);
-  const current = remoteUrl(dir);
-  if (current !== url) runGit(['remote', current ? 'set-url' : 'add', 'origin', url], { cwd: dir });
-};
 
 /**
  * Puts the checkout of the repository a route declares at its document root. A `.git` directory marks a
@@ -64,7 +26,6 @@ const initLocalRepo = ({ path: repoPath, origin }) => {
  * @param {{host: string, siteRoot: string, repository: string, owner?: string}} options - Virtual host, absolute
  *   document root, repository URL or `owner/repo`, and the owner of the served tree.
  * @returns {{accessible: boolean, cloned: boolean}} Whether the remote answered, and whether this call cloned.
- * @memberof SiteRoot
  */
 const provisionSiteRoot = ({ host, siteRoot, repository, owner = 'daemon:daemon' }) => {
   // An `env:` reference to a variable the process did not receive resolves to an empty string.
@@ -97,11 +58,7 @@ const provisionSiteRoot = ({ host, siteRoot, repository, owner = 'daemon:daemon'
     fs.copySync(tmp, siteRoot, { overwrite: true, preserveTimestamps: true });
     fs.removeSync(tmp);
   } else fs.moveSync(tmp, siteRoot);
-  chownHostPath(siteRoot, {
-    owner: hostOwner(owner),
-    modes: { directory: '0755', file: '0755' },
-    reason: 'gives the document root to the web server user',
-  });
+  chownTree(siteRoot, { owner, modes: { directory: '0755', file: '0755' } });
   return { accessible: true, cloned: true };
 };
 
@@ -110,7 +67,6 @@ const provisionSiteRoot = ({ host, siteRoot, repository, owner = 'daemon:daemon'
  * @param {{siteRoot: string, repository: string, message: string, force?: boolean}} options - Document root,
  *   `owner/repo` or a clone URL, the commit message, and whether the push replaces the remote branch.
  * @returns {{committed: boolean, revision: string}}
- * @memberof SiteRoot
  */
 const persistSiteRoot = ({ siteRoot, repository, message, force = false }) => {
   runGit(['add', '-A'], { cwd: siteRoot });
@@ -120,4 +76,4 @@ const persistSiteRoot = ({ siteRoot, repository, message, force = false }) => {
   return { committed: staged, revision };
 };
 
-export { gitIdentity, initLocalRepo, persistSiteRoot, provisionSiteRoot };
+export { persistSiteRoot, provisionSiteRoot };

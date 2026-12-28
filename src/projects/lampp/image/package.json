@@ -7,11 +7,8 @@
     "node": "24.x"
   },
   "dependencies": {
-    "colors": "^1.4.0",
+    "@underpost/runtime": "file:vendor/underpost-runtime-0.1.0.tgz",
     "dotenv": "^18.0.10",
-    "fs-extra": "^11.4.1",
-    "json-colorizer": "^3.0.1",
-    "shelljs": "0.10.0",
-    "winston": "^3.19.0"
+    "fs-extra": "^11.4.1"
   }
 }

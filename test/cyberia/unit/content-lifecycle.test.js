@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Underpost from '../../../src/index.js';
-import { MongoBootstrap } from '../../../src/db/mongo/mongo-bootstrap.js';
-import { isOciRuntime } from '../../../src/server/runtime/environment.js';
+import { MongoBootstrap } from '../../../src/server/storage/mongo-bootstrap.js';
+import { isOciRuntime } from '@underpost/runtime/status';
 import { openLifecycleStore, reachDeployDb } from '../../../bin/cyberia.js';
 import { NODE_ROLES, roleHasCapability } from '../../../src/server/network/node-capability.js';
 import {

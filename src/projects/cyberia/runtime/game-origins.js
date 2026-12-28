@@ -9,7 +9,8 @@
  * @namespace CyberiaGameOrigins
  */
 import Underpost from '../../../index.js';
-import { readConfInstances, readConfJson } from '../../../server/runtime/conf.js';
+import { readConfInstances } from '../../../server/runtime/conf.js';
+import { readConfJson } from '@underpost/runtime/config';
 import { deployHostPortsFactory, instanceOriginsFactory } from '../../../server/network/router.js';
 
 /**

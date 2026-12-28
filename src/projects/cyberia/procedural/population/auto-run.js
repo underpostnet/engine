@@ -31,7 +31,7 @@
  * @namespace CyberiaAutoRun
  */
 import { randomUUID } from 'node:crypto';
-import { loggerFactory } from '../../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { AUTO_RUN_ACTOR } from '../../../../api/cyberia-procedural-audit/cyberia-procedural-audit.model.js';
 import { POPULATION_VERSION } from '../../../../api/cyberia-procedural-population/cyberia-procedural-population.model.js';
 import { resolveEntityDefaultBuild } from '../../../../api/cyberia-server-defaults/cyberia-server-defaults.js';

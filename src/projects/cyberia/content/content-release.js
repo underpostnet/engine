@@ -13,7 +13,7 @@
 import crypto from 'crypto';
 import canonicalize from 'canonicalize';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { clearDomainCache, domainOrigin } from '../../../server/domain/domain-client.js';
 import { publishObjectLayer, resolveObjectLayer } from '../../../server/domain/object-layer-resolver.js';
 import { cacheCanonical } from '../../../api/object-layer/object-layer.publication.js';

@@ -4,10 +4,11 @@
 ARG NODE_IMAGE=docker.io/library/node:24.15.0-bookworm-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d
 ARG ROCKY_IMAGE=docker.io/library/rockylinux:9@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4
 
-# The production dependencies, from the lockfile only.
+# The production dependencies, from the lockfile only; a workspace package from its packed tarball in vendor/.
 FROM ${NODE_IMAGE} AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY vendor ./vendor
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # The pinned downloads: XAMPP, WP-CLI, WordPress and its plugins, each checked against its pin and its publisher.

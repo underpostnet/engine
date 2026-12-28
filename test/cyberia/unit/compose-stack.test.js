@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import NginxService from '../../../src/runtime/nginx/nginx.js';
+import NginxService from '../../../src/server/network/nginx.js';
 import Underpost from '../../../src/index.js';
 
 // Ports run from PORT+1 in declaration order: portal 4001, docs 4002 and its peer 4003, www 4004.

@@ -8,10 +8,11 @@
 'use strict';
 
 import dotenv from 'dotenv';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { fileURLToPath } from 'node:url';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { Lampp } from './lampp.js';
-import { ProcessController } from '../../../server/runtime/process.js';
-import { buildRuntime } from '../../../server/runtime/runtime.js';
+import { ProcessController } from '@underpost/runtime/process';
+import { buildRuntime } from '@underpost/runtime/launcher';
 import {
   RUNTIME_STATUS,
   deployStatusPort,
@@ -19,7 +20,7 @@ import {
   setRuntimeStatus,
   setStartContainerStatus,
   startInternalStatusServer,
-} from '../../../server/runtime/runtime-status.js';
+} from '@underpost/runtime/status';
 
 dotenv.config();
 
@@ -32,7 +33,7 @@ startInternalStatusServer(deployStatusPort(deployId, env));
 setRuntimeStatus(deployId, env, RUNTIME_STATUS.INIT);
 try {
   latchAwaitDeploy();
-  await buildRuntime();
+  await buildRuntime({ root: fileURLToPath(new URL('../../../..', import.meta.url)) });
   setRuntimeStatus(deployId, env, RUNTIME_STATUS.RUNNING);
   setStartContainerStatus(deployId, env);
 } catch (error) {

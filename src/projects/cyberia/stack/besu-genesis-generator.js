@@ -17,7 +17,7 @@ import crypto from 'crypto';
 import fs from 'fs-extra';
 import path from 'path';
 import { keccak256 as ethersKeccak256 } from 'ethers';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { shellExec } from '../../../server/runtime/process.js';
 import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../../../server/ops/cri.js';
 import { DEFAULT_CLUSTER_DOMAIN, serviceDnsName } from '../../../server/network/service-dns.js';

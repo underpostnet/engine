@@ -27,7 +27,7 @@ import {
   resolveCurrency,
   resolveEconomyProfile,
 } from '../../../api/cyberia-server-defaults/cyberia-server-defaults.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { DR_BACKUP_PROFILE } from '../../../cli/db.js';
 import { listBackups, readBackupManifest, readVerifications } from '../../../server/storage/backup.js';
 import { SOURCE_LOCK_FILE, readSourceLockFile } from '../../../server/release/source-lock.js';
-import { remoteHead } from '../../../server/git/git.js';
+import { remoteHead } from '@underpost/runtime/git';
 import {
   checkoutGit,
   contentCheckoutRevision,

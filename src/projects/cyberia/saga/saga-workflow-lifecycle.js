@@ -24,7 +24,7 @@
  * @module src/projects/cyberia/saga/saga-workflow-lifecycle.js
  * @namespace CyberiaSagaWorkflowLifecycle
  */
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { ACTIVE_GENERATION, SAGA_RUN_FIELDS } from '../../../api/cyberia-saga-workflow/cyberia-saga-workflow.model.js';
 import { AUTO_RUN_ACTIVE } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { assertSagaOperable } from '../content/content-artifact.js';
