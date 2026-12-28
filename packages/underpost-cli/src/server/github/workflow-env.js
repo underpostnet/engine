@@ -1,6 +1,6 @@
 /**
  * Values a workflow step passes to the steps after it, through the file `GITHUB_ENV` names.
- * @module src/server/github/workflow-env.js
+ * @module packages/underpost-cli/src/server/github/workflow-env.js
  * @namespace WorkflowEnv
  */
 

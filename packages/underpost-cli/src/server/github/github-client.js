@@ -6,14 +6,14 @@
  * A failed request throws a {@link GithubError} whose `reason` tells an authorization problem from a
  * missing resource, a refused input and an unavailable service. Dispatches and downloads log one trace
  * record each; the development lifecycle traces its pull request operation as one record.
- * @module src/server/github/github-client.js
+ * @module packages/underpost-cli/src/server/github/github-client.js
  * @namespace GithubClient
  */
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory, traceOperation } from '@underpost/runtime/logging';
-import { githubCredential, githubSlug, remoteUrlFactory } from '@underpost/runtime/git';
+import { loggerFactory, traceOperation } from '@underpostnet/runtime/logging';
+import { githubCredential, githubSlug, remoteUrlFactory } from '@underpostnet/runtime/git';
 
 const logger = loggerFactory(import.meta);
 
@@ -131,6 +131,99 @@ const repositoryMetadata = async (repository, { token } = {}) => {
     permissions: data.permissions ?? {},
     url: data.html_url,
     nodeId: data.node_id,
+  };
+};
+
+/** Items per page of a REST listing: the GitHub maximum. */
+const PAGE_SIZE = 100;
+
+/** Every item of a REST listing route, page by page. */
+const listAll = async (route, { token } = {}) => {
+  const items = [];
+  for (let page = 1; ; page++) {
+    const separator = route.includes('?') ? '&' : '?';
+    const { data } = await githubRequest('GET', `${route}${separator}per_page=${PAGE_SIZE}&page=${page}`, { token });
+    items.push(...data);
+    if (data.length < PAGE_SIZE) return items;
+  }
+};
+
+/** The account of the credential, or null when there is none or it is not a user (an Actions token). */
+const viewerAccount = async ({ token } = {}) => {
+  if (!githubCredential({ token })) return null;
+  try {
+    return (await githubRequest('GET', '/user', { token })).data;
+  } catch (error) {
+    if (error.reason === 'forbidden') return null;
+    throw error;
+  }
+};
+
+/**
+ * Every repository of a user or an organization that the credential can read. GitHub lists the private
+ * repositories of a user only to that user, and those of an organization only to its members. `complete`
+ * is true only when the listed counts equal the public and private counts GitHub reports for the owner.
+ * @param {string} owner - A user or organization login.
+ * @param {object} [options]
+ * @param {string} [options.token]
+ * @returns {Promise<{owner: string, ownerType: string, credential: {login: string, source: string}|null,
+ *   listed: {public: number, private: number, internal: number}, reported: {public: number|null, private: number|null},
+ *   pages: number, complete: boolean, observedAt: string, repositories: object[]}>}
+ * @throws {GithubError} `invalid` for a malformed login, `not-found` for an unknown owner.
+ * @memberof GithubClient
+ */
+const ownerRepositories = async (owner, { token } = {}) => {
+  const login = `${owner ?? ''}`.trim();
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login))
+    throw new GithubError(`'${owner}' is not a GitHub login`, { reason: 'invalid' });
+  const { data: account } = await githubRequest('GET', `/users/${login}`, { token });
+  const viewer = await viewerAccount({ token });
+  const organization = account.type === 'Organization';
+  const self = !organization && viewer?.login?.toLowerCase() === account.login.toLowerCase();
+  const route = organization
+    ? `/orgs/${account.login}/repos?type=all`
+    : self
+      ? '/user/repos?affiliation=owner&visibility=all'
+      : `/users/${account.login}/repos?type=owner`;
+  const details = organization
+    ? (await githubRequest('GET', `/orgs/${account.login}`, { token })).data
+    : self
+      ? viewer
+      : account;
+  const repositories = (await listAll(route, { token }))
+    .map((repository) => ({
+      repository: repository.full_name,
+      name: repository.name,
+      visibility: repository.visibility ?? (repository.private ? 'private' : 'public'),
+      archived: repository.archived === true,
+      fork: repository.fork === true,
+      template: repository.is_template === true,
+      defaultBranch: repository.default_branch ?? null,
+      description: repository.description ?? '',
+      url: repository.html_url,
+      updatedAt: repository.updated_at ?? null,
+      pushedAt: repository.pushed_at ?? null,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const listed = { public: 0, private: 0, internal: 0 };
+  for (const { visibility } of repositories) listed[visibility] = (listed[visibility] ?? 0) + 1;
+  const reported = {
+    public: details.public_repos ?? null,
+    private: details.owned_private_repos ?? details.total_private_repos ?? null,
+  };
+  return {
+    owner: account.login,
+    ownerType: organization ? 'organization' : 'user',
+    credential: viewer ? { login: viewer.login, source: githubCredential({ token }).source } : null,
+    listed,
+    reported,
+    pages: Math.floor(repositories.length / PAGE_SIZE) + 1,
+    observedAt: new Date().toISOString(),
+    complete:
+      reported.public === listed.public &&
+      reported.private !== null &&
+      reported.private === listed.private + listed.internal,
+    repositories,
   };
 };
 
@@ -385,6 +478,30 @@ const dispatchWorkflow = async ({ repository, workflow, ref = '', inputs = {}, t
 };
 
 /**
+ * The text of one file of a repository.
+ * @param {object} params
+ * @param {string} params.repository - `owner/repo` or a GitHub URL.
+ * @param {string} params.path - Path inside the repository.
+ * @param {string} [params.ref] - The default branch otherwise.
+ * @param {string} [params.token]
+ * @returns {Promise<string|null>} Null when the repository has no such file on that ref.
+ * @memberof GithubClient
+ */
+const repositoryFile = async ({ repository, path, ref = '', token }) => {
+  const route = `/repos/${githubRepository(repository)}/contents/${path.split('/').map(encodeURIComponent).join('/')}`;
+  try {
+    const { data } = await githubRequest('GET', `${route}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, {
+      token,
+      raw: true,
+    });
+    return data.toString('utf8');
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+};
+
+/**
  * Downloads a directory of a repository, recursively, through the contents API.
  * @param {object} params
  * @param {string} params.repository
@@ -447,6 +564,8 @@ export {
   issueLinkedBranches,
   issueMetadata,
   issueProjectItems,
+  ownerRepositories,
+  repositoryFile,
   repositoryMetadata,
   updatePullRequestBody,
 };
