@@ -3,7 +3,7 @@
 import { Command } from 'commander';
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
-import { loggerFactory } from '../src/server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { buildTemplate, updatePrivateTemplateRepo } from '../src/server/runtime/conf.js';
 
 if (fs.existsSync('./engine-private/conf/dd-cron/.env.production'))

@@ -5,13 +5,14 @@ import { Command } from 'commander';
 import {
   CONFIG_DIR_ENV_KEY,
   WORKSPACE_ENV_KEY,
+  bridgeLegacyContainerState,
   deployEnvFactory,
   enterWorkspace,
   executionContextFactory,
   getNpmRootPath,
-  isOciRuntime,
   loadCliEnv,
 } from '../server/runtime/environment.js';
+import { isOciRuntime } from '@underpost/runtime/status';
 import { COMMIT_TYPES } from '../server/release/commit-message.js';
 import { registerDomainCommand } from './domains.js';
 import { TEST_FOOTPRINTS, TEST_PROJECTS, testDomainNames } from '../server/build/testing.js';
@@ -34,6 +35,7 @@ const earlyOptionValue = (argv, name) => {
 const configDir = earlyOptionValue(process.argv, '--config-dir');
 if (configDir) process.env[CONFIG_DIR_ENV_KEY] = nodePath.resolve(configDir);
 loadCliEnv();
+bridgeLegacyContainerState();
 
 const program = new Command();
 
@@ -2172,6 +2174,11 @@ program
       'repository with no remote and no commit.',
   )
   .option('--out <dir>', 'For --export: an absent or empty directory outside the checkout.')
+  .option(
+    '--lock-package <package>',
+    'Writes the lockfile of a package projection (underpost-runtime, underpost or pwa-builder): npm resolves its ' +
+      'manifest alone, with no install script.',
+  )
   .option('--json', 'With --dependency-inventory, --plan, --boundary or --export: prints JSON.')
   .description(
     "Generates the package manifests a deploy id owns, from the engine manifest and the deploy's " +

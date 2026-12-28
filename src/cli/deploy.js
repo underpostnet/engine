@@ -8,15 +8,15 @@ import {
   clusterTypeFactory,
   Config,
   deployHostsFactory,
+  getCapVariableName,
   getDataDeploy,
   instanceStatusPageEntriesFactory,
   loadConfInstances,
-  loadConfServerJson,
-  loadReplicas,
   nextTrafficFactory,
   schedulableNodeFactory,
   trafficFromRoutingInfoFactory,
 } from '../server/runtime/conf.js';
+import { loadConfServerJson, loadReplicas } from '@underpost/runtime/config';
 import {
   buildKindPorts,
   buildPortProxyRouter,
@@ -25,14 +25,14 @@ import {
   pathPortAssignmentFactory,
   readDeployRoutes,
 } from '../server/network/router.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { HOST_VOLUME_ROOT } from '../server/runtime/environment.js';
 import { shellExec } from '../server/runtime/process.js';
 import { discardChanges } from '../server/git/git.js';
 import { podSchedulingYaml } from '../server/runtime/pod-scheduling.js';
 import { activeExecutionProfile } from '../server/build/execution.js';
 import { ensureContainerStorage, ensureContainerStorageSubtree } from '../server/security/container-storage.js';
-import { INTERNAL_READY_PATH, INTERNAL_HEALTH_PATH } from '../server/runtime/runtime-status.js';
+import { INTERNAL_READY_PATH, INTERNAL_HEALTH_PATH } from '@underpost/runtime/status';
 import { staticContextRoutesFactory, statusPageRoutesFactory, viewShipsBundle } from '../server/network/view-routes.js';
 import {
   UNDERPOST_GATEWAY,
@@ -49,7 +49,6 @@ import {
   writeStaticAsset,
   writeStaticTree,
 } from '../server/network/underpost-gateway.js';
-import { getCapVariableName } from '../client/components/core/CommonJs.js';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import dotenv from 'dotenv';

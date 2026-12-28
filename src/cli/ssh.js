@@ -4,10 +4,9 @@
  * @namespace UnderpostSSH
  */
 
-import { generateRandomPasswordSelection } from '../client/components/core/CommonJs.js';
 import { chownHostPath, hostAccount, removeHostPath, shellExec } from '../server/runtime/process.js';
-import { loggerFactory, redactSensitiveText } from '../server/ops/logger.js';
-import { waitForPort } from '../server/runtime/conf.js';
+import { loggerFactory, redactSensitiveText } from '@underpost/runtime/logging';
+import { generateSecurePassword, waitForPort } from '../server/runtime/conf.js';
 import {
   runSELinuxCommands,
   selinuxPackagesCommandFactory,
@@ -552,7 +551,7 @@ class UnderpostSSH {
       if (!options.groups) options.groups = 'wheel';
       if (!options.password) {
         const generatePassword = !confUser && !options.disablePassword;
-        options.password = generatePassword ? generateRandomPasswordSelection(16) : confUser?.password || '';
+        options.password = generatePassword ? generateSecurePassword(16) : confUser?.password || '';
       }
 
       const keyDir = Underpost.ssh.userKeyDir(options.user);

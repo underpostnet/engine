@@ -12,9 +12,11 @@
 import fs from 'fs-extra';
 import path from 'path';
 import dotenv from 'dotenv';
-import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../server/runtime/process.js';
 import { pbcopy } from '../server/ops/clipboard.js';
-import { cloneRepository, commitChanges, discardChanges, pullRepository, pushRepository } from '../server/git/git.js';
+import { cloneRepository, commitChanges, pullRepository, pushRepository } from '@underpost/runtime/git';
+import { discardChanges } from '../server/git/git.js';
 import { commitMessageFactory } from '../server/release/commit-message.js';
 import { dispatchWorkflow } from '../server/github/github-client.js';
 import { appendGithubEnv } from '../server/github/workflow-env.js';
@@ -28,8 +30,7 @@ import {
   writeChangelog,
 } from '../server/release/change-summary.js';
 import { Ip } from '../server/network/ip.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { timer } from '../client/components/core/CommonJs.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -397,7 +398,7 @@ async function buildAndTestTemplate(opts = {}) {
   // process env from the start for logs/start.js/all.log (the success probe below) to be written.
   shellExec(`cd ${TEMPLATE_PATH} && ${ISOLATED_ENV} npm run build`);
   shellExec(`cd ${TEMPLATE_PATH} && ${ISOLATED_ENV} ENABLE_FILE_LOGS=true timeout 5s npm run dev`, { async: true });
-  await timer(5500);
+  await new Promise((resolve) => setTimeout(resolve, 5500));
 
   const templateLogPath = `${TEMPLATE_PATH}/logs/start.js/all.log`;
   const runnerResult = fs.existsSync(templateLogPath) ? fs.readFileSync(templateLogPath, 'utf8') : '';

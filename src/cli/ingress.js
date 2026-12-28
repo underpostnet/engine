@@ -12,7 +12,7 @@
  */
 
 import crypto from 'node:crypto';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { readDeployRoutes } from '../server/network/router.js';
 import { statusPageAssetPathFactory, UNDERPOST_GATEWAY } from '../server/network/underpost-gateway.js';
 import { shellExec } from '../server/runtime/process.js';

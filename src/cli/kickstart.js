@@ -7,7 +7,7 @@
 import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 const __filename = fileURLToPath(import.meta.url);

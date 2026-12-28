@@ -23,8 +23,8 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadCronDeployEnv, parseList, processDeployEnvResolve } from '../server/ops/cron.js';
-import { timer } from '../client/components/core/CommonJs.js';
-import { shellExec, sleepSync, writeHostFile } from '../server/runtime/process.js';
+import { shellExec, writeHostFile } from '../server/runtime/process.js';
+import { sleepSync } from '@underpost/runtime/process';
 import {
   homeDirectoryPathFactory,
   journalctlCommandFactory,
@@ -36,7 +36,7 @@ import {
   systemdStatusCommandsFactory,
   systemdUnitFactory,
 } from '../server/ops/systemd.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { shellArgumentFactory } from '../server/security/selinux.js';
 import { mailerInterceptorFactory } from '../mailer/mailer-interceptor.js';
 import {
@@ -64,6 +64,7 @@ import {
 } from './wireguard.js';
 import { assertRoleCapability, roleHasCapability } from '../server/network/node-capability.js';
 import Underpost from '../index.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -1010,7 +1011,7 @@ class UnderpostEvent {
       const deadline = Date.now() + Math.max(0, timeoutMs);
       let health = Underpost.event.publicIngressHealth();
       while (health.state !== 'healthy' && Date.now() < deadline) {
-        await timer(intervalMs);
+        await delay(intervalMs);
         health = Underpost.event.publicIngressHealth();
       }
       return health;

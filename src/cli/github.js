@@ -9,7 +9,7 @@
 
 import { dispatchWorkflow, repositoryMetadata } from '../server/github/github-client.js';
 import { pullRequestFindings } from '../server/github/development-lifecycle.js';
-import { githubSlug, remoteUrl } from '../server/git/git.js';
+import { githubSlug, remoteUrl } from '@underpost/runtime/git';
 
 /** `--input key=value` entries as an object; a value may hold `=`, commas and newlines. */
 const inputsFactory = (entries = []) =>

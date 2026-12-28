@@ -6,14 +6,15 @@
  */
 
 import { resourceRootFactory } from '../server/runtime/environment.js';
-import { runCommand, shellArgumentFactory, shellExec, sleepSync } from '../server/runtime/process.js';
+import { runCommand, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory, sleepSync } from '@underpost/runtime/process';
 import { pbcopy } from '../server/ops/clipboard.js';
 import { controlHostService, ensureIptablesRule } from '../server/ops/host-tooling.js';
 import walk from 'ignore-walk';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);

@@ -2,7 +2,7 @@
 
 import { Command, Option } from 'commander';
 import fs from 'fs-extra';
-import { loggerFactory } from '../src/server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { getCapVariableName } from '../src/client/components/core/CommonJs.js';
 import {
   clientPublicTreesFactory,
@@ -16,7 +16,7 @@ import {
   updatePrivateEngineTestRepo,
 } from '../src/server/runtime/conf.js';
 import { resolveDeployList } from '../src/server/network/router.js';
-import { loadDeployCatalog } from '../src/server/build/catalog.js';
+import { loadDeployCatalog } from '@underpost/runtime/catalog';
 import { SOURCE_CHANNELS } from '../src/server/release/source-release.js';
 import {
   STAGED_CLI_PACKAGE,

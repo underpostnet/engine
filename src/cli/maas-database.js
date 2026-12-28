@@ -17,8 +17,9 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import nodePath from 'node:path';
 import fs from 'fs-extra';
-import { loggerFactory } from '../server/ops/logger.js';
-import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../server/runtime/process.js';
 
 const logger = loggerFactory(import.meta);
 

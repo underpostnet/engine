@@ -4,7 +4,7 @@
  * @namespace UnderpostIPFS
  */
 
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { shellExec } from '../server/runtime/process.js';
 import { resolveReplicaCount } from '../server/runtime/conf.js';
 import fs from 'fs-extra';

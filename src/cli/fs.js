@@ -2,7 +2,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import { randomUUID } from 'node:crypto';
 import * as dir from 'node:path';
 import fs from 'fs-extra';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import {
   CLOUDINARY_ACCESS_CONTROL,
   CLOUDINARY_DELIVERY_TYPE,

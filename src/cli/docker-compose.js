@@ -13,10 +13,10 @@ import nodePath from 'path';
 import { dump as yamlDump } from 'js-yaml';
 import { getRootDirectory, shellExec } from '../server/runtime/process.js';
 import { DOCKER_PRIVILEGE, installHostTool } from '../server/ops/host-tooling.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { loadProjectExport } from '../server/runtime/conf.js';
 import { shellEnvFactory } from '../server/runtime/environment.js';
-import NginxService from '../runtime/nginx/nginx.js';
+import NginxService from '../server/network/nginx.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -253,7 +253,7 @@ APP_PORT_4004=4004
   }
 
   /**
-   * Renders the MongoDB container entrypoint. Mirrors src/db/mongo/mongo-bootstrap.js:
+   * Renders the MongoDB container entrypoint. Mirrors src/server/storage/mongo-bootstrap.js:
    * generates the cluster-auth keyfile, launches mongod (replSet + keyFile + auth),
    * and bootstraps the replica set + root user over the loopback localhost
    * exception (single-node member is the `mongodb` service name so app clients

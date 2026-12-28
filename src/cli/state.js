@@ -3,7 +3,7 @@
  *
  * An agent that observes one workload's live container execution state, health indicators and
  * performance metrics, and exports them off-cluster. Its base module is
- * {@link module:src/server/runtime/runtime-status.js}, which defines the observation contract;
+ * `@underpost/runtime/status`, which defines the observation contract;
  * this domain is the operator surface over it.
  *
  * Backed by its own store file, never the host configuration store. The two have different
@@ -27,10 +27,9 @@
 import fs from 'fs-extra';
 
 import { domainContextFactory } from './domains.js';
-import { containerStateStore as store } from '../server/runtime/container-state.js';
-import { isOciRuntime } from '../server/runtime/environment.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { containerStateStore as store } from '@underpost/runtime/state';
 import {
+  isOciRuntime,
   CONTAINER_STATUS_KEY,
   containerStatusValue,
   deployStatusPort,
@@ -38,7 +37,8 @@ import {
   RUNTIME_STATUS,
   runtimeTelemetryPayload,
   setRuntimeStatus,
-} from '../server/runtime/runtime-status.js';
+} from '@underpost/runtime/status';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
