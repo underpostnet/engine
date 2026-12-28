@@ -14,9 +14,15 @@ import { pipeline } from 'node:stream/promises';
 import { clusterTypeFactory, loadConfInstances } from '../server/runtime/conf.js';
 import { resourceRootFactory } from '../server/runtime/environment.js';
 import { getCapVariableName, loadConfServerJson, loadReplicas } from '@underpostnet/runtime/config';
-import { DEPLOY_ROUTES_PATH, pathPortAssignmentFactory, readDeployRoutes } from '../server/network/router.js';
+import {
+  DEPLOY_ROUTES_PATH,
+  pathPortAssignmentFactory,
+  readDeployRoutes,
+  selectDeployIds,
+} from '../server/network/router.js';
 import { loggerFactory, routeLogsToStderr } from '@underpostnet/runtime/logging';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
+import { listPrinter } from '../server/runtime/list-output.js';
 import { shellExec } from '../server/runtime/process.js';
 import fs from 'fs-extra';
 import { loadCronDeployEnv } from '../server/ops/cron.js';
@@ -177,6 +183,15 @@ const utcTime = (value) =>
 
 /** Bytes as MiB with one decimal. */
 const mebibytes = (bytes) => `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+
+/** The default columns of `--list`; `state` is available, failed or incomplete, `verification` passed or failed. */
+const BACKUP_COLUMNS = Object.freeze({
+  deployId: 'DEPLOY-ID',
+  id: 'BACKUP-ID',
+  state: 'STATE',
+  size: 'SIZE',
+  verification: 'VERIFICATION',
+});
 
 /**
  * Whether a database belongs to one of the partitions: the partition database itself, or a
@@ -403,6 +418,22 @@ print(JSON.stringify({ namespaces }));
  */
 
 /**
+ * One backup as a row of {@link BACKUP_COLUMNS}, with the result of its last verification.
+ * @param {Object} store - The object store.
+ * @param {string} deployId
+ * @param {{backupId: string, status: string, bytes: number, keys: string[]}} backup - An entry of `listBackups`.
+ * @returns {Promise<Object>}
+ */
+const backupRowOf = async (store, deployId, { backupId, status, bytes, keys }) => {
+  const record = keys
+    .filter((key) => key.includes('/verifications/'))
+    .sort()
+    .at(-1);
+  const verification = !record ? '' : JSON.parse(await store.get(record))?.ok ? 'passed' : 'failed';
+  return { deployId, id: backupId, state: status, size: bytes, verification };
+};
+
+/**
  * @typedef {Object} DatabasePlanEntry
  * @memberof UnderpostDB
  * @property {string} provider - Database provider (mariadb, mongoose)
@@ -449,14 +480,14 @@ class UnderpostDB {
      * @method databasePlan
      * @memberof UnderpostDB
      * @param {string} deployId
-     * @param {{hosts?:string, paths?:string}} [filters]
+     * @param {{hosts?:string, paths?:string, resolve?:boolean}} [filters] - `resolve: false` reads no secret.
      * @return {DatabasePlanEntry[]}
      * @throws {Error} When the deployment has no server configuration.
      */
-    databasePlan(deployId, { hosts = '', paths = '' } = {}) {
+    databasePlan(deployId, { hosts = '', paths = '', resolve = true } = {}) {
       const confServerPath = `./engine-private/conf/${deployId}/conf.server.json`;
       if (!fs.existsSync(confServerPath)) throw new Error(`Configuration file not found: ${confServerPath}`);
-      const confServer = loadConfServerJson(confServerPath, { resolve: true });
+      const confServer = loadConfServerJson(confServerPath, { resolve });
       const hostFilter = `${hosts || ''}`
         .split(',')
         .map((h) => h.trim())
@@ -1144,20 +1175,43 @@ class UnderpostDB {
     },
 
     /**
-     * Prints the backups of a deployment, newest first. Rows are data: they go to stdout.
+     * The backups of a deployment, newest first, with the result of the last verification of each one.
      * @method listDeploy
      * @memberof UnderpostDB
      * @param {string} deployId
-     * @return {Promise<Object[]>}
+     * @param {{restorePoint?:boolean}} [options] - `restorePoint`: only the newest available backup that passed its
+     *   last verification.
+     * @return {Promise<Object[]>} Rows with the fields of {@link BACKUP_COLUMNS}.
      */
-    async listDeploy(deployId) {
-      const backups = await listBackups({ store: objectStore(), deployId, profile: DR_BACKUP_PROFILE });
-      if (!backups.length) logger.info('No backup', { deployId });
-      for (const { backupId, status, bytes, verified } of backups)
-        console.log(
-          `${status.padEnd(10)} ${backupId} ${mebibytes(bytes).padStart(10)}  ${verified ? 'verified' : '-'}`,
-        );
-      return backups;
+    async listDeploy(deployId, { restorePoint = false } = {}) {
+      const store = objectStore();
+      const backups = await listBackups({ store, deployId, profile: DR_BACKUP_PROFILE });
+      if (!restorePoint) return Promise.all(backups.map((backup) => backupRowOf(store, deployId, backup)));
+      // Newest first: the first available backup that passed ends the reads.
+      for (const backup of backups.filter(({ status, verified }) => status === 'available' && verified)) {
+        const row = await backupRowOf(store, deployId, backup);
+        if (row.verification === 'passed') return [row];
+      }
+      return [];
+    },
+
+    /**
+     * The backup a restore point names, when it is available and passed its last verification: the evidence a
+     * release group records before it changes a deployment.
+     * @method restorePointOf
+     * @memberof UnderpostDB
+     * @param {string} deployId
+     * @param {string} reference - A backup id.
+     * @return {Promise<Object|null>} Its row of {@link BACKUP_COLUMNS}, or null.
+     */
+    async restorePointOf(deployId, reference) {
+      const store = objectStore();
+      const backup = (await listBackups({ store, deployId, profile: DR_BACKUP_PROFILE })).find(
+        ({ backupId }) => backupId === reference,
+      );
+      if (backup?.status !== 'available' || !backup.verified) return null;
+      const row = await backupRowOf(store, deployId, backup);
+      return row.verification === 'passed' ? row : null;
     },
 
     /**
@@ -1566,16 +1620,23 @@ class UnderpostDB {
      * One deployment failing does not stop the others; the run fails when any did.
      * @method callback
      * @memberof UnderpostDB
-     * @param {string} [deployList='default'] - Comma-separated list of deployment IDs; `dd` selects every routed one.
-     * @param {DatabaseOptions & {cleanFsCollection?:boolean, cleanFsDryRun?:boolean, migrateStableSlugs?:boolean, dev?:boolean}} [options={}]
+     * @param {string} [deployList] - Comma-separated list of deployment IDs; `--init-replica-set` needs none.
+     * @param {DatabaseOptions & {all?:boolean, list?:boolean, restorePoint?:boolean, cleanFsCollection?:boolean, cleanFsDryRun?:boolean, migrateStableSlugs?:boolean, dev?:boolean}} [options={}]
      * @return {Promise<void>} Resolves when every operation succeeded.
      */
-    async callback(deployList = 'default', options = {}) {
+    async callback(deployList = '', options = {}) {
       try {
+        const printBackups = options.list
+          ? listPrinter({
+              columns: BACKUP_COLUMNS,
+              format: { size: mebibytes },
+              field: options.field,
+              json: options.json,
+              table: options.table,
+            })
+          : null;
         if (options.dev) process.env.NODE_ENV = 'development';
         loadCronDeployEnv();
-
-        if (deployList === 'dd') deployList = readDeployRoutes().join(',');
 
         if (options.initReplicaSet)
           return await MongoBootstrap.initReplicaSet({
@@ -1586,6 +1647,8 @@ class UnderpostDB {
             clusterType: clusterTypeFactory(options),
             underpostRoot: resourceRootFactory(),
           });
+        const deployIds = selectDeployIds({ deployList, all: options.all });
+        deployList = deployIds.join(',');
         if (options.forwardPrimary) return await Underpost.db.holdPrimaryForward(deployList, options);
         if (options.snapshot || options.dbHash) {
           routeLogsToStderr();
@@ -1600,7 +1663,7 @@ class UnderpostDB {
         }
 
         if (options.migrateStableSlugs) {
-          await Underpost.db.migrateStableSlugs(deployList, {
+          await Underpost.db.migrateStableSlugs(deployIds, {
             hosts: options.hosts,
             paths: options.paths,
             dev: options.dev,
@@ -1610,7 +1673,7 @@ class UnderpostDB {
 
         if (options.cleanFsCollection || options.cleanFsDryRun) {
           logger.info('Starting File collection cleanup operation', { deployList });
-          await Underpost.db.cleanFsCollection(deployList, {
+          await Underpost.db.cleanFsCollection(deployIds, {
             hosts: options.hosts,
             paths: options.paths,
             dryRun: options.cleanFsDryRun,
@@ -1628,15 +1691,14 @@ class UnderpostDB {
         });
 
         const failed = [];
-        for (const _deployId of deployList.split(',')) {
-          const deployId = _deployId.trim();
-          if (!deployId) continue;
+        const backups = [];
+        for (const deployId of deployIds) {
           const placement = Underpost.db.placementOf({ ...options, deployId });
           let op = 'plan';
           try {
             if (options.list) {
               op = 'list';
-              await Underpost.db.listDeploy(deployId);
+              backups.push(...(await Underpost.db.listDeploy(deployId, options)));
             }
             const plan =
               options.stats || options.export || options.import || (options.inspect && (options.hosts || options.paths))
@@ -1672,6 +1734,8 @@ class UnderpostDB {
             logger.error(`Database ${op} failed`, { deployId, error: error.message });
           }
         }
+
+        printBackups?.(backups);
 
         // A partial run must never read as a success.
         if (failed.length > 0)
@@ -1805,7 +1869,7 @@ class UnderpostDB {
                     host,
                     path: path === '/' ? '/peer' : `${path}/peer`,
                     port: port + 1,
-                    runtime: 'nodejs',
+                    runtime: 'express',
                   };
 
                   logger.info('Saving peer instance metadata', body);
@@ -1814,26 +1878,18 @@ class UnderpostDB {
               }
             }
 
-            // Process additional instances
-            const confInstancesPath = `./engine-private/conf/${deployId}/conf.instances.json`;
-            if (fs.existsSync(confInstancesPath)) {
-              // Expands multiInstance variants so each deployed instance is
-              // registered (handles both the bare-array and { instances } shapes).
-              const confInstances = loadConfInstances(deployId);
-              for (const instance of confInstances) {
-                const { id, host, path, fromPort, metadata } = instance;
-                const { runtime } = metadata;
-                const body = {
-                  deployId,
-                  host,
-                  path,
-                  port: fromPort,
-                  client: id,
-                  runtime,
-                };
-                logger.info('Saving additional instance metadata', body);
-                await new Instance(body).save();
-              }
+            // Each expanded instance variant is registered.
+            for (const { id, host, path, fromPort, metadata } of loadConfInstances(deployId)) {
+              const body = {
+                deployId,
+                host,
+                path,
+                port: fromPort,
+                client: id,
+                runtime: metadata.runtime,
+              };
+              logger.info('Saving additional instance metadata', body);
+              await new Instance(body).save();
             }
           }
         } catch (error) {
@@ -1894,7 +1950,7 @@ class UnderpostDB {
      * by other collections. Removes File documents that are not referenced anywhere.
      * @method cleanFsCollection
      * @memberof UnderpostDB
-     * @param {string} [deployList='dd'] - Comma-separated list of deployment IDs.
+     * @param {string[]} deployIds
      * @param {Object} [options={}] - Clean operation options.
      * @param {string} [options.hosts=''] - Comma-separated list of hosts to filter.
      * @param {string} [options.paths=''] - Comma-separated list of paths to filter.
@@ -1903,7 +1959,7 @@ class UnderpostDB {
      * @return {Promise<void>} Resolves when clean operation is complete.
      */
     async cleanFsCollection(
-      deployList = 'dd',
+      deployIds,
       options = {
         hosts: '',
         paths: '',
@@ -1911,15 +1967,13 @@ class UnderpostDB {
         dev: false,
       },
     ) {
-      const firstDeployId = deployList !== 'dd' ? deployList.split(',')[0].trim() : '';
       try {
         const { DataBaseProviderService } = await loadWorkspaceModule('data/provider');
         const { documentFileIds, fileRefApis, fileRefFields, fileRefProjection } =
           await loadWorkspaceModule('data/file-refs');
         loadCronDeployEnv();
-        if (deployList === 'dd') deployList = readDeployRoutes().join(',');
 
-        logger.info('Starting File collection cleanup', { deployList, options });
+        logger.info('Starting File collection cleanup', { deployIds, options });
 
         logger.info('Loaded file reference configuration', { apis: fileRefApis().length });
 
@@ -1930,10 +1984,7 @@ class UnderpostDB {
         // Track all connections to close them at the end
         const connectionsToClose = [];
 
-        for (const _deployId of deployList.split(',')) {
-          const deployId = _deployId.trim();
-          if (!deployId) continue;
-
+        for (const deployId of deployIds) {
           logger.info('Processing deployment for File cleanup', { deployId });
 
           // Load server configuration
@@ -2084,25 +2135,22 @@ class UnderpostDB {
      * already ran it. Runs outside the application so a large collection never gates startup.
      * @method migrateStableSlugs
      * @memberof UnderpostDB
-     * @param {string} [deployList='dd'] - Comma-separated list of deployment IDs.
+     * @param {string[]} deployIds
      * @param {Object} [options={}] - Migration options.
      * @param {string} [options.hosts=''] - Comma-separated list of hosts to filter.
      * @param {string} [options.paths=''] - Comma-separated list of paths to filter.
      * @param {boolean} [options.dev=false] - Read the development environment files.
      * @return {Promise<void>} Resolves when every selected deployment has been migrated.
      */
-    async migrateStableSlugs(deployList = 'dd', options = { hosts: '', paths: '', dev: false }) {
+    async migrateStableSlugs(deployIds, options = { hosts: '', paths: '', dev: false }) {
       const { DataBaseProviderService } = await loadWorkspaceModule('data/provider');
       if (options.dev) process.env.NODE_ENV = 'development';
       loadCronDeployEnv();
-      if (deployList === 'dd') deployList = readDeployRoutes().join(',');
       const filterHosts = options.hosts ? options.hosts.split(',').map((h) => h.trim()) : [];
       const filterPaths = options.paths ? options.paths.split(',').map((p) => p.trim()) : [];
       const connectionsToClose = [];
       try {
-        for (const _deployId of deployList.split(',')) {
-          const deployId = _deployId.trim();
-          if (!deployId) continue;
+        for (const deployId of deployIds) {
           const confServerPath = `./engine-private/conf/${deployId}/conf.server.json`;
           if (!fs.existsSync(confServerPath)) {
             logger.error('Configuration file not found', { path: confServerPath });

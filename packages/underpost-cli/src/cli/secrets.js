@@ -12,8 +12,9 @@ import os from 'os';
 import nodePath from 'node:path';
 import dotenv from 'dotenv';
 import Underpost from '../index.js';
+import { SSH_CRON_JOBS, cronSshSecretNameFactory } from '../server/ops/cron-secrets.js';
 import { domainContextFactory, parseDomainList } from './domains.js';
-import { readDeployRoutes, resolveDeployList } from '../server/network/router.js';
+import { assertDeployIds, readDeployRoutes, selectDeployIds } from '../server/network/router.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { activeExecutionProfile } from '../server/build/execution.js';
 import {
@@ -23,7 +24,8 @@ import {
   scopeValuesFactory,
   workloadEnvText,
 } from '../server/runtime/config-scope.js';
-import { loadConfInstances } from '@underpostnet/runtime/config';
+import { loadConfInstances, ociEnvContentFactory } from '@underpostnet/runtime/config';
+import { renderEnv } from '@underpostnet/runtime/state';
 import { configItems, secretConfigPatterns } from '../server/runtime/config-guard.js';
 import { safeRunGit } from '@underpostnet/runtime/git';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
@@ -67,8 +69,8 @@ const GITHUB_TARGET_ENV = Object.freeze({
 const GITHUB_TARGET_TYPES = ['user', 'org'];
 const GITHUB_SECRET_LEVELS = ['repo', 'org'];
 
-// The second meta id alongside `dd`. The template lineage is not a deploy, so it carries no conf
-// id and resolves to its own repositories rather than through the `engine-<conf-id>` naming.
+// The template lineage is not a deploy, so it carries no conf id and resolves to its own
+// repositories rather than through the `engine-<conf-id>` naming.
 const TEMPLATE_ALIAS = 'template';
 const TEMPLATE_REPOS = ['pwa-microservices-template', 'pwa-microservices-template-ghpkg', 'engine'];
 // Plaintext staging lives on tmpfs and is created at its final mode rather than created and then
@@ -270,13 +272,6 @@ const ORIGIN_SEED_FILES = {
     'cluster-secret': 'ipfs-cluster-secret',
     'bootstrap-peer-priv-key': { file: 'ipfs-cluster-identity.json', json: 'private_key' },
   },
-  // Optional: when these files are absent the values fall back to the environment the host CLI
-  // already carries (see SECRET_ENV_KEYS), which is where they live today.
-  'underpost-cron-env': { GITHUB_TOKEN: 'github-token', GITHUB_USERNAME: 'github-username' },
-  // The connection key the cron workloads SSH out with, mounted as a volume rather than injected
-  // as env: ssh authenticates with a file, and a private key in the environment is readable from
-  // every process listing and every log that dumps it.
-  'underpost-ssh-key': { 'id-rsa': 'id_rsa' },
 };
 
 /** Normalizes a registry entry to `{ file, json }`. */
@@ -304,10 +299,14 @@ const SECRET_ENV_KEYS = {
     'admin-user': 'GF_SECURITY_ADMIN_USER',
     'admin-password': 'GF_SECURITY_ADMIN_PASSWORD',
   },
-  // Credentials the cron workloads consume as plain environment variables. They previously
-  // reached the CronJob pods by bind-mounting the operator's global underpost directory out of
-  // root's home, which no unprivileged container can read once SELinux is Enforcing — and which
-  // exposed far more of that tree than the two values actually needed.
+  // The login key of the binding of each CronJob that sends executor requests: the host configuration of root holds
+  // it, no repository does.
+  ...Object.fromEntries(
+    SSH_CRON_JOBS.map((job) => [
+      cronSshSecretNameFactory(job),
+      { id_rsa: `UNDERPOST_CRON_${job.toUpperCase()}_SSH_KEY` },
+    ]),
+  ),
 };
 
 /**
@@ -588,7 +587,7 @@ class UnderpostSecret {
      * `GIT_AUTH_TOKEN` mirrored into the external scope of the store. Without it the recipient rotation
      * re-keys every stored manifest onto a new Age recipient: values are unchanged, so no workload restarts.
      * @param {object} context - Normalized domain context. Requires either `--args secret=<NAME|NAME>`
-     *   (with `value=`, `source=host`, `deploy-id=`, `target=`, `owner=`, `level=`, `repos=`, `store=true`)
+     *   (with `value=`, `source=host`, `deploy-id=`, `all=true`, `target=`, `owner=`, `level=`, `repos=`, `store=true`)
      *   or `--args recipient=age1...` (with `prune=true` to revoke previous recipients and `keep=` to retain
      *   named ones).
      * @returns {*} The rotation result.
@@ -605,6 +604,7 @@ class UnderpostSecret {
           value: context.args.value,
           source: context.args.source,
           deployId: context.args['deploy-id'] ?? context.args.deployId,
+          all: context.args.all === true || context.args.all === 'true',
           target: context.args.target,
           owner: context.args.owner,
           level: context.args.level,
@@ -1677,24 +1677,14 @@ class UnderpostSecret {
     },
 
     /**
-     * @method sealWorkload
-     * @description Seals the environment of every consumer of a workload into the store
-     * ({@link UnderpostSecret.workloadConsumers}). Each key is classified: the engine keeps the keys
-     * {@link workloadEnvText} keeps; an instance and the data-release Jobs keep exactly the keys they are entitled to
-     * (the instance runtime list of the catalog, the data-release scope). A host-only key is dropped, and an
-     * unclassified key, an instance without its environment file or a runtime the catalog lists no keys for refuses the
-     * seal. The plaintext reaches tmpfs only; each entry is the per-deploy Secret of its consumer,
-     * `<env>/<resource>/<id>.enc.yaml`. Commit them to engine-private to make them a version a deploy references.
-     * @param {object} params
-     * @param {string} params.deployId
-     * @param {string} [params.env='production']
-     * @param {boolean} [params.dryRun] - Report the files and the key classes; seal nothing.
-     * @param {boolean} [params.force] - Replace sealed environments.
-     * @param {string} [params.root='./engine-private']
-     * @returns {Promise<{deployId: string, env: string, dryRun: boolean, consumers: object[]}>} Names only.
+     * @method workloadSealPlan
+     * @description What {@link UnderpostSecret.sealWorkload} seals for each consumer of a workload: its report (names
+     * only) and the classified environment files it would seal.
+     * @param {{deployId: string, env?: string, root?: string}} params
+     * @returns {Promise<Array<{entry: object, report: object, data: Object<string, string>}>>}
      * @memberof UnderpostSecret
      */
-    async sealWorkload({ deployId, env = 'production', dryRun = false, force = false, root = './engine-private' }) {
+    async workloadSealPlan({ deployId, env = 'production', root = './engine-private' }) {
       const capabilities = (await loadDeployCatalog(deployId)).capabilities ?? {};
       const environment = capabilities.environment ?? {};
       const known = [
@@ -1722,7 +1712,7 @@ class UnderpostSecret {
       const tree = directories
         .filter((directory) => fs.existsSync(nodePath.join(root, directory)))
         .flatMap((directory) => fs.readdirSync(nodePath.join(root, directory)).map((name) => `${directory}/${name}`));
-      const consumers = Underpost.secret.workloadConsumers({ deployId, env, root }).map((entry) => {
+      return Underpost.secret.workloadConsumers({ deployId, env, root }).map((entry) => {
         const files = tree.filter((path) => entry.patterns.some((pattern) => pattern.test(path))).sort();
         const classify = classifier(entry);
         const report = {
@@ -1734,6 +1724,7 @@ class UnderpostSecret {
           kept: {},
           dropped: {},
           unclassified: {},
+          endpoints: [],
           problems: [],
         };
         if (!files.length) report.problems.push(`no .env of ${env}`);
@@ -1745,9 +1736,47 @@ class UnderpostSecret {
           for (const [name, keys] of Object.entries(classified))
             if (name !== 'text' && keys.length) report[name][path] = keys;
         }
+        // The endpoint layer of `app apply`, per environment directory: its last file (the overlay) takes the names
+        // of the Services in the namespaces where they run.
+        const sealedDirectories = [...new Set((classify ? files : []).map((path) => nodePath.posix.dirname(path)))];
+        for (const directory of sealedDirectories) {
+          const keys = files
+            .filter((path) => nodePath.posix.dirname(path) === directory)
+            .map((path) => configItems([path])[0].key);
+          const layer = Underpost.namespace.endpointLayer({
+            values: Object.assign({}, ...keys.map((key) => dotenv.parse(data[key]))),
+            environment: env,
+            options: {},
+          });
+          if (!layer.changes.length) continue;
+          data[keys.at(-1)] = ociEnvContentFactory(data[keys.at(-1)], renderEnv(layer.values));
+          report.endpoints.push(...layer.changes.map((change) => ({ directory, ...change })));
+        }
         if (Object.keys(report.unclassified).length) report.problems.push('unclassified keys');
         return { entry, report, data };
       });
+    },
+
+    /**
+     * @method sealWorkload
+     * @description Seals the environment of every consumer of a workload into the store
+     * ({@link UnderpostSecret.workloadConsumers}). Each key is classified: the engine keeps the keys
+     * {@link workloadEnvText} keeps; an instance and the data-release Jobs keep exactly the keys they are entitled to
+     * (the instance runtime list of the catalog, the data-release scope). A host-only key is dropped, and an
+     * unclassified key, an instance without its environment file or a runtime the catalog lists no keys for refuses the
+     * seal. The plaintext reaches tmpfs only; each entry is the per-deploy Secret of its consumer,
+     * `<env>/<resource>/<id>.enc.yaml`. Commit them to engine-private to make them a version a deploy references.
+     * @param {object} params
+     * @param {string} params.deployId
+     * @param {string} [params.env='production']
+     * @param {boolean} [params.dryRun] - Report the files and the key classes; seal nothing.
+     * @param {boolean} [params.force] - Replace sealed environments.
+     * @param {string} [params.root='./engine-private']
+     * @returns {Promise<{deployId: string, env: string, dryRun: boolean, consumers: object[]}>} Names only.
+     * @memberof UnderpostSecret
+     */
+    async sealWorkload({ deployId, env = 'production', dryRun = false, force = false, root = './engine-private' }) {
+      const consumers = await Underpost.secret.workloadSealPlan({ deployId, env, root });
       const result = { deployId, env, dryRun, consumers: consumers.map(({ report }) => report) };
       if (dryRun) {
         logger.info('[dry-run] secret setup would seal the workload environments', result);
@@ -2273,40 +2302,44 @@ class UnderpostSecret {
      * re-owned too: the organization mirrors carry the same repository names, and a write that
      * followed the declared owner would land on the account being migrated away from.
      *
-     * `dd` fans out across `engine-private/deploy/dd.routes`, so one rotation covers the whole
-     * fleet. `template` is the second meta id, usable alone or in a list: the template lineage
-     * carries no conf id, so it resolves to `pwa-microservices-template`, its `-ghpkg` mirror, and
-     * `engine`. The union is deduplicated: deploys share repositories, and one listed twice would
+     * `all` covers every deploy of `engine-private/deploy/dd.routes`. `template` is a name of its own,
+     * usable alone or in a list: the template lineage carries no conf id, so it resolves to
+     * `pwa-microservices-template`, its `-ghpkg` mirror, and `engine`. The union is deduplicated: deploys share repositories, and one listed twice would
      * be written twice.
      * @param {object} [options={}] - Resolution options.
      * @param {string} [options.deployId] - Deploy id, any repository reference naming it, a list
-     *   separated by `|`, `;` or whitespace, the meta id `dd` for every deploy in
-     *   `engine-private/deploy/dd.routes`, or `template` for the template lineage. Falls back to
+     *   separated by `|`, `;` or whitespace, or `template` for the template lineage. Falls back to
      *   `ENGINE_SRC_REPO`, then the monorepo pair.
+     * @param {boolean} [options.all] - Every deploy of `engine-private/deploy/dd.routes`.
      * @param {string} [options.owner] - GitHub owner; see {@link githubTargetFactory}.
      * @param {string} [options.target] - Account type; see {@link githubTargetFactory}.
      * @param {string} [options.repos] - Extra targets separated by `|`, `;` or whitespace —
      *   `--args` itself splits on commas, so a list there cannot use one. Taken as written.
      * @returns {Array<string>} Deduplicated `owner/repo` slugs, private configuration first.
+     * @throws {Error} On an unknown deploy, or `all` with a deploy id.
      * @memberof UnderpostSecret
      */
     actionsSecretTargets(options = {}) {
       const { type, owner } = Underpost.secret.githubTargetFactory(options);
       const envSource = `${process.env.ENGINE_SRC_REPO ?? ''}`.trim();
-      const requested = `${options.deployId ?? ''}`.trim() || envSource;
-      // `dd` is the meta id every runner reads as "all of dd.routes", resolved through the one
-      // reader the cluster deploys from — a rotation that parsed the route table itself could
-      // cover a different fleet than the one running. An explicit list separates on `|`, `;` or
-      // whitespace, because `--args` has already claimed the comma.
-      const references = requested === 'dd' ? resolveDeployList('dd') : requested.split(/[,|;\s]+/).filter(Boolean);
-      // The fallback fires for an absent route table *and* for an empty one, so it is detected on
-      // the table itself rather than on the file's existence: rotating one invented deploy while
-      // reporting a fleet rotation is the failure this warning exists to prevent.
-      if (requested === 'dd' && readDeployRoutes().length === 0)
+      // `|`, `;` or whitespace separate a list, because `--args` has already claimed the comma.
+      const named = `${options.deployId ?? ''}`.split(/[,|;\s]+/).filter(Boolean);
+      const references = options.all
+        ? selectDeployIds({ deployList: named.join(','), all: true })
+        : named.length > 0
+          ? named
+          : [envSource].filter(Boolean);
+      assertDeployIds(
+        named
+          .filter((reference) => reference !== TEMPLATE_ALIAS)
+          .map(Underpost.repo.confIdFactory)
+          .filter(Boolean)
+          .map((confId) => `dd-${confId}`),
+      );
+      if (options.all && readDeployRoutes().length === 0)
         logger.warn(
-          `No deploy ids in ./engine-private/deploy/dd.routes; 'dd' fell back to ${references.join(', ')} ` +
-            `rather than the fleet. Check out engine-private, or name the deploys explicitly with ` +
-            `--args "deploy-id=dd-one|dd-two".`,
+          `No deploy ids in ./engine-private/deploy/dd.routes: the rotation covers ${references.join(', ')} only. ` +
+            `Check out engine-private, or name the deploys with --args "deploy-id=dd-one|dd-two".`,
         );
       const reowned = (slug) => (type === 'org' && slug ? `${owner}/${slug.split('/').pop()}` : slug);
       const candidates = [];
@@ -2569,8 +2602,8 @@ class UnderpostSecret {
      *
      * Usage:
      *   node bin secret rotate --args "secret=GIT_AUTH_TOKEN,value=<new>,deploy-id=dd-cyberia"
-     *   node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd" --dry-run   # whole fleet
-     *   node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,deploy-id=dd"
+     *   node bin secret rotate --args "secret=GIT_AUTH_TOKEN,all=true" --dry-run   # whole fleet
+     *   node bin secret rotate --args "secret=SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG|NPM_TOKEN,source=host,all=true"
      *   node bin secret rotate --args "secret=NPM_TOKEN,source=host,target=org,level=org,deploy-id=template"
      *   node bin secret rotate --args "secret=GIT_AUTH_TOKEN,store=true"
      * @param {object} [options={}] - Rotation options.
@@ -2580,7 +2613,8 @@ class UnderpostSecret {
      * @param {string} [options.source] - `host` reads the host configuration only.
      * @param {string} [options.env='production'] - Environment the host configuration is read for.
      * @param {string} [options.deployId] - Deploy id, a list separated by `|`, `;` or whitespace,
-     *   `dd` for every deploy in `engine-private/deploy/dd.routes`, or `template`.
+     *   or `template`.
+     * @param {boolean} [options.all] - Every deploy of `engine-private/deploy/dd.routes`.
      * @param {string} [options.target] - `user` or `org`; see {@link githubTargetFactory}.
      * @param {string} [options.owner] - GitHub owner for the resolved repository names.
      * @param {string} [options.level] - `repo` or `org`; see {@link githubTargetFactory}.

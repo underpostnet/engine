@@ -24,10 +24,10 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
-import { MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
+import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
-import { cronEnvSecretName, cronSshSecretName } from '../server/ops/cron.js';
+import { SSH_CRON_JOBS, cronEnvSecretName, cronSshSecretNameFactory } from '../server/ops/cron-secrets.js';
 import { readDeployRoutes } from '../server/network/router.js';
 import { ROUTING_READS, conditionsOf, objectOf } from '../server/network/routing-records.js';
 import { DEFAULT_CLUSTER_DOMAIN, serviceDnsName } from '@underpostnet/runtime/service-dns';
@@ -53,7 +53,13 @@ import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { migrate, migrationPlacement, migrationText, plan, readPlan } from './namespace-migration.js';
 import { certificateFacts, TLS_ISSUERS, TLS_POLICIES } from './tls.js';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
-import { EDGE_NODES_PATH, nodeIdentityFactory, readNodeConfigs, writeNodeIdentity } from './wireguard.js';
+import {
+  EDGE_NODES_PATH,
+  nodeIdentityFactory,
+  nodeInService,
+  readNodeConfigs,
+  writeNodeIdentity,
+} from './wireguard.js';
 import { ENVIRONMENTS } from '../server/runtime/environment.js';
 import Underpost from '../index.js';
 
@@ -137,6 +143,7 @@ const resource = ({
   install = '',
   workloads = [],
   services = [],
+  port = 0,
   clusterScoped = [],
   endpoints = [],
   providers = [],
@@ -155,6 +162,7 @@ const resource = ({
     data,
     workloads: Object.freeze(workloads),
     services: Object.freeze(services),
+    port,
     clusterScoped: Object.freeze(clusterScoped),
     endpoints: Object.freeze(endpoints),
     providers: Object.freeze(providers),
@@ -173,7 +181,7 @@ const resource = ({
  *   option; a migration recreates it with it. The workloads install per deployment through the deploy
  *   pipeline, and the next release Job runs where the placement names.
  * - `workloads` identify it in the cluster: `kind/name`, `kind:label=value` or `kind:label`.
- * - `services` are its Services; consumers address the first one.
+ * - `services` are its Services; consumers address the first one, at `port`.
  * - `clusterScoped` are the objects without a namespace it applies.
  * - `endpoints` are the environment keys, and `providers` the `conf.server.json` database providers,
  *   that address its first Service. `node bin db` backs up the data of a provider.
@@ -220,7 +228,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     workloads: ['cronjob:managed-by=underpost'],
     secrets: [
       { id: 'environment', name: cronEnvSecretName },
-      { id: 'ssh-key', name: cronSshSecretName },
+      ...SSH_CRON_JOBS.map((job) => ({ id: `${job}-ssh-key`, name: cronSshSecretNameFactory(job) })),
     ],
     label: 'the operational CronJobs',
   }),
@@ -251,6 +259,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     install: 'cluster --mongodb --reset-mongodb',
     workloads: [`statefulset/${MONGODB_STATEFULSET_NAME}`],
     services: [MONGODB_SERVICE_NAME],
+    port: MONGODB_DEFAULT_PORT,
     clusterScoped: ['storageclass/mongodb-storage-class'],
     endpoints: ['DB_HOST'],
     providers: ['mongoose'],
@@ -268,6 +277,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     install: 'cluster --mariadb',
     workloads: ['statefulset/mariadb-statefulset'],
     services: ['mariadb'],
+    port: 3306,
     clusterScoped: ['storageclass/mariadb-storage-class'],
     endpoints: ['MARIADB_HOST'],
     providers: ['mariadb'],
@@ -304,6 +314,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     install: 'cluster --valkey',
     workloads: ['statefulset/valkey-service'],
     services: ['valkey-service'],
+    port: 6379,
     endpoints: ['VALKEY_HOST'],
     data: 'memory',
     label: 'Valkey',
@@ -314,6 +325,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     install: 'cluster --ipfs',
     workloads: ['statefulset/ipfs-cluster'],
     services: ['ipfs-cluster'],
+    port: 5001,
     clusterScoped: ['storageclass/ipfs-storage-class'],
     endpoints: ['IPFS_API_URL', 'IPFS_CLUSTER_API_URL', 'IPFS_GATEWAY_URL'],
     secrets: [{ id: 'cluster', name: 'ipfs-cluster-secret' }],
@@ -857,15 +869,17 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
         const observed = node && live?.find(({ name }) => name === node);
         const state = !record
           ? 'no record'
-          : !node
-            ? 'no node'
-            : !live
-              ? 'unknown'
-              : !observed
-                ? 'missing'
-                : nodeState(observed);
+          : !nodeInService(record)
+            ? 'commissioning'
+            : !node
+              ? 'no node'
+              : !live
+                ? 'unknown'
+                : !observed
+                  ? 'missing'
+                  : nodeState(observed);
         if (!record) findings.push(finding('error', 'record-missing', `${recordFile(member)} does not exist`));
-        else if (!node)
+        else if (state === 'no node')
           findings.push(
             finding(
               'error',
@@ -877,12 +891,21 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
           findings.push(
             finding('error', 'node-missing', `the cluster has no node ${node}, which ${recordFile(member)} names`),
           );
-        else if (!['Ready', 'unknown'].includes(state))
+        else if (!['Ready', 'unknown', 'commissioning'].includes(state))
           findings.push(finding('warning', 'node-not-ready', `node ${node} of the group ${group} is ${state}`));
         return { record: member, kubernetesNode: node, state, ...(record ? { peerId: record.peerId } : {}) };
       }),
     };
   });
+  for (const { group, members } of groups)
+    if (used.has(group) && members.length && members.every(({ state }) => state === 'commissioning'))
+      findings.push(
+        finding(
+          'error',
+          'group-commissioning',
+          `environments.${environment}.nodes.groups.${group} has no member in service: each is in commissioning`,
+        ),
+      );
   for (const [node, owners] of Map.groupBy(
     records.filter(({ kubernetesNodeName }) => kubernetesNodeName),
     ({ kubernetesNodeName }) => kubernetesNodeName,
@@ -982,16 +1005,17 @@ const identifyCommand = (record, node = '<node>') =>
   `node bin namespace nodes identify ${record} --kubernetes-node ${node}`;
 
 /**
- * The Kubernetes nodes the records of a node group name, in order. A record that does not exist, that
- * names no Kubernetes node, or whose node another record also names refuses.
+ * The Kubernetes nodes the records of a node group name, in order. A record in commissioning names none yet.
+ * A record that does not exist, that names no Kubernetes node, or whose node another record also names refuses.
  */
 const kubernetesNodesOf = (members) => {
   const records = readNodeConfigs();
   return [
     ...new Set(
-      members.map((member) => {
+      members.flatMap((member) => {
         const record = records.find(({ nodeName }) => nodeName === member);
         if (!record) throw refusal(`${EDGE_NODES_PATH}/${member}.json does not exist`);
+        if (!nodeInService(record)) return [];
         if (!record.kubernetesNodeName)
           throw refusal(`${EDGE_NODES_PATH}/${member}.json names no Kubernetes node: ${identifyCommand(member)}`);
         const owners = records.filter(({ kubernetesNodeName }) => kubernetesNodeName === record.kubernetesNodeName);
@@ -999,7 +1023,7 @@ const kubernetesNodesOf = (members) => {
           throw refusal(
             `${owners.map(({ nodeName }) => nodeName).join(' and ')} name one Kubernetes node: ${record.kubernetesNodeName}`,
           );
-        return record.kubernetesNodeName;
+        return [record.kubernetesNodeName];
       }),
     ),
   ];
@@ -1487,6 +1511,25 @@ export const writeClusterConf = (path, conf) => {
 };
 
 /**
+ * Replaces a node record by its new name in each node group of each environment.
+ * @param {string} path
+ * @param {{from: string, to: string}} names
+ * @param {{dryRun?: boolean}} [options]
+ * @returns {{groups: string[], backup: string}} `groups`: each `<environment>.<group>` that changes.
+ */
+export const renameGroupMember = (path, { from, to }, { dryRun = false } = {}) => {
+  const conf = structuredClone(rawClusterConf(path));
+  const changed = [];
+  for (const [environment, { nodes }] of Object.entries(conf.environments ?? {}))
+    for (const [group, members] of Object.entries(nodes?.groups ?? {}))
+      if (members.includes(from)) {
+        nodes.groups[group] = [...new Set(members.map((member) => (member === from ? to : member)))];
+        changed.push(`${environment}.${group}`);
+      }
+  return { groups: changed, backup: changed.length && !dryRun ? writeClusterConf(path, conf) : '' };
+};
+
+/**
  * Places resources of an environment in the configuration as overrides of its profile: each key it names
  * changes, an override equal to the profile goes, and every other key and section stays. A new section
  * takes the legacy profile.
@@ -1536,11 +1579,19 @@ const withNamespaceOverrides = ({ overrides: { namespaces, ...overrides } = {}, 
   return { ...section, ...(Object.keys(next).length ? { overrides: next } : {}) };
 };
 
-/** Writes a private file atomically: a staged copy renamed over the target. */
+/**
+ * Writes a private file atomically: a staged copy renamed over the target. A replaced file keeps its owner and mode,
+ * so a root run leaves a shared file to its owner and group; a new file is private.
+ */
 export const writePrivateJson = (path, value) => {
   fs.mkdirSync(nodePath.dirname(path), { recursive: true, mode: 0o700 });
+  const previous = fs.existsSync(path) ? fs.statSync(path) : null;
   const staged = `${path}.${process.pid}.tmp`;
   fs.writeFileSync(staged, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  if (previous) {
+    fs.chmodSync(staged, previous.mode & 0o777);
+    if (process.getuid() === 0) fs.chownSync(staged, previous.uid, previous.gid);
+  }
   fs.renameSync(staged, path);
   return path;
 };
@@ -1687,7 +1738,8 @@ class UnderpostNamespace {
     },
 
     /**
-     * The nodes a resource runs on for a command. A command option (`node`) names one Kubernetes node.
+     * The nodes a resource runs on for a command. A command option (`node`) names one Kubernetes node, and a
+     * deployment names the nodes of its descriptor (`nodes`).
      * Otherwise the category of the resource takes its rule from the profile of the environment under its
      * overrides: the `scheduler` mode, or no rule, leaves the pods to the Kubernetes scheduler; the
      * `required` and `preferred` modes name a node group, whose members in `nodes.groups` are records of
@@ -1696,6 +1748,7 @@ class UnderpostNamespace {
      * @param {Object} params
      * @param {string} params.resource - A key of {@link NAMESPACE_RESOURCES}.
      * @param {string} [params.node] - The node a command option names: `--node`, `--node-name`.
+     * @param {string[]} [params.nodes] - The nodes the deployment descriptor of a workload names.
      * @param {string} [params.environment]
      * @param {Object} [params.options]
      * @param {string} [params.path]
@@ -1703,10 +1756,18 @@ class UnderpostNamespace {
      * @returns {{resource:string, category:string, profile:string, group:string, mode:string,
      *   members:string[], nodes:string[], source:string}} `nodes` is empty where the scheduler places the
      *   pods; `source` names the option or the configuration key of the rule.
-     * @throws {Error} When a group has no member, or a member no single Kubernetes node.
+     * @throws {Error} When a group has no member in service, or a member no single Kubernetes node.
      * @memberof UnderpostNamespace
      */
-    schedule({ resource: id, node = '', environment, options = {}, path = CLUSTER_CONF_PATH, sections }) {
+    schedule({
+      resource: id,
+      node = '',
+      nodes: deployed = [],
+      environment,
+      options = {},
+      path = CLUSTER_CONF_PATH,
+      sections,
+    }) {
       if (!NAMESPACE_RESOURCES[id])
         throw refusal(`${id} is not a placed resource: ${Object.keys(NAMESPACE_RESOURCES).join(', ')}`);
       const env = environmentOf({ environment, options });
@@ -1724,6 +1785,7 @@ class UnderpostNamespace {
         ...fields,
       });
       if (node) return answer({ mode: 'required', nodes: [node], source: 'option' });
+      if (deployed.length) return answer({ mode: 'required', nodes: deployed, source: 'the deployment' });
       if (!category) return answer({ source: 'its installer' });
       const { group, mode } = section.scheduling[category] ?? { mode: SCHEDULER };
       const source = section.sources.scheduling[category] ?? 'the scheduler';
@@ -1734,7 +1796,13 @@ class UnderpostNamespace {
           `${source} places ${category} on the node group ${group}, which environments.${env}.nodes.groups.${group} ` +
             'gives no member: list its node records there',
         );
-      return answer({ group, mode, members, nodes: kubernetesNodesOf(members), source });
+      const nodes = kubernetesNodesOf(members);
+      if (!nodes.length)
+        throw refusal(
+          `${source} places ${category} on the node group ${group}, whose members are all in commissioning: ` +
+            `${members.join(', ')}`,
+        );
+      return answer({ group, mode, members, nodes, source });
     },
 
     /**
@@ -2056,10 +2124,14 @@ class UnderpostNamespace {
      */
     target({ context, source = 'the command', cluster: expected, runtime = '', ...params } = {}) {
       const { options = {}, path = CLUSTER_CONF_PATH } = params;
-      const section = UnderpostNamespace.API.cluster(params);
+      const pod = isOciRuntime();
+      // A pod with no cluster configuration, such as an instance image, reaches its cluster by its service account.
+      const section =
+        pod && !fs.existsSync(path)
+          ? { environment: environmentOf(params), cluster: null }
+          : UnderpostNamespace.API.cluster(params);
       const { environment } = section;
       if (options.context && options.currentContext) throw refusal('Use --context or --current-context, not both');
-      const pod = isOciRuntime();
       const answer = (value, from, { override = false, identity = section.cluster, declared = true } = {}) => {
         const blockers = pod
           ? []
@@ -3133,12 +3205,59 @@ class UnderpostNamespace {
     },
 
     /**
+     * Adds a node record to a node group of an environment, or with `remove` takes it out. A dry run writes
+     * nothing; an apply backs up conf.cluster.json, then replaces it. No resource is placed on a member in
+     * commissioning until it is in service.
+     * @param {Object} params
+     * @param {string} params.record - A record of `engine-private/deploy/nodes`.
+     * @param {string} params.group - A group of `environments.<env>.nodes.groups`.
+     * @param {boolean} [params.remove]
+     * @param {boolean} [params.apply]
+     * @param {Object} [params.options]
+     * @param {string} [params.path]
+     * @returns {{environment:string, group:string, record:string, from:string[], to:string[], applied:boolean,
+     *   backup:string}}
+     * @throws {Error} On a missing record or environment, an invalid group name, or a removal of the last member
+     *   of a group the scheduling uses.
+     * @memberof UnderpostNamespace
+     */
+    assignNode({ record, group, remove = false, apply = false, path = CLUSTER_CONF_PATH, ...params }) {
+      if (!record || !group)
+        throw refusal(
+          `Name the record and its group: node bin namespace nodes ${remove ? 'unassign' : 'assign'} <record> --group <group>`,
+        );
+      const environment = environmentOf(params);
+      const conf = rawClusterConf(path);
+      const raw = conf.environments?.[environment];
+      if (!raw) throw refusal(`${path} has no environment ${environment}`);
+      if (!remove && !readNodeConfigs().some(({ nodeName }) => nodeName === record))
+        throw refusal(`${recordFile(record)} does not exist`);
+      const groups = raw.nodes?.groups ?? {};
+      const from = groups[group] ?? [];
+      const to = remove ? from.filter((member) => member !== record) : [...new Set([...from, record])];
+      const others = Object.fromEntries(Object.entries(groups).filter(([name]) => name !== group));
+      const next = {
+        ...conf,
+        environments: {
+          ...conf.environments,
+          [environment]: { ...raw, nodes: { ...raw.nodes, groups: to.length ? { ...groups, [group]: to } : others } },
+        },
+      };
+      const { sections } = parseClusterConf(path, next);
+      if (!to.length && Object.values(sections[environment].scheduling).some((rule) => rule.group === group))
+        throw refusal(`the scheduling of ${environment} places resources on the node group ${group}: keep a member`);
+      const result = { environment, group, record, from, to, applied: apply && from.length !== to.length, backup: '' };
+      if (result.applied) result.backup = writeClusterConf(path, next);
+      return result;
+    },
+
+    /**
      * The `underpost namespace` command.
      * @param {string} operation - `status`, `resolve`, `env`, `config`, `profile`, `nodes`, `audit`,
      *   `capture`, `adopt`, `plan`, `migrate`, `reconcile` or `repair`.
      * @param {string} [action] - For resolve: one resource; for config: `migrate`; for profile: `list` or
-     *   `show`; for nodes: `audit` or `identify`.
-     * @param {string} [name] - For profile show: a profile; for nodes identify: a node record.
+     *   `show`; for nodes: `audit`, `identify`, `assign` or `unassign`.
+     * @param {string} [name] - For profile show: a profile; for nodes identify, assign and unassign: a node record.
      * @param {Object} [options]
      * @memberof UnderpostNamespace
      */
@@ -3225,7 +3344,20 @@ class UnderpostNamespace {
                 options,
                 identifyText,
               );
-            if (action && action !== 'audit') throw refusal('nodes takes audit or identify <record>');
+            if (action === 'assign' || action === 'unassign')
+              return print(
+                UnderpostNamespace.API.assignNode({
+                  ...params,
+                  record: name,
+                  group: options.group,
+                  remove: action === 'unassign',
+                  apply,
+                }),
+                options,
+                assignText,
+              );
+            if (action && action !== 'audit')
+              throw refusal('nodes takes audit, identify <record>, assign <record> or unassign <record>');
             const report = await UnderpostNamespace.API.nodes(params);
             print(report, options, action === 'audit' ? nodesAuditText : nodesText);
             if (action === 'audit')
@@ -3247,7 +3379,7 @@ class UnderpostNamespace {
 }
 
 /** The operations of `underpost namespace`, in the order an operator meets them. */
-const NAMESPACE_OPERATIONS = Object.freeze([
+export const NAMESPACE_OPERATIONS = Object.freeze([
   'target',
   'status',
   'resolve',
@@ -3741,6 +3873,16 @@ const identifyText = ({ file, from, to, checked, applied, backup }) =>
       : applied
         ? `Written; the previous record is ${backup}.`
         : 'Preview only: add --apply to write it, after a backup of the record.',
+  ].join('\n');
+
+const assignText = ({ environment, group, record, from, to, applied, backup }) =>
+  [
+    `${CLUSTER_CONF_PATH}: environments.${environment}.nodes.groups.${group}: ${from.join(', ') || '-'} → ${to.join(', ') || '-'}`,
+    from.length === to.length
+      ? `Nothing to change: ${record} is ${to.includes(record) ? 'a member' : 'no member'}.`
+      : applied
+        ? `Written; the previous file is ${backup}.`
+        : 'Preview only: add --apply to write it, after a backup of the file.',
   ].join('\n');
 
 const reconcileText = ({ plan: steps, applied }) =>

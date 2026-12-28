@@ -36,6 +36,36 @@ const UNDERPOST_CONFIG_SECRET = 'underpost-config';
 const DEFAULT_CRON_DEPLOY_ID = 'dd-cron';
 const SCOPES_DIR = './engine-private/deploy/scopes';
 
+/**
+ * The node-local secrets of this host: a root-owned dotenv file of mode 0600 that no repository holds and no fleet sync
+ * copies. Its keys override the shared configuration of `engine-private`, which every node holds.
+ * @memberof UnderpostHost
+ */
+const HOST_SECRET_OVERLAY = '/etc/underpost/secrets/host.env';
+
+/**
+ * The keys of the node-local secrets: none when the file is absent or this process cannot reach it. A file another
+ * account owns, or that others may read, is refused.
+ * @param {string} [file]
+ * @returns {Object<string, string>}
+ * @memberof UnderpostHost
+ */
+const hostSecretOverlay = (file = HOST_SECRET_OVERLAY) => {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch {
+    return {};
+  }
+  if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o077) !== 0)
+    throw new Error(`${file} is no root-owned file of mode 0600: the node-local secrets refuse it`);
+  try {
+    return dotenv.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+
 // Shell- and Kubernetes-critical keys that must never round-trip through a published Secret:
 // an injected PATH overrides the container image's own and breaks coreutils resolution in the
 // pod. NODE_ENV is deliberately exempt — it is the deployment environment this domain exists to
@@ -194,8 +224,8 @@ class UnderpostHost {
     },
 
     /**
-     * Parses the host configuration. An absent source reads as `{}` so callers can probe
-     * without branching on existence.
+     * Parses the host configuration: the shared sources of `engine-private`, then the node-local secrets of
+     * {@link HOST_SECRET_OVERLAY}. An absent source reads as `{}` so callers can probe without branching on existence.
      * @param {string} [env='production'] - Environment selector.
      * @returns {Object<string, string>} Parsed host configuration.
      * @memberof UnderpostHost
@@ -205,10 +235,14 @@ class UnderpostHost {
       // `setup` has split and verified it, and is retired at that point — a durable source that
       // outlives its replacement is a second answer to the same question.
       const scoped = UnderpostHost.API.scopedSources(env);
-      if (scoped.length > 0)
-        return scoped.reduce((values, { path }) => ({ ...values, ...dotenv.parse(fs.readFileSync(path, 'utf8')) }), {});
       const envPath = UnderpostHost.API.envPath(env);
-      return fs.existsSync(envPath) ? dotenv.parse(fs.readFileSync(envPath, 'utf8')) : {};
+      const shared =
+        scoped.length > 0
+          ? scoped.reduce((values, { path }) => ({ ...values, ...dotenv.parse(fs.readFileSync(path, 'utf8')) }), {})
+          : fs.existsSync(envPath)
+            ? dotenv.parse(fs.readFileSync(envPath, 'utf8'))
+            : {};
+      return { ...shared, ...hostSecretOverlay() };
     },
 
     /**
@@ -517,7 +551,7 @@ class UnderpostHost {
     /**
      * Writes the host configuration store back into the durable host configuration source.
      *
-     * The inverse of `load`. Writes each key into the scope that owns it — there is no file that
+     * The inverse of `load`, without the keys of {@link HOST_SECRET_OVERLAY}. Writes each key into the scope that owns it — there is no file that
      * takes all of them — so this can never recreate the legacy unsplit source, migrated away from
      * in {@link UnderpostHost.retireLegacySource}. `--force` still governs overwriting an existing
      * scoped source, the same guarantee the single-file version made per file.
@@ -528,7 +562,13 @@ class UnderpostHost {
     publish(context = {}) {
       context = domainContextFactory(context);
       const env = context.env || 'production';
-      const values = UnderpostHost.API.store.list(undefined, undefined, { disableLog: true });
+      // The node-local secrets stay on this host: no shared source receives them.
+      const local = new Set(Object.keys(hostSecretOverlay()));
+      const values = Object.fromEntries(
+        Object.entries(UnderpostHost.API.store.list(undefined, undefined, { disableLog: true })).filter(
+          ([key]) => !local.has(key),
+        ),
+      );
       const keys = Object.keys(values);
       if (keys.length === 0) throw new Error('[host] the host configuration store is empty; nothing to publish');
       if (!context.force) {
@@ -669,4 +709,4 @@ class UnderpostHost {
 }
 
 export default UnderpostHost;
-export { isReservedEnvKey, UNDERPOST_CONFIG_SECRET, UnderpostHost };
+export { HOST_SECRET_OVERLAY, hostSecretOverlay, isReservedEnvKey, UNDERPOST_CONFIG_SECRET, UnderpostHost };
