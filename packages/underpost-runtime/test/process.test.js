@@ -45,6 +45,17 @@ describe('@underpostnet/runtime/process', () => {
     }
   });
 
+  it('gives each part of the output as it arrives, and the result still holds it', async () => {
+    for (const processGroup of [false, true]) {
+      const seen = [];
+      const script = "process.stdout.write('out'); process.stderr.write('err')";
+      const onOutput = (name, text) => seen.push(`${name}:${text}`);
+      const { stdout, stderr } = await runCommand(node, print(script), { onOutput, processGroup, disableLog: true });
+      expect(seen.sort()).to.deep.equal(['stderr:err', 'stdout:out']);
+      expect([stdout, stderr]).to.deep.equal(['out', 'err']);
+    }
+  });
+
   it('stops a command whose output passes the bound', async () => {
     const script = "process.stdout.write('x'.repeat(4096)); setTimeout(() => {}, 10000)";
     const failure = await runCommand(node, print(script), { maxOutputBytes: 1024, disableLog: true }).catch((e) => e);

@@ -312,6 +312,8 @@ const failureOf = (options) => options.failure ?? commandPolicy?.failure(options
  * @param {boolean} [options.disableLog] - Suppress the command log line.
  * @param {boolean} [options.inherit] - Writes the output of the child to the streams of this process; the result then
  *   holds no output.
+ * @param {(name: 'stdout'|'stderr', text: string) => void} [options.onOutput] - Takes each part of the output as it
+ *   arrives; the result holds the output too.
  * @param {string} [options.outputFile] - Appends the output of the child to this file; the result then holds no output.
  * @param {boolean} [options.processGroup] - Runs the child in a process group of its own. A stop (`signal`,
  *   `timeoutMs`) then stops every process of the group, and the group ends with the child: SIGTERM, and SIGKILL after
@@ -355,6 +357,7 @@ const runCommand = (command, args = [], options = {}) => {
           return child.kill('SIGTERM');
         }
         output[stream] += chunk;
+        options.onOutput?.(stream, `${chunk}`);
       });
     const fail = (code, reason) =>
       reject(failure(line, { code, stdout: output.stdout, stderr: output.stderr, reason: overflow || reason }));
@@ -418,6 +421,7 @@ const runCommandGroup = (command, args, options) => {
         bytes[stream] += chunk.length;
         if (bytes[stream] > limit) return stop(`${stream} passed ${limit} bytes`);
         output[stream] += chunk;
+        options.onOutput?.(stream, `${chunk}`);
       });
     // A process the child leaves behind ends with it.
     child.on('exit', () => {
@@ -448,6 +452,7 @@ const runCommandGroup = (command, args, options) => {
 /**
  * {@link runCommand} for a caller that cannot await: the same options but `signal`, while the child blocks this
  * thread. `timeoutMs` bounds it. `terminal` gives the child the terminal of this process, for an interactive program.
+ * `inputFile` is the standard input in the place of `input`.
  * `outputFile` appends both output streams to a file as the child writes them; the result then holds no output.
  * @param {string} command
  * @param {string[]} [args]
@@ -461,6 +466,7 @@ const runCommandSync = (command, args = [], options = {}) => {
   const { line, program, argv } = launch;
   const failure = failureOf(options);
   const file = options.outputFile ? fs.openSync(options.outputFile, 'a', 0o600) : null;
+  const source = options.inputFile ? fs.openSync(options.inputFile, 'r') : null;
   let result;
   try {
     result = childProcess.spawnSync(program, argv, {
@@ -469,11 +475,13 @@ const runCommandSync = (command, args = [], options = {}) => {
       input: options.input ?? '',
       encoding: 'utf8',
       maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES,
-      stdio: file !== null ? ['pipe', file, file] : options.terminal ? 'inherit' : stdioOf(options),
+      stdio: options.terminal
+        ? 'inherit'
+        : [source ?? 'pipe', ...(file !== null ? [file, file] : stdioOf(options).slice(1))],
       timeout: options.timeoutMs,
     });
   } finally {
-    if (file !== null) fs.closeSync(file);
+    for (const held of [file, source]) if (held !== null) fs.closeSync(held);
   }
   const { status: code } = result;
   const stdout = result.stdout ?? '';

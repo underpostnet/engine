@@ -357,6 +357,7 @@ const shellExecAsync = (cmd, options = {}) =>
  * @param {boolean} [options.disableLog] - Suppress the command log line.
  * @param {string} [options.cwd] - Directory to run in.
  * @param {NodeJS.ProcessEnv} [options.env] - Environment passed only to the child process.
+ * @param {AbortSignal} [options.signal] - Stops the child: that stop is no failure of the command.
  * @returns {{child: import('node:child_process').ChildProcess, stdin: import('node:stream').Writable,
  *   stdout: import('node:stream').Readable, exited: Promise<{code:number, stderr:string}>}}
  *   `exited` rejects with {@link ShellExecError} on a non-zero exit.
@@ -372,6 +373,7 @@ const shellSpawn = (cmd, options = {}) => {
     cwd: options.cwd,
     env: options.env ?? process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
+    signal: options.signal,
   });
   ProcessController.children.add(child);
   let stderr = '';
@@ -379,10 +381,10 @@ const shellSpawn = (cmd, options = {}) => {
     if (stderr.length < 16384) stderr += chunk;
   });
   const exited = new Promise((resolve, reject) => {
-    child.on('error', reject);
+    child.on('error', (error) => options.signal?.aborted || reject(error));
     child.on('close', (code) => {
       ProcessController.children.delete(child);
-      if (code === 0) return resolve({ code, stderr });
+      if (code === 0 || options.signal?.aborted) return resolve({ code, stderr });
       latchRuntimeError();
       reject(new ShellExecError(redactSensitiveText(cmd), code ?? -1, '', redactSensitiveText(stderr)));
     });

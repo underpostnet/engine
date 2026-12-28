@@ -15,7 +15,6 @@ import { CREDENTIAL_TOKEN_SOURCE, PRIVATE_KEY_HEADER_SOURCE, sensitiveField } fr
  */
 const CONFIG_CLASSES = Object.freeze({
   runtime: 'Pod runtime configuration: the configuration repository and the ConfigMap carry it.',
-  generated: 'A reference the deploy writes: the ConfigMap and the deployment descriptor carry it, Git never.',
   secret: 'Credential material: only the SOPS secret domain holds it.',
   host: 'Host tooling input: it stays in engine-private.',
 });
@@ -41,7 +40,7 @@ const assertDeployId = (deployId) => {
 
 /**
  * The runtime files of a deploy, relative to the root of a configuration tree (`engine-private` or the configuration
- * repository): its `conf.*.json`, its dependency manifest and the conf of its replicas.
+ * repository): its `conf.*.json` and its dependency manifest, and those of each of its replicas.
  * @param {string} deployId
  * @returns {RegExp[]}
  * @memberof ConfigGuard
@@ -49,9 +48,8 @@ const assertDeployId = (deployId) => {
 const runtimeConfigPatterns = (deployId) => {
   const id = assertDeployId(deployId);
   return [
-    new RegExp(`^conf/${id}/conf\\.[a-z0-9.-]+\\.json$`),
-    new RegExp(`^conf/${id}/package\\.json$`),
-    new RegExp(`^replica/${id}-[a-z0-9-]+/conf\\.[a-z0-9.-]+\\.json$`),
+    new RegExp(`^conf/${id}/(conf\\.[a-z0-9.-]+|package)\\.json$`),
+    new RegExp(`^replica/${id}-[a-z0-9-]+/(conf\\.[a-z0-9.-]+|package)\\.json$`),
   ];
 };
 
@@ -72,19 +70,15 @@ const secretConfigPatterns = (deployId, env) => {
   ];
 };
 
-/** The generated client bundle reference of a deploy. */
-const generatedConfigPath = (deployId) => `conf/${assertDeployId(deployId)}/client-bundle.json`;
-
 /**
  * The class of a path of a configuration tree, for one deploy. Credential material wins over every other rule.
  * @param {string} path - Relative to the root of the tree.
  * @param {string} deployId
- * @returns {'runtime'|'generated'|'secret'|'host'}
+ * @returns {'runtime'|'secret'|'host'}
  * @memberof ConfigGuard
  */
 const configPathClass = (path, deployId) => {
   if (SECRET_PATH.test(path)) return 'secret';
-  if (path === generatedConfigPath(deployId)) return 'generated';
   if (runtimeConfigPatterns(deployId).some((pattern) => pattern.test(path))) return 'runtime';
   return 'host';
 };
@@ -156,15 +150,14 @@ const credentialFindings = (text) => {
  * @param {object} params
  * @param {Array<{path: string, content: string}>} params.files - Relative to the root of the tree.
  * @param {string} params.deployId
- * @param {string[]} [params.allow] - Classes the caller publishes; `runtime` by default.
  * @returns {Array<{path: string, class: string, line?: number, rule?: string}>}
  * @memberof ConfigGuard
  */
-const configTreeProblems = ({ files, deployId, allow = ['runtime'] }) => {
+const configTreeProblems = ({ files, deployId }) => {
   const problems = [];
   for (const { path, content } of files) {
     const pathClass = configPathClass(path, deployId);
-    if (!allow.includes(pathClass)) {
+    if (pathClass !== 'runtime') {
       problems.push({ path, class: pathClass, rule: 'not-allowlisted' });
       continue;
     }
@@ -229,7 +222,6 @@ export {
   credentialFindings,
   credentialPaths,
   credentialLiteral,
-  generatedConfigPath,
   runtimeConfigPatterns,
   secretConfigPatterns,
 };

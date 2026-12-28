@@ -26,18 +26,19 @@ describe('the configuration a workload pod reads', () => {
       'conf/dd-cyberia/conf.server.dev.objectlayer.json',
       'conf/dd-cyberia/package.json',
       'replica/dd-cyberia-r2/conf.client.json',
+      'replica/dd-cyberia-r2/package.json',
     ];
     for (const path of runtime) expect(configPathClass(path, 'dd-cyberia'), path).to.equal('runtime');
     for (const path of [
       'conf/dd-core/conf.server.json',
       'conf/dd-cyberia/storage.json',
+      'conf/dd-cyberia/client-bundle.json',
       'conf/dd-cyberia/build/production/deployment.yaml',
       'conf/dd-cyberia/instances/mmo-server/build/production/proxy.yaml',
       'deploy/dd.routes',
       'deploy/conf.cluster.json',
     ])
       expect(configPathClass(path, 'dd-cyberia'), path).to.equal('host');
-    expect(configPathClass('conf/dd-cyberia/client-bundle.json', 'dd-cyberia')).to.equal('generated');
   });
 
   it('classes credential material as secret wherever it sits, before every other rule', () => {
@@ -132,12 +133,6 @@ describe('the credential scanner', () => {
         'deploy/id_rsa secret not-allowlisted',
     );
     for (const value of Object.values(FIXTURE)) expect(JSON.stringify(problems) + summary).to.not.include(value);
-  });
-
-  it('lets a caller allow the generated bundle reference beside the runtime files', () => {
-    const files = [{ path: 'conf/dd-test/client-bundle.json', content: '{"reference":"r/b@sha256:00"}' }];
-    expect(configTreeProblems({ files, deployId: 'dd-test' })[0].rule).to.equal('not-allowlisted');
-    expect(configTreeProblems({ files, deployId: 'dd-test', allow: ['runtime', 'generated'] })).to.deep.equal([]);
   });
 });
 

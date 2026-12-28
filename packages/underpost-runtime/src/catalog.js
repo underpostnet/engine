@@ -73,8 +73,8 @@ const CATALOG_CAPABILITIES = Object.freeze({
     'The image of the workload, by strategy. `framework-default` and `project-hook` build a staged image on the ' +
     'control host: `{ strategy, image, dockerfile, sources, endpoints? }`, with the release repositories the context ' +
     'carries beside the workload source, and the public endpoints its dependency reads may reach ' +
-    '(`[{ host, category }]`, see DEPENDENCY_CATEGORIES). `client: "image"`: the Dockerfile builds the client, so a ' +
-    'production pod builds and restores no client bundle. `routes: "image"`: the image holds the content of every ' +
+    '(`[{ host, category }]`, see DEPENDENCY_CATEGORIES). The Dockerfile builds the client: a production pod only runs ' +
+    'the runtime. `routes: "image"`: the image holds the content of every ' +
     'route and serves it itself; the context carries the repositories the server configuration names, and the pod ' +
     'starts the image entry with no engine. `resources: { [component]: { memory?, cpus?, disk?, ' +
     'timeoutMinutes? } }` sizes the build of each image of a release over BUILD_RESOURCES. `prebuilt` runs an image ' +
@@ -102,7 +102,8 @@ const CATALOG_CAPABILITIES = Object.freeze({
 });
 
 /**
- * The build strategies of a workload image. `framework-default`: the staged build of the platform runtime.
+ * The build strategies of a workload image. `framework-default`: the staged build of the platform runtime, whose context
+ * also carries the published configuration of the deploy (`workloadConfig/`), the input of its client build.
  * `project-hook`: the staged build of the Dockerfile the product owns. `prebuilt`: an image the product releases,
  * named by digest.
  * @constant {Readonly<string[]>}
@@ -307,7 +308,6 @@ const catalogCapabilityProblems = (capabilities = {}) => {
       if (!isRelativeFile(build?.dockerfile)) problems.push('build.dockerfile is not a relative path');
       if (!Array.isArray(build?.sources) || build.sources.some((name) => !INSTANCE_RUNTIME.test(`${name}`)))
         problems.push('build.sources is not a list of repository names');
-      if (build?.client !== undefined && build.client !== 'image') problems.push('build.client is not "image"');
       if (build?.routes !== undefined && build.routes !== 'image') problems.push('build.routes is not "image"');
       if (build?.resources !== undefined) problems.push(...buildResourceProblems(build.resources));
       if (

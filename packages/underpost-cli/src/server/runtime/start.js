@@ -67,7 +67,6 @@ class UnderpostStartUp {
      * @param {boolean} options.skipPullPrivateRepo - Whether to skip cloning the private configuration repository.
      * @param {boolean} options.skipFullBuild - Whether to skip building the full client bundle.
      * @param {boolean} options.pullBundle - Restore the client bundle the deployment conf names instead of building the client.
-     * @param {string} options.bundle - Restore this exact client bundle instead of building the client.
      * @param {string} options.channel - The source channel of the base pull: `public` (`engine-<id>`) or `private` (`engine-<id>-private`).
      */
     async callback(
@@ -81,7 +80,6 @@ class UnderpostStartUp {
         skipPullPrivateRepo: false,
         skipFullBuild: false,
         pullBundle: false,
-        bundle: '',
         channel: 'public',
       },
     ) {
@@ -196,7 +194,6 @@ class UnderpostStartUp {
      * @param {boolean} options.underpostQuicklyInstall - Whether to use underpost quickly install.
      * @param {boolean} options.skipFullBuild - Whether to skip building the full client bundle.
      * @param {boolean} options.pullBundle - Restore the client bundle the deployment conf names (`pwa bundle push` publishes it).
-     * @param {string} options.bundle - Restore this exact client bundle, `<release-id>/<build-id>@sha256:<digest>`.
      *   A restore never falls back to a build: a bundle that does not verify fails the build phase.
      * @param {string} options.channel - The source channel of the base pull: `public` or `private`.
      * @memberof UnderpostStartUp
@@ -210,17 +207,10 @@ class UnderpostStartUp {
         skipPullPrivateRepo: false,
         skipFullBuild: false,
         pullBundle: false,
-        bundle: '',
       },
     ) {
-      if (
-        env === 'production' &&
-        Underpost.state.isInsideContainer() &&
-        (options.skipPullRepoBase !== true || options.skipPullPrivateRepo !== true)
-      )
-        throw new Error(
-          'A production pod clones no repository: it runs the engine of its image and reads its mounted configuration',
-        );
+      if (env === 'production' && Underpost.state.isInsideContainer())
+        throw new Error('A production pod builds nothing: its image holds the engine and the client (start --run)');
       if (options.skipPullRepoBase !== true) Underpost.start.pullRepoBase(deployId, options);
       shellCd(ENGINE_PATH);
       // Containers refresh private config because an image/bootstrap checkout may be stale.
@@ -232,10 +222,7 @@ class UnderpostStartUp {
       // endpoint bound but unable to answer, so telemetry went dark across the entire build.
       await shellExecAsync(options?.underpostQuicklyInstall ? `underpost install` : `npm install`);
       await shellExecAsync(`${TREE_CLI} app load --env ${env} --args deploy-id=${deployId}`);
-      if (options.bundle || options.pullBundle)
-        await shellExecAsync(
-          `${TREE_CLI} pwa bundle pull --deploy-id ${deployId}${options.bundle ? ` --bundle ${shellArgumentFactory(options.bundle)}` : ''}`,
-        );
+      if (options.pullBundle) await shellExecAsync(`${TREE_CLI} pwa bundle pull --deploy-id ${deployId}`);
       // `--env` is explicit rather than inherited: the container's ambient NODE_ENV comes from
       // the injected `underpost-config`, and a build that guesses it renders the wrong conf.
       else if (!options.skipFullBuild) await shellExecAsync(`${TREE_CLI} client ${deployId} --env ${env}`);
