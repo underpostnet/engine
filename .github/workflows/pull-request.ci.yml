@@ -12,7 +12,7 @@ concurrency:
 jobs:
   protocol:
     if: >-
-      (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine') &&
+      (github.repository == 'underpostnet/engine') &&
       github.event.pull_request.user.login != 'dependabot[bot]'
     name: Branch, title and Issue
     runs-on: ubuntu-latest
@@ -42,7 +42,7 @@ jobs:
 
   node-26:
     if: >-
-      github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine'
+      github.repository == 'underpostnet/engine'
     # Node 24 runs production; this lane proves Node 26 before any default changes.
     name: Node 26 compatibility
     runs-on: ubuntu-latest

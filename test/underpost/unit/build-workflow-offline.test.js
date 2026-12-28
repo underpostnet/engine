@@ -3,9 +3,9 @@
 import { expect } from 'chai';
 import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
-import { EXECUTION_PROFILE_ENV_KEY, withExecutionProfile } from '../../../src/server/build/execution.js';
-import { runCommand, shellExec } from '../../../src/server/runtime/process.js';
-import Underpost from '../../../src/index.js';
+import { EXECUTION_PROFILE_ENV_KEY, withExecutionProfile } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import { runCommand, shellExec } from '../../../packages/underpost-cli/src/server/runtime/process.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 const sourceUrl = (relative) => new URL(`../../../${relative}`, import.meta.url);
 const readSource = (relative) => fs.readFileSync(sourceUrl(relative), 'utf8');
@@ -75,10 +75,10 @@ describe('shellExec enforces the active execution profile', () => {
 });
 
 describe('the cluster deployment manifest build runs without a cluster', () => {
-  const runSource = readSource('src/cli/run.js');
-  const runner = runSource.slice(
-    runSource.indexOf(`'build-cluster-deployment-manifests':`),
-    runSource.indexOf('@method monitor-ui'),
+  const releaseSource = readSource('packages/underpost-cli/src/cli/release.js');
+  const runner = releaseSource.slice(
+    releaseSource.indexOf('clusterManifests: () =>'),
+    releaseSource.indexOf('@method genericTarget'),
   );
 
   it('declares HERMETIC_BUILD instead of appending bypass flags', () => {
@@ -103,7 +103,7 @@ describe('the cluster deployment manifest build runs without a cluster', () => {
 
 describe('binary resolution is centralized', () => {
   it('leaves no hand-rolled underpost/node-bin branch behind', () => {
-    for (const file of ['src/cli/run.js', 'src/cli/db.js', 'src/cli/monitor.js']) {
+    for (const file of ['packages/underpost-cli/src/cli/run.js', 'packages/underpost-cli/src/cli/db.js', 'packages/underpost-cli/src/cli/monitor.js']) {
       expect(readSource(file), file).to.not.include(`'node bin' : 'underpost'`);
     }
   });
@@ -113,7 +113,7 @@ describe('binary resolution is centralized', () => {
     // A stale one looked for credential seeds under engine-private/ after this version moved
     // them to engine-private/deploy/, so MongoDB bootstrapped with empty root credentials and
     // died on "not authorized". A re-entrant stage must run the code its parent runs.
-    for (const file of ['src/cli/run.js', 'src/cli/monitor.js']) {
+    for (const file of ['packages/underpost-cli/src/cli/run.js', 'packages/underpost-cli/src/cli/monitor.js']) {
       const source = readSource(file);
       expect(source, file).to.not.match(/cli\('underpost',\s*\{\s*local:\s*options\.dev/);
       expect(source, file).to.not.match(/\bcli\(\)/);
@@ -131,15 +131,14 @@ describe('binary resolution is centralized', () => {
     // Regression: the pre-pull clean ran through the global `underpost`, which is linked at
     // the very tree being replaced — a node left without dependencies failed the pull that
     // would have repaired it, and the fresh checkout was then used uninstalled.
-    const source = readSource('src/cli/run.js');
-    const runner = source.slice(source.indexOf('    pull: (path'), source.indexOf(`'ssh-deploy':`));
+    const runner = readSource('packages/underpost-cli/src/server/git/source-pair.js');
     expect(runner).to.not.match(/shellExec\(`underpost /);
-    expect(runner).to.include('syncRepository({ path: engineRoot');
+    expect(runner).to.include('syncRepository({ path: root');
     expect(runner).to.include('npm install');
   });
 
   it('exposes the profile as one root-level flag rather than per-command bypasses', () => {
-    const cliSource = readSource('src/cli/index.js');
+    const cliSource = readSource('packages/underpost-cli/src/cli/index.js');
     expect(cliSource).to.include(`program.option(\n  '--profile <profile>'`);
     expect(cliSource).to.include(`program.hook('preAction'`);
   });

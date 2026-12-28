@@ -2,29 +2,27 @@ name: CI | Engine lampp | github repository
 on:
   workflow_dispatch:
     inputs:
-      sync:
-        description: 'Trigger sync-and-deploy CD after build'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
       change_summary:
         description: 'Change summary to commit and forward: its JSON, or a plain message'
         required: false
         default: ''
-      deploy_type:
-        description: 'CD job type to dispatch (sync-and-deploy or init)'
+      deploy_id:
+        description: 'Runtime deployment whose CD runs after the build; empty requests no CD'
         required: false
-        default: 'sync-and-deploy'
+        default: ''
+      deploy_operation:
+        description: 'CD operation of deploy_id'
+        required: false
+        default: deploy
         type: choice
         options:
+          - deploy
           - sync-and-deploy
           - init
 permissions: {}
 jobs:
   pwa-microservices-template:
+    if: github.repository_owner == 'underpostnet'
     name: Update github repo package Jobs
     runs-on: ubuntu-latest
     container:
@@ -33,6 +31,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Before any build: a dispatch names the deployment of this engine, or none.
+      - name: Validate the dispatch inputs
+        env:
+          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
+          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
+        run: |
+          if [ -n "$DEPLOY_ID" ] && [ "$DEPLOY_ID" != "dd-lampp" ]; then
+            echo "::error::engine-lampp builds dd-lampp: it deploys no '$DEPLOY_ID'."
+            exit 1
+          fi
+          case "$DEPLOY_OPERATION" in
+            deploy | sync-and-deploy | init) ;;
+            *) echo "::error::deploy_operation '$DEPLOY_OPERATION' is not deploy, sync-and-deploy or init."; exit 1 ;;
+          esac
+
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
@@ -70,14 +83,14 @@ jobs:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
           CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
-          SHOULD_CD: ${{ github.event.inputs.sync }}
-          DEPLOY_TYPE: ${{ github.event.inputs.deploy_type }}
+          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
+          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
         run: |
           cd .. && node engine/bin clone underpostnet/pwa-microservices-template
           CHANGE_SUMMARY=$(cd engine && node bin release --change-summary --fallback "Update engine lampp repository")
           CHANGE_MESSAGE=$(cd engine && CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
-          echo "[INFO] Should CD: $SHOULD_CD, Deploy type: $DEPLOY_TYPE"
+          echo "[INFO] CD request: ${DEPLOY_ID:-none} $DEPLOY_OPERATION"
           node engine/bin clone --bare underpostnet/engine-lampp
           cd engine
           node bin clone underpostnet/engine-private ./engine-private --depth 1 --sparse conf/dd-lampp
@@ -99,12 +112,15 @@ jobs:
             git commit -m "$CHANGE_MESSAGE"
             node ../engine/bin push . underpostnet/engine-lampp
           fi
-          if [ "$SHOULD_CD" = "true" ]; then
-            if [ -z "$DEPLOY_TYPE" ]; then
-              DEPLOY_TYPE="sync-and-deploy"
+          # The CD starts only here: a build or a push that failed ended the step before it.
+          if [ -n "$DEPLOY_ID" ]; then
+            echo "[INFO] Dispatching engine-lampp CD: $DEPLOY_ID $DEPLOY_OPERATION"
+            if ! node ../engine/bin github dispatch underpostnet/engine engine-lampp.cd.yml --ref master \
+              --input deploy_id="$DEPLOY_ID" --input deploy_conf_id=engine-lampp \
+              --input deploy_operation="$DEPLOY_OPERATION"; then
+              echo "::error::The build of engine-lampp is published. Its CD request failed: send $DEPLOY_OPERATION of $DEPLOY_ID again with ssh-deploy."
+              exit 1
             fi
-            echo "[INFO] Dispatching engine-lampp CD ${DEPLOY_TYPE}"
-            node ../engine/bin github dispatch underpostnet/engine engine-lampp.cd.yml --ref master --input job="$DEPLOY_TYPE"
           else
-            echo "[INFO] Deployment skipped"
+            echo "[INFO] No CD requested"
           fi
