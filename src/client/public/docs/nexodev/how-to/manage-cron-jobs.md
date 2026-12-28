@@ -216,11 +216,11 @@ node bin cron --generate-k8s-cronjobs --apply --cmd "cd /home/dd/engine && node 
 
 ## Job Types
 
-| Job ID   | Description                | Deploy ID Source                           | Callback                                                              |
-| -------- | -------------------------- | ------------------------------------------ | --------------------------------------------------------------------- |
-| `dns`    | Dynamic DNS record updates | `dd.cron`                                  | Detects public IP changes and updates configured DNS provider records |
-| `backup` | Database backups           | each deploy of `dd.routes` with a database | Runs `node bin db --export --prune` for each deploy-id                |
-| `vultr`  | Edge VPS bandwidth guard   | `dd.cron` (logged only)                    | Meters the Vultr plan quota and blocks edge egress before overage     |
+| Job ID   | Description                | Deploy ID Source                                            | Callback                                                              |
+| -------- | -------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| `dns`    | Dynamic DNS record updates | `dd.cron`                                                   | Detects public IP changes and updates configured DNS provider records |
+| `backup` | Database backups           | each deploy of `dd.routes` with a database, in each cluster | Runs `node bin db --export --prune` for each deploy-id                |
+| `vultr`  | Edge VPS bandwidth guard   | `dd.cron` (logged only)                                     | Meters the Vultr plan quota and blocks edge egress before overage     |
 
 ### DNS Job
 
@@ -228,9 +228,13 @@ Checks if the host's public IP has changed. When a new IP is detected, iterates 
 
 ### Backup Job
 
-Iterates through the comma-separated deploy-id list and runs `node bin db <deploy-id> --export --prune` for each: a sealed backup in the object store, then retention. No Git operation takes part. Backup commands are always executed via SSH on the control node, which reads the object store credentials and the backup key from its own configuration. The job takes the address and sshd port of the control node from the node documents, where its host key is pinned.
+The list is each deploy of `dd.routes` whose `conf.server.json` declares a database, in whatever cluster the deploy runs. `cron --apply` makes the list again, and each `wireguard --sync` runs it. The log of the job names each deploy it leaves out, with the reason.
 
-One deploy-id failing does not abort the rest — each export is caught per deploy-id, and the run ends with a `Backup completed with failures` summary naming every deploy-id that failed. Then the job exits non-zero, so the Job fails and Kubernetes retries it. See [DB and Backup Management](manage-databases-and-backups.md) for the backup format, verification, retention and metrics.
+Iterates through the comma-separated deploy-id list and runs `node bin db <deploy-id> --export --prune` for each: a sealed backup in the object store, then retention. No Git operation takes part. Backup commands are always executed via SSH on the control node, which reads the object store credentials and the backup key from its own configuration. The job takes the address and sshd port of the control node from the node documents, where its host key is pinned. The deploy-id selects the cluster, so the control node needs access to each [further cluster](../../underpost/adr/0070-an-environment-runs-each-deployment-in-one-of-its-clusters.md).
+
+The control node accepts the request only if its policy confirmation is less than 24 hours old: the export and the retention rule of the host are `write` operations. An older confirmation refuses both. `node bin wireguard --sync --confirm` renews it: see [Freshness](../reference/identity-and-authorization.md#freshness).
+
+One deploy-id failing does not abort the rest — each export is caught per deploy-id, and the run ends with a `Backup completed with failures` summary naming every deploy-id that failed. Then the job exits non-zero, and Kubernetes starts a new pod at most two times. The failed pods stay with their logs until the next failed Job replaces them. See [DB and Backup Management](manage-databases-and-backups.md) for the backup format, verification, retention and metrics.
 
 ### Vultr Bandwidth Job
 

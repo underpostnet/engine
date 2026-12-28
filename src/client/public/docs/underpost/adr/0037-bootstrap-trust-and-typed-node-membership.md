@@ -70,7 +70,7 @@ both workflow types.
    the control plane blocks the stage: no node maps a name in `/etc/hosts`. The node installs exactly the API server
    version of kubelet and kubeadm and the cri-o version of the control-plane node, and the `cri-o` repository excludes
    `cri-o` from host updates.
-10. **Topologies.** `baremetal-kubeadm` (physical machines), `vm-k3s` (LXD VMs) and `workstation-kind` (the
+10. **Topologies.** `baremetal-kubeadm` (physical machines), `lxd-k3s` (LXD VMs) and `workstation-kind` (the
     workstation sandbox) stay apart. The typed join takes `baremetal-kubeadm` only; the kubeadm setup refuses a K3s
     node and the K3s setup refuses a kubeadm node.
 11. **Medium verification.** Before the build, the release key of the plan must sign the `CHECKSUM` beside the boot

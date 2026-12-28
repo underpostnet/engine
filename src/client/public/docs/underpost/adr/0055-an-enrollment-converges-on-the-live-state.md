@@ -33,6 +33,9 @@ deleted.
 7. **MAAS follows the lifecycle.** `--enroll` makes the MAAS record of the node `Deployed`, and `--unenroll` makes it
    `New`. A record with the status of the other lifecycle is deleted and created again for the same verified MAC. The
    reservation stays. MAAS is inventory only: its failure is a warning.
+8. **The node enrolls only while the authority listens.** It reports each step to the authority, and a step that nobody
+   reads ends the run. The node removes the one-time key after its last step, so a stopped run starts again with the
+   same plan. One enrollment runs at a time on a node.
 
 ## Consequences
 
@@ -40,3 +43,4 @@ deleted.
 - The control-plane node needs this version before `--unenroll`: an older one refuses the stage and changes nothing.
 - A removed worker keeps its identity, its tunnel and its sources. Its document says `commissioning`, so the fleet does
   not use it.
+- A release or an installer that was built before item 8 keeps its own script: do not stop its enrollment.
