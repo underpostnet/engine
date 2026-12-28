@@ -978,7 +978,7 @@ class UnderpostCron {
 
     /**
      * Resolve the deploy-id list associated with a given job.
-     * A backup job takes each deploy of its cluster that configures a database; the others take dd.cron.
+     * A backup job takes each deploy that {@link UnderpostBackup.backupPlan} backs up; the others take dd.cron.
      *
      * @param {string} jobId - Job identifier (e.g., 'dns', 'backup')
      * @returns {string} Comma-separated deploy IDs
@@ -986,14 +986,8 @@ class UnderpostCron {
      */
     getRelatedDeployIdList(jobId) {
       if (jobId === 'backup') {
-        const routes = Underpost.namespace.deployments();
-        // A deploy with no server configuration stays in the list, so its backup fails and is seen.
-        const backed = routes.filter(
-          (deployId) =>
-            !fs.existsSync(`./engine-private/conf/${deployId}/conf.server.json`) ||
-            Underpost.db.databasePlan(deployId, { resolve: false }).length,
-        );
-        if (backed.length > 0) return backed.join(',');
+        const backed = Underpost.backup.backupPlan().filter(({ skipped }) => !skipped);
+        if (backed.length > 0) return backed.map(({ deployId }) => deployId).join(',');
         logger.warn(`No deploy of ${DEPLOY_ROUTES_PATH} has a database, falling back to the cron deploy-id`);
       }
 

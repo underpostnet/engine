@@ -79,4 +79,20 @@ describe('MongoDB replica restore', () => {
     expect(commands).to.include('kubectl delete pvc mongodb-storage-mongodb-0 -n default --ignore-not-found');
     expect(commands).to.include.members(['makeHostDirectory /data/mongodb', 'removeHostPath /data/mongodb/v0']);
   });
+
+  it('touches no volume and no image of this host for a cluster of VMs', async () => {
+    const applied = vi.spyOn(Underpost.kubectl, 'applyScheduled');
+    await restore({ provisioned: true, clusterType: 'k3s', replicaCount: 1 });
+    const all = [...commands, ...harness.calls];
+    expect(
+      all.filter((call) => /HostDirectory|HostPath|kubectl (get|apply|delete) pv\b.*mongodb-pv-\d'/.test(call)),
+    ).to.deep.equal([]);
+    expect(applied.mock.calls[0][0].storageClass).to.equal('local-path');
+    // The VM downloads the image inside this wait.
+    expect(Underpost.kubectl.waitForPodsReady.mock.calls[0][0].readyTimeoutSeconds).to.equal(900);
+    for (const refused of [{ reset: true }, { pullImage: true }])
+      await expect(restore({ provisioned: true, clusterType: 'k3s', ...refused })).rejects.toThrow(
+        'this host is no node of it',
+      );
+  });
 });

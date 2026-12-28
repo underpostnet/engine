@@ -1647,7 +1647,11 @@ class UnderpostDB {
             clusterType: clusterTypeFactory(options),
             underpostRoot: resourceRootFactory(),
           });
-        const deployIds = selectDeployIds({ deployList, all: options.all });
+        const deployIds = selectDeployIds({
+          deployList,
+          all: options.all,
+          routes: Underpost.namespace.deployments({ options }),
+        });
         deployList = deployIds.join(',');
         if (options.forwardPrimary) return await Underpost.db.holdPrimaryForward(deployList, options);
         if (options.snapshot || options.dbHash) {

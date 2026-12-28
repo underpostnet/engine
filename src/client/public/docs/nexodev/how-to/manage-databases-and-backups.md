@@ -491,6 +491,9 @@ A backup is overdue when
 `time() - underpost_backup_last_success_timestamp_seconds > 2 * 86400`; it is unverified when
 `underpost_backup_last_verification_ok == 0`.
 
+`cron --setup-start --apply` removes the files of each deployment that the backup job does not run, such as an id that
+left `dd.routes`. Each `wireguard --sync` runs it on the control node. An alert of that deployment then ends.
+
 ### RPO and RTO
 
 - **RPO** is the interval of the backup cron job: with the daily job, at most 24 h of writes.

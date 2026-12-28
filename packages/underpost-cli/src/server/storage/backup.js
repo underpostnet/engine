@@ -23,7 +23,8 @@ import {
 import Underpost from '../../index.js';
 import { loadCronDeployEnv } from '../ops/cron.js';
 import { UNDERPOST_MONITORING } from '../ops/monitoring.js';
-import { selectDeployIds } from '../network/router.js';
+import { readDeployRoutes, selectDeployIds } from '../network/router.js';
+import { removeHostPath } from '../runtime/process.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -88,38 +89,74 @@ export function publishBackupMetrics({
 }
 
 /**
+ * Removes the metric files of each deployment the backup job of this host does not run, so no alert reads them.
+ * @param {Object} params
+ * @param {string[]} params.deployIds - The deployments the backup job runs.
+ * @param {string} [params.directory] - The textfile directory.
+ * @returns {string[]} The deployments whose files were removed.
+ * @memberof UnderpostBackup
+ */
+export function pruneBackupMetrics({ deployIds, directory = UNDERPOST_MONITORING.nodeExporter.textfileDirectory }) {
+  if (!fs.existsSync(directory)) return [];
+  const stale = fs
+    .readdirSync(directory)
+    .filter((name) => /^underpost_backup_.+\.prom$/.test(name))
+    .map((name) => nodePath.join(directory, name))
+    .map((path) => ({ path, deployId: /\{deploy_id="([^"]+)"/.exec(fs.readFileSync(path, 'utf8'))?.[1] }))
+    .filter(({ deployId }) => deployId && !deployIds.includes(deployId));
+  if (stale.length === 0) return [];
+  const removed = [...new Set(stale.map(({ deployId }) => deployId))];
+  logger.info('Removing the backup metrics of deployments the backup job does not run', { removed, deployIds });
+  for (const { path } of stale)
+    removeHostPath(path, { reason: 'removes root-owned metric files of the host collector', within: directory });
+  return removed;
+}
+
+/**
+ * What the backup job does with each deployment of the route table, in whatever cluster it runs: it backs up each one
+ * that declares a database. One with no server configuration is backed up too, so its backup fails and is seen.
+ * @returns {Array<{deployId: string, skipped: string}>} `skipped`: why the job leaves the deployment out, or ''.
+ * @memberof UnderpostBackup
+ */
+export const backupPlan = () =>
+  readDeployRoutes().map((deployId) => {
+    const configured = fs.existsSync(`./engine-private/conf/${deployId}/conf.server.json`);
+    const backed = !configured || Underpost.db.databasePlan(deployId, { resolve: false }).length > 0;
+    return { deployId, skipped: backed ? '' : 'its server configuration declares no database' };
+  });
+
+/**
  * The scheduled backup job: one `db <deploy-id> --export --prune` request per deployment, to the executor of the
  * host node, signed with the key of the backup binding the pod projects. The CronJob container has no cluster access.
  * The host reads the object store credentials and the backup key from its own configuration: no credential travels in
- * the request.
+ * the request. The deploy id selects the cluster on the host, so the request names none.
  * @memberof UnderpostBackup
  */
 class BackUp {
   /**
    * @param {string} deployList - Comma-separated deployment ids.
-   * @param {Object} [options]
-   * @param {boolean} [options.k3s] - Use the k3s cluster context.
-   * @param {boolean} [options.kind] - Use the kind cluster context.
-   * @param {boolean} [options.kubeadm] - Use the kubeadm cluster context.
    * @returns {Promise<void>}
    * @memberof UnderpostBackup
    */
-  static callback = async function (deployList, options = {}) {
+  static callback = async function (deployList) {
     loadCronDeployEnv();
     logger.info('init backups callback', deployList);
     await logger.setUpInfo();
 
-    const clusterFlag = options.k3s ? ['--k3s'] : options.kind ? ['--kind'] : options.kubeadm ? ['--kubeadm'] : [];
+    const deployIds = selectDeployIds({ deployList });
+    for (const { deployId, skipped } of backupPlan())
+      if (skipped && !deployIds.includes(deployId)) logger.info('No backup of', { deployId, reason: skipped });
+
     // The `service:backup` executor is on the control node, at the address its host key is pinned at.
     const { host, port } = Underpost.ssh.fleetTarget('control');
     const failures = [];
 
-    for (const deployId of selectDeployIds({ deployList })) {
+    for (const deployId of deployIds) {
       try {
         logger.info('Executing database backup via SSH for', deployId);
         await Underpost.ssh.runRequest({
           action: 'cli',
-          args: { argv: ['db', deployId, '--export', '--prune', ...clusterFlag] },
+          args: { argv: ['db', deployId, '--export', '--prune'] },
           remote: true,
           host,
           port,
@@ -159,6 +196,8 @@ class UnderpostBackup {
     readVerifications,
     pruneBackups,
     publishBackupMetrics,
+    pruneBackupMetrics,
+    backupPlan,
   });
 }
 
