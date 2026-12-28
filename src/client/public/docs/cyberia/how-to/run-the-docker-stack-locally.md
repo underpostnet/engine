@@ -1,7 +1,7 @@
 # Run the Cyberia Docker Stack Locally
 
 The Docker Compose stack runs the full Cyberia ecosystem on one host: MongoDB, Valkey, IPFS, the
-engine, one game server and one game client for each release instance, and one nginx gateway.
+engine, one game server for each release instance, and one game client that serves every instance.
 `cyberia run-workflow dev-env` builds the three images from one source and runs the stack on them.
 It commits nothing, pushes nothing and publishes nothing.
 
@@ -12,7 +12,7 @@ node bin/cyberia run-workflow dev-env                                  # this wo
 node bin/cyberia run-workflow dev-env cyberia-client                   # build one image again
 node bin/cyberia run-workflow dev-env --source clone --channel private # the private repositories
 node bin/cyberia run-workflow dev-env --no-build                       # the images already loaded
-node bin/cyberia run-workflow dev-env --test                           # probe the routes
+node bin/cyberia run-workflow dev-env --test                           # probe the addresses
 node bin/cyberia run-workflow dev-env --reset                          # tear the stack down
 ```
 
@@ -20,8 +20,7 @@ A run does these steps in this order:
 
 1. Reset the stack: its containers, network and volumes.
 2. Build the images, unless `--no-build` is set.
-3. Write the `/etc/hosts` block of the gateway names and of every engine domain.
-4. Generate the stack, then start it on the local images.
+3. Generate the stack, then start it on the local images.
 
 Step 2 keeps the root disk small. Before and after each image, it prunes the untagged images of
 podman and Docker: the images a newer build or load replaced. Each image then leaves two copies on
@@ -32,7 +31,7 @@ the host:
 
 The podman copy of the image and its archive are removed after Docker loads it.
 
-Step 4 sets `ENGINE_CYBERIA_IMAGE`, `CYBERIA_SERVER_IMAGE`, `CYBERIA_CLIENT_IMAGE` and their `_TAG`
+Step 3 sets `ENGINE_CYBERIA_IMAGE`, `CYBERIA_SERVER_IMAGE`, `CYBERIA_CLIENT_IMAGE` and their `_TAG`
 variables in the environment of the compose command. That environment wins over `compose.env`,
 so the run never edits `compose.env`.
 
@@ -66,9 +65,8 @@ written by hand.
 
 | File                                              | Source                                                                                                             |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `compose.env`                                     | The operator: credentials, images and public origins                                                               |
+| `compose.env`                                     | The operator: credentials, images and tuning                                                                       |
 | `docker-compose.yml`                              | `src/projects/cyberia/compose-stack.js`, from `conf.server.json`, `PORT` of `.env.<env>` and the release instances |
-| `nginx.conf`                                      | The same stack, through the primitives of `packages/underpost-cli/src/server/network/nginx.js`                                             |
 | `mongodb/entrypoint.sh`, `ipfs/configure-ipfs.sh` | The platform init scripts of `node bin docker-compose`                                                             |
 
 ```bash
@@ -81,32 +79,44 @@ node bin docker-compose --generate --deploy-id dd-cyberia --docker-compose-id cy
 generates the stack again and copies it into `src/runtime/engine-cyberia/`.
 
 The services start in this order: MongoDB, Valkey and IPFS, then the engine, then the content
-job, then the universe job. The content job runs `cyberia content workspace import`: it imports the
+job, then the universe job. The content job runs `cyberia content workspace import --docker-stack`: it imports the
 artifact the image carries into the workspace the engine serves, the foundation first, then the
 sagas and the instances. The universe job runs `cyberia run-workflow seed-universe`: it creates the
 universe `cyberia` of the release instances, with a link both ways from the world at `/` to each
 other world, so an account can play and travel. It writes nothing while a universe holds that code
 or one of these worlds, so it never changes a universe that an author made in Studio. Both jobs are
-a development bootstrap: they build no release, and a rerun is safe. Only after both complete do the
+a development bootstrap: they build no release, and a rerun is safe. A container of the stack holds no
+authorization policy, so `--docker-stack` makes the import an operation of the stack, not a protected
+database change. The CLI refuses the flag on a host and in a Kubernetes pod. Only after both jobs complete do the
 game servers start, so each one finds its world. A game server reports
-`CYBERIA_SERVER_PUBLIC_ORIGIN` and its path to the engine registry, and a promotion reloads it.
+its address to the [server registry](../explanation/server-registry.md) of the engine, and a promotion reloads it.
 
-The engine publishes one port for each domain of `conf.server.json`, from `PORT+1` upward, as one block.
-`PORT` is the base port of `engine-private/conf/dd-cyberia/.env.<env>`.
+## Addresses
 
-| Address                                   | Serves                                                 |
-| ----------------------------------------- | ------------------------------------------------------ |
-| `http://localhost/<path>`, `:8082/<path>` | The game client of the world at `<path>`               |
-| `http://localhost:8081/<path>`            | The WebSocket and `/api` of the world at `<path>`      |
-| `/api/`, `/assets/` on port 80            | The engine host that serves the `cyberia-instance` API |
-| `http://<domain>/`                        | The engine port of that domain                         |
-| `http://engine-cyberia/`                  | The same host as `/api/`, for every container          |
+Every address is `localhost:<port>`, published on the loopback of this host only. The stack has no reverse proxy
+and no domain alias, and the workflow never reads or writes `/etc/hosts`. Containers reach each other by service
+name.
 
-Each other request to the game server gateway gets a `301` to `http://www.cyberiaonline.com/`.
+| Address                                    | Serves                                                                |
+| ------------------------------------------ | --------------------------------------------------------------------- |
+| `http://localhost:4004`                    | Studio, the Cyberia APIs and the assets of the client under `/assets` |
+| `http://localhost:4001` to `:4016`         | One port for each domain of `conf.server.json`, from `PORT+1` upward  |
+| `http://localhost:8082/<path>`             | The game client page of the world at `<path>`                         |
+| `ws://localhost:8083/ws`                   | The game server of the world at `/`                                   |
+| `ws://localhost:8093/beneath-leviathan/ws` | The game server of the next world: 10 ports higher for each one       |
 
-`--test` requests the engine, the universe of the world at `/`, Studio and the public website. Then, for each world, it
-requests the client and the server readiness, checks the redirect of the server host and opens a WebSocket. It uses these
-names. It exits with code 1 if one check fails.
+`PORT` is the base port of `engine-private/conf/dd-cyberia/.env.<env>`. The ports of the client and of the first
+server are `fromDebugPort` of `mmo-client` and `mmo-server` in `conf.instances.json`: the same source gives the
+portal build its game origin. `stackAddresses` in `compose-stack.js` derives every address, for the stack and for
+`--test`.
+
+The client container gets the server of each world in `CYBERIA_WORLDS`
+([one process, several worlds](../explanation/game-client.md#server-urls)). A travel inside the page dials the
+address that the registry names for the target world.
+
+`--test` requests Studio, one asset, the content, the universe of the world at `/` and the public website. Then, for
+each world, it requests the client page and the server readiness, and opens a WebSocket. It exits with code 1 if one
+check fails.
 
 ## Follow a port change
 

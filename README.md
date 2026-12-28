@@ -31,75 +31,246 @@
 
 <!-- template-title -->
 
-## Underpost Platform
 
-**Underpost** is an platform for application delivery, from infrastructure to runtime. The `underpost` npm package is its CLI toolchain surface.
+**On-premise bare-metal Homelab-Edge and CI/CD application-delivery platform built around declarative configuration, typed operations, and reconciliation.**
 
-The project covers:
+Its CLI is the operator interface for provisioning physical machines, managing virtualization hosts, configuring private networking, orchestrating independent Kubernetes distributions, and delivering application workloads.
 
-- **Bare metal provisioning** on Rocky Linux 9.
-- **Kubernetes / K3s / kubeadm / LXD** workflows for production, edge, and isolated workloads.
-- **GitHub OSS repository flow** — clone, pull, push, commit, release, and CI integrations as first-class CLI subcommands.
-- **CI/CD orchestration** — GitHub Actions integrations, container builds, multi-environment deployments.
-- **Static build + PWA delivery** — every deploy ships as an installable Progressive Web App with Workbox-based offline support.
-- **Cloudinary-backed static asset flow** for image/asset delivery.
-- **ERP/CRM-style PWA base applications** as the default workload.
-- **Cyberia** — a dedicated MMO extension built on top of the platform, with its own content backend (`engine-cyberia`), authoritative simulation runtime (`cyberia-server`), and presentation runtime (`cyberia-client`).
+Underpost acts as a **deployment confederator**: it coordinates multiple infrastructure and Kubernetes topologies through a common operational model without collapsing them into one cluster or removing their independent control planes.
 
-<a target="_top" href="Https://github.com/underpostnet/engine/blob/master/src/client/public/docs/underpost/overview/index.md">See Detailed platform doc.</a>
+The platform connects:
 
-### Architectural roles (Cyberia stack)
+- Physical infrastructure and virtual-machine hosts.
+- Independent Kubernetes distributions and environments.
+- Private WireGuard networking and public edge services.
+- Container images, application runtimes, and deployment pipelines.
+- Object storage, backups, monitoring, and operational automation.
 
-When the platform is hosting the Cyberia MMO extension, three independent runtime processes participate. Their boundaries are non-overlapping.
+The objective is to make heterogeneous infrastructure manageable through one consistent CLI and a set of versioned configuration contracts.
 
-| Process                              | Role                                                                                                                                                                       |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **engine-cyberia** (Node.js)         | Content authority: maps, object layers, atlas/asset metadata, world configuration, persistence, validation, gRPC + REST data services, editor backend, asset distribution. |
-| **cyberia-server** (Go)              | Authoritative simulation runtime: tick advancement, AOI replication, input command processing, snapshot generation.                                                        |
-| **cyberia-client** (C → WebAssembly) | Presentation runtime: rendering, UI, input capture, prediction, reconciliation, interpolation, client-side presentation defaults.                                          |
+## Deployment federation
 
-The ecosystem is **playable only when all three are running and healthy**. Each service is supervised independently and owns its own monitor/reconnector. If any one is unhealthy, the game enters standby and resumes automatically once all three are healthy again.
+Underpost supports three distinct deployment topologies.
 
-<a target="_top" href="https://github.com/underpostnet/engine-cyberia/blob/master/src/client/public/docs/cyberia/explanation/architecture.md">See detailed Cyberia architecture.</a>
+| Topology            | Infrastructure       | Kubernetes distribution | Purpose                                   |
+| ------------------- | -------------------- | ----------------------- | ----------------------------------------- |
+| `vm-k3s`            | LXD virtual machines | K3s                     | Independent production VM cluster         |
+| `baremetal-kubeadm` | Physical machines    | kubeadm                 | Independent production bare-metal cluster |
+| `workstation-kind`  | Local Docker         | Kind                    | Local development sandbox                 |
 
-## Create a new project
+### Independent control planes
+
+Each topology is an independent Kubernetes environment.
+
+- `vm-k3s` runs Kubernetes nodes inside LXD virtual machines hosted by physical hypervisors.
+- `baremetal-kubeadm` runs directly on physical machines.
+- `workstation-kind` provides an isolated local development environment.
+
+A VM-based Kubernetes node and a physical Kubernetes node can participate in different environments without requiring their clusters to share a control plane.
+
+Underpost preserves each topology's:
+
+- Cluster identity and API endpoint.
+- Kubernetes distribution and lifecycle.
+- Node membership and role assignments.
+- Network and routing boundaries.
+- Deployment configuration and reconciliation state.
+
+**Federation does not mean merging clusters.** It means coordinating deployments and infrastructure operations across independently managed environments.
+
+## Network federation
+
+Underpost uses a private WireGuard network and a stable public edge endpoint to connect infrastructure across different locations and networks.
+
+<p align="center">
+  <img src="https://underpost.net/assets/lab/underpost-network-federation.png" alt="underpost network federation"/>
+</p>
+
+### Network responsibilities
+
+| Component               | Responsibility                                                           |
+| ----------------------- | ------------------------------------------------------------------------ |
+| Public VPS              | Stable public endpoint for externally reachable services                 |
+| HAProxy                 | Edge gateway and traffic routing in front of the private transport       |
+| WireGuard               | Encrypted Layer 3 connectivity between infrastructure nodes              |
+| Underpost CLI           | Peer configuration, network reconciliation, and deployment coordination  |
+| Kubernetes environments | Preserve their own API endpoints, service networks, and cluster identity |
+
+The public VPS provides a stable network entry point. WireGuard provides private connectivity, while HAProxy handles the edge gateway responsibilities.
+
+The private overlay is not a replacement for Kubernetes networking. Each Kubernetes distribution retains its own internal networking and service model.
+
+Underpost's responsibility is to reconcile the connectivity required by declared infrastructure and deployment relationships.
+
+## Infrastructure management
+
+Underpost provides a common operational interface for physical machines, virtual-machine hosts, and Kubernetes nodes.
+
+### Bare-metal provisioning
+
+The `baremetal` command manages Rocky Linux provisioning and node commissioning.
+
+Supported workflow families include:
+
+- AMD64 and ARM64 installation workflows.
+- Ephemeral installer environments.
+- Signed commissioning plans and controlled enrollment.
+- Hardware-specific boot adapters.
+- NFS-root provisioning for diskless hardware.
+- Node identity, SSH trust, and WireGuard enrollment.
+- Kubernetes membership and readiness verification.
+
+Provisioning is declarative: workflow profiles, deployment policy, and node documents define the intended machine configuration.
+
+A commissioned node follows a controlled lifecycle with explicit verification and recovery stages.
+
+### LXD virtualization
+
+The `lxd` command manages physical virtualization hosts and their K3s virtual machines.
+
+A standard production hypervisor topology contains at least:
+
+| VM role       | Responsibility         |
+| ------------- | ---------------------- |
+| `k3s-control` | K3s control plane      |
+| `k3s-worker`  | K3s workload execution |
+
+Additional hypervisor hosts can contribute VMs to the same independent K3s environment, subject to network reachability, cluster identity, and join validation.
+
+A physical host running LXD/K3s is a different infrastructure role from a physical machine enrolled directly into `baremetal-kubeadm`. The two topologies remain independent.
+
+## Application delivery
+
+Underpost provides a lifecycle for building, releasing, and deploying applications across configured environments.
+
+The platform includes:
+
+- Declarative deployment configuration.
+- Container image build and distribution.
+- Kubernetes workload orchestration.
+- Environment-specific configuration.
+- TLS and ingress lifecycle management.
+- Namespace placement and migration.
+- Release planning, validation, and rollback workflows.
+- GitHub repository and CI/CD automation.
+
+A deployment identifies its product runtime, configuration, image or artifact, and target environment.
+
+Application publication and production deployment are separate operations: publishing an artifact does not implicitly deploy it.
+
+## Object storage and data services
+
+Underpost provides a storage abstraction for application assets and operational data.
+
+### Object storage
+
+The object storage layer supports provider-backed storage operations.
+
+- **Cloudinary** is the configured object-storage provider for media and application assets.
+- A local `file:` storage driver provides filesystem-backed storage where appropriate.
+- The CLI exposes storage operations such as asset upload, retrieval, deletion, and manifest synchronization.
+
+The storage provider is separated from the application runtime so workloads can consume storage through an explicit contract.
+
+### Data services
+
+The platform also provides operational tooling for database lifecycle management, including:
+
+- MongoDB and MariaDB operations.
+- Backup and restore workflows.
+- Backup verification and restore drills.
+- Retention and collection operations.
+
+Database drivers belong to the data-services provider, not to the minimal infrastructure Core.
+
+## Observability and operations
+
+Underpost provides tools for infrastructure and application operations:
+
+| Domain           | Capabilities                                                        |
+| ---------------- | ------------------------------------------------------------------- |
+| Monitoring       | Health checks, dashboards, metrics, and monitoring stack management |
+| Events           | Operational event dispatch and monitoring rules                     |
+| SSH and identity | Node-scoped access, credentials, and account reconciliation         |
+| TLS              | Certificate and TLS resource lifecycle                              |
+| Ingress          | Gateway and HTTP routing reconciliation                             |
+| State            | Runtime state and health information                                |
+| Security         | Dependency and source-code security auditing                        |
+| Release          | Versioned artifacts, release orchestration, and rollback workflows  |
+
+Operations should be inspectable before they mutate infrastructure. Commands that change hosts or clusters expose their plans, validation results, and execution outcomes.
+
+## Package architecture
+
+Underpost separates the operator CLI from application building and runtime responsibilities.
+
+| Package / product        | Responsibility                                          |
+| ------------------------ | ------------------------------------------------------- |
+| `underpost`              | Infrastructure Core and operator CLI                    |
+| `@underpost/runtime`     | Shared runtime foundation                               |
+| `@underpost/pwa-builder` | Optional application and PWA build tooling              |
+| Product runtimes         | Independently owned application runtime implementations |
+| Application template     | Versioned project starter archive                       |
+
+Core orchestrates infrastructure and workloads through explicit interfaces. It does not need to import every product runtime or application build dependency.
+
+The PWA Builder is an extension, not a mandatory part of the infrastructure CLI. Product images start their own runtime entry points rather than depending on a globally installed CLI.
+
+The canonical source repository is the Underpost engine. Distribution repositories are projections of independently versioned packages.
+
+## Cyberia
+
+Cyberia is an MMO platform extension built on top of Underpost.
+
+Its runtime is divided into three independent components:
+
+| Component        | Technology      | Responsibility                                                         |
+| ---------------- | --------------- | ---------------------------------------------------------------------- |
+| `engine-cyberia` | Node.js         | Content authority, persistence, world configuration, and data services |
+| `cyberia-server` | Go              | Authoritative simulation and multiplayer state                         |
+| `cyberia-client` | C / WebAssembly | Rendering, UI, input, and client-side presentation                     |
+
+Each component owns its own lifecycle and runtime boundary.
+
+Underpost provides the infrastructure and application-delivery capabilities used to build and operate the Cyberia ecosystem.
+
+## Quick start
+
+Install the CLI:
 
 ```bash
 npm install -g underpost
 ```
 
+Check the installed version and available commands:
+
 ```bash
-underpost new app-name --template ./application-template-1.0.0.tar.gz
+underpost --version
+underpost --help
+```
+
+Create an application from a versioned template:
+
+```bash
+underpost new app-name --template ./application-template.tar.gz
+
 cd app-name
 underpost install
-npx pwa-builder build dd-default
-npm start
 ```
 
-The template is a versioned archive with a digest. `underpost new` checks the digest in the manifest beside the
-archive (`<archive>.json`), or the `--template-digest` of an archive URL, and writes the template into an empty
-directory with `underpost.template.json`. `underpost install` runs `npm ci` against the lockfile of the application.
-`underpost package --application-template <dir>` writes the archive and its manifest from a workspace.
-
-## Usage
-
-```bash
-cd app-name
-```
-
-Build client bundle
+Build and run the application using its declared scripts:
 
 ```bash
 npm run build
+npm start
 ```
 
-Run dev client server
+For a project that declares the PWA Builder, use the version installed by its application lockfile:
 
 ```bash
-npm run dev
+npm exec -- pwa-builder build dd-default
 ```
 
-<a target="_top" href="https://www.nexodev.org/docs?cid=src">See Docs.</a>
 
 <!-- cli-index-start -->
 ## Underpost CLI
@@ -194,3 +365,20 @@ npm run dev
 | [`auth`](CLI-HELP.md#underpost-auth) | Authentication and authorization: one signed policy (engine-private/deploy/conf.identity.json) with one root-workstation authority and the account bindings of every other actor: (node, Unix account, one ssh-login key) -> grants (role + scope) -> operations. Every command is decided before its action runs. OpenSSH and sudoers take the bindings of each node (reconcile, which wireguard --sync runs on every node); Kubernetes, GitHub and MAAS keep their own authorization. |
 
 <!-- cli-index-end -->
+
+
+## Documentation
+
+- [Platform overview](https://underpost.net/docs/)
+- [Underpost documentation](https://www.nexodev.org/docs?cid=src)
+- [CLI command reference](https://github.com/underpostnet/engine/blob/master/CLI-HELP.md)
+- [LXD management](https://github.com/underpostnet/engine/blob/master/src/client/public/docs/nexodev/how-to/manage-lxd-containers.md)
+- [Cyberia architecture](https://github.com/underpostnet/engine-cyberia/blob/master/src/client/public/docs/cyberia/explanation/architecture.md)
+
+## Project
+
+- [Source repository](https://github.com/underpostnet/engine)
+- [npm package](https://www.npmjs.com/package/underpost)
+- [Issues](https://github.com/underpostnet/engine/issues)
+- [License](https://github.com/underpostnet/engine/blob/master/LICENSE)
+
