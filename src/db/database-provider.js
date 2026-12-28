@@ -1,5 +1,5 @@
 import { MongooseDB } from './mongo/mongoose-db.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { getCapVariableName } from '../client/components/core/CommonJs.js';
 import { resolveHostKeyContext } from '../server/runtime/conf.js';
 import Underpost from '../index.js';
@@ -9,7 +9,7 @@ import {
   recordConnectionFailure,
   recordConnectionSuccess,
   runtimeStatusWritable,
-} from '../server/runtime/runtime-status.js';
+} from '@underpost/runtime/status';
 import { recordServedDatabases, servedSignature } from './served-databases.js';
 
 /**

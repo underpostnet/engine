@@ -1,14 +1,12 @@
 /**
  * The configuration reader of a runtime: the deploy configuration files, their `env:` references, replicas and
  * instance context. It imports no CLI module.
- * @module src/server/runtime/conf-reader.js
- * @namespace ServerConfBuilder
+ * @module @underpost/runtime/config
  */
 'use strict';
 
 import fs from 'fs-extra';
-import { newInstance, orderAbc } from '../../client/components/core/CommonJs.js';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from './logging.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -18,7 +16,6 @@ const logger = loggerFactory(import.meta);
  * to the corresponding `process.env` value at runtime.
  *
  * @constant {string}
- * @memberof ServerConfBuilder
  * @example
  * // In conf.server.json:
  * { "db": { "password": "env:MARIADB_PASSWORD" } }
@@ -28,9 +25,16 @@ const ENV_REF_PREFIX = 'env:';
 /**
  * Default deploy ID used when no deploy ID is specified.
  * @constant {string}
- * @memberof ServerConfBuilder
  */
 const DEFAULT_DEPLOY_ID = 'dd-default';
+
+/**
+ * The private configuration directory of an application: `<root>/engine-private`. The root is the `root` argument,
+ * else `UNDERPOST_APP_ROOT`, else the working directory.
+ * @param {string} [root]
+ * @returns {string}
+ */
+const privateRoot = (root) => `${root ?? (process.env.UNDERPOST_APP_ROOT || '.')}/engine-private`;
 
 /**
  * Recursively walks a configuration object and replaces every string value that
@@ -49,7 +53,6 @@ const DEFAULT_DEPLOY_ID = 'dd-default';
  * @method resolveConfSecrets
  * @param {any} obj - The configuration object (or value) to resolve.
  * @returns {any} A **new** object with all `env:` references replaced by their runtime values.
- * @memberof ServerConfBuilder
  *
  * @example
  * // Given process.env.MARIADB_PASSWORD = 'supersecret'
@@ -127,17 +130,15 @@ const resolveConfSecrets = (obj) => {
  * @method getConfFolder
  * @param {string} deployId - The deploy ID.
  * @returns {string} The path to the private configuration folder.
- * @memberof ServerConfBuilder
  *
  * @example
  * getConfFolder('dd-myapp');
  * // => './engine-private/conf/dd-myapp'  (or './engine-private/replica/dd-myapp' if it exists)
  */
-const getConfFolder = (deployId) => {
-  return fs.existsSync(`./engine-private/replica/${deployId}`)
-    ? `./engine-private/replica/${deployId}`
-    : `./engine-private/conf/${deployId}`;
-};
+const getConfFolder = (deployId, root) =>
+  fs.existsSync(`${privateRoot(root)}/replica/${deployId}`)
+    ? `${privateRoot(root)}/replica/${deployId}`
+    : `${privateRoot(root)}/conf/${deployId}`;
 
 /**
  * Resolves the full path to a specific configuration JSON file for a deploy ID.
@@ -149,7 +150,6 @@ const getConfFolder = (deployId) => {
  * @param {string} confType - The configuration type (e.g. 'server', 'client', 'cron', 'ssr').
  * @param {string} [subConf=''] - Optional sub-configuration identifier (used for dev server variants).
  * @returns {string} The resolved path to the configuration JSON file.
- * @memberof ServerConfBuilder
  *
  * @example
  * getConfFilePath('dd-myapp', 'server');
@@ -160,8 +160,8 @@ const getConfFolder = (deployId) => {
  * getConfFilePath('dd-myapp', 'server', 'local');
  * // => './engine-private/conf/dd-myapp/conf.server.dev.local.json' (if it exists)
  */
-const getConfFilePath = (deployId, confType, subConf = '') => {
-  const folder = getConfFolder(deployId);
+const getConfFilePath = (deployId, confType, subConf = '', root) => {
+  const folder = getConfFolder(deployId, root);
   const explicit = `${subConf ?? ''}`.trim();
   // Without an explicit sub-conf, fall back to the env var loadConf() exported.
   const effectiveSubConf = explicit || process.env.DEPLOY_SUB_CONF || '';
@@ -194,15 +194,14 @@ const getConfFilePath = (deployId, confType, subConf = '') => {
  * @param {boolean} [options.resolve=false] - Whether to resolve `env:` references.
  * @param {boolean} [options.loadReplicas=false] - Whether to expand replica entries (server configs).
  * @returns {object} The parsed (and optionally resolved) configuration object.
- * @memberof ServerConfBuilder
  */
 const readConfJson = (deployId, confType, options = {}) => {
-  const filePath = getConfFilePath(deployId, confType, options.subConf || '');
+  const filePath = getConfFilePath(deployId, confType, options.subConf || '', options.root);
   if (!fs.existsSync(filePath)) {
     throw new Error(`readConfJson: configuration file not found: ${filePath}`);
   }
   let parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  if (options.loadReplicas && confType === 'server') parsed = loadReplicas(deployId, parsed);
+  if (options.loadReplicas && confType === 'server') parsed = loadReplicas(deployId, parsed, options.root);
   if (options.resolve) parsed = resolveConfSecrets(parsed);
   return parsed;
 };
@@ -211,10 +210,9 @@ const readConfJson = (deployId, confType, options = {}) => {
  * @method loadReplicas
  * @description Loads the replicas of the server.
  * @param {object} confServer - The server configuration.
- * @memberof ServerConfBuilder
  */
-const loadReplicas = (deployId, confServer) => {
-  const confServerOrigin = newInstance(confServer);
+const loadReplicas = (deployId, confServer, root) => {
+  const confServerOrigin = structuredClone(confServer);
   for (const host of Object.keys(confServer)) {
     for (const path of Object.keys(confServer[host])) {
       const { replicas, singleReplica } = confServer[host][path];
@@ -222,12 +220,12 @@ const loadReplicas = (deployId, confServer) => {
         if (!singleReplica)
           for (const replicaPath of replicas) {
             {
-              confServer[host][replicaPath] = newInstance(confServer[host][path]);
+              confServer[host][replicaPath] = structuredClone(confServer[host][path]);
               delete confServer[host][replicaPath].replicas;
             }
           }
         else {
-          const orderReplica = orderAbc(confServerOrigin[host][path].replicas);
+          const orderReplica = confServerOrigin[host][path].replicas.sort();
           confServerOrigin[host][path].replicas = orderReplica;
           confServer[host][path].replicas = orderReplica;
         }
@@ -235,7 +233,7 @@ const loadReplicas = (deployId, confServer) => {
     }
   }
   // The file changes only when the replica order changes: a formatting difference or a read-only mount needs no write.
-  const serverPath = `./engine-private/conf/${deployId}/conf.server${process.env.NODE_ENV === 'production' ? '' : '.dev'}.json`;
+  const serverPath = `${privateRoot(root)}/conf/${deployId}/conf.server${process.env.NODE_ENV === 'production' ? '' : '.dev'}.json`;
   if (
     fs.existsSync(serverPath) &&
     JSON.stringify(JSON.parse(fs.readFileSync(serverPath, 'utf8'))) !== JSON.stringify(confServerOrigin)
@@ -252,7 +250,6 @@ const loadReplicas = (deployId, confServer) => {
  * @param {string} options.deployId - The deploy ID.
  * @param {string} options.replica - The replica.
  * @returns {string} - The replica ID.
- * @memberof ServerConfBuilder
  */
 const buildReplicaId = ({ deployId, replica }) => `${deployId}-${replica.slice(1)}`;
 
@@ -266,16 +263,15 @@ const buildReplicaId = ({ deployId, replica }) => `${deployId}-${replica.slice(1
  * @param {string} options.redirect - The redirect.
  * @param {boolean} [options.peer=false] - Whether peer is enabled on the parent singleReplica path (used for port offset estimation when replica conf is not yet built).
  * @returns {object} - The instance context.
- * @memberof ServerConfBuilder
  */
 const getInstanceContext = async (options = { deployId, singleReplica, replicas, redirect: '', peer: false }) => {
-  const { deployId, singleReplica, replicas, redirect, peer } = options;
+  const { deployId, singleReplica, replicas, redirect, peer, root } = options;
   let singleReplicaOffsetPortSum = 0;
 
   if (singleReplica && replicas && replicas.length > 0) {
     for (const replica of replicas) {
       const replicaDeployId = buildReplicaId({ deployId, replica });
-      const replicaConfPath = `./engine-private/replica/${replicaDeployId}/conf.server.json`;
+      const replicaConfPath = `${privateRoot(root)}/replica/${replicaDeployId}/conf.server.json`;
       if (!fs.existsSync(replicaConfPath)) {
         // Replica folder not built yet (e.g. dev mode without prior build);
         // estimate port offset: 1 per replica path + 1 extra if peer is enabled on the parent singleReplica config
@@ -320,7 +316,6 @@ const getInstanceContext = async (options = { deployId, singleReplica, replicas,
  * @returns {object} The parsed server configuration object (secrets unresolved unless
  *   `options.resolve` is `true`).
  * @throws {Error} If the file does not exist or cannot be parsed.
- * @memberof ServerConfBuilder
  *
  * @example
  * // Structure-only read (env: strings preserved)

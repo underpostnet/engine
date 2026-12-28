@@ -1,7 +1,7 @@
 /**
  * The topology of the MongoDB replica set the cluster runs: its names, port, replica set, storage and the
  * hosts of its members. Cluster bring-up and the database clients share it; it loads no driver.
- * @module src/db/mongo/mongo-topology.js
+ * @module @underpost/runtime/mongodb
  * @namespace MongoTopology
  */
 

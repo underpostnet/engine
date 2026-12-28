@@ -6,7 +6,7 @@
 
 import axios from 'axios';
 import fs from 'fs-extra';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

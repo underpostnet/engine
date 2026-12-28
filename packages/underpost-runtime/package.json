@@ -1,0 +1,47 @@
+{
+  "name": "@underpost/runtime",
+  "version": "0.1.0",
+  "description": "Runtime foundation of Underpost applications: logging, process lifecycle, configuration, launcher, status, state, storage roots and Git.",
+  "type": "module",
+  "license": "MIT",
+  "author": "https://github.com/underpostnet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/underpostnet/underpost-runtime.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./catalog": "./src/catalog.js",
+    "./config": "./src/config.js",
+    "./git": "./src/git.js",
+    "./http": "./src/http.js",
+    "./launcher": "./src/launcher.js",
+    "./logging": "./src/logging.js",
+    "./mongodb": "./src/mongodb.js",
+    "./process": "./src/process.js",
+    "./state": "./src/state.js",
+    "./status": "./src/status.js",
+    "./storage": "./src/storage.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "colors": "^1.4.0",
+    "dotenv": "^18.0.10",
+    "fs-extra": "^11.4.1",
+    "json-colorizer": "^3.0.1",
+    "winston": "^3.19.0"
+  },
+  "devDependencies": {
+    "chai": "^6.3.0",
+    "vitest": "5.1.1"
+  }
+}

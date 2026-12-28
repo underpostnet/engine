@@ -27,8 +27,16 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import childProcess, { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { loggerFactory, redactSensitiveText } from '../ops/logger.js';
-import { latchRuntimeError } from './runtime-status.js';
+import { loggerFactory, redactSensitiveText } from '@underpost/runtime/logging';
+import {
+  ProcessController,
+  ShellExecError,
+  runCommand,
+  runCommandSync,
+  setCommandPolicy,
+  shellArgumentFactory,
+} from '@underpost/runtime/process';
+import { latchRuntimeError } from '@underpost/runtime/status';
 import {
   activeExecutionProfile,
   activeExecutionTarget,
@@ -45,138 +53,6 @@ const logger = loggerFactory(import.meta);
  * @returns {string} The root directory path.
  */
 const getRootDirectory = () => process.cwd().replace(/\\/g, '/');
-/**
- * Controls and manages process-level events and signals.
- *
- * Subprocess registry: any child process tracked here will receive
- * SIGTERM (followed by SIGKILL after a short grace period) when the
- * parent receives SIGINT or SIGTERM. This prevents orphaned children
- * during Ctrl+C in dev and during pod-termination in K8S.
- *
- * @namespace ProcessController
- */
-class ProcessController {
-  /**
-   * List of signals to listen for for graceful shutdown/handling.
-   * @memberof ProcessController
-   * @type {string[]}
-   */
-  static SIG = [
-    'SIGPIPE',
-    'SIGHUP',
-    'SIGTERM',
-    'SIGINT',
-    'SIGBREAK',
-    'SIGWINCH',
-    // 'SIGKILL',
-    // 'SIGSTOP',
-    'SIGBUS',
-    'SIGFPE',
-    'SIGSEGV',
-    'SIGILL',
-  ];
-
-  /**
-   * Registry of currently running tracked child processes.
-   * Populated by {@link shellSpawn}. The set is exposed so signal handlers and
-   * test harnesses can introspect / clean up the registry.
-   */
-  static children = new Set();
-
-  /** Internal: forward terminating signals to all tracked children. */
-  static _forwardToChildren(sig) {
-    if (ProcessController.children.size === 0) return;
-    for (const child of [...ProcessController.children]) {
-      try {
-        if (!child.killed) child.kill(sig);
-      } catch (_) {
-        // child may already have exited; ignore.
-      }
-    }
-    // Hard SIGKILL after 5s grace if any child is still alive.
-    setTimeout(() => {
-      for (const child of [...ProcessController.children]) {
-        try {
-          if (!child.killed) child.kill('SIGKILL');
-        } catch (_) {
-          /* noop */
-        }
-      }
-    }, 5000).unref();
-  }
-
-  /**
-   * Sets up listeners for various process signals defined in {@link ProcessController.SIG}.
-   * Handles graceful exit on 'SIGINT' (Ctrl+C) — but first forwards the
-   * signal to every tracked child so they get a chance to clean up.
-   * @memberof ProcessController
-   * @returns {Array<process.Process>} An array of process listener handles.
-   */
-  static onSigListen() {
-    return ProcessController.SIG.map((sig) =>
-      process.on(sig, (...args) => {
-        ProcessController.logger.info(`process on ${sig}`, args);
-        switch (sig) {
-          case 'SIGINT':
-          case 'SIGTERM':
-          case 'SIGHUP':
-            ProcessController._forwardToChildren('SIGTERM');
-            // Give children a moment to exit cleanly before our own exit.
-            if (sig === 'SIGINT') {
-              setTimeout(() => process.exit(130), 200).unref();
-            }
-            break;
-          default:
-            break;
-        }
-      }),
-    );
-  }
-  /**
-   * Initializes the ProcessController.
-   * Sets up signal listeners, registers a listener for the 'exit' event, and cleans up temporary deployment environment variables.
-   * @memberof ProcessController
-   * @param {Object} logger - The logger instance to use for internal logging.
-   * @returns {void}
-   */
-  static init(logger) {
-    ProcessController.logger = logger;
-    process.on('exit', (...args) => {
-      ProcessController.logger.info(`process on exit`, args);
-      // Last-chance reap: any tracked child still alive at exit time
-      // gets a hard kill so the parent does not leak orphans into the
-      // pod / shell session.
-      ProcessController._forwardToChildren('SIGKILL');
-    });
-    ProcessController.onSigListen();
-  }
-}
-/**
- * Quotes one value as a single shell argument.
- *
- * Single source of that quoting: a composed command reaches `sh -c`, so any
- * value carrying spaces, commas or quotes has to survive one more parse than
- * the caller wrote it for. Single quotes are literal in POSIX shells, and an
- * embedded single quote is closed, escaped and reopened.
- * @memberof Process
- * @param {*} value - Value to pass as one argument.
- * @returns {string} The value, quoted.
- */
-const shellArgumentFactory = (value) => `'${`${value ?? ''}`.replaceAll("'", `'\\''`)}'`;
-
-/**
- * Error thrown by `shellExec` on a non-zero exit, with structured process output.
- */
-class ShellExecError extends Error {
-  constructor(cmd, code, stdout, stderr) {
-    super(`shellExec failed (exit=${code}): ${redactSensitiveText(cmd)}`);
-    this.name = 'ShellExecError';
-    this.cmd = redactSensitiveText(cmd);
-    this.code = code;
-    this.stdout = stdout;
-    this.stderr = stderr;
-  }
-}
 /**
  * The result a denied read hands back.
  *
@@ -513,105 +389,6 @@ const shellSpawn = (cmd, options = {}) => {
 };
 
 /**
- * Runs one program with an argument list and no shell, and resolves when it exits. No argument is
- * parsed by a shell, so a value cannot inject a command. Use {@link shellExec} only where the
- * command needs shell syntax.
- *
- * The execution profile gates it as it gates {@link shellExec}: an elided command resolves with
- * empty output and `elided: true`. A non-zero exit, a timeout and an abort reject with {@link ShellExecError}, unless
- * `silentOnError` resolves the result.
- * @memberof Process
- * @param {string} command - The program, resolved on PATH.
- * @param {string[]} [args] - Its arguments, passed as they are.
- * @param {Object} [options]
- * @param {string} [options.cwd]
- * @param {NodeJS.ProcessEnv} [options.env] - The environment of the child; this process's by default.
- * @param {string} [options.input] - Written to the stdin of the child, which then closes.
- * @param {number} [options.timeoutMs] - Stops the child with SIGTERM after this time.
- * @param {AbortSignal} [options.signal] - Stops the child with SIGTERM when it aborts.
- * @param {boolean} [options.silentOnError] - Resolve on a non-zero exit instead of rejecting.
- * @param {boolean} [options.disableLog] - Suppress the command log line.
- * @param {string} [options.privileged] - Why the program needs root: it runs after {@link sudoArgv}
- *   unless this process is root.
- * @returns {Promise<{code:number, stdout:string, stderr:string, elided?:boolean}>}
- */
-const runCommand = (command, args = [], options = {}) => {
-  let launch;
-  try {
-    launch = commandLaunch(command, args, options);
-  } catch (error) {
-    return Promise.reject(error);
-  }
-  if (launch.elided) return Promise.resolve({ code: 0, stdout: '', stderr: '', elided: true });
-  return new Promise((resolve, reject) => {
-    const child = childProcess.spawn(launch.program, launch.argv, {
-      cwd: options.cwd,
-      env: options.env ?? process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: options.timeoutMs,
-      signal: options.signal,
-    });
-    ProcessController.children.add(child);
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => (stdout += chunk));
-    child.stderr.on('data', (chunk) => (stderr += chunk));
-    const fail = (code, reason) => reject(commandError(launch.line, options, { code, stdout, stderr, reason }));
-    child.on('error', (error) => {
-      ProcessController.children.delete(child);
-      fail(-1, error.name === 'AbortError' ? 'aborted' : error.message);
-    });
-    child.on('close', (code, signal) => {
-      ProcessController.children.delete(child);
-      if (code === 0 || (options.silentOnError && code !== null)) return resolve({ code, stdout, stderr });
-      if (code === null) return fail(-1, stoppedReason(signal, options));
-      fail(code);
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(options.input ?? '');
-  });
-};
-
-/**
- * {@link runCommand} for a caller that cannot await: the same gate, arguments and result, while the
- * child blocks this thread. Without a signal to abort it, `timeoutMs` bounds it.
- * @memberof Process
- * @param {string} command - The program, resolved on PATH.
- * @param {string[]} [args] - Its arguments, passed as they are.
- * @param {Object} [options] - The options of {@link runCommand} but `signal`.
- * @returns {{code:number, stdout:string, stderr:string, elided?:boolean}}
- * @throws {ShellExecError} On a non-zero exit or a timeout, unless `silentOnError` returns the result.
- */
-const runCommandSync = (command, args = [], options = {}) => {
-  const launch = commandLaunch(command, args, options);
-  if (launch.elided) return { code: 0, stdout: '', stderr: '', elided: true };
-  const result = childProcess.spawnSync(launch.program, launch.argv, {
-    cwd: options.cwd,
-    env: options.env ?? process.env,
-    input: options.input ?? '',
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    timeout: options.timeoutMs,
-  });
-  const { status: code, stdout = '', stderr = '' } = result;
-  if (result.error && code === null)
-    throw commandError(launch.line, options, {
-      code: -1,
-      stdout,
-      stderr,
-      reason: result.error.code === 'ETIMEDOUT' ? stoppedReason('SIGTERM', options) : result.error.message,
-    });
-  if (code === 0 || (options.silentOnError && code !== null)) return { code, stdout, stderr };
-  throw commandError(launch.line, options, {
-    code: code ?? -1,
-    stdout,
-    stderr,
-    reason: code === null ? stoppedReason(result.signal, options) : '',
-  });
-};
-
-/**
  * What {@link runCommand} and {@link runCommandSync} start, after the execution profile and the cluster
  * target let the command run: the program and its arguments, through the privilege boundary when the
  * command is privileged.
@@ -638,16 +415,19 @@ const commandLaunch = (command, args, options) => {
 };
 
 /** The error of a command that failed, with what `sudo` refused when it was privileged. */
-const commandError = (line, options, { code, stdout, stderr, reason }) => {
-  latchRuntimeError();
-  return (
-    (options.privileged && privilegeError(line, options.privileged, { code, stdout, stderr: reason || stderr })) ||
-    new ShellExecError(line, code, stdout, redactSensitiveText(reason || stderr))
-  );
-};
+const commandFailure =
+  (options) =>
+  (line, { code, stdout, stderr, reason }) => {
+    latchRuntimeError();
+    return (
+      (options.privileged && privilegeError(line, options.privileged, { code, stdout, stderr: reason || stderr })) ||
+      new ShellExecError(line, code, stdout, redactSensitiveText(reason || stderr))
+    );
+  };
 
-const stoppedReason = (signal, options) =>
-  `stopped by ${signal}${options.timeoutMs ? ` (timeout ${options.timeoutMs}ms)` : ''}`;
+// Every command of the runtime package in this process passes the execution profile, the target and the privilege
+// boundary of the CLI.
+setCommandPolicy({ launch: commandLaunch, failure: commandFailure });
 
 /** One entry of a host account database, as its fields. */
 const getent = (database, name) =>
@@ -690,21 +470,6 @@ const hostOwner = (owner) => {
 const invokingUser = () =>
   hostAccount(process.getuid() === 0 && process.env.SUDO_USER ? process.env.SUDO_USER : os.userInfo().username);
 
-/**
- * Blocks the calling thread for `ms` milliseconds.
- *
- * Retry backoff around the synchronous `shellExec` chains (kubectl exec, pod
- * readiness polling) has no async boundary to await on, so the wait has to
- * block. `Atomics.wait` keeps the CPU idle instead of spinning.
- *
- * @memberof Process
- * @param {number} ms - Milliseconds to block for. Non-positive values are a no-op.
- * @returns {void}
- */
-const sleepSync = (ms) => {
-  if (!(typeof ms === 'number') || !(ms > 0)) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-};
 /**
  * Changes the current working directory of this process.
  *
@@ -1111,10 +876,8 @@ export {
   linkHostPath,
   makeHostDirectory,
   moveHostPath,
-  ProcessController,
   removeHostPath,
   writeHostFile,
-  ShellExecError,
   getRootDirectory,
   fetchPackageBin,
   packageBinPath,
@@ -1123,12 +886,10 @@ export {
   liveClusterOf,
   runCommand,
   runCommandSync,
-  shellArgumentFactory,
   shellExec,
   shellExecAsync,
   shellSpawn,
   shellCd,
-  sleepSync,
   getTerminalPid,
   daemonProcess,
 };

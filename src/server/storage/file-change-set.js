@@ -13,8 +13,8 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { activeExecutionProfile } from '../build/execution.js';
-import { loggerFactory } from '../ops/logger.js';
-import { ensureStorageDirectory, storageRootsFactory, writeStorageFile } from '../runtime/storage-roots.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { ensureStorageDirectory, storageRootsFactory, writeStorageFile } from '@underpost/runtime/storage';
 
 const logger = loggerFactory(import.meta);
 

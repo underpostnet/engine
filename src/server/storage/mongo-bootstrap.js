@@ -1,6 +1,6 @@
 /**
  * MongoDB Replica Set Bootstrap Module
- * @module src/db/mongo/mongo-bootstrap.js
+ * @module src/server/storage/mongo-bootstrap.js
  * @namespace MongoBootstrap
  * @description Centralized logic for bootstrapping a MongoDB replica set inside Kubernetes.
  * Provides class-based static methods for initializing MongoDB clusters across all
@@ -10,11 +10,11 @@
 
 import fs from 'fs-extra';
 import os from 'node:os';
-import { loggerFactory } from '../../server/ops/logger.js';
-import { makeHostDirectory, removeHostPath, shellExec } from '../../server/runtime/process.js';
-import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../../server/ops/cri.js';
-import { ensureContainerStorage } from '../../server/security/container-storage.js';
-import { resolveReplicaCount } from '../../server/runtime/conf.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { makeHostDirectory, removeHostPath, shellExec } from '../runtime/process.js';
+import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../ops/cri.js';
+import { ensureContainerStorage } from '../security/container-storage.js';
+import { resolveReplicaCount } from '../runtime/conf.js';
 // Cyclic by construction (index -> cluster -> MongoBootstrap -> index), same as cluster.js.
 // Safe because the binding is only dereferenced inside method bodies, never at module scope.
 import Underpost from '../../index.js';
@@ -29,7 +29,7 @@ import {
   MONGODB_STORAGE_CLASS_NAME,
   MONGODB_STORAGE_CLASS_PROVISIONER,
   resolveMongoReplicaHosts,
-} from './mongo-topology.js';
+} from '@underpost/runtime/mongodb';
 
 const logger = loggerFactory(import.meta);
 

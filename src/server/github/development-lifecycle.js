@@ -14,11 +14,19 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory, traceOperation } from '../ops/logger.js';
+import { loggerFactory, traceOperation } from '@underpost/runtime/logging';
 import { environmentValueFactory } from '../runtime/environment.js';
-import { repositoryIdentityFactory } from '../storage/repository.js';
+import {
+  repositoryIdentityFactory,
+  githubCredential,
+  currentBranch,
+  fetchRepository,
+  githubSlug,
+  pushRepository,
+  remoteUrl,
+  repositoryRoot,
+} from '@underpost/runtime/git';
 import { conventionalSubject } from '../release/commit-message.js';
-import { githubCredential } from './github-credential.js';
 import {
   GithubError,
   addLabels,
@@ -31,19 +39,7 @@ import {
   repositoryMetadata,
   updatePullRequestBody,
 } from './github-client.js';
-import {
-  branchRelation,
-  commitHistory,
-  currentBranch,
-  fetchRepository,
-  githubSlug,
-  mergeBase,
-  pushRepository,
-  remoteUrl,
-  repositoryRoot,
-  unpushedCommits,
-  workingTreeChanges,
-} from '../git/git.js';
+import { branchRelation, commitHistory, mergeBase, unpushedCommits, workingTreeChanges } from '../git/git.js';
 
 const logger = loggerFactory(import.meta);
 

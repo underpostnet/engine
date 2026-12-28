@@ -15,7 +15,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { processTreeUsage, systemdScopeBoundary, systemdScopeSupport } from './linux-resources.js';
 import {
   RESOURCE_ISOLATION_ENV,

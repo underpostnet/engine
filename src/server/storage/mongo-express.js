@@ -1,6 +1,6 @@
 /**
  * Mongo Express Deployment Module
- * @module src/db/mongo/mongo-express.js
+ * @module src/server/storage/mongo-express.js
  * @namespace MongoExpress
  * @description Deploys the mongo-express web client used to inspect the cluster's MongoDB
  * StatefulSet collections. The workload is a plain Deployment plus a ClusterIP Service, so the
@@ -8,12 +8,12 @@
  * decision is whether the deployed mongod enforces authentication, which selects the overlay.
  */
 
-import { loggerFactory } from '../../server/ops/logger.js';
-import { shellExec } from '../../server/runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { shellExec } from '../runtime/process.js';
 // Cyclic by construction (index -> cluster -> mongo-express -> index), same as mongo-bootstrap.js.
 // Safe because the binding is only dereferenced inside method bodies, never at module scope.
 import Underpost from '../../index.js';
-import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from './mongo-topology.js';
+import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '@underpost/runtime/mongodb';
 
 const logger = loggerFactory(import.meta);
 

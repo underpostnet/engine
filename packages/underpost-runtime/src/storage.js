@@ -1,8 +1,7 @@
 /**
  * The storage roots of a process: configuration, state, logs, cache, data, development TLS and extensions. They
  * follow the XDG base directories of the scope user. Under `sudo` the scope user is the caller, never root.
- * @module src/server/runtime/storage-roots.js
- * @namespace StorageRoots
+ * @module @underpost/runtime/storage
  */
 'use strict';
 
@@ -15,7 +14,6 @@ import nodePath from 'node:path';
 /**
  * Who runs this process: the effective user, and the user `sudo` ran it for.
  * @returns {{user: string, uid: number, sudoUser: string, sudoUid: number|null}}
- * @memberof StorageRoots
  */
 const identityFactory = () => {
   const { username, uid } = os.userInfo();
@@ -35,7 +33,6 @@ const scopeCache = new Map();
  * user.
  * @returns {{user: string, uid: number, gid: number, home: string, elevated: boolean}}
  * @throws {Error} When the home of the `sudo` caller is unknown.
- * @memberof StorageRoots
  */
 const storageScopeFactory = () => {
   const identity = identityFactory();
@@ -70,7 +67,6 @@ const storageScopeFactory = () => {
  * @param {string} fallback - Default base, relative to the home of the scope user.
  * @param {string} home - Home of the scope user.
  * @returns {string} Absolute path.
- * @memberof StorageRoots
  */
 const xdgRootFactory = (key, fallback, home) => {
   const base = `${process.env[key] ?? ''}`.trim();
@@ -81,7 +77,6 @@ const xdgRootFactory = (key, fallback, home) => {
  * The storage roots of this process. Nothing creates them.
  * @returns {{storageScope: object, userConfigRoot: string, stateRoot: string, logRoot: string, cacheRoot: string,
  *   dataRoot: string, tlsRoot: string, extensionRoot: string}} Absolute paths.
- * @memberof StorageRoots
  */
 const storageRootsFactory = () => {
   const storageScope = storageScopeFactory();
@@ -110,7 +105,6 @@ const ownByScope = (path, scope = storageScopeFactory()) => {
  * creates.
  * @param {string} path - Absolute directory.
  * @returns {string} The directory.
- * @memberof StorageRoots
  */
 const ensureStorageDirectory = (path) => {
   const missing = [];
@@ -129,7 +123,6 @@ const ensureStorageDirectory = (path) => {
  * @param {string|Buffer} content - File content.
  * @param {number} [mode=0o600] - File mode.
  * @returns {void}
- * @memberof StorageRoots
  */
 const writeStorageFile = (path, content, mode = 0o600) => {
   ensureStorageDirectory(nodePath.dirname(path));
@@ -143,7 +136,6 @@ const writeStorageFile = (path, content, mode = 0o600) => {
  * The SHA-256 digest of a file, or of a directory tree by its relative paths, link targets and file contents.
  * @param {string} path - Absolute path.
  * @returns {string} Hex digest.
- * @memberof StorageRoots
  */
 const contentDigest = (path) => {
   const hash = crypto.createHash('sha256');

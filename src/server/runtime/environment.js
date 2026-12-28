@@ -10,8 +10,8 @@ import fs from 'fs-extra';
 import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loggerFactory } from '../ops/logger.js';
-import { identityFactory, storageRootsFactory } from './storage-roots.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { identityFactory, storageRootsFactory } from '@underpost/runtime/storage';
 
 const logger = loggerFactory(import.meta);
 
@@ -311,42 +311,23 @@ const deployEnvFactory = (options = {}, fallback = 'production') => {
 };
 
 /**
- * Renders environment values as dotenv file contents.
- * @method renderEnv
- * @param {Object<string, *>} envObj - Environment values keyed by variable name.
- * @returns {string} Dotenv text, one `KEY=value` per line.
+ * Names the legacy container state file for the state store of `@underpost/runtime`: the `.state` of the host
+ * configuration root when that root is a global installation or `UNDERPOST_CONFIG_DIR`. The published CLI of an
+ * earlier container stage reads only that file. Temporary bridge: it goes when no deployed image starts a global CLI.
+ * @method bridgeLegacyContainerState
+ * @returns {string} The legacy file, or '' without one.
  * @memberof ServerEnvironment
  */
-const renderEnv = (envObj) =>
-  Object.keys(envObj)
-    .map((key) => `${key}=${envObj[key]}`)
-    .join('\n');
-
-/**
- * Writes environment values as a dotenv file.
- * @method writeEnv
- * @param {string} envPath - Destination file path.
- * @param {Object<string, *>} envObj - Environment values keyed by variable name.
- * @returns {void}
- * @memberof ServerEnvironment
- */
-const writeEnv = (envPath, envObj) => fs.writeFileSync(envPath, renderEnv(envObj), 'utf8');
-
-/**
- * Whether this process runs inside an OCI container image, by Kubernetes service injection or
- * Docker's marker file.
- *
- * Lives in this module because it is an environment fact two unrelated concerns read: the
- * container runtime state store ({@link UnderpostState.isInsideContainer}, which re-exports it)
- * and the OCI env overlay {@link ServerConfBuilder.deployEnvContentFactory} resolves.
- * @method isOciRuntime
- * @returns {boolean} True when running inside a container.
- * @memberof ServerEnvironment
- */
-const isOciRuntime = () => !!process.env.KUBERNETES_SERVICE_HOST || fs.existsSync('/.dockerenv');
+const bridgeLegacyContainerState = () => {
+  const { root, source } = hostConfigRootFactory();
+  if (source !== USER_CONFIG_SOURCE && !process.env.UNDERPOST_LEGACY_STATE_FILE)
+    process.env.UNDERPOST_LEGACY_STATE_FILE = nodePath.join(root, '.state');
+  return process.env.UNDERPOST_LEGACY_STATE_FILE ?? '';
+};
 
 export {
   CLI_ROOT,
+  bridgeLegacyContainerState,
   CONFIG_DIR_ENV_KEY,
   USER_CONFIG_SOURCE,
   WORKSPACE_ENV_KEY,
@@ -361,12 +342,9 @@ export {
   hostConfigRootFactory,
   hostConfigRootPath,
   identityFactory,
-  isOciRuntime,
   isWorkspaceRoot,
   loadCliEnv,
   missingWorkspacePathMessage,
-  renderEnv,
   resourceRootFactory,
   shellEnvFactory,
-  writeEnv,
 };

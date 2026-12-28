@@ -25,25 +25,26 @@
  *     Neither payload is ever built from `process.env` wholesale — each field is
  *     named, so a new environment variable can never widen what is published.
  *
- * @module src/server/runtime/runtime-status.js
- * @namespace RuntimeStatus
+ * @module @underpost/runtime/status
  */
 
 import http from 'node:http';
 import os from 'node:os';
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
-import { containerStateStore } from './container-state.js';
-import { isOciRuntime } from './environment.js';
-import { EXECUTION_PROFILES, activeExecutionProfile } from '../build/execution.js';
-import { loggerFactory } from '../ops/logger.js';
+import { containerStateStore } from './state.js';
+import { loggerFactory } from './logging.js';
 
+/**
+ * Whether this process runs inside an OCI container: Kubernetes service injection or Docker's marker file.
+ * @returns {boolean}
+ */
+const isOciRuntime = () => !!process.env.KUBERNETES_SERVICE_HOST || fs.existsSync('/.dockerenv');
 const logger = loggerFactory(import.meta);
 
 /**
  * Allowed runtime status contract values. These are the only Phase-2 signals
  * the monitor reasons about.
- * @memberof RuntimeStatus
  */
 const RUNTIME_STATUS = {
   BUILD: 'build-deployment',
@@ -68,7 +69,6 @@ const INTERNAL_TELEMETRY_PATH = '/_internal/telemetry';
  * Resolves the internal status port. Defaults to the deployment base `PORT`
  * (app instances bind `PORT + 1` upward, so the base port is free inside the
  * pod). An explicit `UNDERPOST_INTERNAL_PORT` override wins.
- * @memberof RuntimeStatus
  * @returns {number|undefined}
  */
 const resolveInternalStatusPort = () => {
@@ -85,7 +85,6 @@ const resolveInternalStatusPort = () => {
  * Resolution order: `UNDERPOST_INTERNAL_PORT` override → the deployment's
  * `.env.<env>` `PORT` → the ambient `PORT`.
  *
- * @memberof RuntimeStatus
  * @param {string} deployId
  * @param {string} env
  * @returns {number|undefined}
@@ -107,7 +106,6 @@ const deployStatusPort = (deployId, env) => {
 
 /**
  * Builds the `container-status` env value for a lifecycle phase.
- * @memberof RuntimeStatus
  */
 const containerStatusValue = (deployId, env, phase) =>
   phase === RUNTIME_STATUS.ERROR ? RUNTIME_STATUS.ERROR : `${deployId}-${env}-${phase}`;
@@ -116,7 +114,6 @@ const containerStatusValue = (deployId, env, phase) =>
  * Normalizes a raw `container-status` value to a bare contract phase.
  * Strips the `<deployId>-<env>-` prefix; `error` and unknown/empty values are
  * passed through (empty → undefined).
- * @memberof RuntimeStatus
  * @param {string} raw
  * @returns {string|undefined}
  */
@@ -132,7 +129,6 @@ const normalizeContainerStatus = (raw) => {
 
 /**
  * Reads the current normalized runtime status from the env file.
- * @memberof RuntimeStatus
  * @returns {string|undefined}
  */
 const getRuntimeStatus = () =>
@@ -143,7 +139,6 @@ const getRuntimeStatus = () =>
  * after completing the running phase. Unlike container-status, which lifecycle hooks and failure
  * latches also write, this is only ever set by that pipeline, so the readinessProbe endpoint is
  * never derailed by lifecycle noise.
- * @memberof RuntimeStatus
  * @returns {string|undefined}
  */
 const getStartContainerStatus = () => {
@@ -154,7 +149,6 @@ const getStartContainerStatus = () => {
 /**
  * Latches this container as still bringing its runtime up. Cleared by {@link clearAwaitDeploy}
  * once the runtime is listening; polled by `awaitDeployMonitor` in between.
- * @memberof RuntimeStatus
  * @returns {void}
  */
 const latchAwaitDeploy = () => {
@@ -163,14 +157,12 @@ const latchAwaitDeploy = () => {
 
 /**
  * Whether a runtime in this container is still coming up.
- * @memberof RuntimeStatus
  * @returns {boolean}
  */
 const isAwaitingDeploy = () => Boolean(containerStateStore.get(AWAIT_DEPLOY_KEY, undefined, { disableLog: true }));
 
 /**
  * Releases the boot latch. Called by the runtime once every configured host and path is bound.
- * @memberof RuntimeStatus
  * @returns {void}
  */
 const clearAwaitDeploy = () => {
@@ -180,7 +172,6 @@ const clearAwaitDeploy = () => {
 /**
  * Minimal, secret-free payload served by the internal status endpoint and used
  * by the monitor for failure classification and observability.
- * @memberof RuntimeStatus
  * @returns {{status: (string|null), deployId: (string|null), env: (string|null)}}
  */
 const runtimeStatusPayload = () => ({
@@ -197,7 +188,6 @@ const runtimeStatusPayload = () => ({
  * failure classification must not start depending on metrics that move on every read. Every
  * field is named individually and none is read from the environment in bulk, so this can never
  * become an env dump.
- * @memberof RuntimeStatus
  * @returns {object} Secret-free telemetry observation.
  */
 const runtimeTelemetryPayload = () => {
@@ -228,7 +218,6 @@ const runtimeTelemetryPayload = () => {
 
 /**
  * Emits a structured, secret-free deployment transition event.
- * @memberof RuntimeStatus
  */
 const emitRuntimeEvent = ({ deployId, env, phase }) => {
   logger.info('runtime-status', {
@@ -242,7 +231,6 @@ const emitRuntimeEvent = ({ deployId, env, phase }) => {
 
 /**
  * Publishes a runtime lifecycle phase to the cross-process contract.
- * @memberof RuntimeStatus
  * @param {string} deployId
  * @param {string} env
  * @param {string} phase - One of {@link RUNTIME_STATUS}.
@@ -254,7 +242,6 @@ const setRuntimeStatus = (deployId, env, phase) => {
 
 /**
  * Whether this process is executing under a test runner.
- * @memberof RuntimeStatus
  * @returns {boolean} True under `NODE_ENV=test` or a Vitest worker.
  */
 const isTestRuntime = () =>
@@ -268,17 +255,15 @@ const isTestRuntime = () =>
  * path, a hermetic build eliding a cluster call — and neither is an observation of a running
  * deployment. Letting them latch `container-status` published a false `error` to the CD
  * monitor and failed rollouts that were healthy.
- * @memberof RuntimeStatus
  * @returns {boolean} True when this process speaks for a live container.
  */
 const runtimeStatusWritable = () =>
-  isOciRuntime() && !isTestRuntime() && activeExecutionProfile().name === EXECUTION_PROFILES.LIVE_CLUSTER.name;
+  isOciRuntime() && !isTestRuntime() && (process.env.UNDERPOST_EXECUTION_PROFILE || 'LIVE_CLUSTER') === 'LIVE_CLUSTER';
 
 /**
  * Latches the container as failed, for a failure detected outside the lifecycle phases — a shell
  * command, a database connection, a backup. A no-op wherever the contract is not writable:
  * outside a container, under a test runner, or under a non-live execution profile.
- * @memberof RuntimeStatus
  * @returns {void}
  */
 const latchRuntimeError = () => {
@@ -295,7 +280,6 @@ const connectionFailures = new Map();
  * Counts a failure of a connection, and latches the container as failed once the connection has
  * failed {@link CONNECTION_FAILURE_TOLERANCE} times in a row: a service still starting while the
  * runtime boots does not fail the rollout.
- * @memberof RuntimeStatus
  * @param {string} key - The connection, as `<provider>:<host><path>`.
  * @returns {number} Its consecutive failures.
  */
@@ -308,7 +292,6 @@ const recordConnectionFailure = (key) => {
 
 /**
  * Clears the failures of a connection that answers again.
- * @memberof RuntimeStatus
  * @param {string} key - The connection, as `<provider>:<host><path>`.
  * @returns {void}
  */
@@ -318,7 +301,6 @@ const recordConnectionSuccess = (key) => {
 
 /**
  * Marks the start pipeline's own completion. Written once, read only by the readinessProbe.
- * @memberof RuntimeStatus
  * @param {string} deployId
  * @param {string} env
  * @returns {void}
@@ -339,7 +321,6 @@ let internalServer;
  *   GET /_internal/health    → 200 while the process is alive (livenessProbe)
  *   GET /_internal/telemetry → 200, state + health + metrics (telemetry agent)
  *
- * @memberof RuntimeStatus
  * @param {number} [port]
  * @returns {import('node:http').Server|undefined}
  */
@@ -380,7 +361,6 @@ const startInternalStatusServer = (port = resolveInternalStatusPort()) => {
 /**
  * Stops the internal status server if running. Returns a promise that resolves
  * once the listener is closed.
- * @memberof RuntimeStatus
  * @returns {Promise<void>}
  */
 const stopInternalStatusServer = () =>
@@ -392,6 +372,7 @@ const stopInternalStatusServer = () =>
   });
 
 export {
+  isOciRuntime,
   RUNTIME_STATUS,
   CONTAINER_STATUS_KEY,
   START_CONTAINER_STATUS_KEY,

@@ -1,7 +1,6 @@
 /**
  * Module for managing logger control and configuration
- * @module src/server/ops/logger.js
- * @namespace Logger
+ * @module @underpost/runtime/logging
  */
 
 'use strict';
@@ -10,9 +9,22 @@ import winston from 'winston';
 import { colorize, color } from 'json-colorizer';
 import colors from 'colors';
 import v8 from 'v8';
-import { clearTerminalStringColor, formatBytes } from '../../client/components/core/CommonJs.js';
 
 // Colors reach a terminal only; NO_COLOR turns them off and FORCE_COLOR on.
+/** A string without its terminal color codes. */
+const clearTerminalStringColor = (text) => text.replace(/\x1b\[[0-9;]*m/g, '');
+
+/** A byte count in binary units. */
+const formatBytes = (bytes, decimals = 2) => {
+  if (!+bytes) return '0 Bytes';
+  const sizes = ['Bytes', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB', 'ZiB', 'YiB'];
+  const index = Math.floor(Math.log(bytes) / Math.log(1024));
+  return `${parseFloat((bytes / Math.pow(1024, index)).toFixed(Math.max(decimals, 0)))} ${sizes[index]}`;
+};
+
+/** The directory of the log files: `UNDERPOST_LOG_DIR`, else `logs` under the working directory. */
+const logDirectory = () => process.env.UNDERPOST_LOG_DIR || 'logs';
+
 const terminalColors = process.env.NO_COLOR
   ? false
   : process.env.FORCE_COLOR
@@ -36,7 +48,6 @@ const levels = {
  * The `level` function determines the logging level based on the provided `logLevel` parameter or defaults to 'info'.
  * @param {string} logLevel - The logging level to be used. If not provided, it defaults to 'info'.
  * @returns {string} The logging level to be used for the logger.
- * @memberof Logger
  */
 const level = (logLevel = '') => logLevel || 'info';
 
@@ -86,7 +97,6 @@ const sensitiveField = (key) => {
  * take `Invalid api_key` as its own name/value pair and advance past the real one behind it.
  * @param {string} text - Text to scan.
  * @returns {string} The text with adjacent credentials redacted.
- * @memberof Logger
  */
 const redactAdjacentCredentials = (text) => {
   const pairs = new RegExp(`(${CONFIG_NAME_SOURCE})([ \\t]+)(?=([A-Za-z0-9_-]+)(?![\\w-]))`, 'g');
@@ -110,7 +120,6 @@ const redactAdjacentCredentials = (text) => {
  * inside `sh -c '<command>'` is still found.
  * @param {string} text - Text to scan.
  * @returns {string} The text with sensitive flag values redacted.
- * @memberof Logger
  */
 const redactSensitiveFlags = (text) => {
   const flags = new RegExp(`(\\s--?)(${CONFIG_NAME_SOURCE})(=|\\s+)(?=(${SENSITIVE_VALUE_SOURCE}))`, 'g');
@@ -246,7 +255,6 @@ const loggerFormatFactory = (meta) =>
  * environment variables, and the maximum available heap space size.
  *
  * @param {winston.Logger} logger - A pre-configured Winston logger object.
- * @memberof Logger
  */
 const setUpInfo = async (logger = new winston.Logger()) => {
   logger.info('argv', process.argv);
@@ -269,7 +277,6 @@ const setUpInfo = async (logger = new winston.Logger()) => {
  * library. The logger instance is configured with various transports for printing out messages to
  * different destinations such as the terminal, error.log file, and all.log file. The logger instance
  * also has a method `setUpInfo` attached to it for setting up additional information.
- * @memberof Logger
  */
 const loggerFactory = (
   meta = { url: '' },
@@ -287,12 +294,12 @@ const loggerFactory = (
       ? [
           // Allow to print all the error level messages inside the error.log file
           new winston.transports.File({
-            filename: `logs/${meta}/error.log`,
+            filename: `${logDirectory()}/${meta}/error.log`,
             level: 'error',
           }),
           // Allow to print all the error messages inside the all.log file
           // (also includes error logs that are also printed inside error.log)
-          new winston.transports.File({ filename: `logs/${meta}/all.log` }),
+          new winston.transports.File({ filename: `${logDirectory()}/${meta}/all.log` }),
         ]
       : []),
   ];
@@ -312,7 +319,6 @@ const loggerFactory = (
   /**
    * The returned logger is a real Winston logger instance with an extra `setUpInfo` method.
    *
-   * @memberof Logger
    * @typedef {winston.Logger & {
    *  setUpInfo: (logger?: winston.Logger) => Promise<void>
    * }} underpostLogger
@@ -330,7 +336,6 @@ const loggerFactory = (
  * @param {Function} skip - `(req, res) => boolean`, read when the response finishes: true logs nothing.
  * @param {boolean} enableFileLogs - Whether to write logs to files.
  * @returns {Function} `(req, res, next)`.
- * @memberof Logger
  */
 const loggerMiddleware = (
   meta = { url: '' },
@@ -362,7 +367,6 @@ const loggerMiddleware = (
  * @param {object} context - What the operation acts on.
  * @param {(record: object) => *} run - The operation; it may add fields to `record`. It may return a promise.
  * @returns {*} What `run` returns.
- * @memberof Logger
  */
 const traceOperation = (logger, operation, context, run) => {
   const record = { operationId: crypto.randomUUID(), ...context };
