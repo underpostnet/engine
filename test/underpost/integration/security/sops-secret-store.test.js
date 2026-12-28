@@ -65,7 +65,11 @@ describe('sops encrypted secret store', () => {
 
     it('falls back to the sops default key location', () => {
       delete process.env.SOPS_AGE_KEY_FILE;
+      vi.stubEnv('XDG_CONFIG_HOME', '');
       expect(sops().keyFile()).to.equal(`${os.homedir()}/.config/sops/age/keys.txt`);
+      vi.stubEnv('XDG_CONFIG_HOME', '/srv/config');
+      expect(sops().keyFile()).to.equal('/srv/config/sops/age/keys.txt');
+      vi.unstubAllEnvs();
     });
   });
 

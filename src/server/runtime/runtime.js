@@ -1,31 +1,22 @@
 /**
- * The main runtime orchestrator responsible for reading configuration,
- * initializing services (Prometheus, Ports, DB, Mailer), and building the
- * specific server runtime for each host/path (e.g., nodejs, lampp).
+ * The runtime orchestrator: it reads the deploy configuration and builds the runtime of each host path through the
+ * runtime module its configuration names (the platform `nodejs`, or a runtime a product catalog declares).
  * @module src/server/runtime/runtime.js
  * @namespace Runtime
  */
 
-import * as promClient from 'prom-client';
-
 import { loggerFactory } from '../ops/logger.js';
 import { newInstance } from '../../client/components/core/CommonJs.js';
-import { Lampp } from '../../runtime/lampp/lampp.js';
-import { WpService } from '../../runtime/wp/wp.js';
-import { getInstanceContext, readConfJson } from './conf.js';
+import { getInstanceContext, readConfJson } from './conf-reader.js';
+import { hostPortsFactory, listenPortController, listenServerFactory, logRuntimeRouter } from './listen.js';
+import { loadRuntimeModule } from './runtime-module.js';
 import { clearAwaitDeploy } from './runtime-status.js';
-import { hostPortsFactory } from '../network/router.js';
-import { pathRoutePlan, routingHostsOf } from '../network/path-routes.js';
-
-import ExpressService from '../../runtime/express/express.js';
-
-import Underpost from '../../index.js';
 
 const logger = loggerFactory(import.meta);
 
 /**
- * Reads server configurations, sets up Prometheus metrics, and iterates through
- * all defined hosts and paths to build and start the corresponding runtime instances.
+ * Reads the server configuration and builds each host path with its runtime module, then starts each product service
+ * once.
  *
  * @memberof Runtime
  * @returns {Promise<void>}
@@ -34,17 +25,6 @@ const logger = loggerFactory(import.meta);
 const buildRuntime = async () => {
   const deployId = process.env.DEPLOY_ID;
 
-  // Initialize Prometheus Metrics
-  const collectDefaultMetrics = promClient.collectDefaultMetrics;
-  collectDefaultMetrics();
-
-  const promCounterOption = {
-    name: `${deployId.replaceAll('-', '_')}_http_requests_total`,
-    help: 'Total number of HTTP requests',
-    labelNames: ['instance', 'method', 'status_code'],
-  };
-
-  const requestCounter = new promClient.Counter(promCounterOption);
   const initPort = parseInt(process.env.PORT) + 1;
   let currentPort = initPort;
 
@@ -54,6 +34,8 @@ const buildRuntime = async () => {
   const confClient = readConfJson(deployId, 'client');
   // The local port of every host path, in the order this loop assigns them.
   const ports = hostPortsFactory(confServer, initPort);
+  // A runtime module loads when a path runs it. Each product service starts once, after every path is built.
+  const services = new Set();
 
   // Iterate through hosts and paths
   for (const host of Object.keys(confServer)) {
@@ -83,8 +65,6 @@ const buildRuntime = async () => {
         apiBaseProxyPath,
         useLocalSsl,
         grpc,
-        repository,
-        wp,
       } = confServer[host][path];
 
       // Calculate context data
@@ -114,6 +94,7 @@ const buildRuntime = async () => {
         case 'nodejs':
           logger.info('Build nodejs server runtime', `${host}${path}:${port}`);
 
+          const ExpressService = await loadRuntimeModule(runtime, { deployId });
           const { portsUsed } = await ExpressService.createApp({
             host,
             path,
@@ -138,55 +119,34 @@ const buildRuntime = async () => {
             redirectTarget,
             rootHostPath,
             confSSR,
-            pathRoutes: pathRoutePlan({ confServer, confClient, confSSR, host, path, ports }),
-            publicHosts: routingHostsOf({ confServer, confClient, confSSR, host, path }),
+            confServer,
+            confClient,
+            ports,
             metadata: confClient[client]?.metadata,
             docs: confClient[client]?.docs,
-            promRequestCounter: requestCounter,
-            promRegister: promClient.register,
           });
 
           // Increment currentPort by any additional ports used by the service (e.g., PeerServer port)
           currentPort += portsUsed;
           break;
 
-        case 'lampp':
+        default:
+          if (!runtime) break;
           {
-            const { disabled } = Lampp.createApp({
-              port,
+            const product = await loadRuntimeModule(runtime, { deployId });
+            const { disabled } = await product.createApp({
+              ...confServer[host][path],
               host,
               path,
-              directory,
-              rootHostPath,
-              repository,
-              redirect,
-              redirectTarget,
-              resetRouter: currentPort === initPort,
-            });
-            if (disabled) continue;
-            await Underpost.start.listenPortController(Underpost.start.listenServerFactory(), port, runningData);
-          }
-          break;
-
-        case 'wp':
-          {
-            const { disabled } = WpService.createApp({
               port,
-              host,
-              pathRoute: path,
-              repository,
-              db,
-              wp,
-              redirect,
+              rootHostPath,
               redirectTarget,
               resetRouter: currentPort === initPort,
             });
             if (disabled) continue;
-            await Underpost.start.listenPortController(Underpost.start.listenServerFactory(), port, runningData);
+            if (product.service) services.add(product.service);
+            await listenPortController(listenServerFactory(), port, runningData);
           }
-          break;
-
-        default:
           break;
       }
       currentPort++;
@@ -194,11 +154,11 @@ const buildRuntime = async () => {
     currentPort += singleReplicaOffsetPortCount;
   }
 
-  if (Lampp.enabled() && Lampp.router) Lampp.initService();
+  for (const service of services) await service.start();
   // Container-scoped boot latch, not host configuration: this releases the runtime this
   // container just brought up, so it belongs to the same store as `container-status`.
   clearAwaitDeploy();
-  Underpost.start.logRuntimeRouter();
+  logRuntimeRouter();
 };
 
 export { buildRuntime };

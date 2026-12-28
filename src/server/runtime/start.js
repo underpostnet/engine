@@ -7,7 +7,8 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { awaitDeployMonitor, deployBasePortFactory } from './conf.js';
-import { actionInitLog, loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '../ops/logger.js';
+import { RUNTIME_NETWORK, listenPortController, listenServerFactory, logRuntimeRouter } from './listen.js';
 import { shellArgumentFactory, shellCd, shellExec, shellExecAsync } from './process.js';
 import { cloneRepository } from '../git/git.js';
 import {
@@ -30,110 +31,18 @@ const ENGINE_PATH = '/home/dd/engine';
  * @memberof UnderpostStartUp
  */
 class UnderpostStartUp {
-  /**
-   * Holds the NETWORK configuration.
-   * @memberof UnderpostStartUp
-   * @type {Object}
-   * @static
-   */
-  static NETWORK = {};
   static API = {
     /**
-     * Gets the current NETWORK configuration.
+     * The addresses this process listens on, by host and path.
      * @memberof UnderpostStartUp
-     * @returns {Object} The current NETWORK configuration.
+     * @returns {Object}
      */
     get NETWORK() {
-      return UnderpostStartUp.NETWORK;
+      return RUNTIME_NETWORK;
     },
-    /**
-     * Logs the runtime this.NETWORK configuration.
-     * @memberof UnderpostStartUp
-     */
-    logRuntimeRouter: () => {
-      const displayLog = {};
-
-      for (const host of Object.keys(this.NETWORK))
-        for (const path of Object.keys(this.NETWORK[host]))
-          displayLog[this.NETWORK[host][path].publicHost] = this.NETWORK[host][path].local;
-
-      logger.info('Runtime network', displayLog);
-    },
-    /**
-     * Creates a server factory.
-     * @memberof UnderpostStartUp
-     * @param {Function} logic - The logic to execute when the server is listening.
-     * @returns {Object} An object with a listen method.
-     */
-    listenServerFactory: (logic = async () => {}) => {
-      return {
-        listen: async (...args) => {
-          const msDelta = 1000;
-          const msMax = 30 * 24 * 60 * 60 * 1000; // ~ 1 month
-          let msCount = 0;
-          setInterval(() => {
-            msCount += msDelta;
-            if (msCount >= msMax) {
-              const message = 'Listen server factory timeout';
-              logger.error(message);
-              throw new Error(message);
-            }
-          }, msDelta);
-          return (logic ? await logic(...args) : undefined, args[1]());
-        },
-      };
-    },
-
-    /**
-     * Controls the listening port for a server.
-     * @memberof UnderpostStartUp
-     * @param {Object} server - The server to listen on.
-     * @param {number|string} port - The port number or colon for all ports.
-     * @param {Object} metadata - Metadata for the server.
-     * @returns {Promise<boolean>} A promise that resolves to true if the server is listening, false otherwise.
-     */
-    listenPortController: async (server, port, metadata) =>
-      new Promise((resolve) => {
-        try {
-          if (port === ':') {
-            server.listen(port, actionInitLog);
-            return resolve(true);
-          }
-
-          const { host, path, client, runtime, meta } = metadata;
-          const error = [];
-          if (port === undefined) error.push(`port`);
-          if (host === undefined) error.push(`host`);
-          if (path === undefined) error.push(`path`);
-          if (client === undefined) error.push(`client`);
-          if (runtime === undefined) error.push(`runtime`);
-          if (meta === undefined) error.push(`meta`);
-          if (error.length > 0) throw new Error('Listen port controller requires values: ' + error.join(', '));
-
-          server.listen(port, () => {
-            if (!this.NETWORK[host]) this.NETWORK[host] = {};
-            this.NETWORK[host][path] = {
-              meta,
-              client,
-              runtime,
-              port,
-              publicHost:
-                port === 80
-                  ? `http://${host}${path}`
-                  : port === 443
-                    ? `https://${host}${path}`
-                    : `http://${host}:${port}${path}`,
-              local: `http://localhost:${port}${path}`,
-              apis: metadata.apis,
-            };
-
-            return resolve(true);
-          });
-        } catch (error) {
-          logger.error(error, { metadata, port, stack: error.stack });
-          resolve(false);
-        }
-      }),
+    logRuntimeRouter,
+    listenServerFactory,
+    listenPortController,
 
     /**
      * Starts a deployment.
@@ -235,8 +144,7 @@ class UnderpostStartUp {
      *
      * `--force` because the image already owns a global `underpost` from npm; without it npm
      * refuses the bin with `EEXIST`. Only the bin is repointed — the published package
-     * directory stays in place, so `getUnderpostRootPath()` keeps resolving to it and both
-     * stages share the one container state store holding `container-status`.
+     * directory stays in place, so both stages share the one container state store in it.
      *
      * Failure is not fatal. A host that cannot write its global prefix falls back to the npm
      * snapshot, which is exactly the behaviour before this step existed, rather than losing
@@ -388,8 +296,7 @@ class UnderpostStartUp {
  * @memberof UnderpostStartUp
  * @returns
  */
-const createKeepAliveProcess = async () =>
-  await Underpost.start.listenPortController(Underpost.start.listenServerFactory(), ':');
+const createKeepAliveProcess = async () => await listenPortController(listenServerFactory(), ':');
 
 export default UnderpostStartUp;
 

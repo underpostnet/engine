@@ -3,7 +3,13 @@
 import { expect } from 'chai';
 import { PassThrough } from 'node:stream';
 import winston from 'winston';
-import { loggerFormatFactory, redactSensitiveText, serializeLogValue } from '../../../src/server/ops/logger.js';
+import http from 'node:http';
+import {
+  loggerFormatFactory,
+  loggerMiddleware,
+  redactSensitiveText,
+  serializeLogValue,
+} from '../../../src/server/ops/logger.js';
 
 const renderLog = (message, metadata) => {
   const stream = new PassThrough();
@@ -162,5 +168,32 @@ describe('central logger redaction', () => {
       expect(output, command).to.not.include('Qv7');
       expect(output, command).to.not.include('Lm4');
     }
+  });
+});
+
+describe('request log middleware', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('logs one line per finished request from one logger, and reads skip when the response ends', async () => {
+    const lines = [];
+    const create = vi.spyOn(winston, 'createLogger').mockImplementation(() => ({ http: (line) => lines.push(line) }));
+    const middleware = loggerMiddleware({ url: 'file:///x/test.js' }, 'debug', (req) => req.url === '/skip');
+    const server = http.createServer((req, res) =>
+      middleware(req, res, () => {
+        res.setHeader('content-length', '2');
+        res.end('ok');
+      }),
+    );
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    try {
+      for (const path of ['/a?b=1', '/skip', '/a?b=1']) await (await fetch(`${origin}${path}`)).text();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      server.close();
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(lines).to.have.length(2);
+    expect(lines[0]).to.match(/^\S+ GET 127\.0\.0\.1:\d+\/a\?b=1 200 2 - \d+\.\d{3} ms$/);
   });
 });

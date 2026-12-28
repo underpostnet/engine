@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import Underpost from '../../../../src/index.js';
+import { containerStateStore } from '../../../../src/server/runtime/container-state.js';
 import {
   RUNTIME_STATUS,
   containerStatusValue,
@@ -76,7 +77,7 @@ describe('runtime status contract', () => {
   });
 
   it('publishes a phase to the container state store', () => {
-    const set = vi.spyOn(Underpost.state, 'set').mockImplementation(() => {});
+    const set = vi.spyOn(containerStateStore, 'set').mockImplementation(() => {});
     setRuntimeStatus('dd-shop', 'production', RUNTIME_STATUS.INIT);
     expect(set.mock.calls).to.deep.equal([['container-status', 'dd-shop-production-initializing-deployment']]);
   });
@@ -87,8 +88,8 @@ describe('runtime status contract', () => {
       'start-container-status': 'dd-shop-production-running-deployment',
       'await-deploy': '',
     };
-    vi.spyOn(Underpost.state, 'get').mockImplementation((key) => state[key]);
-    vi.spyOn(Underpost.state, 'isInsideContainer').mockReturnValue(true);
+    vi.spyOn(containerStateStore, 'get').mockImplementation((key) => state[key]);
+    vi.stubEnv('KUBERNETES_SERVICE_HOST', '10.0.0.1');
     vi.stubEnv('DEPLOY_ID', 'dd-shop');
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('INSTANCE_ID', 'shop-0');
@@ -126,7 +127,7 @@ describe('start hands the status endpoint to the next pod step', () => {
     const statuses = [];
     vi.stubEnv('UNDERPOST_INTERNAL_PORT', `${await bindOnce()}`);
     vi.spyOn(Underpost.state, 'isInsideContainer').mockReturnValue(false);
-    vi.spyOn(Underpost.state, 'set').mockImplementation((key, value) => statuses.push(value));
+    vi.spyOn(containerStateStore, 'set').mockImplementation((key, value) => statuses.push(value));
     vi.spyOn(Underpost.start, 'build').mockResolvedValue();
     vi.spyOn(Underpost.start, 'run').mockResolvedValue();
     await Underpost.start.callback('dd-shop', 'production', options);

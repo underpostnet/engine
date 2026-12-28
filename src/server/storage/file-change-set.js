@@ -4,7 +4,8 @@
  * Each new content is staged beside its target, and a journal records the set before the first
  * target changes. Each target then moves to a backup and its staged file takes its place by rename.
  * A failure puts every backup back and removes every file the set created. A process that stops
- * part way leaves its journal, and {@link recoverChangeSets} completes the rollback on the next run.
+ * part way leaves its journal, and {@link recoverChangeSets} completes the rollback on the next run. The journals
+ * live in the state root and name absolute paths.
  *
  * @module src/server/storage/file-change-set.js
  * @namespace FileChangeSet
@@ -13,10 +14,12 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { activeExecutionProfile } from '../build/execution.js';
 import { loggerFactory } from '../ops/logger.js';
+import { ensureStorageDirectory, storageRootsFactory, writeStorageFile } from '../runtime/storage-roots.js';
 
 const logger = loggerFactory(import.meta);
 
-const JOURNAL_DIRECTORY = './.underpost/change-sets';
+/** The journal directory, in the state root. */
+const journalDirectory = () => nodePath.join(storageRootsFactory().stateRoot, 'change-sets');
 
 const sameContent = (path, content) => fs.existsSync(path) && fs.readFileSync(path).equals(Buffer.from(content));
 
@@ -54,7 +57,17 @@ const changeSetPlan = (changes) =>
     summary,
   }));
 
-const journalPath = (id) => nodePath.join(JOURNAL_DIRECTORY, `${id}.json`);
+/** Whether the process that wrote a journal still runs: its journal is not an interrupted one. */
+const runningWriter = (name) => {
+  const pid = Number.parseInt(name, 10);
+  if (!Number.isInteger(pid) || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
 
 const rollback = (entries) => {
   for (const { path, stage, backup, created } of entries) {
@@ -70,10 +83,12 @@ const rollback = (entries) => {
  * @memberof FileChangeSet
  */
 const recoverChangeSets = () => {
-  if (!fs.existsSync(JOURNAL_DIRECTORY)) return [];
+  const directory = journalDirectory();
+  if (!fs.existsSync(directory)) return [];
+  const names = fs.readdirSync(directory).filter((entry) => entry.endsWith('.json') && !runningWriter(entry));
   const recovered = [];
-  for (const name of fs.readdirSync(JOURNAL_DIRECTORY).filter((entry) => entry.endsWith('.json'))) {
-    const journal = nodePath.join(JOURNAL_DIRECTORY, name);
+  for (const name of names) {
+    const journal = nodePath.join(directory, name);
     const entries = fs.readJsonSync(journal);
     rollback(entries);
     recovered.push(...entries.map(({ path }) => path));
@@ -104,18 +119,22 @@ const applyChangeSet = (changes, { dryRun = false } = {}) => {
 
   recoverChangeSets();
   const id = `${process.pid}-${Date.now()}`;
-  const entries = pending.map(({ path }) => ({
-    path,
-    stage: `${path}.stage-${id}`,
-    backup: `${path}.backup-${id}`,
-    created: !fs.existsSync(path),
-  }));
+  const journal = nodePath.join(ensureStorageDirectory(journalDirectory()), `${id}.json`);
+  const entries = pending.map(({ path }) => {
+    const absolute = nodePath.resolve(path);
+    return {
+      path: absolute,
+      stage: `${absolute}.stage-${id}`,
+      backup: `${absolute}.backup-${id}`,
+      created: !fs.existsSync(absolute),
+    };
+  });
   try {
     pending.forEach(({ path, content }, index) => {
       fs.mkdirpSync(nodePath.dirname(path));
       fs.writeFileSync(entries[index].stage, content);
     });
-    fs.outputJsonSync(journalPath(id), entries);
+    writeStorageFile(journal, JSON.stringify(entries));
     for (const { path, stage, backup, created } of entries) {
       if (!created) fs.renameSync(path, backup);
       fs.renameSync(stage, path);
@@ -125,11 +144,11 @@ const applyChangeSet = (changes, { dryRun = false } = {}) => {
     });
   } catch (error) {
     rollback(entries);
-    fs.removeSync(journalPath(id));
+    fs.removeSync(journal);
     throw error;
   }
   // The journal removal is the commit point; a backup left after it is an orphan, never restored.
-  fs.removeSync(journalPath(id));
+  fs.removeSync(journal);
   for (const { backup } of entries) fs.removeSync(backup);
   return { applied: true, plan };
 };

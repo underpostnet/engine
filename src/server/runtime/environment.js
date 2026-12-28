@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loggerFactory } from '../ops/logger.js';
+import { identityFactory, storageRootsFactory } from './storage-roots.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -23,57 +24,231 @@ const logger = loggerFactory(import.meta);
  * @memberof ServerEnvironment
  */
 const HOST_VOLUME_ROOT = '/home/dd/engine/volume';
-const packageRoot = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../../..');
-const envFileCache = new Map();
-let rootEnvPath;
 
 /**
- * Resolves the global npm module directory.
+ * Root of the package that runs this process. Its scripts, manifests and templates resolve from
+ * here, never from the working directory.
+ * @constant {string}
+ * @memberof ServerEnvironment
+ */
+const CLI_ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/**
+ * Environment key that names the workspace root. A shell value is explicit; a value in the host
+ * configuration store is the default of this machine.
+ * @constant {string}
+ * @memberof ServerEnvironment
+ */
+const WORKSPACE_ENV_KEY = 'UNDERPOST_PROJECT_DIR';
+
+/**
+ * Environment key that names the host configuration root: the directory of the host configuration store
+ * (`.env`). `--config-dir` sets it for the command and every command it starts.
+ * @constant {string}
+ * @memberof ServerEnvironment
+ */
+const CONFIG_DIR_ENV_KEY = 'UNDERPOST_CONFIG_DIR';
+
+const envFileCache = new Map();
+let rootEnvPath;
+let npmRootPath;
+
+/**
+ * Resolves the global npm module directory, once per process.
  * @returns {string}
  * @memberof ServerEnvironment
  */
 const getNpmRootPath = () => {
+  if (npmRootPath !== undefined) return npmRootPath;
   try {
-    return execFileSync('npm', ['root', '-g'], {
+    npmRootPath = execFileSync('npm', ['root', '-g'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
-    return '';
+    npmRootPath = '';
   }
+  return npmRootPath;
 };
 
 /**
  * Resolves the global Underpost installation directory.
- * @returns {string}
+ * @returns {string} The directory, or an empty string when no global installation exists.
  * @memberof ServerEnvironment
  */
 const getUnderpostRootPath = () => {
   const npmRoot = getNpmRootPath();
-  return npmRoot ? `${npmRoot}/underpost` : `${packageRoot}/.underpost`;
+  return npmRoot && fs.existsSync(`${npmRoot}/underpost`) ? `${npmRoot}/underpost` : '';
 };
 
-/** The keys the CLI env file set in this process, and the shell value each one replaced. */
-const fileEnv = { keys: new Set(), shell: {} };
+/**
+ * The source of a host configuration root that falls back to the user configuration root.
+ * @constant {string}
+ * @memberof ServerEnvironment
+ */
+const USER_CONFIG_SOURCE = 'user configuration root';
 
 /**
- * Loads the CLI env file into `process.env`: the store of the global install, whose keys override
- * the shell, else `./.env`, whose keys do not. Records every key the file set.
+ * The host configuration root and its source: UNDERPOST_CONFIG_DIR, else the global installation, else the user
+ * configuration root.
+ * @returns {{root: string, source: string}} Absolute directory.
+ * @memberof ServerEnvironment
+ */
+const hostConfigRootFactory = () => {
+  const named = `${process.env[CONFIG_DIR_ENV_KEY] ?? ''}`.trim();
+  if (named) return { root: nodePath.resolve(named), source: CONFIG_DIR_ENV_KEY };
+  const global = getUnderpostRootPath();
+  return global
+    ? { root: global, source: 'global installation' }
+    : { root: storageRootsFactory().userConfigRoot, source: USER_CONFIG_SOURCE };
+};
+
+/**
+ * The host configuration root: {@link hostConfigRootFactory} without its source.
+ * @returns {string} Absolute directory.
+ * @memberof ServerEnvironment
+ */
+const hostConfigRootPath = () => hostConfigRootFactory().root;
+
+/**
+ * The root of the scripts and manifests a command runs: the workspace with `--dev`, else this package.
+ * @param {boolean} [dev] - Development context flag.
+ * @returns {string}
+ * @memberof ServerEnvironment
+ */
+const resourceRootFactory = (dev) => (dev === true ? '.' : CLI_ROOT);
+
+/** The keys the CLI env file set in this process, the shell value each one replaced, and the files read. */
+const fileEnv = { keys: new Set(), shell: {}, files: new Set() };
+
+/**
+ * Loads the CLI env file into `process.env`: the host configuration store, whose keys override
+ * the shell, else `./.env`, whose keys do not. Records every key the file set. Each file loads once.
  * @method loadCliEnv
  * @returns {void}
  * @memberof ServerEnvironment
  */
 const loadCliEnv = () => {
-  const globalEnv = `${getUnderpostRootPath()}/.env`;
+  const globalEnv = `${hostConfigRootPath()}/.env`;
   const override = fs.existsSync(globalEnv);
+  const path = override ? globalEnv : nodePath.resolve('.env');
+  if (fileEnv.files.has(path)) return;
+  fileEnv.files.add(path);
   const shell = { ...process.env };
-  const { parsed = {} } = dotenv.config({ ...(override ? { path: globalEnv, override } : {}), quiet: true });
+  const { parsed = {} } = dotenv.config({ path, override, quiet: true });
   for (const key of Object.keys(parsed)) {
     if (!override && key in shell) continue;
     fileEnv.keys.add(key);
     if (key in shell) fileEnv.shell[key] = shell[key];
   }
 };
+
+/**
+ * Whether a directory is the root of an Underpost workspace: a package with private configuration
+ * (`engine-private/`) or a conf manifest (`underpost.config.js`).
+ * @param {string} dir - Absolute directory.
+ * @returns {boolean}
+ * @memberof ServerEnvironment
+ */
+const isWorkspaceRoot = (dir) =>
+  fs.existsSync(nodePath.join(dir, 'package.json')) &&
+  (fs.existsSync(nodePath.join(dir, 'engine-private')) || fs.existsSync(nodePath.join(dir, 'underpost.config.js')));
+
+/**
+ * The nearest workspace root at or above a directory.
+ * @param {string} from - Directory the search starts from.
+ * @returns {string} Absolute root; empty when no ancestor is a workspace.
+ * @memberof ServerEnvironment
+ */
+const discoverWorkspaceRoot = (from) => {
+  for (let dir = nodePath.resolve(from); ; dir = nodePath.dirname(dir)) {
+    if (isWorkspaceRoot(dir)) return dir;
+    if (nodePath.dirname(dir) === dir) return '';
+  }
+};
+
+/**
+ * Resolves the execution context of one command. The workspace root comes from the first source
+ * that names one: `--project-dir`, UNDERPOST_PROJECT_DIR of the shell, the nearest workspace at or
+ * above the caller's directory, UNDERPOST_PROJECT_DIR of the host configuration store. A named
+ * root that is not a workspace is an expected error.
+ * @method executionContextFactory
+ * @param {object} [params]
+ * @param {string} [params.projectDir] - `--project-dir` value.
+ * @param {string} [params.cwd] - Caller's directory; explicit relative roots resolve from it.
+ * @param {string} [params.shellValue] - UNDERPOST_PROJECT_DIR of the shell.
+ * @param {string} [params.storeValue] - UNDERPOST_PROJECT_DIR of the host configuration store.
+ * @returns {{cliRoot: string, callerCwd: string, workspaceRoot: string, workspaceSource: string, identity: object,
+ *   hostConfigRoot: string, hostConfigSource: string, storageScope: object, userConfigRoot: string, stateRoot: string,
+ *   logRoot: string, cacheRoot: string, dataRoot: string, tlsRoot: string, extensionRoot: string}}
+ *   Absolute paths. The storage roots come from {@link StorageRoots.storageRootsFactory}; nothing creates them.
+ * @memberof ServerEnvironment
+ */
+const executionContextFactory = ({
+  projectDir = '',
+  cwd = process.cwd(),
+  shellValue = shellEnvFactory()[WORKSPACE_ENV_KEY],
+  storeValue = readEnvFile(`${hostConfigRootPath()}/.env`)[WORKSPACE_ENV_KEY],
+} = {}) => {
+  const callerCwd = nodePath.resolve(cwd);
+  const named = [
+    ['--project-dir', projectDir],
+    [`${WORKSPACE_ENV_KEY} of the shell`, shellValue],
+  ].find(([, value]) => `${value ?? ''}`.trim());
+  const discovered = named ? '' : discoverWorkspaceRoot(callerCwd);
+  const [workspaceSource, value] =
+    named ??
+    (discovered
+      ? ['discovery', discovered]
+      : `${storeValue ?? ''}`.trim()
+        ? [`${WORKSPACE_ENV_KEY} of the host configuration`, storeValue]
+        : ['', '']);
+  const workspaceRoot = value ? nodePath.resolve(callerCwd, `${value}`.trim()) : '';
+  if (workspaceRoot && !isWorkspaceRoot(workspaceRoot))
+    throw Object.assign(
+      new Error(
+        `${workspaceSource} names ${workspaceRoot}, which is not an Underpost workspace: ` +
+          'it needs package.json and engine-private/ or underpost.config.js',
+      ),
+      { expected: true },
+    );
+  const { root: hostConfigRoot, source: hostConfigSource } = hostConfigRootFactory();
+  return {
+    cliRoot: CLI_ROOT,
+    callerCwd,
+    workspaceRoot,
+    workspaceSource,
+    identity: identityFactory(),
+    hostConfigRoot,
+    hostConfigSource,
+    ...storageRootsFactory(),
+  };
+};
+
+/**
+ * Makes the workspace root the working directory of this process, once, before a command runs, and
+ * loads its `./.env` when no host configuration store exists. Relative paths of the command then
+ * resolve from the workspace root.
+ * @method enterWorkspace
+ * @param {{workspaceRoot: string, callerCwd: string}} context - {@link executionContextFactory} output.
+ * @returns {void}
+ * @memberof ServerEnvironment
+ */
+const enterWorkspace = ({ workspaceRoot, callerCwd }) => {
+  if (!workspaceRoot || workspaceRoot === callerCwd) return;
+  process.chdir(workspaceRoot);
+  loadCliEnv();
+};
+
+/**
+ * The diagnostic for a command that needs workspace files it cannot find.
+ * @param {string} path - The missing workspace path, relative to the workspace root.
+ * @returns {string}
+ * @memberof ServerEnvironment
+ */
+const missingWorkspacePathMessage = (path) =>
+  `${nodePath.resolve(path)} does not exist. Run the command inside the workspace, pass --project-dir <path>, ` +
+  `or set the host default: underpost host set ${WORKSPACE_ENV_KEY} <path>`;
 
 /**
  * An environment without what the CLI env file set: the values the shell gave.
@@ -104,8 +279,7 @@ const environmentValueFactory = (key) => {
   if (processValue) return processValue;
 
   if (rootEnvPath === undefined) {
-    const underpostRoot = getUnderpostRootPath();
-    rootEnvPath = underpostRoot ? `${underpostRoot}/.env` : '';
+    rootEnvPath = `${hostConfigRootPath()}/.env`;
   }
 
   for (const path of ['./.env', rootEnvPath]) {
@@ -172,14 +346,27 @@ const writeEnv = (envPath, envObj) => fs.writeFileSync(envPath, renderEnv(envObj
 const isOciRuntime = () => !!process.env.KUBERNETES_SERVICE_HOST || fs.existsSync('/.dockerenv');
 
 export {
+  CLI_ROOT,
+  CONFIG_DIR_ENV_KEY,
+  USER_CONFIG_SOURCE,
+  WORKSPACE_ENV_KEY,
   deployEnvFactory,
+  discoverWorkspaceRoot,
+  enterWorkspace,
   environmentValueFactory,
+  executionContextFactory,
   getNpmRootPath,
   getUnderpostRootPath,
   HOST_VOLUME_ROOT,
+  hostConfigRootFactory,
+  hostConfigRootPath,
+  identityFactory,
   isOciRuntime,
+  isWorkspaceRoot,
   loadCliEnv,
+  missingWorkspacePathMessage,
   renderEnv,
+  resourceRootFactory,
   shellEnvFactory,
   writeEnv,
 };

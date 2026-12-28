@@ -28,7 +28,6 @@ import os from 'node:os';
 import childProcess, { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { loggerFactory, redactSensitiveText } from '../ops/logger.js';
-import clipboard from 'clipboardy';
 import { latchRuntimeError } from './runtime-status.js';
 import {
   activeExecutionProfile,
@@ -929,24 +928,52 @@ const makeHostDirectory = (target, { reason, mode = '0755', owner }) => {
 
 /**
  * Gives a host tree to an owner as `chown -R` does, on its own file system only, so a mount below it stays as it
- * is. `mode` sets the mode of the tree root; `modes` sets the mode of every directory and every file. See
- * {@link hostTreeTarget} for the checks.
+ * is. `mode` sets the mode of the tree root; `modes` sets the mode of every directory and every file. `share`
+ * shares the tree with the group of the owner: each directory gets mode 2775, so new entries take the group;
+ * each file gains group read and write and loses other write, and keeps its execute bits; a file that only its
+ * owner can read stays private. See {@link hostTreeTarget} for the checks.
  * @param {string} target - Absolute path.
  * @param {object} options
  * @param {string} options.reason - Why the change needs root.
  * @param {{uid:number, gid:number}} [options.owner] - The user of this process by default.
  * @param {string} [options.mode] - Octal mode of the tree root.
  * @param {{directory: string, file: string}} [options.modes] - Octal modes of the entries, by type.
+ * @param {boolean} [options.share] - Share the tree with the group of the owner.
  * @param {string} [options.within] - The directory the target lies in.
  * @memberof Process
  */
 const chownHostPath = (
   target,
-  { reason, owner = { uid: process.getuid(), gid: process.getgid() }, mode = '', modes = null, within = '' },
+  {
+    reason,
+    owner = { uid: process.getuid(), gid: process.getgid() },
+    mode = '',
+    modes = null,
+    share = false,
+    within = '',
+  },
 ) => {
   const { path } = hostTreeTarget(target, { operation: 'chownHostPath', within });
   const quoted = shellArgumentFactory(path);
   const find = `find ${quoted} -xdev`;
+  const entryModeOf = (entry, stat) => {
+    if (share)
+      return stat.isDirectory()
+        ? 0o2775
+        : stat.isFile() && stat.mode & 0o077
+          ? ((stat.mode & 0o777) | 0o060) & ~0o002
+          : 0;
+    const octal = modes
+      ? stat.isDirectory()
+        ? modes.directory
+        : stat.isFile()
+          ? modes.file
+          : ''
+      : entry === path && !stat.isSymbolicLink()
+        ? mode
+        : '';
+    return octal ? Number.parseInt(octal, 8) : 0;
+  };
   hostFileOperation(reason, {
     native: () => {
       if (!fs.existsSync(path)) return;
@@ -955,27 +982,21 @@ const chownHostPath = (
         const stat = fs.lstatSync(entry);
         if (stat.dev !== dev) return;
         fs.lchownSync(entry, owner.uid, owner.gid);
-        const entryMode = modes
-          ? stat.isDirectory()
-            ? modes.directory
-            : stat.isFile()
-              ? modes.file
-              : ''
-          : entry === path && !stat.isSymbolicLink()
-            ? mode
-            : '';
-        if (entryMode) fs.chmodSync(entry, Number.parseInt(entryMode, 8));
+        const entryMode = entryModeOf(entry, stat);
+        if (entryMode) fs.chmodSync(entry, entryMode);
         if (stat.isDirectory()) for (const name of fs.readdirSync(entry)) visit(nodePath.join(entry, name));
       };
       visit(path);
     },
     elevated: `[ ! -e ${quoted} ] || { ${[
       `${find} -exec chown -h ${owner.uid}:${owner.gid} {} +`,
-      ...(modes
-        ? [`${find} -type d -exec chmod ${modes.directory} {} +`, `${find} -type f -exec chmod ${modes.file} {} +`]
-        : mode
-          ? [`chmod ${mode} ${quoted}`]
-          : []),
+      ...(share
+        ? [`${find} -type d -exec chmod 2775 {} +`, `${find} -type f -perm /077 -exec chmod g+rw,o-w,g-s {} +`]
+        : modes
+          ? [`${find} -type d -exec chmod ${modes.directory} {} +`, `${find} -type f -exec chmod ${modes.file} {} +`]
+          : mode
+            ? [`chmod ${mode} ${quoted}`]
+            : []),
     ].join(' && ')}; }`,
   });
 };
@@ -1082,18 +1103,6 @@ const fetchPackageBin = async (spec, name, options = {}) => {
   const root = nodePath.resolve(link, '../../..');
   return { path: packageBinPath(name, root), version: packageManifestFactory(name, root).manifest.version };
 };
-/**
- * Copies text content to the system clipboard using clipboardy.
- * Logs only the copied length: the content is often a password or a command carrying one.
- * @memberof Process
- * @param {string} [data='🦄'] - The data to copy. Defaults to '🦄'.
- * @returns {void}
- */
-function pbcopy(data) {
-  const content = data || '🦄';
-  clipboard.writeSync(content);
-  logger.info(`copied to clipboard`, { characters: `${content}`.length });
-}
 export {
   chownHostPath,
   hostAccount,
@@ -1120,7 +1129,6 @@ export {
   shellSpawn,
   shellCd,
   sleepSync,
-  pbcopy,
   getTerminalPid,
   daemonProcess,
 };

@@ -218,7 +218,7 @@ describe('host configuration store access boundary', () => {
       hostSource.indexOf('envPath(env = '),
     );
     expect(storeBlock).to.not.include('engine-private/conf/');
-    expect(storeBlock).to.include('${getUnderpostRootPath()}/.env');
+    expect(storeBlock).to.include('${hostConfigRootPath()}/.env');
   });
 
   it('keeps the operators the instance status transport depends on', () => {
@@ -256,8 +256,8 @@ describe('container state store', () => {
       ['runtime-status.js', statusSource],
     ])
       expect(source, name).to.not.include("store.set('await-deploy'");
-    expect(statusSource).to.include('Underpost.state.set(AWAIT_DEPLOY_KEY');
-    expect(statusSource).to.include('Underpost.state.delete(AWAIT_DEPLOY_KEY)');
+    expect(statusSource).to.include('containerStateStore.set(AWAIT_DEPLOY_KEY');
+    expect(statusSource).to.include('containerStateStore.delete(AWAIT_DEPLOY_KEY)');
     // The key reaches the store through the contract module alone, never a literal at a call site.
     for (const [name, source] of [
       ['conf.js', confSource],
@@ -268,7 +268,7 @@ describe('container state store', () => {
 
   it('routes every lifecycle transition through the state store', () => {
     expect(statusSource).to.not.include('Underpost.host.store.');
-    for (const call of ['Underpost.state.set(CONTAINER_STATUS_KEY', 'Underpost.state.get(CONTAINER_STATUS_KEY'])
+    for (const call of ['containerStateStore.set(CONTAINER_STATUS_KEY', 'containerStateStore.get(CONTAINER_STATUS_KEY'])
       expect(statusSource, call).to.include(call);
   });
 
@@ -297,7 +297,6 @@ describe('container state store', () => {
       ['../../../../src/server/runtime/process.js', 'latchRuntimeError()'],
       ['../../../../src/db/database-provider.js', 'latchRuntimeError()'],
       ['../../../../src/db/valkey/valkey.js', 'recordConnectionFailure('],
-      ['../../../../src/db/mariadb/mariadb.js', 'latchRuntimeError()'],
     ]) {
       const source = fs.readFileSync(new URL(module, import.meta.url), 'utf8');
       expect(source, module).to.include(helper);
@@ -360,7 +359,10 @@ describe('container status read', () => {
   });
 
   it('prints nothing for an absent key so an empty read is unambiguous', () => {
-    const storeSource = fs.readFileSync(new URL('../../../../src/cli/dotenv-store.js', import.meta.url), 'utf8');
+    const storeSource = fs.readFileSync(
+      new URL('../../../../src/server/runtime/dotenv-store.js', import.meta.url),
+      'utf8',
+    );
     expect(storeSource).to.include("console.log(stored ?? '')");
   });
 });
