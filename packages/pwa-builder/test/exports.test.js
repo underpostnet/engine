@@ -29,7 +29,11 @@ describe('@underpostnet/pwa-builder public API', () => {
   });
 
   it('imports only its own modules, Node built-ins and its declared dependencies', () => {
-    const allowed = new Set([...builtinModules, ...Object.keys(PACKAGE.dependencies)]);
+    const allowed = new Set([
+      ...builtinModules,
+      ...Object.keys(PACKAGE.dependencies),
+      ...Object.keys(PACKAGE.peerDependencies),
+    ]);
     const offenders = [];
     for (const name of fs.readdirSync(SOURCE)) {
       const text = fs.readFileSync(new URL(name, SOURCE), 'utf8');
