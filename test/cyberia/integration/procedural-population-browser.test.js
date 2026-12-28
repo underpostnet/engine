@@ -1,11 +1,11 @@
-// Requires mongod (UNDERPOST_MONGOD_BIN), Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name
-// the driver module path. The API is the real one: routers, MongoDB and the procedural worker.
+// Requires mongod (UNDERPOST_MONGOD_BIN) and a browser on the host: `npx pwa-builder browser install`.
+// The API is the real one: routers, MongoDB and the procedural worker.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import express from 'express';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { mongodBinary } from '../../support/mongod.js';
 import { VIOLET_STRATA } from '../support/procedural-content.js';
@@ -35,8 +35,7 @@ import {
 } from '../../../src/projects/cyberia/procedural/population/publication.js';
 import { startTestApi } from '../../support/api-module.js';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const manifest = {
   schema: 1,
   application: 'cyberia-portal',
@@ -85,7 +84,7 @@ const WORLD = {
   ],
 };
 
-describe.skipIf(!driver || !browserBinary || !mongodBinary)('Map Population in a browser, on the real API', () => {
+describe.skipIf(!browserBinary || !mongodBinary)('Map Population in a browser, on the real API', () => {
   let browser, server, page, id;
   const errors = [];
   const all = () => populationModels(host);
@@ -225,7 +224,7 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('Map Population in a
     server = await new Promise((done) => {
       const listening = app.listen(0, '127.0.0.1', () => done(listening));
     });
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
   }, 120000);

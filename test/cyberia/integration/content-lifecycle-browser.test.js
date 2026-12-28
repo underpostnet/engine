@@ -1,11 +1,11 @@
-// Requires Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name its module path.
+// Requires a browser on the host: `npx pwa-builder browser install`.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import {
   LIFECYCLE_STAGE_ORDER,
   LIFECYCLE_STAGES,
@@ -20,8 +20,7 @@ import { MONITOR_SOURCES } from '../../../src/projects/cyberia/content/content-l
 // The compiled monitor against the projections the engine serves, in each context an engine reads:
 // the central cycles of a production container, the cycle a workstation reads through a share with
 // its own Development Sandbox, and a share that ended.
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const manifest = {
   schema: 1,
   application: 'cyberia-portal',
@@ -236,7 +235,7 @@ const CONTEXTS = {
   },
 };
 
-describe.skipIf(!driver || !browserBinary)('the content lifecycle monitor in a browser', () => {
+describe.skipIf(!browserBinary)('the content lifecycle monitor in a browser', () => {
   let browser, server, page, script, origin;
   let context = 'production';
   const errors = [];
@@ -328,7 +327,7 @@ describe.skipIf(!driver || !browserBinary)('the content lifecycle monitor in a b
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
     origin = `http://127.0.0.1:${server.address().port}`;
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('request', (request) => requests.push(request.url()));

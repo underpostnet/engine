@@ -12,7 +12,7 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { getUnderpostRootPath, resourceRootFactory } from '../server/runtime/environment.js';
+import { getUnderpostRootPath } from '../server/runtime/environment.js';
 import { shellEnvFactory } from '@underpostnet/runtime/process';
 import { actionInitLog, loggerFactory, setUpInfo } from '@underpostnet/runtime/logging';
 import { packageBinPath, shellExec } from '../server/runtime/process.js';
@@ -44,7 +44,6 @@ import {
   vitestEnvFactory,
 } from '../server/build/testing.js';
 import Underpost from '../index.js';
-import { runPlaywright } from '../server/ops/playwright-run.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
@@ -513,16 +512,6 @@ class UnderpostTest {
      */
     async callback(suite = '', options = {}) {
       const { itc, deployList, dashboard, job, podName, podStatus, kindType, namespace = 'default' } = options;
-      if (options.playwright) {
-        const [artifactPath, hostPath] = `${options.artifact ?? ''}`.split(',');
-        return runPlaywright({
-          script: options.playwright,
-          artifactPath,
-          hostPath,
-          namespace,
-          underpostRoot: resourceRootFactory(),
-        });
-      }
 
       // Impact selection: the domains the changed sources belong to, never the whole suite by
       // habit. A change nothing maps to widens to every domain rather than running none.

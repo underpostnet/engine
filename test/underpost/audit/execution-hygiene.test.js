@@ -42,6 +42,8 @@ const DIRECT_PROCESS_MODULES = Object.freeze({
   'packages/underpost-cli/src/server/runtime/managed-process.js':
     'supervises long-running children with their own signals',
   'packages/underpost-cli/src/server/runtime/watch-runner.js': 'restarts a detached watcher process group',
+  'packages/pwa-builder/src/playwright.js':
+    'runs the browser installer of playwright-core, and the Builder imports no other Underpost package',
   'packages/underpost-runtime/src/process.js': 'is the process boundary of the runtime package',
   'packages/underpost-runtime/src/storage.js': 'reads the account of the sudo caller with getent',
   'packages/underpost-cli/src/server/auth/request-client.js':

@@ -24,7 +24,7 @@ test/
       ingress/                       gateways, ingress, routes, traffic plans
       observability/                 monitoring, deploy monitor, events, remediation
     audit/                           whole-tree platform invariants
-    e2e/                             public routes in a real browser
+    e2e/                             public routes and the menu journey in a real browser
       scenarios/                     event rehearsals (`node bin event`, never collected)
   object-layer/                      canonical identity, lifecycle, render, purge
     unit/
@@ -35,7 +35,7 @@ test/
   cyberia/                           runtime, studio, engine and CLI
     unit/
     integration/                     content releases on a real MongoDB, the product CLI
-    e2e/                             WebSocket load against a running server
+    e2e/                             the human journey and WebSocket load on a running stack
     support/                         procedural content, engine and skin fixtures, saga content, player sessions
   cryptokoyn/unit/                   wallet identity, signatures, account record
   ecosystem/                         the relationships between domains
