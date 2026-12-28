@@ -17,9 +17,8 @@
  */
 
 import { getCapVariableName } from '../../client/components/core/CommonJs.js';
-import { apiPathOf } from '../domain/api-contract.js';
-import { socketPathOf } from '../../ws/io-server.js';
-import { staticContextRoutesFactory, statusPageRoutesFactory } from '../../client-builder/client-build.js';
+import { apiPathOf, socketPathOf } from '../domain/api-contract.js';
+import { staticContextRoutesFactory, statusPageRoutesFactory } from './view-routes.js';
 import { clientPublicTreesFactory, publicClientIdFactory } from '../runtime/conf.js';
 
 /**

@@ -14,7 +14,7 @@ import fs from 'fs-extra';
 import { load as yamlLoad } from 'js-yaml';
 import { loggerFactory } from '../server/ops/logger.js';
 import { environmentValueFactory } from '../server/runtime/environment.js';
-import { LOCAL_SSL_ROOT, SSL_RENEW_MS, TLS } from '../server/network/tls.js';
+import { SSL_RENEW_MS, TLS } from '../server/network/tls.js';
 import { CERT_MANAGER_RELEASES } from './cluster.js';
 import { assertChange, listOf, ownerLabel } from './ingress.js';
 import { findingLines, kubectlFactory, objectId, print, readClusterConf, refusal } from './namespace.js';
@@ -709,8 +709,9 @@ export const copySecret = async (kubectl, { namespace, name }, to, { apply = tru
  */
 const issueSelfSigned = async (kubectl, { host, namespace, name, owner, rotate = false }) => {
   TLS.ensureLocalCertificate(host, { renew: rotate });
-  const { key, cert } = TLS.locateSslFiles(host, LOCAL_SSL_ROOT);
-  if (!key || !cert) throw new Error(`No local certificate for ${host} in ${LOCAL_SSL_ROOT}`);
+  const root = TLS.localSslRoot();
+  const { key, cert } = TLS.locateSslFiles(host, root);
+  if (!key || !cert) throw new Error(`No local certificate for ${host} in ${root}`);
   await kubectl(['apply', '-f', '-'], {
     input: JSON.stringify({
       apiVersion: 'v1',

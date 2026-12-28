@@ -33,7 +33,7 @@ vi.mock('../../../../src/server/git/git.js', async (importOriginal) => ({
 import { ShellExecError, shellArgumentFactory } from '../../../../src/server/runtime/process.js';
 import { probeGroupsFactory, prometheusConfFactory } from '../../../../src/server/ops/monitoring.js';
 import fs from 'node:fs';
-import { Dns } from '../../../../src/server/network/dns.js';
+import { Firewall, portListOf } from '../../../../src/server/network/firewall.js';
 import { homeDirectoryPathFactory } from '../../../../src/server/ops/systemd.js';
 import UnderpostWireguard, {
   ENGINE_SYNC_STEPS,
@@ -1811,32 +1811,25 @@ describe('probe scheduling', () => {
 });
 
 describe('port-scoped ingress blocking', () => {
-  it('keeps only well-formed TCP ports', () => {
-    expect(Dns.portListFactory('80,443')).to.deep.equal([80, 443]);
-    expect(Dns.portListFactory(' 80 , bad , 443 , 99999 , 0 ')).to.deep.equal([80, 443]);
-    expect(Dns.portListFactory('')).to.deep.equal([]);
+  it('reads a list of TCP ports and refuses anything else', () => {
+    expect(portListOf('80,443')).to.deep.equal([80, 443]);
+    expect(() => portListOf(' 80 , bad , 443 ')).to.throw('not a TCP port list');
+    expect(() => portListOf('')).to.throw('not a TCP port list');
   });
 
   it('exposes the block and withdraw entry points the scenario calls', () => {
-    for (const method of ['blockIngressPort', 'unblockIngressPort', 'portListFactory'])
-      expect(Dns[method], method).to.be.a('function');
+    for (const method of ['blockIngressPort', 'unblockIngressPort'])
+      expect(Firewall[method], method).to.be.a('function');
   });
 
   it('creates the chain its rules live in before touching it', () => {
     // `inet filter` exists on a firewalld host with no `input` chain, so every
     // ingress command fails on a table that looks present.
-    const source = fs.readFileSync(new URL('../../../../src/server/network/dns.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(new URL('../../../../src/server/network/firewall.js', import.meta.url), 'utf8');
     for (const method of ['blockAllIngress', 'unblockAllIngress', 'blockIngressPort', 'unblockIngressPort']) {
       const body = source.slice(source.indexOf(`static ${method}(`));
-      expect(body.slice(0, body.indexOf('\n  }')), method).to.include('Dns.ensureIngressChain()');
+      expect(body.slice(0, body.indexOf('\n  }')), method).to.include('Firewall.ensureIngressChain()');
     }
-    expect(Dns.ensureIngressChain).to.be.a('function');
-  });
-
-  it('calls the helper on the class that declares it', () => {
-    // The class is `Dns`; `UnderpostDns` is the CLI wrapper and carries no such
-    // static, so naming it here fails only once the command runs on a host.
-    const source = fs.readFileSync(new URL('../../../../src/server/network/dns.js', import.meta.url), 'utf8');
-    expect(source).to.not.include('UnderpostDns.portListFactory');
+    expect(Firewall.ensureIngressChain).to.be.a('function');
   });
 });

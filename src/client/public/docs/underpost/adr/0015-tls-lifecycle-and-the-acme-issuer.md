@@ -76,7 +76,7 @@ migration copied a Certificate only when its source had one.
 8. **Renewal marks, never deletes.** `tls renew` sets the `Issuing` condition of the Certificate, as
    `cmctl renew` does. In the self-signed mode it issues a new local certificate and applies it.
 9. **Self-signed trust is local.** The machine that runs `tls reconcile` issues each certificate into its
-   local store `.underpost/ssl`, outside Git, and is the only holder of its key. Only the clients that
+   development TLS root (`tlsRoot` of `underpost root --json`), outside Git, and is the only holder of its key. Only the clients that
    trust that store trust the certificate: no device and no other node does. `tls renew` issues a new one;
    one apply replaces each Secret, and nothing is deleted first.
 10. **Control plane and data plane are verified apart.** `tls status` and `tls audit` read the

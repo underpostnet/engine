@@ -17,7 +17,7 @@ import {
   writeStaticTree,
 } from '../../../../src/server/network/underpost-gateway.js';
 import { privilegedCommand, shellHarness } from '../../../support/shell-harness.js';
-import { staticContextRoutesFactory, statusPageRoutesFactory } from '../../../../src/client-builder/client-build.js';
+import { staticContextRoutesFactory, statusPageRoutesFactory } from '../../../../src/server/network/view-routes.js';
 
 // A `conf.ssr.json` client entry: two intercepted contexts, one status page,
 // and one ordinary view that must stay with the workload.

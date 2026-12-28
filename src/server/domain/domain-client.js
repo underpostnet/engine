@@ -13,7 +13,7 @@
  * @namespace DomainClient
  */
 import { loggerFactory } from '../ops/logger.js';
-import { hostPortsFactory } from '../network/router.js';
+import { hostPortsFactory } from '../runtime/listen.js';
 import { deployConfServer, ownerHostOf } from './consumed-api.js';
 import { API_BASE_PATH, DOMAIN_API_VERSION } from './api-contract.js';
 import { retryAfterMs, retryDelayMs } from '../runtime/retry.js';

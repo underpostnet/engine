@@ -7,16 +7,10 @@
 
 import { Server } from 'socket.io';
 import { loggerFactory } from '../server/ops/logger.js';
+import { socketPathOf } from '../server/domain/api-contract.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
-
-/**
- * The path a host path serves its Socket.IO transport under.
- * @param {string} [path='/'] - Host path.
- * @returns {string} `/socket.io/`, or `/<path>/socket.io/`.
- */
-const socketPathOf = (path = '/') => (path !== '/' ? `${path}/socket.io/` : '/socket.io/');
 
 /**
  * @class IoServer
@@ -72,4 +66,4 @@ class IoServer {
   }
 }
 
-export { IoServer, socketPathOf };
+export { IoServer };

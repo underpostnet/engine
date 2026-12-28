@@ -26,17 +26,18 @@ import {
 } from '../server/network/forward-proxy.js';
 import { NODE_ROLES, assertRoleCapability, roleHasCapability } from '../server/network/node-capability.js';
 import { loggerFactory, redactSensitiveText } from '../server/ops/logger.js';
+import { missingWorkspacePathMessage } from '../server/runtime/environment.js';
 import { nodeExporterServiceScriptFactory } from '../server/ops/monitoring.js';
 import {
   chownHostPath,
   makeHostDirectory,
-  pbcopy,
   removeHostPath,
   shellArgumentFactory,
   shellExec,
   sleepSync,
   writeHostFile,
 } from '../server/runtime/process.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 import {
   homeDirectoryPathFactory,
   journalctlCommandFactory,
@@ -96,7 +97,9 @@ const UNDERPOST_EDGE = {
 
 /** The SSH command that reaches a resolved node target; empty when the node is this machine. */
 const sshUriFactory = ({ user = '', host = '', port = 0, keyPath = '' } = {}) =>
-  host ? `ssh ${user}@${host}${keyPath ? ` -i ${keyPath}` : ''} -p ${port || UNDERPOST_EDGE.sshPort}` : '';
+  host
+    ? `ssh ${user}@${host}${keyPath ? ` -i ${nodePath.resolve(keyPath)}` : ''} -p ${port || UNDERPOST_EDGE.sshPort}`
+    : '';
 
 /** Prints one line per node of a fleet-wide run and fails the process if any did. */
 const reportFleetOutcome = ({ ok, nodes }) => {
@@ -221,6 +224,12 @@ const deployListFactory = (deployId) => {
  */
 const EDGE_TOPOLOGY_PATH = './engine-private/deploy/conf.wireguard.json';
 const EDGE_NODES_PATH = './engine-private/deploy/nodes';
+
+/** A topology finding; the workspace diagnostic instead when the deploy tree is absent. */
+const edgeSourceError = (finding) => {
+  const deployRoot = nodePath.dirname(EDGE_TOPOLOGY_PATH);
+  return new Error(`[wireguard] ${fs.existsSync(deployRoot) ? finding : missingWorkspacePathMessage(deployRoot)}`);
+};
 
 /** A Kubernetes node name: a lowercase DNS subdomain. */
 const KUBERNETES_NODE_NAME = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$/;
@@ -509,8 +518,8 @@ const edgeContextFactory = ({ topology = {}, identity = {} } = {}) => {
   const node = nodeIdentityFactory(identity);
   const hub = topologyFactory(topology)[node.hubHost];
   if (!node.nodeName || !node.role || !node.hubHost)
-    throw new Error(
-      `[wireguard] host '${os.hostname()}' has no identity in ${EDGE_NODES_PATH}; ` +
+    throw edgeSourceError(
+      `host '${os.hostname()}' has no identity in ${nodePath.resolve(EDGE_NODES_PATH)}; ` +
         `run --node-config --node-role <${NODE_ROLES.join('|')}> --hub-host <public-ip>`,
     );
   if (!hub) throw new Error(`[wireguard] hub '${node.hubHost}' is not registered in ${EDGE_TOPOLOGY_PATH}`);
@@ -2854,7 +2863,8 @@ class UnderpostWireguard {
      */
     connectUri(options = {}) {
       const targets = Underpost.wireguard.syncTargets(options);
-      if (targets.length === 0) throw new Error(`[wireguard] no node is registered in ${EDGE_TOPOLOGY_PATH}`);
+      if (targets.length === 0)
+        throw edgeSourceError(`no node is registered in ${nodePath.resolve(EDGE_TOPOLOGY_PATH)}`);
       return targets.map((target) => ({
         nodeName: target.nodeName,
         via: target.via,
@@ -3033,7 +3043,8 @@ class UnderpostWireguard {
       // cron deploy environment rather than the host's.
       loadCronDeployEnv();
       const allTargets = Underpost.wireguard.syncTargets(options);
-      if (allTargets.length === 0) throw new Error(`[wireguard] no node is registered in ${EDGE_TOPOLOGY_PATH}`);
+      if (allTargets.length === 0)
+        throw edgeSourceError(`no node is registered in ${nodePath.resolve(EDGE_TOPOLOGY_PATH)}`);
 
       // This sequence repoints origin and hard-resets the checkout it runs in, so the machine
       // driving it is the source and never a destination. Which machine that is, is decided

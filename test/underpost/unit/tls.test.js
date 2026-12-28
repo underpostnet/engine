@@ -24,6 +24,7 @@ import {
   tlsPair,
   tlsSecretItem,
 } from '../../support/kube-cluster.js';
+import { storageRootsFactory } from '../../../src/server/runtime/storage-roots.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
 vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
@@ -734,9 +735,12 @@ describe('the tls command', () => {
 
 describe('self-signed TLS', () => {
   const local = (host, pair) => {
-    fs.outputFileSync(`./.underpost/ssl/${host}/localhost-fullchain.pem`, pair.cert);
-    fs.outputFileSync(`./.underpost/ssl/${host}/localhost-key.pem`, pair.key);
+    const root = storageRootsFactory().tlsRoot;
+    fs.outputFileSync(nodePath.join(root, host, 'localhost-fullchain.pem'), pair.cert);
+    fs.outputFileSync(nodePath.join(root, host, 'localhost-key.pem'), pair.key);
   };
+
+  afterEach(() => fs.removeSync(storageRootsFactory().tlsRoot));
 
   it('applies the certificate of this machine as the TLS Secret in one apply, and issues nothing in a dry run', async () => {
     harness = kubeCluster({ crds: CRDS });
