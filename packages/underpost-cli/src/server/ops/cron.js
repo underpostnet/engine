@@ -29,12 +29,12 @@
  *   {@link UnderpostSSH.keyPathFactory} prefers the mount, so a pod and the host CLI take the same
  *   code path to different keys.
  *
- * @module src/server/ops/cron.js
+ * @module packages/underpost-cli/src/server/ops/cron.js
  * @namespace UnderpostCron
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
-import { shellArgumentFactory } from '@underpost/runtime/process';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { shellExec } from '../runtime/process.js';
 import fs from 'fs-extra';
 import os from 'node:os';
@@ -43,7 +43,7 @@ import Underpost from '../../index.js';
 import { DEPLOY_ROUTES_PATH, readDeployRoutes } from '../network/router.js';
 import { UNDERPOST_MONITORING } from './monitoring.js';
 import ContainerStorageService, { ensureContainerStorage } from '../security/container-storage.js';
-import { assertRoleCapability } from '../network/node-capability.js';
+import { assertRoleCapability } from '@underpostnet/runtime/edge';
 import { podSchedulingYaml } from '../runtime/pod-scheduling.js';
 
 const logger = loggerFactory(import.meta);
@@ -252,7 +252,7 @@ ${podSchedulingYaml(scheduling, 10)}          containers:
             # \`container_t\` is denied every read under one. The job body runs this repository's CLI
             # (\`node bin ...\`), so it needs the source tree, its node_modules and engine-private's
             # deploy configuration — the mount cannot be narrowed below that. Refreshed and labeled
-            # by prepareCronHostStorage(); see src/server/ops/cron.js's module header.
+            # by prepareCronHostStorage(); see packages/underpost-cli/src/server/ops/cron.js's module header.
             - hostPath:
                 path: ${ENGINE_MIRROR_PATH}
                 type: Directory
