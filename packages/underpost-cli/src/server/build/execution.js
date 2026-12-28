@@ -517,16 +517,19 @@ const targetIdentityRefusal = (target, live) => {
   const { cluster } = target;
   if (!cluster) return '';
   const context = target.context || 'the current context';
+  const declaration = target.clusterId
+    ? `the cluster ${target.clusterId} of conf.hypervisor.json`
+    : `environments.${target.environment}.cluster`;
   if (!live.fingerprint) return `${context} does not answer: its cluster identity cannot be verified`;
   if (live.fingerprint !== cluster.fingerprint)
     return (
-      `${context} reaches the cluster ${live.fingerprint}, and environments.${target.environment}.cluster ` +
+      `${context} reaches the cluster ${live.fingerprint}, and ${declaration} ` +
       `declares ${cluster.fingerprint}: check the context`
     );
   if (cluster.servers?.length && !cluster.servers.includes(live.server))
     return (
-      `${context} reaches the API server ${live.server || 'unknown'}, which environments.${target.environment}` +
-      `.cluster.servers does not list (${cluster.servers.join(', ')})`
+      `${context} reaches the API server ${live.server || 'unknown'}, which ${declaration}.servers ` +
+      `does not list (${cluster.servers.join(', ')})`
     );
   return '';
 };

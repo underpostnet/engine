@@ -21,6 +21,9 @@
 import SELinuxService, { runSELinuxCommands, shellArgumentFactory } from './selinux.js';
 import { HOST_VOLUME_ROOT } from '../runtime/environment.js';
 
+/** The storage class of the local-path provisioner: K3s brings it, and a kubeadm cluster of Underpost installs it. */
+const PROVISIONED_STORAGE_CLASS = 'local-path';
+
 /** The `privileged` reason of the storage commands, which run as root. */
 const CONTAINER_STORAGE_PRIVILEGE = 'prepares and labels host storage that containers mount';
 
@@ -361,6 +364,7 @@ const {
 export default ContainerStorageService;
 
 export {
+  PROVISIONED_STORAGE_CLASS,
   absoluteStoragePaths,
   isSafeStoragePath,
   assertSafeStoragePaths,

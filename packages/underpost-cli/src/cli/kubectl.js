@@ -147,15 +147,14 @@ class UnderpostKubectl {
         { stdout: true, disableLog: true, silent: true, silentOnError: true },
       );
 
-      const heads = raw
-        .split(`\n`)[0]
-        .split(' ')
-        .filter((_r) => _r.trim());
+      // kubectl puts two or more spaces between columns, and one space in `NOMINATED NODE` and `1 (5m ago)`.
+      const cellsOf = (line) => line.trim().split(/\s{2,}/);
+      const heads = cellsOf(raw.split(`\n`)[0]);
 
       const pods = raw
         .split(`\n`)
         .filter((r) => (deployId ? r.match(deployId) : r.trim() && !r.match('NAME')))
-        .map((r) => r.split(' ').filter((_r) => _r.trim()));
+        .map(cellsOf);
 
       const result = [];
       for (const row of pods) {
@@ -224,15 +223,18 @@ class UnderpostKubectl {
      * @param {string} params.path - A kustomization directory or a manifest file.
      * @param {string} params.namespace - The namespace of its namespaced objects.
      * @param {{affinity?:Object, tolerations?:Object[]}} [params.scheduling] - {@link UnderpostNamespace.podScheduling}.
+     * @param {string} [params.storageClass] - The storage class of each volume claim template, in the place of its own.
      * @memberof UnderpostKubectl
      */
-    applyScheduled({ path, namespace, scheduling = {} }) {
+    applyScheduled({ path, namespace, scheduling = {}, storageClass = '' }) {
       const manifest = fs.statSync(path).isDirectory()
         ? shellExec(`kubectl kustomize ${shellArgumentFactory(path)}`, { stdout: true, silent: true })
         : fs.readFileSync(path, 'utf8');
       const items = loadAll(manifest)
         .filter(Boolean)
         .map((object) => schedulePodTemplate(object, scheduling));
+      const claims = storageClass ? items.flatMap(({ spec }) => spec?.volumeClaimTemplates ?? []) : [];
+      for (const { spec } of claims) spec.storageClassName = storageClass;
       shellExec(
         `kubectl apply -n ${shellArgumentFactory(namespace)} -f - <<'EOF'\n${JSON.stringify({ apiVersion: 'v1', kind: 'List', items })}\nEOF\n`,
       );

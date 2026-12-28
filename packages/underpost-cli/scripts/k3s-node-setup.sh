@@ -1,147 +1,180 @@
 #!/bin/bash
+# The one K3s install of Underpost, for a Rocky Linux 9 host or VM. It runs as root, needs no engine checkout and
+# repeats safely. `underpost cluster --k3s`, `underpost lxd --vm-init` and the topology of a hypervisor run it.
+#
+#   prepare                                        the firewall, swap, kernel module and sysctl settings of a K3s host
+#   server --version=<v> [--node-ip=<ip>] [--pod-cidr=<cidr>] [--service-cidr=<cidr>] [--flannel-backend=<name>]
+#          [--tls-san=<host>]                      installs a server and waits until it is ready
+#   agent --version=<v> --server=<url> [--node-ip=<ip>]
+#                                                  joins an agent; the join token is the standard input
+#   token --agent=<node>                           on a server: prints a join token for 15 minutes
+#   revoke --token-id=<id>                         on a server: deletes a join token
+#   access                                         on a server: prints the kubeconfig of its administrator as JSON
+#   status                                         prints the role, version, server and cluster fingerprint as JSON
 set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "k3s-node-setup.sh runs as root." >&2; exit 1; }
 
-# ---------------------------------------------------------------------------
-# Underpost K3s Node Setup
-#
-# This script runs as root INSIDE an LXD VM. It assumes the host has already mirrored
-# the project source into $ENGINE_ROOT (default /home/dd/engine) via the
-# `underpost lxd [vm-id] --vm-init` flow in `packages/underpost-cli/src/cli/lxd.js`. There is no
-# fallback to a globally installed `underpost`: every operational command
-# resolves from the local project so the latest local changes are always what
-# runs in the VM.
-#
-# Usage:
-#   --engine-root=<path>   Path to the mirrored engine source (default: /home/dd/engine)
-#   --control              Initialize as K3s control plane node (default)
-#   --worker               Initialize as K3s worker node
-#   --control-ip=<ip>      Control plane IP (required for --worker)
-#   --token=<token>        K3s node token (required for --worker)
-# ---------------------------------------------------------------------------
+readonly CONFIG=/etc/rancher/k3s/config.yaml
+readonly JOIN_TOKEN=/etc/rancher/k3s/join-token
+readonly K3S=/usr/local/bin/k3s
+readonly START_LIMIT=600
 
-ROLE="control"
-CONTROL_IP=""
-K3S_TOKEN=""
-ENGINE_ROOT="/home/dd/engine"
+fail() { echo "ERROR: $*" >&2; exit 1; }
 
-for arg in "$@"; do
-    case $arg in
-        --worker)         ROLE="worker" ;;
-        --control)        ROLE="control" ;;
-        --control-ip=*)   CONTROL_IP="${arg#*=}" ;;
-        --token=*)        K3S_TOKEN="${arg#*=}" ;;
-        --engine-root=*)  ENGINE_ROOT="${arg#*=}" ;;
-    esac
+version='' node_ip='' pod_cidr='' service_cidr='' flannel_backend='' tls_san='' server='' agent='' token_id=''
+action="${1:-}"
+[ $# -eq 0 ] || shift
+for argument in "$@"; do
+  case "$argument" in
+    --version=*) version="${argument#*=}" ;;
+    --node-ip=*) node_ip="${argument#*=}" ;;
+    --pod-cidr=*) pod_cidr="${argument#*=}" ;;
+    --service-cidr=*) service_cidr="${argument#*=}" ;;
+    --flannel-backend=*) flannel_backend="${argument#*=}" ;;
+    --tls-san=*) tls_san="${argument#*=}" ;;
+    --server=*) server="${argument#*=}" ;;
+    --agent=*) agent="${argument#*=}" ;;
+    --token-id=*) token_id="${argument#*=}" ;;
+    *) fail "unknown argument ${argument%%=*}" ;;
+  esac
 done
 
-# Fail fast if the bootstrap step did not run / left the directory empty.
-# Split into two checks so `ls -A` only runs against a path that exists; this
-# avoids needing an error-swallowing redirect.
-if [ ! -d "$ENGINE_ROOT" ]; then
-    echo "ERROR: engine source directory $ENGINE_ROOT does not exist."
-    echo "The LXD [vm-id] --vm-init flow must mirror the project here before running this script."
-    exit 1
-fi
-if [ -z "$(ls -A "$ENGINE_ROOT")" ]; then
-    echo "ERROR: engine source directory $ENGINE_ROOT is empty."
-    echo "The LXD [vm-id] --vm-init flow must mirror the project here before running this script."
-    exit 1
-fi
+installed_version() { [ ! -x "$K3S" ] || "$K3S" --version | awk 'NR==1 {print $3}'; }
+unit_of() { if [ "$1" = server ]; then echo k3s; else echo k3s-agent; fi; }
+role_of_host() {
+  if [ -e /etc/systemd/system/k3s.service ]; then echo server
+  elif [ -e /etc/systemd/system/k3s-agent.service ]; then echo agent; fi
+}
+joined_server() { [ ! -e "$CONFIG" ] || sed -n 's/^server: "\(.*\)"$/\1/p' "$CONFIG"; }
+selinux_enabled() { command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; }
 
-# ---------------------------------------------------------------------------
-# System-wide Node.js is required by service units under SELinux.
-#
-# RHEL/Rocky only. An underpost node is an SELinux-Enforcing RHEL host: the storage labeling,
-# the systemd units and the CRI bring-up below are all written against that policy, so a
-# package manager that is merely present is not evidence the rest of this script applies.
-# ---------------------------------------------------------------------------
-# A K3s membership never runs on a kubeadm node: a bare-metal kubeadm member holds /etc/kubernetes/kubelet.conf.
-if [ -e /etc/kubernetes/kubelet.conf ] || [ -e /etc/kubernetes/admin.conf ]; then
-    echo "ERROR: this node is a kubeadm cluster member: a K3s membership refuses it" >&2
-    exit 1
-fi
-
-if ! command -v dnf >/dev/null 2>&1; then
-    echo "ERROR: underpost nodes are RHEL/Rocky only; dnf was not found" >&2
-    exit 1
-fi
-
-dnf install -y policycoreutils policycoreutils-python-utils selinux-policy-targeted audit rsync
-
-# `command -v node` is not the question this step asks: an nvm runtime under $HOME answers it and
-# is exactly what a unit cannot execute. Only a Node 24 at a system path counts.
-system_node_path() {
-    local candidate
-    for candidate in /usr/bin/node /usr/local/bin/node /bin/node; do
-        if [ -x "$candidate" ] && "$candidate" --version 2>/dev/null | grep -q '^v24'; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-    return 1
+require_k3s_host() {
+  if [ -e /etc/kubernetes/kubelet.conf ] || [ -e /etc/kubernetes/admin.conf ]; then
+    fail "this node is a kubeadm cluster member: a K3s membership refuses it"
+  fi
+  command -v dnf >/dev/null 2>&1 || fail "a K3s node of Underpost is a RHEL or Rocky host; dnf was not found"
 }
 
-if ! system_node_path >/dev/null; then
-    echo "Installing system-wide Node.js 24..."
-    curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
-    dnf install -y nodejs
-fi
+prepare() {
+  # K3s writes its own packet rules, and firewalld closes the ports of its nodes.
+  if systemctl is-active --quiet firewalld; then systemctl disable --now firewalld; fi
+  swapoff -a
+  [ ! -e /etc/fstab ] || sed -i '/^[^#].*\sswap\s/s/^/#/' /etc/fstab
+  echo br_netfilter >/etc/modules-load.d/k3s-br_netfilter.conf
+  modprobe br_netfilter || echo "WARNING: this kernel has no br_netfilter module" >&2
+  cat >/etc/sysctl.d/99-k3s.conf <<'SYSCTL'
+net.bridge.bridge-nf-call-iptables = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.ipv4.ip_forward = 1
+fs.inotify.max_user_instances = 1024
+fs.inotify.max_user_watches = 1048576
+fs.inotify.max_queued_events = 65536
+SYSCTL
+  sysctl --system >/dev/null
+}
 
-echo "
-██╗░░░██╗███╗░░██╗██████╗░███████╗██████╗░██████╗░░█████╗░░██████╗████████╗
-██║░░░██║████╗░██║██╔══██╗██╔════╝██╔══██╗██╔══██╗██╔══██╗██╔════╝╚══██╔══╝
-██║░░░██║██╔██╗██║██║░░██║█████╗░░██████╔╝██████╔╝██║░░██║╚█████╗░░░░██║░░░
-██║░░░██║██║╚████║██║░░██║██╔══╝░░██╔══██╗██╔═══╝░██║░░██║░╚═══██╗░░░██║░░░
-╚██████╔╝██║░╚███║██████╔╝███████╗██║░░██║██║░░░░░╚█████╔╝██████╔╝░░░██║░░░
-░╚═════╝░╚═╝░░╚══╝╚═════╝░╚══════╝╚═╝░░╚═╝╚═╝░░░░░░╚════╝░╚═════╝░░░░╚═╝░░░
+# One line of the K3s configuration, when it has a value.
+setting() { [ -z "$2" ] || printf '%s: "%s"\n' "$1" "$2"; }
 
-Bringing up underpost VM node from $ENGINE_ROOT (role=$ROLE)
-"
+config_changed=true
+write_config() {
+  mkdir -p "$(dirname "$CONFIG")"
+  (
+    umask 077
+    {
+      setting node-ip "$node_ip"
+      setting server "$server"
+      if [ "$1" = server ]; then
+        # Underpost gives the ingress and the load balancer of a cluster.
+        printf 'disable:\n  - traefik\n  - servicelb\n'
+        setting cluster-cidr "$pod_cidr"
+        setting service-cidr "$service_cidr"
+        setting flannel-backend "$flannel_backend"
+        [ -z "$tls_san" ] || printf 'tls-san:\n  - "%s"\n' "$tls_san"
+      else
+        setting token-file "$JOIN_TOKEN"
+      fi
+      if selinux_enabled; then echo 'selinux: true'; fi
+    } >"$CONFIG.new"
+  )
+  if cmp -s "$CONFIG.new" "$CONFIG"; then config_changed=false; fi
+  mv "$CONFIG.new" "$CONFIG"
+}
 
-cd "$ENGINE_ROOT"
+install_k3s() {
+  local role=$1 held installer
+  held=$(installed_version)
+  [ -n "$version" ] || fail "$role needs --version"
+  [ -z "$held" ] || [ "$held" = "$version" ] || fail "K3s $held is installed, not $version: an install is no upgrade"
+  if [ "$held" = "$version" ] && [ "$config_changed" = false ] && systemctl is-active --quiet "$(unit_of "$role")"; then
+    return
+  fi
+  installer=$(mktemp -d)
+  # The installer of a release checks the digest of its binary.
+  curl -fsSL -o "$installer/install.sh" \
+    "https://raw.githubusercontent.com/k3s-io/k3s/${version/+/%2B}/install.sh"
+  INSTALL_K3S_VERSION="$version" INSTALL_K3S_SKIP_START=true sh "$installer/install.sh" "$role" >&2
+  rm -rf "$installer"
+  timeout "$START_LIMIT" systemctl restart "$(unit_of "$role")" ||
+    fail "$(unit_of "$role") did not start: $(journalctl -u "$(unit_of "$role")" -n 3 --no-pager -o cat | tr '\n' ' ')"
+}
 
-# Install JS deps and generate secrets using the local engine entrypoint only.
-npm install
-# Cluster Secret administration is a control-plane capability, not part of node bring-up.
+fingerprint() { "$K3S" kubectl get namespace kube-system -o 'jsonpath={.metadata.uid}'; }
 
-if [ "$ROLE" = "control" ]; then
-    echo "Installing underpost CLI..."
-    npm install -g underpost
-    underpost --version
-    echo "Initializing K3s control plane via local engine..."
-    node bin cluster --dev --k3s
-    ln -s /usr/local/bin/k3s /bin/k3s
-    ln -s /usr/local/bin/kubectl /bin/kubectl
-    
-    echo ""
-    echo "K3s control plane is ready."
-    echo "Node token (share with workers to join this cluster):"
-    cat /var/lib/rancher/k3s/server/node-token
-    echo ""
-    echo "Control plane IP addresses:"
-    ip -4 addr show scope global | grep inet | awk '{print $2}' | cut -d/ -f1
-    
-    elif [ "$ROLE" = "worker" ]; then
-    if [ -z "$CONTROL_IP" ] || [ -z "$K3S_TOKEN" ]; then
-        echo "ERROR: --control-ip and --token are required for worker role."
-        echo "Usage: bash k3s-node-setup.sh --worker --control-ip=<ip> --token=<token>"
-        exit 1
-    fi
-    
-    # Worker nodes still need the minimal K3s host prep even though they join via
-    # the upstream installer rather than `node bin cluster --k3s`.
-    echo "Applying minimal K3s host configuration via local engine..."
-    node bin cluster --dev --config --k3s
-    
-    echo "Joining K3s cluster at https://${CONTROL_IP}:6443..."
-    curl -sfL https://get.k3s.io | \
-    K3S_URL="https://${CONTROL_IP}:6443" \
-    K3S_TOKEN="${K3S_TOKEN}" \
-    sh -s - agent $(if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then printf '%s' '--selinux'; fi)
-    
-    echo ""
-    echo "K3s worker joined https://${CONTROL_IP}:6443 successfully."
-    systemctl status k3s-agent --no-pager
-fi
+setup_server() {
+  [ "$(role_of_host)" != agent ] || fail "this node is an agent of $(joined_server)"
+  prepare
+  write_config server
+  install_k3s server
+  local waited=0
+  until "$K3S" kubectl wait --for=condition=Ready node --all --timeout=10s >/dev/null 2>&1; do
+    waited=$((waited + 10))
+    [ "$waited" -lt "$START_LIMIT" ] || fail "the server is not ready after $START_LIMIT s"
+    sleep 2
+  done
+}
+
+setup_agent() {
+  local held
+  [ -n "$server" ] || fail "agent needs --server"
+  [ "$(role_of_host)" != server ] || fail "this node is the server of another cluster"
+  held=$(joined_server)
+  [ -z "$held" ] || [ "$held" = "$server" ] || fail "this node is an agent of $held, not of $server"
+  # The unit of an agent waits without a limit for a server that does not answer.
+  [ "$(curl -ksS --max-time 10 "$server/ping")" = pong ] || fail "$server does not answer from this node"
+  mkdir -p "$(dirname "$JOIN_TOKEN")"
+  (umask 077; cat >"$JOIN_TOKEN.new")
+  # The K10 prefix pins the certificate authority of the cluster.
+  grep -Eq '^K10[0-9a-f]{64}::.+' "$JOIN_TOKEN.new" || { rm -f "$JOIN_TOKEN.new"; fail "the token names no cluster CA"; }
+  mv "$JOIN_TOKEN.new" "$JOIN_TOKEN"
+  prepare
+  write_config agent
+  install_k3s agent
+}
+
+print_status() {
+  local role active=false uid=''
+  role=$(role_of_host)
+  if [ -n "$role" ] && systemctl is-active --quiet "$(unit_of "$role")"; then active=true; fi
+  if [ "$role" = server ] && [ "$active" = true ]; then uid=$(fingerprint); fi
+  printf '{"role":"%s","version":"%s","active":%s,"server":"%s","fingerprint":"%s"}\n' \
+    "$role" "$(installed_version)" "$active" "$(joined_server)" "$uid"
+}
+
+case "$action" in
+  prepare) require_k3s_host; prepare ;;
+  server) require_k3s_host; setup_server ;;
+  agent) require_k3s_host; setup_agent ;;
+  token)
+    [ -n "$agent" ] || fail "token needs --agent"
+    "$K3S" token create --ttl 15m --description "join of $agent"
+    ;;
+  revoke)
+    [ -n "$token_id" ] || fail "revoke needs --token-id"
+    "$K3S" token delete "$token_id"
+    ;;
+  access) "$K3S" kubectl config view --raw --minify -o json ;;
+  status) print_status ;;
+  *) fail "give prepare, server, agent, token, revoke, access or status" ;;
+esac

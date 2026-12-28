@@ -6,18 +6,17 @@ sudo systemctl enable --now firewalld
 
 echo "[INFO] Configuring kernel networking..."
 
-sudo tee /etc/sysctl.d/99-kubernetes.conf >/dev/null <<'EOF'
-# Kubernetes networking
-net.ipv4.ip_forward = 1
-net.ipv6.conf.all.forwarding = 1
+# Forwarding, and iptables on the bridges.
+KEYS=(net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables net.bridge.bridge-nf-call-ip6tables)
+# A kernel with IPv6 off has no IPv6 key, and sysctl fails on an absent key.
+if sysctl -n net.ipv6.conf.all.forwarding >/dev/null 2>&1; then
+    KEYS+=(net.ipv6.conf.all.forwarding)
+fi
 
-# Required for Kubernetes iptables
-net.bridge.bridge-nf-call-iptables = 1
-net.bridge.bridge-nf-call-ip6tables = 1
-
-# Better conntrack handling
-net.netfilter.nf_conntrack_max = 131072
-EOF
+{
+    printf '%s = 1\n' "${KEYS[@]}"
+    echo 'net.netfilter.nf_conntrack_max = 131072'
+} | sudo tee /etc/sysctl.d/99-kubernetes.conf >/dev/null
 
 # Load br_netfilter immediately
 sudo modprobe br_netfilter
@@ -105,11 +104,7 @@ sudo firewall-cmd --reload
 
 echo
 echo "[INFO] Sysctl status:"
-sudo sysctl \
-net.ipv4.ip_forward \
-net.ipv6.conf.all.forwarding \
-net.bridge.bridge-nf-call-iptables \
-net.bridge.bridge-nf-call-ip6tables
+sudo sysctl "${KEYS[@]}"
 
 echo
 echo "[INFO] Firewall status:"

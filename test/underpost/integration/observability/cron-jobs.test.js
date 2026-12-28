@@ -753,7 +753,8 @@ describe('cron CLI', () => {
       harness.route({
         match: 'kubectl get nodes',
         code: 0,
-        stdout: 'NAME STATUS ROLES AGE VERSION\nnode-a Ready control-plane 1d v1.30.5+k3s1\n',
+        stdout:
+          'NAME     STATUS   ROLES           AGE   VERSION\nnode-a   Ready    control-plane   1d    v1.30.5+k3s1\n',
       });
       const { written } = await generate({ apply: true });
       for (const manifest of written.values()) expect(manifest).to.include('--k3s');
@@ -763,7 +764,8 @@ describe('cron CLI', () => {
       harness.route({
         match: 'kubectl get nodes',
         code: 0,
-        stdout: 'NAME STATUS ROLES AGE VERSION\nnode-a Ready control-plane 1d v1.30.5+k3s1\n',
+        stdout:
+          'NAME     STATUS   ROLES           AGE   VERSION\nnode-a   Ready    control-plane   1d    v1.30.5+k3s1\n',
       });
       const { written } = await generate({ apply: true, kubeadm: true });
       for (const manifest of written.values()) {
