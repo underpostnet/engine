@@ -4,6 +4,8 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { invocationOperations } from '../../../packages/underpost-cli/src/cli/auth.js';
 import {
   DEPLOYMENT_TRANSITIONS,
   artifactPolicyOf,
@@ -302,6 +304,46 @@ describe('the deployment descriptor', () => {
       expect(() => planDeployment({ ...INTENT, deployId: 'dd-recover-e' })).to.throw('is recovery-required');
     });
 
+    it('closes the newest deployment of a deploy id, or of the instance family --instance names', async () => {
+      const server = planDeployment({
+        ...INTENT,
+        deployId: 'dd-recover-g-mmo-server',
+        component: { kind: 'instance', workload: 'dd-recover-g', family: 'mmo-server', instances: ['mmo-server'] },
+      });
+      const engine = planDeployment({ ...INTENT, deployId: 'dd-recover-g' });
+      const options = { env: 'production', observe: () => null };
+      expect(await Underpost.deployment.recover('dd-recover-g', { ...options, instance: 'mmo-server' })).to.deep.equal({
+        action: 'record',
+        state: 'failed-before-host-change',
+      });
+      expect(readDescriptor(server.deploymentId).state).to.equal('failed-before-host-change');
+      expect(readDescriptor(engine.deploymentId).state).to.equal('planned');
+      expect(Underpost.deployment.show('dd-recover-g', { instance: 'mmo-server', field: 'state' })).to.equal(
+        'failed-before-host-change',
+      );
+      await Underpost.deployment.recover('dd-recover-g', options);
+      expect(readDescriptor(engine.deploymentId).state).to.equal('failed-before-host-change');
+      let refused;
+      await Underpost.deployment.recover('dd-recover-g', { ...options, instance: 'mmo-client' }).catch((error) => {
+        refused = error;
+      });
+      expect(refused?.message).to.equal('No deployment of dd-recover-g-mmo-client');
+    });
+
+    it('records the newest deployment of a deploy id, which a host without its descriptor can authorize', async () => {
+      const operator = { state: 'failed-before-promotion', error: 'routes-checked' };
+      const request = { path: 'deployment', options: { env: 'production' }, node: 'control' };
+      const [byDeployId] = invocationOperations({ ...request, args: ['record', 'dd-recover-h'] });
+      expect(byDeployId.scope).to.deep.include({ deployIds: ['dd-recover-h'], environments: ['production'] });
+
+      const closed = walkAs('dd-recover-h', ['failed-before-host-change']);
+      const newest = walkAs('dd-recover-h', ['recovery-required']);
+      await Underpost.deployment.record('dd-recover-h', { ...operator, env: 'production' });
+      expect(readDescriptor(newest.deploymentId).state).to.equal('failed-before-promotion');
+      expect(readDescriptor(newest.deploymentId).errors.at(-1).message).to.equal('routes-checked');
+      expect(readDescriptor(closed.deploymentId).state).to.equal('failed-before-host-change');
+    });
+
     it('keeps one open operation at a time', () => {
       const open = walkAs('dd-recover-f', ['resolved', 'built'], {}, { built: ['distribute'] });
       expect(() => beginOperation(open, 'configure')).to.throw('has the distribute operation open');
@@ -334,6 +376,7 @@ describe('the verification of the pods of a deployment', () => {
     imageID = `localhost/engine@${DIGEST}`,
     configMap = 'cm-1',
     secret = 'env-1',
+    volumes = [],
   } = {}) => ({
     metadata: { name: `pod-${node}`, uid: `uid-${node}` },
     spec: {
@@ -343,6 +386,21 @@ describe('the verification of the pods of a deployment', () => {
           name: 'configuration',
           projected: { sources: [{ configMap: { name: configMap } }, { secret: { name: secret } }] },
         },
+        {
+          name: 'underpost-workload-token',
+          projected: { sources: [{ serviceAccountToken: { audience: 'underpost', path: 'token' } }] },
+        },
+        {
+          name: 'kube-api-access-x7k2p',
+          projected: {
+            sources: [
+              { serviceAccountToken: { expirationSeconds: 3607, path: 'token' } },
+              { configMap: { name: 'kube-root-ca.crt', items: [{ key: 'ca.crt', path: 'ca.crt' }] } },
+              { downwardAPI: { items: [{ path: 'namespace', fieldRef: { fieldPath: 'metadata.namespace' } }] } },
+            ],
+          },
+        },
+        ...volumes,
       ],
     },
     status: { containerStatuses: [{ name: 'app', image: `localhost/engine@${DIGEST}`, imageID }] },
@@ -365,13 +423,30 @@ describe('the verification of the pods of a deployment', () => {
     const result = verifyPods(descriptor, [
       pod({ imageID: `localhost/engine@${OTHER}` }),
       pod({ node: 'worker-c', secret: 'env-0' }),
+      pod({
+        node: 'worker-d',
+        volumes: [{ name: 'other', projected: { sources: [{ configMap: { name: 'cm-2' } }] } }],
+      }),
     ]);
     expect(result.ok).to.equal(false);
     expect(result.problems).to.deep.equal([
       `pod-worker-a/app runs ${OTHER}, not ${DIGEST}`,
       'pod-worker-c mounts cm-1 and env-0',
+      'pod-worker-d mounts cm-1,cm-2 and env-1',
     ]);
     expect(verifyPods(descriptor, []).problems).to.deep.equal(['no pod runs the colour']);
+  });
+
+  it('takes a pod with no configuration only from an image that serves its workload', () => {
+    const bare = pod();
+    bare.spec.volumes = bare.spec.volumes.filter(({ name }) => name !== 'configuration');
+    expect(verifyPods(descriptor, [bare], { imageEntry: true }).problems).to.deep.equal([]);
+    expect(verifyPods(descriptor, [bare]).problems).to.deep.equal(['pod-worker-a mounts no ConfigMap and no Secret']);
+    expect(verifyPods(descriptor, [pod()], { imageEntry: true }).problems).to.deep.equal([
+      'pod-worker-a mounts cm-1 and env-1',
+    ]);
+    bare.status.containerStatuses[0].imageID = `localhost/engine@${OTHER}`;
+    expect(verifyPods(descriptor, [bare], { imageEntry: true }).ok).to.equal(false);
   });
 });
 

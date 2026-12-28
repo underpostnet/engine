@@ -355,7 +355,7 @@ describe('release pipeline commands', () => {
         ['/home/dd/engine/engine-private', true, true],
       ]);
       // The default conf is generated and removed again — leaving it behind
-      // makes the next `dd` fan-out build a deploy the release never declared.
+      // makes the next `--all` run build a deploy the release never declared.
       expect(commands.filter((command) => command === 'remove ./engine-private/conf/dd-default').length).to.equal(2);
       // The code graph describes the release tree: it runs once, after every other regeneration.
       expect(result.graph).to.deep.equal({ built: true, version: '0.9.97' });

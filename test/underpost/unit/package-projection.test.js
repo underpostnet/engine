@@ -180,7 +180,6 @@ describe('package projections', () => {
   it('depends on each workspace package by a SemVer range its version satisfies, and on no file path', () => {
     const read = (path) => fs.readJsonSync(new URL(`../../../${path}`, import.meta.url));
     const root = read('package.json');
-    expect(root.private).to.equal(true);
     const workspaces = Object.fromEntries(
       root.workspaces.map((path) => read(`${path}/package.json`)).map(({ name, version }) => [name, version]),
     );

@@ -10,7 +10,7 @@ import os from 'node:os';
 import { currentBranch, githubSlug, pushRepository, remoteUrl } from '@underpostnet/runtime/git';
 import { shellExec } from '../runtime/process.js';
 import { cli } from '../build/execution.js';
-import { resolveDeployList } from '../network/router.js';
+import { selectDeployIds } from '../network/router.js';
 import { dispatchWorkflow, repositoryMetadata } from '../github/github-client.js';
 import { publishPullRequest, rootRepository } from '../github/development-lifecycle.js';
 import { changeSummaryFactory, serializeChangeSummary } from './change-summary.js';
@@ -63,7 +63,9 @@ const runLifecycleMode = async (mode, options = {}) => {
   if (mode === 'plan') {
     const scope = assertLifecycleScope({ channel: options.channel, environment: options.env });
     if (!options.allConfigs && !options.deployId) throw refusal('--plan takes --all-configs or --deploy-id');
-    const deployIds = options.allConfigs ? configuredDeployIds(root) : resolveDeployList(options.deployId);
+    const deployIds = options.allConfigs
+      ? configuredDeployIds(root)
+      : selectDeployIds({ deployList: options.deployId });
     const inputs = await collectLifecycleInputs({ root, deployIds });
     const plan = lifecyclePlanFactory({ inputs, ...scope, actor: os.userInfo().username });
     const record = saveLifecyclePlan(plan);

@@ -13,19 +13,22 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { redactSensitiveText } from '@underpostnet/runtime/logging';
 import { writeStorageFile } from '@underpostnet/runtime/storage';
-import { canonicalJson, lifecycleRoot } from './lifecycle.js';
+import { canonicalJson } from '../runtime/canonical-json.js';
+import { lifecycleRoot } from './lifecycle.js';
 
 const GROUP_SCHEMA = 1;
 const GROUP_ID = /^grp-\d{8}T\d{9}Z-[0-9a-f]{6}$/;
 
 /**
- * The steps of a Cyberia release and the steps each depends on, as `deploy/dd-cyberia/sync-deploy.sh` and
- * `deploy/cyberia-{server,client}/deploy.sh` run them. The engine configures after its image (the bundle names the
- * image), runs the runtime-indexes Job and builds the content candidate on that image before its rollout, and promotes
- * the content after its pods are ready. The server starts only once the engine serves the content release of the
- * group. The client depends on no other component. `irreversible` marks a step a rollback cannot undo; `promotion` a
- * step that moves what players reach.
- * @constant {Readonly<Object<string, {after: string[], component: string, irreversible?: boolean, promotion?: boolean}>>}
+ * Every release step and the steps each depends on. A group runs the steps of the components it carries
+ * ({@link scopeOf}): the Express baseline carries `engine` only; Cyberia adds `data`, `content`, `server` and `client`,
+ * as `deploy/dd-cyberia/release-group.sh` runs them. The engine configures after its image, runs the runtime-indexes
+ * Job and builds the content candidate on that image before its rollout, and promotes the content after its pods are
+ * ready. The server starts only once the engine serves the content release of the group. The client depends on no
+ * other component. `irreversible` marks a step a rollback cannot undo; `promotion` a step that moves what users reach;
+ * `releaseJob` a step a Release Job runs on the engine image.
+ * @constant {Readonly<Object<string, {after: string[], component: string, irreversible?: boolean, promotion?: boolean,
+ *   releaseJob?: boolean}>>}
  * @memberof ReleaseGroup
  */
 const RELEASE_STEPS = Object.freeze({
@@ -33,8 +36,8 @@ const RELEASE_STEPS = Object.freeze({
   'engine.built': { component: 'engine', after: ['engine.resolved'] },
   'engine.distributed': { component: 'engine', after: ['engine.built'] },
   'engine.configured': { component: 'engine', after: ['engine.distributed'] },
-  'data.runtime-indexes': { component: 'data', after: ['engine.configured'], irreversible: true },
-  'content.candidate': { component: 'content', after: ['data.runtime-indexes'] },
+  'data.runtime-indexes': { component: 'data', after: ['engine.configured'], irreversible: true, releaseJob: true },
+  'content.candidate': { component: 'content', after: ['data.runtime-indexes'], releaseJob: true },
   'engine.candidate-ready': { component: 'engine', after: ['content.candidate'], promotion: true },
   'content.promoted': { component: 'content', after: ['engine.candidate-ready'], promotion: true },
   'engine.verified': { component: 'engine', after: ['content.promoted'] },
@@ -53,6 +56,58 @@ const RELEASE_STEPS = Object.freeze({
   'client.promoted': { component: 'client', after: ['client.candidate-ready'], promotion: true },
   'client.verified': { component: 'client', after: ['client.promoted'] },
 });
+
+/**
+ * The dependencies of an `engineFirst` group, where they differ: no colour of the workload serves. The content
+ * candidate publishes to the Object Layer authority the engine serves, so the engine rolls out before it.
+ * @constant {Readonly<Object<string, string[]>>}
+ * @memberof ReleaseGroup
+ */
+const ENGINE_FIRST_AFTER = Object.freeze({
+  'engine.candidate-ready': ['data.runtime-indexes'],
+  'content.candidate': ['engine.candidate-ready'],
+  'content.promoted': ['content.candidate'],
+});
+
+/** The components of the release steps, in step order. */
+const STEP_COMPONENTS = Object.freeze([...new Set(Object.values(RELEASE_STEPS).map(({ component }) => component))]);
+
+/** The components whose steps a Release Job runs on the engine image. */
+const RELEASE_JOB_COMPONENTS = Object.freeze([
+  ...new Set(
+    Object.values(RELEASE_STEPS)
+      .filter(({ releaseJob }) => releaseJob)
+      .map(({ component }) => component),
+  ),
+]);
+
+/**
+ * The components whose steps a group runs. A group recorded without a scope runs every component but the content one
+ * it skips.
+ * @param {object} group
+ * @returns {string[]}
+ * @memberof ReleaseGroup
+ */
+const scopeOf = (group) =>
+  group.scope ?? STEP_COMPONENTS.filter((component) => !(group.skipContentRelease && component === 'content'));
+
+/** Whether a group has a step: the group carries its component. */
+const groupHasStep = (group, step) => scopeOf(group).includes(RELEASE_STEPS[step].component);
+
+/**
+ * The steps a step of a group waits for. A dependency the group does not carry gives way to its own dependencies.
+ * @param {object} group
+ * @param {string} step
+ * @returns {string[]}
+ * @memberof ReleaseGroup
+ */
+const dependenciesOf = (group, step) => [
+  ...new Set(
+    ((group.engineFirst && ENGINE_FIRST_AFTER[step]) || RELEASE_STEPS[step].after).flatMap((dependency) =>
+      groupHasStep(group, dependency) ? [dependency] : dependenciesOf(group, dependency),
+    ),
+  ),
+];
 
 /** The components a group carries a deployment descriptor for. */
 const DESCRIPTOR_COMPONENTS = Object.freeze(['engine', 'server', 'client']);
@@ -130,7 +185,9 @@ const groupState = (group) => {
   const { done } = stepStatus(group);
   let state = 'planned';
   for (const [phase, steps] of GROUP_PHASES) {
-    if (!steps.every((step) => done.has(step))) break;
+    const own = steps.filter((step) => groupHasStep(group, step));
+    if (!own.length) continue;
+    if (!own.every((step) => done.has(step))) break;
     state = phase;
   }
   return state;
@@ -192,12 +249,30 @@ const saveGroup = (group) => {
 };
 
 /**
- * Plans a release group. Refuses while another group of the deploy id is open.
- * @param {{deployId: string, env: string, actor?: string, controlHost?: string}} params
+ * Plans a release group. Refuses while another group of the deploy id is open, and a scope with an unknown component
+ * or without the engine.
+ * @param {{deployId: string, env: string, actor?: string, controlHost?: string,
+ *   release?: {releaseId: string, digest: string}|null, scope?: string[], engineFirst?: boolean,
+ *   skipContentRelease?: boolean}} params - `release`: the signed private release every component of the group
+ *   deploys. `scope`: the components the group carries ({@link scopeOf}). `engineFirst`: no colour serves.
+ *   `skipContentRelease`: the runtime keeps the content release that serves, with its live changes: the group carries
+ *   no content step.
  * @returns {object} The saved group.
  * @memberof ReleaseGroup
  */
-const planGroup = ({ deployId, env, actor = '', controlHost = '' }) => {
+const planGroup = ({
+  deployId,
+  env,
+  actor = '',
+  controlHost = '',
+  release = null,
+  scope = STEP_COMPONENTS,
+  engineFirst = false,
+  skipContentRelease = false,
+}) => {
+  const unknown = scope.filter((component) => !STEP_COMPONENTS.includes(component));
+  if (unknown.length) throw new Error(`No release step belongs to ${unknown.join(', ')}`);
+  if (!scope.includes('engine')) throw new Error('A release group carries the engine');
   const groups = releaseGroups(deployId, env);
   const open = groups.find(groupOpen);
   if (open)
@@ -212,6 +287,12 @@ const planGroup = ({ deployId, env, actor = '', controlHost = '' }) => {
     controlHost,
     createdAt: now.toISOString(),
     previous: groups.find((group) => groupState(group) === 'verified')?.groupId ?? '',
+    release,
+    scope: STEP_COMPONENTS.filter(
+      (component) => scope.includes(component) && !(skipContentRelease && component === 'content'),
+    ),
+    engineFirst,
+    skipContentRelease,
     components: {},
     pins: {},
     restorePoint: null,
@@ -249,6 +330,8 @@ const appendGroupEvent = (group, event, sections = {}) => {
  */
 const attachComponent = (group, { component, deploymentId }) => {
   if (!DESCRIPTOR_COMPONENTS.includes(component)) throw new Error(`Unknown release component "${component}"`);
+  if (!scopeOf(group).includes(component))
+    throw new Error(`Release group ${group.groupId} carries ${scopeOf(group).join(', ')}, not ${component}`);
   const attached = group.components[component];
   if (attached && attached !== deploymentId)
     throw new Error(`Release group ${group.groupId} already holds ${component} deployment ${attached}`);
@@ -275,9 +358,9 @@ const appendRestorePoint = (group, restorePoint) => {
 };
 
 /**
- * Records the intent of a step before its side effect. Refuses a step whose dependencies are not done, an irreversible
- * step without a restore point, a step begun twice, and a promotion step while {@link groupProblems} finds any
- * difference.
+ * Records the intent of a step before its side effect. Refuses a step the group does not have, a step whose
+ * dependencies are not done, an irreversible step without a restore point, a step begun twice, and a promotion step
+ * while {@link groupProblems} finds any difference.
  * @param {object} group
  * @param {string} step
  * @param {{intent?: object, problems?: string[]}} [options] - `problems`: the group check of a promotion step.
@@ -287,10 +370,12 @@ const appendRestorePoint = (group, restorePoint) => {
 const beginStep = (group, step, { intent = {}, problems = [] } = {}) => {
   const spec = RELEASE_STEPS[step];
   if (!spec) throw new Error(`Unknown release step "${step}"`);
+  if (!groupHasStep(group, step))
+    throw new Error(`Release group ${group.groupId} carries ${scopeOf(group).join(', ')}: it has no step ${step}`);
   const { done, open, failed } = stepStatus(group);
   if (done.has(step) || open.includes(step)) throw new Error(`Step ${step} of ${group.groupId} is already begun`);
   if (failed.length) throw new Error(`Release group ${group.groupId} has the failed step ${failed[0]}`);
-  const missing = spec.after.filter((dependency) => !done.has(dependency));
+  const missing = dependenciesOf(group, step).filter((dependency) => !done.has(dependency));
   if (missing.length) throw new Error(`Step ${step} of ${group.groupId} waits for ${missing.join(', ')}`);
   if (spec.irreversible && !group.restorePoint)
     throw new Error(`Step ${step} cannot be undone: record the verified restore point of ${group.groupId} first`);
@@ -333,6 +418,23 @@ const recordGroupState = (group, state, { error = '' } = {}) => {
 };
 
 /**
+ * Closes a group that waits for an operator: the final state the operator checked, and why.
+ * @param {object} group
+ * @param {string} state - One of {@link FINAL_STATES}.
+ * @param {{error: string}} options
+ * @returns {object}
+ * @memberof ReleaseGroup
+ */
+const closeGroup = (group, state, { error = '' } = {}) => {
+  if (!FINAL_STATES.includes(state))
+    throw new Error(`A release group closes as ${FINAL_STATES.join(', ')}, not "${state}"`);
+  if (!groupOpen(group) || !RECORDED_STATES.includes(groupState(group)))
+    throw new Error(`Release group ${group.groupId} is ${groupState(group)}: only a stopped group closes by hand`);
+  if (!error) throw new Error(`Release group ${group.groupId} closes with --error <what was checked>`);
+  return recordGroupState(group, state, { error });
+};
+
+/**
  * The identities a component descriptor must share with its group: the control plane, engine-private, the pinned image
  * and the pinned configuration and Secret revisions.
  * @param {string} component
@@ -357,8 +459,9 @@ const componentPins = (component, descriptor) => {
 };
 
 /**
- * What stops a promotion of a group: a component without its descriptor, a descriptor of another group, any identity
- * that differs from the pin of the group, or a data-release Job that did not succeed on the pinned image and Secret.
+ * What stops a promotion of a group: a component without its descriptor, a descriptor of another group or of another
+ * release, any identity that differs from the pin of the group, or a data-release Job that did not succeed on the
+ * pinned image and Secret.
  * @param {object} group
  * @param {Object<string, object>} descriptors - The component descriptors by component.
  * @param {string[]} [required] - The components the check covers.
@@ -377,12 +480,16 @@ const groupProblems = (group, descriptors, required = Object.keys(group.componen
       problems.push(`${component} is ${descriptor.deploymentId}, not ${group.components[component]}`);
     if (descriptor.group !== group.groupId)
       problems.push(`${descriptor.deploymentId} belongs to ${descriptor.group || 'no group'}`);
+    if (group.release && descriptor.release?.digest !== group.release.digest)
+      problems.push(
+        `${descriptor.deploymentId} deploys ${descriptor.release?.releaseId || 'no release'}, not ${group.release.releaseId}`,
+      );
     for (const [key, value] of Object.entries(componentPins(component, descriptor)))
       if (group.pins[key] !== undefined && group.pins[key] !== value)
         problems.push(`${component} ${key} is ${value}, not ${group.pins[key]}`);
   }
   const { done } = stepStatus(group);
-  for (const step of ['data.runtime-indexes', 'content.candidate'])
+  for (const step of Object.keys(RELEASE_STEPS).filter((id) => RELEASE_STEPS[id].releaseJob))
     if (done.has(step)) {
       const result = [...group.events].reverse().find((event) => event.type === 'done' && event.step === step).result;
       if (result.status !== 'succeeded') problems.push(`${step} ended ${result.status || 'without a status'}`);
@@ -398,9 +505,10 @@ const groupProblems = (group, descriptors, required = Object.keys(group.componen
 
 /**
  * How an open group whose run stopped is closed, from its steps and the recovery of its component descriptors. A group
- * with no side effect is failed; a group with an open step, a done irreversible step and a later failure, or a promoted
- * component without a rollback target is `recovery-required`. A promoted group whose promoted components each rolled
- * back is `rolled-back`; one whose promoted components can each roll back is `rollback-started`.
+ * with no side effect is failed, and so is one whose failed promotion step moved no traffic; a group with an open step,
+ * a done irreversible step and a later failure, or a promoted component without a rollback target is
+ * `recovery-required`. A promoted group whose promoted components each rolled back is `rolled-back`; one whose promoted
+ * components can each roll back is `rollback-started`.
  * @param {object} group
  * @param {Object<string, object>} descriptors - The component descriptors by component.
  * @returns {{action: 'none'|'record', state?: string, reason?: string, rollback?: string[]}}
@@ -414,7 +522,10 @@ const groupRecoveryOf = (group, descriptors) => {
   if (open.length) return required(`the step ${open[0]} began and recorded no result`);
   // A failed step may have made part of its change: it counts as one that happened.
   const steps = [...done, ...failed];
-  const promoted = steps.filter((step) => RELEASE_STEPS[step].promotion);
+  // A deployment that closed before its promotion proves that its failed step moved no traffic.
+  const heldBack = (step) =>
+    !done.has(step) && /^failed-before-/.test(descriptors[RELEASE_STEPS[step].component]?.state ?? '');
+  const promoted = steps.filter((step) => RELEASE_STEPS[step].promotion && !heldBack(step));
   const irreversible = steps.filter((step) => RELEASE_STEPS[step].irreversible);
   if (!promoted.length) {
     if (irreversible.length) return required(`${irreversible.join(', ')} cannot be undone: check the data first`);
@@ -438,15 +549,21 @@ const groupRecoveryOf = (group, descriptors) => {
 
 export {
   DESCRIPTOR_COMPONENTS,
+  FINAL_STATES,
   GROUP_PHASES,
   RECORDED_STATES,
+  RELEASE_JOB_COMPONENTS,
   RELEASE_STEPS,
+  STEP_COMPONENTS,
   appendGroupEvent,
   appendRestorePoint,
   attachComponent,
   beginStep,
+  closeGroup,
   componentPins,
+  dependenciesOf,
   endStep,
+  groupOpen,
   groupProblems,
   groupRecoveryOf,
   groupState,
@@ -454,5 +571,6 @@ export {
   readGroup,
   recordGroupState,
   releaseGroups,
+  scopeOf,
   stepStatus,
 };

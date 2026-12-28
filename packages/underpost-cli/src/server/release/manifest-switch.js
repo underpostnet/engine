@@ -90,11 +90,10 @@ const cronCommandOf = (container) => {
 const SWITCH_VARIABLES = Object.freeze(['DEPLOY_ID', 'NODE_ENV']);
 
 /**
- * The Deployment of a deploy on its product image: the image, its entry with no shell, the deploy id and environment
- * as variables, the deploy configuration read only from a ConfigMap, and a non-root container where the runtime
- * allows one. Everything else stays.
+ * The Deployment of a deploy on its product image: the image, its entry point (or the entry of the image) with no shell, the deploy id and environment
+ * as variables, the deploy configuration read only from a ConfigMap, and a non-root container. Everything else stays.
  * @param {object} doc - The current Deployment.
- * @param {{deployId: string, environment: string, image: string, entryPoint: string}} params
+ * @param {{deployId: string, environment: string, image: string, entryPoint?: string}} params
  * @returns {object}
  * @memberof ManifestSwitch
  */
@@ -105,7 +104,8 @@ const switchedDeployment = (doc, { deployId, environment, image, entryPoint }) =
   for (const container of pod.containers) {
     container.image = image;
     container.imagePullPolicy = 'IfNotPresent';
-    container.command = ['node', entryPoint];
+    if (entryPoint) container.command = ['node', entryPoint];
+    else delete container.command;
     container.env = [
       ...(container.env ?? []).filter(({ name }) => !SWITCH_VARIABLES.includes(name)),
       { name: 'DEPLOY_ID', value: deployId },
@@ -352,7 +352,7 @@ const switchChecks = (current, next, target) => {
  * @memberof ManifestSwitch
  */
 const manifestSwitchPlan = ({ root, deployId, catalog, image, registry, digest = '', out }) => {
-  const runtime = catalog.runtime || 'nodejs';
+  const runtime = catalog.runtime || 'express';
   const reference = productImageReference({ registry, name: image.name, digest });
   const cronDeployId = runtime === 'core-job' ? deployId : '';
   const workloads = [];

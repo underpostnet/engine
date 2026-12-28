@@ -4,10 +4,13 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { loadAll } from 'js-yaml';
+import { INTERNAL_PORT_NAME } from '@underpostnet/runtime/status';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   planDeployment,
   transitionDeployment,
+  verifyPods,
 } from '../../../packages/underpost-cli/src/server/release/deployment-descriptor.js';
 
 const IMAGE = `localhost/engine-cyberia@sha256:${'a'.repeat(64)}`;
@@ -41,6 +44,24 @@ const manifest = (options = {}) =>
     internalStatusPort: 3031,
     ...options,
   });
+
+describe('the internal port of a workload', () => {
+  const documents = (options) => loadAll(manifest(options).replace('{{ports}}', '    - name: a\n      port: 3032\n'));
+
+  it('has a name in the pod, which Prometheus discovers, and no Service publishes it', () => {
+    const [deployment, service] = documents({ containerPort: 3032 });
+    expect(deployment.spec.template.spec.containers[0].ports).to.deep.equal([
+      { containerPort: 3032 },
+      { name: INTERNAL_PORT_NAME, containerPort: 3031 },
+    ]);
+    expect(service.spec.ports.map(({ port }) => port)).to.deep.equal([3032]);
+  });
+
+  it('is absent from a workload with no internal endpoint', () => {
+    const [deployment] = documents({ internalStatusPort: undefined });
+    expect(deployment.spec.template.spec.containers[0]).to.not.have.property('ports');
+  });
+});
 
 describe('a workload manifest with a descriptor configuration', () => {
   it('mounts the ConfigMap and the Secret read-only, injects no other Secret, and states NODE_ENV', () => {
@@ -79,6 +100,34 @@ describe('a workload manifest with a descriptor configuration', () => {
     expect(yaml).to.include('cp -rL /home/dd/configuration/conf /home/dd/engine/engine-private/');
     expect(yaml).to.include(`--skip-pull-repo-base --skip-pull-private-repo --bundle ${BUNDLE}`);
     expect(yaml).to.not.match(/underpost clone|git clone/);
+  });
+
+  it('starts the entry of an image that serves the workload: no command, no configuration, its identity kept', () => {
+    const identity = { 'underpost.net/deployment-id': 'dep-1' };
+    for (const configuration of [{ ...CONFIGURATION, identity }, undefined]) {
+      const yaml = manifest({ configuration, imageEntry: true });
+      const [{ spec }] = loadAll(yaml.replace('{{ports}}', ''));
+      const [container] = spec.template.spec.containers;
+      expect(container).to.not.have.any.keys('command', 'args', 'envFrom', 'volumeMounts');
+      expect(container.env).to.deep.include({ name: 'UNDERPOST_INTERNAL_PORT', value: '3031' });
+      expect(container.readinessProbe).to.deep.equal({ tcpSocket: { port: 3032 } });
+      expect(spec.template.spec.volumes ?? []).to.deep.equal([]);
+      expect(spec.template.metadata.annotations ?? {}).to.deep.equal(configuration ? identity : {});
+    }
+  });
+
+  it('makes pods that the pod check of the rollout takes, for both kinds of workload', () => {
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const descriptor = { artifacts: { image: { digest, nodes: [] } }, configuration: CONFIGURATION };
+    for (const imageEntry of [true, false]) {
+      const [{ spec }] = loadAll(manifest({ configuration: CONFIGURATION, imageEntry }).replace('{{ports}}', ''));
+      const pod = {
+        metadata: { name: 'pod-a' },
+        spec: spec.template.spec,
+        status: { containerStatuses: [{ name: 'app', image: IMAGE, imageID: IMAGE }] },
+      };
+      expect(verifyPods(descriptor, [pod], { imageEntry }).problems).to.deep.equal([]);
+    }
   });
 
   it('keeps the projections for a manifest without a descriptor', () => {
@@ -150,7 +199,7 @@ describe('the inputs of a workload manifest', () => {
               ? { configuration }
               : {},
         ),
-      planDeployment({ deployId, env: 'production', channel: 'private' }),
+      planDeployment({ deployId, env: 'production', channel: 'private', nodes: ['worker-1'] }),
     );
 
   it('refuses a production workload without a deployment descriptor', () => {
@@ -162,12 +211,13 @@ describe('the inputs of a workload manifest', () => {
     });
   });
 
-  it('takes the image digest and the configuration from the descriptor', () => {
+  it('takes the image digest, the nodes and the configuration from the descriptor', () => {
     const { deploymentId } = configured();
     const inputs = Underpost.deploy.deploymentInputs('dd-node-template-test', 'production', {
       deployment: deploymentId,
     });
     expect(inputs.image).to.equal(IMAGE);
+    expect(inputs.nodes).to.deep.equal(['worker-1']);
     expect(inputs.configuration).to.deep.include(CONFIGURATION);
     expect(inputs.configuration.identity).to.deep.equal({
       'underpost.net/deployment-id': deploymentId,

@@ -81,6 +81,35 @@ describe('the retention plan', () => {
     expect(plan.digest).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('keeps the serving verified release group and the two before it, never a fourth', () => {
+    const groups = ['dep-1', 'dep-2', 'dep-3', 'dep-4'].map((id) => ({
+      state: 'verified',
+      components: { engine: id },
+    }));
+    const all = ['v1', 'v2', 'v3', 'v4'].map((names, index) =>
+      descriptor(`dep-${index + 1}`, 'rolled-back', `2026-0${index + 1}-01T00:00:00Z`, names),
+    );
+    const plan = prunePlan({
+      deployId: 'dd-test',
+      env: 'production',
+      objects: ['v1', 'v2', 'v3', 'v4'].map((names) => ({
+        kind: 'configmap',
+        name: `${names}-conf`,
+        createdAt: '2026-01-01T00:00:00Z',
+      })),
+      descriptors: all,
+      groups,
+      references: new Set(),
+      retentionDays: 0,
+    });
+    expect(Object.fromEntries(plan.entries.map(({ name, status }) => [name, status]))).toEqual({
+      'v1-conf': 'protected',
+      'v2-conf': 'protected',
+      'v3-conf': 'protected',
+      'v4-conf': 'eligible',
+    });
+  });
+
   it('makes an unreferenced object eligible only past an explicit retention period, and changes its digest', () => {
     const base = { deployId: 'dd-test', env: 'production', objects, descriptors, references: new Set() };
     const now = new Date('2026-06-01T00:00:00Z');

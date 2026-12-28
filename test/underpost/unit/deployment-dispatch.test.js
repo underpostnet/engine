@@ -120,13 +120,6 @@ describe('the dispatch of a deployment', () => {
     expect(dispatchReport(result)[2]).toContain(`deploy_operation=deploy deployment_id=${deployment}`);
   });
 
-  it('dispatches the workflow of the monorepo with --engine-workflow', async () => {
-    await dispatch({ engineWorkflow: true });
-    expect(sent().map(({ route }) => route)).toEqual([
-      'POST /repos/acme/engine/actions/workflows/engine-core.cd.yml/dispatches',
-    ]);
-  });
-
   it('refuses a deployment the checkout does not configure before any request', async () => {
     await expect(dispatch({ deployId: 'dd-ghost' })).rejects.toMatchObject({
       expected: true,

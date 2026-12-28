@@ -18,7 +18,8 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { redactSensitiveText } from '@underpostnet/runtime/logging';
 import { writeStorageFile } from '@underpostnet/runtime/storage';
-import { canonicalJson, lifecycleRoot } from './lifecycle.js';
+import { canonicalJson } from '../runtime/canonical-json.js';
+import { lifecycleRoot } from './lifecycle.js';
 
 /** The descriptor format this module writes. */
 const DESCRIPTOR_SCHEMA = 2;
@@ -231,6 +232,8 @@ const descriptorOfColour = (deployId, env, colour) =>
  * @param {number|null} [params.replicas] - The pods its rollout resolved; a later rollout of it keeps the count.
  * @param {string} [params.replicasFrom] - The source of that count.
  * @param {string} [params.operationId] - The rollout operation that plans it.
+ * @param {{releaseId: string, digest: string}|null} [params.release] - The signed private release it deploys: its
+ *   sources and image come from that manifest.
  * @returns {object} The saved descriptor.
  * @memberof DeploymentDescriptor
  */
@@ -248,6 +251,7 @@ const planDeployment = ({
   replicas = null,
   replicasFrom = '',
   operationId = '',
+  release = null,
 }) => {
   const open = deploymentDescriptors(deployId, env).find(({ state }) => OPEN_STATES.includes(state));
   if (open)
@@ -266,6 +270,7 @@ const planDeployment = ({
     channel,
     component,
     group,
+    release,
     instances,
     operation: 'deploy',
     actor,
@@ -444,26 +449,30 @@ const verifyEphemeralPods = (descriptor, pods, instance = '') => {
   return { ok: problems.length === 0, pods: rows, problems };
 };
 
+/** The volume prefix Kubernetes gives the API token and CA of the ServiceAccount it adds to a pod. */
+const API_ACCESS_VOLUME = 'kube-api-access-';
+
 /**
  * Compares the pods of a colour with the descriptor: each container runs the image digest the descriptor names
  * (the digest recorded for its node when there is one), and each pod mounts exactly the ConfigMap and the Secret of
- * the descriptor. A rollout status alone proves neither.
+ * the descriptor. A pod its image serves mounts neither. A rollout status alone proves none of this.
  * @param {object} descriptor
  * @param {Array<object>} pods - Pod objects as the Kubernetes API returns them.
+ * @param {{imageEntry?: boolean}} [workload] - `imageEntry`: the image serves the workload itself.
  * @returns {{ok: boolean, pods: object[], problems: string[]}}
  * @memberof DeploymentDescriptor
  */
-const verifyPods = (descriptor, pods) => {
+const verifyPods = (descriptor, pods, { imageEntry = false } = {}) => {
   if (policyOf(descriptor) === 'ephemeral') return verifyEphemeralPods(descriptor, pods);
   const expected = imageDigestOf(descriptor.artifacts?.image?.digest);
   const nodeDigests = Object.fromEntries(
     (descriptor.artifacts?.image?.nodes ?? []).map(({ node, digest }) => [node, imageDigestOf(digest)]),
   );
-  const configMap = descriptor.configuration?.configMap?.name;
-  const secret = descriptor.configuration?.secret?.name;
+  const configMap = imageEntry ? '' : descriptor.configuration?.configMap?.name;
+  const secret = imageEntry ? '' : descriptor.configuration?.secret?.name;
   const problems = [];
   if (!expected) problems.push('the descriptor names no image digest');
-  if (!configMap || !secret) problems.push('the descriptor names no configuration');
+  if (!imageEntry && (!configMap || !secret)) problems.push('the descriptor names no configuration');
   if (!pods.length) problems.push('no pod runs the colour');
   const rows = pods.map((pod) => {
     const name = pod.metadata?.name ?? '';
@@ -474,7 +483,9 @@ const verifyPods = (descriptor, pods) => {
       image,
       digest: imageDigestOf(imageID),
     }));
-    const sources = (pod.spec?.volumes ?? []).flatMap((volume) => volume.projected?.sources ?? []);
+    const sources = (pod.spec?.volumes ?? [])
+      .filter((volume) => !`${volume.name}`.startsWith(API_ACCESS_VOLUME))
+      .flatMap((volume) => volume.projected?.sources ?? []);
     const mounted = {
       configMap: sources.map((source) => source.configMap?.name).filter(Boolean),
       secret: sources.map((source) => source.secret?.name).filter(Boolean),
@@ -490,6 +501,14 @@ const verifyPods = (descriptor, pods) => {
   });
   return { ok: problems.length === 0, pods: rows, problems };
 };
+
+/**
+ * The workload a deployment belongs to: itself, or the workload of its instance family.
+ * @param {object} descriptor
+ * @returns {string} The deploy id.
+ * @memberof DeploymentDescriptor
+ */
+const workloadOf = (descriptor) => descriptor.component?.workload ?? descriptor.deployId;
 
 /**
  * Compares the pods of one instance colour with its deployment: each container runs the image digest of the descriptor,
@@ -563,4 +582,5 @@ export {
   transitionDeployment,
   verifyInstancePods,
   verifyPods,
+  workloadOf,
 };

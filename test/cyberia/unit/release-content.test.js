@@ -212,7 +212,7 @@ describe('instance env', () => {
   });
 
   it('leaves a runtime it does not know alone', () => {
-    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'nodejs', path: '/x' }, env: { A: '1' } })).toEqual({
+    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'express', path: '/x' }, env: { A: '1' } })).toEqual({
       A: '1',
     });
     expect(buildCyberiaMmoInstanceEnv({})).toEqual({});

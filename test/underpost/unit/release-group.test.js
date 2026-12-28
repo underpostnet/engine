@@ -8,10 +8,13 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import {
   RELEASE_STEPS,
+  STEP_COMPONENTS,
   appendRestorePoint,
   attachComponent,
   beginStep,
+  closeGroup,
   componentPins,
+  dependenciesOf,
   endStep,
   groupProblems,
   groupRecoveryOf,
@@ -19,8 +22,12 @@ import {
   planGroup,
   readGroup,
   recordGroupState,
+  scopeOf,
   stepStatus,
 } from '../../../packages/underpost-cli/src/server/release/release-group.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { lifecycleRoot } from '../../../packages/underpost-cli/src/server/release/lifecycle.js';
+import { processRecord } from '../../../packages/underpost-cli/src/server/runtime/host-lock.js';
 
 const COMMIT = 'c'.repeat(40);
 const SHARED = 'e'.repeat(40);
@@ -71,6 +78,69 @@ describe('the release group', () => {
     expect(() => beginStep(begun, 'engine.resolved')).toThrow('already begun');
     expect(() => planGroup({ deployId: 'dd-test', env: 'production' })).toThrow(`${group.groupId} of dd-test`);
     expect(stepStatus(begun).open).toEqual(['engine.resolved']);
+  });
+
+  it('rolls the engine out before its content candidate in an engine-first group only', () => {
+    const normal = planGroup({ deployId: 'dd-test', env: 'production' });
+    const first = planGroup({ deployId: 'dd-first', env: 'production', engineFirst: true });
+    expect(dependenciesOf(normal, 'engine.candidate-ready')).toEqual(['content.candidate']);
+    expect(dependenciesOf(normal, 'content.candidate')).toEqual(['data.runtime-indexes']);
+    expect(dependenciesOf(first, 'engine.candidate-ready')).toEqual(['data.runtime-indexes']);
+    expect(dependenciesOf(first, 'content.candidate')).toEqual(['engine.candidate-ready']);
+    expect(dependenciesOf(first, 'content.promoted')).toEqual(['content.candidate']);
+    expect(dependenciesOf(first, 'server.candidate-ready')).toEqual(RELEASE_STEPS['server.candidate-ready'].after);
+    expect(() => beginStep(first, 'content.candidate')).toThrow('waits for engine.candidate-ready');
+  });
+
+  it('keeps the content release that serves in a skipContentRelease group: no content step, and it still verifies', () => {
+    let group = planGroup({ deployId: 'dd-keep', env: 'production', skipContentRelease: true, engineFirst: true });
+    expect(group.skipContentRelease).toBe(true);
+    expect(dependenciesOf(group, 'engine.candidate-ready')).toEqual(['data.runtime-indexes']);
+    expect(dependenciesOf(group, 'engine.verified')).toEqual(['engine.candidate-ready']);
+    for (const component of ['engine', 'server', 'client'])
+      for (const phase of ['resolved', 'built', 'distributed', 'configured'])
+        group = run(group, `${component}.${phase}`);
+    group = appendRestorePoint(group, { reference: 'mongodb/backup-1', verifiedBy: 'operator', at: '' });
+    group = run(group, 'data.runtime-indexes', { result: { status: 'succeeded' } });
+    expect(groupState(group)).toBe('data-release-complete');
+    for (const step of ['content.candidate', 'content.promoted'])
+      expect(() => beginStep(group, step)).toThrow(`carries engine, data, server, client: it has no step ${step}`);
+    for (const step of ['engine.candidate-ready', 'engine.verified']) group = run(group, step);
+    for (const component of ['server', 'client'])
+      for (const phase of ['candidate-ready', 'promoted', 'verified']) group = run(group, `${component}.${phase}`);
+    expect(groupState(group)).toBe('verified');
+    expect(stepStatus(group).done.has('content.promoted')).toBe(false);
+  });
+
+  it('runs the engine steps alone in a group that carries only the engine, and it verifies', () => {
+    let group = planGroup({ deployId: 'dd-core', env: 'production', scope: ['engine'] });
+    expect(group.scope).toEqual(['engine']);
+    expect(dependenciesOf(group, 'engine.candidate-ready')).toEqual(['engine.configured']);
+    expect(dependenciesOf(group, 'engine.verified')).toEqual(['engine.candidate-ready']);
+    for (const step of ['data.runtime-indexes', 'content.candidate', 'server.resolved'])
+      expect(() => beginStep(group, step)).toThrow(`carries engine: it has no step ${step}`);
+    expect(() => attachComponent(group, { component: 'server', deploymentId: 'dep-x' })).toThrow('not server');
+    for (const phase of ['resolved', 'built', 'distributed', 'configured', 'candidate-ready'])
+      group = run(group, `engine.${phase}`);
+    expect(groupState(group)).toBe('candidate-ready');
+    group = run(group, 'engine.verified');
+    expect(groupState(group)).toBe('verified');
+    expect(groupProblems(group, {})).toEqual([]);
+  });
+
+  it('reads a group recorded without a scope as one that carries every component but a skipped content', () => {
+    const group = planGroup({ deployId: 'dd-old', env: 'production', skipContentRelease: true });
+    const { scope, ...recorded } = group;
+    expect(scope).toEqual(['engine', 'data', 'server', 'client']);
+    expect(scopeOf(recorded)).toEqual(scope);
+    expect(scopeOf({ ...recorded, skipContentRelease: false })).toEqual(STEP_COMPONENTS);
+  });
+
+  it('refuses a scope with an unknown component or without the engine', () => {
+    expect(() => planGroup({ deployId: 'dd-x', env: 'production', scope: ['engine', 'cache'] })).toThrow(
+      'No release step belongs to cache',
+    );
+    expect(() => planGroup({ deployId: 'dd-x', env: 'production', scope: ['client'] })).toThrow('carries the engine');
   });
 
   it('refuses an irreversible step without a verified restore point', () => {
@@ -124,6 +194,24 @@ describe('the release group', () => {
     expect(groupState(group)).toBe('planned');
   });
 
+  it('refuses a component descriptor of another private release than the group deploys', () => {
+    const release = { releaseId: 'rel-20261207T120000000Z-abcdef', digest: 'f'.repeat(64) };
+    let group = planGroup({ deployId: 'dd-test', env: 'production', release });
+    expect(readGroup(group.groupId).release).toEqual(release);
+    group = attachComponent(group, { component: 'engine', deploymentId: 'dep-engine' });
+    const same = descriptorOf('engine', 'dep-engine', group.groupId, { release });
+    expect(groupProblems(group, { engine: same })).toEqual([]);
+    const other = descriptorOf('engine', 'dep-engine', group.groupId, {
+      release: { ...release, digest: '0'.repeat(64) },
+    });
+    expect(groupProblems(group, { engine: other })).toEqual([
+      `dep-engine deploys ${release.releaseId}, not ${release.releaseId}`,
+    ]);
+    expect(groupProblems(group, { engine: descriptorOf('engine', 'dep-engine', group.groupId) })).toEqual([
+      `dep-engine deploys no release, not ${release.releaseId}`,
+    ]);
+  });
+
   it('rejects a writer that read an older revision of the group', () => {
     const group = planGroup({ deployId: 'dd-test', env: 'production' });
     beginStep(group, 'engine.resolved');
@@ -131,14 +219,14 @@ describe('the release group', () => {
     expect(readGroup(group.groupId).revision).toBe(1);
   });
 
-  it('reaches verified when every component is verified, and then records nothing more', () => {
-    let group = planGroup({ deployId: 'dd-test', env: 'production' });
+  it.each([false, true])('reaches verified when every component is verified, engine first: %s', (engineFirst) => {
+    let group = planGroup({ deployId: 'dd-test', env: 'production', engineFirst });
     group = appendRestorePoint(group, { reference: 'b', verifiedBy: 'o', at: '' });
     const order = Object.keys(RELEASE_STEPS);
     const done = new Set();
     while (done.size < order.length) {
       const step = order.find(
-        (candidate) => !done.has(candidate) && RELEASE_STEPS[candidate].after.every((d) => done.has(d)),
+        (candidate) => !done.has(candidate) && dependenciesOf(group, candidate).every((d) => done.has(d)),
       );
       group = run(group, step, { result: { status: 'succeeded' } });
       done.add(step);
@@ -159,6 +247,90 @@ describe('the release group', () => {
       expect(groupRecoveryOf(group, {})).toEqual({ action: 'record', state: 'failed-before-kubernetes-change' });
       group = recordGroupState(group, 'failed-before-kubernetes-change');
       expect(groupRecoveryOf(group, {})).toEqual({ action: 'none', state: 'failed-before-kubernetes-change' });
+    });
+
+    it('needs no rollback target when the deployment closed before its promotion', () => {
+      let group = planGroup({ deployId: 'dd-test', env: 'production', scope: ['engine'] });
+      for (const step of ['engine.resolved', 'engine.built', 'engine.distributed', 'engine.configured'])
+        group = run(group, step);
+      const begun = beginStep(group, 'engine.candidate-ready');
+      const stopped = endStep(begun, 'engine.candidate-ready', { failed: true, error: 'exit 1' });
+      const closed = { action: 'record', state: 'failed-before-promotion' };
+      expect(groupRecoveryOf(stopped, { engine: { state: 'failed-before-promotion' } })).toEqual(closed);
+      const previous = { deploymentId: 'dep-before' };
+      expect(groupRecoveryOf(stopped, { engine: { state: 'failed-before-promotion', previous } })).toEqual(closed);
+      expect(groupRecoveryOf(stopped, { engine: { state: 'recovery-required' } })).toMatchObject({
+        state: 'recovery-required',
+        reason: 'engine has no previous verified deployment',
+      });
+    });
+
+    it('closes by hand only a stopped group, in a final state, with what the operator checked', () => {
+      const open = run(planGroup({ deployId: 'dd-test', env: 'production' }), 'engine.resolved');
+      expect(() => closeGroup(open, 'failed-before-promotion', { error: 'x' })).toThrow('only a stopped group closes');
+      const stopped = recordGroupState(open, 'recovery-required', { error: 'data' });
+      expect(() => planGroup({ deployId: 'dd-test', env: 'production' })).toThrow(stopped.groupId);
+      expect(() => closeGroup(stopped, 'rollback-started', { error: 'x' })).toThrow('closes as');
+      expect(() => closeGroup(stopped, 'failed-before-promotion')).toThrow('--error');
+      const closed = closeGroup(stopped, 'failed-before-promotion', { error: 'the indexes are complete' });
+      expect(groupState(closed)).toBe('failed-before-promotion');
+      expect(() => closeGroup(closed, 'failed-before-promotion', { error: 'x' })).toThrow(
+        'only a stopped group closes',
+      );
+      expect(planGroup({ deployId: 'dd-test', env: 'production' }).groupId).not.toBe(closed.groupId);
+    });
+
+    it('closes the newest group of a deploy id, so a workstation that holds no group can name it', async () => {
+      const close = { state: 'failed-before-promotion', error: 'checked' };
+      await expect(Underpost.deployment.groupRecover('dd-test', close)).rejects.toThrow('No release group of dd-test');
+      const stopped = recordGroupState(planGroup({ deployId: 'dd-test', env: 'production' }), 'recovery-required', {
+        error: 'data',
+      });
+      await Underpost.deployment.groupRecover('dd-test', close);
+      expect(groupState(readGroup(stopped.groupId))).toBe('failed-before-promotion');
+      const next = planGroup({ deployId: 'dd-test', env: 'production' });
+      recordGroupState(next, 'recovery-required', { error: 'data' });
+      await Underpost.deployment.groupRecover(next.groupId, close);
+      expect(groupState(readGroup(next.groupId))).toBe('failed-before-promotion');
+    });
+
+    it('leaves the group of a deploy that still runs to that deploy, and closes it once its process ended', async () => {
+      const releaseId = 'rel-20261222T010000000Z-abcdef';
+      const operationId = 'op-20261222T010000000Z-abcdef';
+      const record = nodePath.join(
+        lifecycleRoot(),
+        'releases/dd-test/production',
+        releaseId,
+        'operations',
+        operationId,
+        'record.json',
+      );
+      fs.outputJsonSync(record, {
+        operationId,
+        releaseId,
+        stage: 'deploy',
+        state: 'running',
+        process: processRecord(),
+        lastEventSequence: 2,
+      });
+      const stopped = recordGroupState(
+        planGroup({ deployId: 'dd-test', env: 'production', release: { releaseId, digest: 'd', operationId } }),
+        'recovery-required',
+        { error: 'data' },
+      );
+      const close = { state: 'failed-before-promotion', error: 'checked' };
+      await expect(Underpost.deployment.groupRecover(stopped.groupId, close)).rejects.toThrow(
+        `already-running: operation ${operationId} (deploy)`,
+      );
+      expect(groupState(readGroup(stopped.groupId))).toBe('recovery-required');
+      // The script of that deploy closes its own group.
+      process.env.RELEASE_OPERATION = operationId;
+      try {
+        await Underpost.deployment.groupRecover(stopped.groupId, close);
+      } finally {
+        delete process.env.RELEASE_OPERATION;
+      }
+      expect(groupState(readGroup(stopped.groupId))).toBe('failed-before-promotion');
     });
 
     it('stops at recovery-required once the irreversible step ran, and rolls back only promoted components that can', () => {
