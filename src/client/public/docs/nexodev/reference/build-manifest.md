@@ -182,7 +182,7 @@ the build writes `underpost.manifest` at the site root.
 - `--application <name>` names the application the manifest describes. It is the page component name
   by default. The pages of one site name one application, so they share one manifest, byte for byte.
 
-The Cyberia status pages and the cyberia-server dashboard name `cyberia-server`: a status page at
-`<site root>/<status>/index.html` writes the manifest at its site root.
+The Cyberia status pages name `cyberia-client`: a status page at `<site root>/<status>/index.html` writes
+the manifest at its site root.
 
 The `--run-sv` preview server sends the manifest with the delivery headers.

@@ -90,9 +90,9 @@ migration. The backups live in the object store; the host needs `UNDERPOST_BACKU
 ```bash
 node bin sandbox up --ipfs                                    # terminal 1
 node bin db dd-cyberia --list                                 # terminal 2: pick a backup
-node bin db dd-cyberia --inspect --backup <backup-id> --hosts services.cyberiaonline.com
-node bin db dd-cyberia --import --dev --backup <backup-id> --hosts services.cyberiaonline.com --drop
-node bin db collection inspect user --dev --deploy-id dd-cyberia --host services.cyberiaonline.com
+node bin db dd-cyberia --inspect --backup <backup-id> --hosts studio.cyberiaonline.com
+node bin db dd-cyberia --import --dev --backup <backup-id> --hosts studio.cyberiaonline.com --drop
+node bin db collection inspect user --dev --deploy-id dd-cyberia --host studio.cyberiaonline.com
 npm run dev dd-cyberia                                        # the app on this host, on the restored data
 ```
 

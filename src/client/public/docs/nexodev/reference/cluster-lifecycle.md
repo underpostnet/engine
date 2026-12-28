@@ -1090,7 +1090,7 @@ Documents are placed twice per deploy:
 | After the host client build, before any workload YAML is used | checkout `public/` + instance repos | Makes every declared route testable during the intentional no-backend checkpoint     |
 | After the deployment is Ready                                 | the running workload                | Several clients are built from private sources cloned into the container at start-up |
 
-The first pass is mandatory: any configured document missing from both its expected source and the static tree aborts cluster startup before routes or workloads advance. Instance `customStatusPages[].hostPath` resolves against that instance project's checkout (`./cyberia-server/public/404/index.html`), one document per variant.
+The first pass is mandatory: any configured document missing from both its expected source and the static tree aborts cluster startup before routes or workloads advance. Instance `customStatusPages[].hostPath` resolves against that instance project's checkout (`./cyberia-client/assets/404/index.html`), one document per variant.
 
 A host whose document is in none of them falls through to the shared default page, which answers **404** and is sent `Cache-Control: no-store` — so a fallback is never stored by the PWA service worker and never outlives the moment the real document lands.
 
