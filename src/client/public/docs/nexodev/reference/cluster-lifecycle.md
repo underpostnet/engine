@@ -7,25 +7,23 @@ Minimalist reference for Underpost engine cluster lifecycle commands.
 ## Table of Contents
 
 1. [Deploy ID Convention](#deploy-id-convention)
-2. [Credential Security](#credential-security)
-3. [New](#new)
-4. [Env](#env)
-5. [Development Server](#development-server)
-6. [Cluster Build](#cluster-build)
+2. [Deployment Targets and Operations](#deployment-targets-and-operations)
+3. [Credential Security](#credential-security)
+4. [New](#new)
+5. [Env](#env)
+6. [Development Server](#development-server)
 7. [Template Deploy](#template-deploy)
 8. [Node Source Pull](#node-source-pull)
 9. [SSH Deploy](#ssh-deploy)
 10. [Cluster](#cluster)
-11. [DD Container](#dd-container)
-12. [Image](#image)
-13. [Default Configuration](#default-configuration)
-14. [Promote](#promote)
-15. [Cron](#cron)
-16. [Sync](#sync)
-17. [Deploy Job](#deploy-job)
-18. [Node Move](#node-move)
-19. [Observability and Events](#observability-and-events)
-20. [Baremetal Node Commissioning & Join](#baremetal-node-commissioning--join)
+11. [Image](#image)
+12. [Default Configuration](#default-configuration)
+13. [Promote](#promote)
+14. [Cron](#cron)
+15. [Sync](#sync)
+16. [Deploy Job](#deploy-job)
+17. [Observability and Events](#observability-and-events)
+18. [Baremetal Node Commissioning & Join](#baremetal-node-commissioning--join)
 
 ---
 
@@ -36,18 +34,208 @@ The project uses two correlated naming patterns for identifying deployments and 
 | Pattern       | Format             | Example                                         | Usage                                                                           |
 | ------------- | ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------- |
 | **Deploy ID** | `dd-<conf-id>`     | `dd-core`, `dd-cyberia`, `dd-lampp`             | Configuration directories, `dd.routes`, deploy/sync/promote commands, env files |
-| **Repo Name** | `engine-<conf-id>` | `engine-core`, `engine-cyberia`, `engine-lampp` | GitHub repositories, CI/CD workflows, template-deploy, ssh-deploy commit tags   |
+| **Repo Name** | `engine-<conf-id>` | `engine-core`, `engine-cyberia`, `engine-lampp` | GitHub repositories, CI/CD workflow files, the `deploy_conf_id` workflow input  |
 
 The `<conf-id>` suffix (e.g. `core`, `cyberia`, `lampp`, `test`) is the shared identifier that links both patterns:
 
 - **Deploy ID** `dd-<conf-id>` → config stored at `./engine-private/conf/dd-<conf-id>/`
 - **Repo Name** `engine-<conf-id>` → public repo, derived as `engine-${deployId.split('dd-')[1]}`
-- **Private Repo** `engine-<conf-id>-private` → private configuration repo
+- **Private Repo** `engine-<conf-id>-config-private` → private configuration repo
 - **Conf file** `underpost.config.dd-<conf-id>.js` → deployment configuration module
 
 When a deploy ID is provided without the `dd-` prefix, the engine normalizes it automatically: `my-app` → `dd-my-app`. However, examples in this reference use the full `dd-<conf-id>` format for clarity.
 
-Use `dd-<conf-id>` for all deploy/cluster/configuration commands. Use `engine-<conf-id>` for repository-level operations (template-deploy paths, ssh-deploy targets, CI/CD workflow files).
+Use `dd-<conf-id>` for all deploy/cluster/configuration commands, `template-deploy --cd` and `ssh-deploy` included. Use `engine-<conf-id>` for repository-level operations (CI/CD workflow files). The deployment runners do not derive one name from the other: see [Deployment Targets and Operations](#deployment-targets-and-operations).
+
+---
+
+## Deployment Targets and Operations
+
+A deployment target is one runtime deployment. Its deploy ID names it (`dd-cyberia`). A repository name and a
+configuration id are not targets. A deploy ID is data: no command has a branch for one ID.
+
+Three sources declare a target. No command reads a target from a workflow file.
+
+| Source                             | What it declares                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------- |
+| `engine-private/deploy/dd.routes`  | The members of the cluster                                              |
+| `engine-private/conf/<deploy-id>/` | The configuration of the deployment (`conf.server.json`)                |
+| The catalog (`loadDeployCatalog`)  | The capabilities: image build, rollout profile, datastores, CD workflow |
+
+A CD workflow is a generated projection of that declaration. `template-deploy --cd` and `ssh-deploy` resolve
+`--deploy-id` in the configuration and the catalog (`packages/underpost-cli/src/server/release/deployment-target.js`),
+then check the workflow against the contract of the target. The resolver refuses a deployment the configuration
+does not hold, an absent workflow and a workflow that breaks the contract. Each workflow checks its inputs again
+before a job reaches the host.
+
+| Deploy ID      | CD workflow               | Lifecycle                                    | Image build                                        |
+| -------------- | ------------------------- | -------------------------------------------- | -------------------------------------------------- |
+| `dd-core`      | `engine-core.cd.yml`      | generic                                      | `framework-default`                                |
+| `dd-prototype` | `engine-prototype.cd.yml` | generic                                      | `framework-default`                                |
+| `dd-test`      | `engine-test.cd.yml`      | generic                                      | `framework-default`                                |
+| `dd-lampp`     | `engine-lampp.cd.yml`     | generic                                      | `project-hook` (`src/projects/lampp/image`)        |
+| `dd-cyberia`   | `engine-cyberia.cd.yml`   | product (`capabilities.cdWorkflow`, scripts) | `project-hook` (staged engine and content sources) |
+
+One operation runs for each request. The flags select it; `--sync` and `--init` cannot be combined. A workflow job
+runs `deploy/target.sh <deploy-id> <operation>` on the host.
+
+| Flag     | Operation         | Runner                         | Effect                                                                                                                                                                                                   |
+| -------- | ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none     | `deploy`          | `run deploy --deployment <id>` | Reconciles the colour of one verified deployment with its descriptor. It builds nothing, pulls no source, makes no descriptor and changes no route. The dispatch names the deployment (`deployment_id`). |
+| `--sync` | `sync-and-deploy` | `run sync`                     | Makes a deployment descriptor, reconciles the host and the configuration, deploys the colour that is not routed, waits until it is ready and promotes it. It refuses a target that routes no colour.     |
+| `--init` | `init`            | `run sync --init`              | The first deployment: the same stages as a sync, with the pod count of the rollout profile. It refuses a target that routes a colour, and it resets nothing.                                             |
+
+The operations have distinct meanings:
+
+| Command                                | Makes a descriptor                                        | Builds                   | Applies a workload                        | Changes a route                   |
+| -------------------------------------- | --------------------------------------------------------- | ------------------------ | ----------------------------------------- | --------------------------------- |
+| `sync`, `sync --init`                  | Yes, under the rollout lock                               | An immutable one         | Yes                                       | After readiness and the pod check |
+| `sync --deployment <id>`               | No: it runs a `configured` one                            | No                       | Yes                                       | After readiness and the pod check |
+| `deploy --deployment <id>`             | No: it takes a `verified` one                             | No                       | Only when it drifted, or with `--restart` | Never                             |
+| `promote --deployment <id>`            | No                                                        | No                       | No                                        | Yes, to its candidate colour      |
+| `promote --deployment <id> --rollback` | No                                                        | No                       | No                                        | Yes, to its previous colour       |
+| `instance`                             | Yes, outside production; a production family runs its own | As its image source says | Yes                                       | Outside production only           |
+| `instance-promote`                     | No                                                        | No                       | No                                        | Yes                               |
+| `stop`                                 | No                                                        | No                       | Deletes the selected colours              | Never                             |
+
+**Deploy.** `run deploy --deployment <id> [--restart] [--dry-run]` reads the descriptor first. It refuses a
+descriptor that is not `verified`, and names the operation that runs it. It reads the state of the target under the
+rollout lock, and checks that the cluster still holds what the descriptor names: the image identity, and the
+ConfigMap and the Secret of an immutable deployment, by UID. Then:
+
+- the colour runs the image and the pod count of the descriptor and is ready: nothing changes (`already-reconciled`);
+- with `--restart`: `kubectl rollout restart` changes the pod template on purpose, then the readiness and the pod
+  check of the descriptor run (`restarted`);
+- else the workload of the colour is applied from the descriptor, with every route kept, then the readiness and the
+  pod check run (`reconciled`).
+
+`--deploy-id` and `--env` only check that the descriptor is the one the caller means. The runner takes no
+`--replicas`, `--image`, `--cmd` or `--traffic`.
+
+**Descriptors.** Every rollout runs from a versioned deployment descriptor (format 2) in
+`lifecycle/deployments/<deploy-id>/<env>/` of the state root. One schema and one state table serve every
+environment; its artifact policy sets what the record proves:
+
+| Policy      | Environment       | Record                                                                                                                                                                                                                                  |
+| ----------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `immutable` | production        | Clean committed sources of the private channel, a staged image by OCI digest with its SBOM and provenance, an immutable ConfigMap and Secret                                                                                            |
+| `ephemeral` | development, test | The engine and engine-private commits with a digest of their uncommitted changes (status, path, size, time: no content), the catalog digest, the image of the pods and their start command. Its configuration is the host configuration |
+
+An ephemeral descriptor moves from `resolved` to `configured` with no build; an immutable one cannot. Each
+descriptor names the operation that made it and the source of its pod count (`rollout.replicasFrom`). A format 1
+descriptor reads as an immutable production deployment.
+
+### Generic targets
+
+A generic target has no code and no script of its own. Its only file is its CD workflow.
+
+- `deploy/target.sh <deploy-id> <operation>` is the one entry point of a host operation. It runs
+  `deploy/<deploy-id>/<operation>.sh` when the product owns that script, else the generic script.
+- `deploy/lib/generic/<operation>.sh` is the generic script of each operation: `deploy`, `init`, `package`, `state`
+  and `sync-deploy`. It reads the deploy ID from `DEPLOY_ID`, which `target.sh` gives.
+- `deploy/lib/generic/cd-workflow.yml` is the template of the CD workflow.
+- `rollout_flags` of `deploy/lib/host.sh` gives `run sync` its flags. It gives no pod count, no image and no pod
+  command for a production target: the catalog and the deployment give them. `REPLICAS=<n>` passes `--replicas <n>`.
+
+`dd-core`, `dd-prototype`, `dd-test` and `dd-lampp` are generic targets. Only a product whose catalog declares
+`capabilities.cdWorkflow` owns lifecycle scripts (`deploy/dd-cyberia`). Its workflow runs each operation through
+`deploy/target.sh` too, and takes the same inputs.
+
+```bash
+node bin release --generic-target dd-shop --dry-run   # the plan: create, update or unchanged
+node bin release --generic-target dd-shop             # writes .github/workflows/engine-shop.cd.yml
+node bin release --check-workflows                    # refuses a workflow that disagrees with its declaration
+```
+
+`--generic-target` writes the template output for the deploy ID. The generator owns the file: the same command
+twice changes nothing. It refuses a target whose product owns its workflow or a lifecycle script.
+`--check-workflows` refuses a CD workflow that breaks the contract of its deployment, a generic workflow that is
+not the template output, a member of the cluster with no workflow and a generic target that owns a lifecycle
+script.
+
+The catalog gives each target an image build (`capabilities.build`) and a rollout profile (`capabilities.rollout`):
+
+| Strategy            | Meaning                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `framework-default` | The staged image of the platform runtime. A deployment with no product build gets this.   |
+| `project-hook`      | The staged image its product declares: `{ image, dockerfile, sources }`.                  |
+| `prebuilt`          | An image by digest: `{ image, digest }`. Nothing is built; each node resolves the digest. |
+
+A production `init` and a production `sync-and-deploy` need no descriptor from the operator: see [Sync](#sync).
+
+### Deployment state
+
+`node bin run deploy-state --deploy-id <id> --env <environment> [--sync|--init] [--recover] [--json]` reads the state
+of one target and changes nothing. It exits 3 when the operation does not start from that state. Every runner exits 3
+on a refusal and prints its message only; another failure exits 1. The
+runners that change a target (`deploy`, `sync`, `promote`, `instance`, `instance-promote`) and the host operations
+`init` and `sync-deploy` of `deploy/target.sh` use the same policy before their first change
+(`packages/underpost-cli/src/server/rollout/deploy-state.js`).
+
+| State           | What the cluster and the state root show                                                                          | Operations that start                                    |
+| --------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `uninitialized` | No colour is routed and no colour has a Deployment                                                                | `init`                                                   |
+| `initialized`   | The routed colour has a Deployment with ready endpoints                                                           | `deploy`, `sync-and-deploy`, `promote`, instance runners |
+| `transitioning` | A process holds the rollout lock of the target, or another deployment descriptor of the target is open            | None: wait for its end                                   |
+| `inconsistent`  | An operation record has no end, a colour has a Deployment and none is routed, or the routed colour serves nothing | The operation that restores the target, with `--recover` |
+| `unknown`       | The cluster gives no answer                                                                                       | None                                                     |
+
+`--recover` lets an operation also start from `inconsistent`. When it succeeds, it closes the records of the
+operations that stopped. `init` takes no `--recover`: a target that gives no answer, or whose objects disagree, never
+starts a first deployment.
+
+Each operation of a runner takes the rollout lock of its target (`rollout-<deploy-id>-<env>`, no wait) first, then
+reads the state, plans and records the plan before its first change. It writes a record under the state root, in
+`lifecycle/operations/<deploy-id>/<env>/`: the plan and its digest, the lock it holds, each stage, and the end.
+
+- **One plan, under the lock.** `sync`, `deploy`, `promote`, `instance`, `instance-promote` and `stop --deploy-id`
+  read the target only under the lock. A plan made before it is never the authority of a change.
+- **Scopes.** The lock of a deployment also serializes its instance families and every host route they share: an
+  instance runner takes the lock of its parent deployment. `promote --all` is one transaction for each target, in the
+  order of the deploy IDs: it stops at the first target that fails, and each target reports its own result. The
+  bootstrap takes `cluster-bootstrap-<env>`, and each first deployment takes the lock of its target.
+- **Holder and generation.** A lock is a host lock that the kernel frees when its holder ends: no clock expires it.
+  Each scope has a record in `lifecycle/locks/` with its generation, the operation that holds it, its owner and its
+  release time. An operation runs no stage once its scope names another generation.
+- **Dry run.** `--dry-run` takes no lock and writes no record and no descriptor. Its plan carries `observedAt` and
+  `snapshotNotReserved: true`: an execution reads the target again and can find another state.
+- `stop <names>` with literal Deployment names names no target: it takes no lock.
+
+| Record state                           | Meaning                                                  |
+| -------------------------------------- | -------------------------------------------------------- |
+| `planned`                              | No stage that changes the target started                 |
+| `running`                              | A stage that changes the target started                  |
+| `succeeded`                            | Every stage ended                                        |
+| `failed-before-change`                 | It stopped and changed nothing                           |
+| `partial`                              | It stopped after a change and restored nothing           |
+| `rollback-started`, `rolled-back`      | It restored what it changed                              |
+| `rollback-failed`, `recovery-required` | It could not restore the target: an operator examines it |
+
+`succeeded`, `failed-before-change` and `rolled-back` close a record. Every other end keeps the target
+`inconsistent` until an operation with `--recover` succeeds.
+
+The stored plan flags of `template-deploy` (`--plan`, `--execute`, `--deploy-plan`) are stages of a release
+plan. They select no deployment operation.
+
+The table shows the positional paths that earlier versions took, and the command that replaces each one.
+
+| Earlier command                               | Command                                                                                         |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `template-deploy sync-engine-cyberia`         | `template-deploy --cd --deploy-id dd-cyberia --sync`                                            |
+| `template-deploy init-engine-core`            | `template-deploy --cd --deploy-id dd-core --init`                                               |
+| `template-deploy sync-engine-cyberia --build` | `template-deploy --cd --deploy-id dd-cyberia --sync --build-bundle`                             |
+| `template-deploy --deploy --plan-id <id>`     | `template-deploy --deploy-plan --plan-id <id>`                                                  |
+| `ssh-deploy engine-core`                      | `ssh-deploy --deploy-id dd-core --deployment <id>`                                              |
+| `ssh-deploy sync-engine-core`                 | `ssh-deploy --deploy-id dd-core --sync`                                                         |
+| `ssh-deploy init-engine-core`                 | `ssh-deploy --deploy-id dd-core --init`                                                         |
+| `ssh-deploy --deploy-id dd-core --test`       | `ssh-deploy --deploy-id dd-core --engine-workflow`                                              |
+| `template-deploy --plan --environment <e>`    | `template-deploy --plan --env <e>`                                                              |
+| `promote dd-core,production,2`                | `promote --deploy-id dd-core --env production --traffic <colour>`                               |
+| `promote dd,production`                       | `promote --all --env production --traffic <colour>`                                             |
+| `instance-promote dd-cyberia,mmo-server`      | `instance-promote --deploy-id dd-cyberia --instance-id mmo-server --env <e> --traffic <colour>` |
+| `instance dd-cyberia,mmo-server,3`            | `instance --deploy-id dd-cyberia --instance-id mmo-server --env <e> --replicas 3`               |
+| `sync --deploy-id dd-core --dev`              | `sync --deploy-id dd-core --env development`                                                    |
+| `sync --deploy-id dd-core --build`            | `sync --deploy-id dd-core --env <e> --render-only --replicas <n>`                               |
 
 ---
 
@@ -143,19 +331,19 @@ node bin new --deploy-id dd-my-app --build
 node bin new --deploy-id dd-my-app --purge
 ```
 
-| Option                    | Description                                                                        |
-| ------------------------- | ---------------------------------------------------------------------------------- |
-| `--deploy-id <id>`        | Create deployment ID configuration and env files (format: `dd-<conf-id>`)          |
-| `--cluster`               | Create the base cluster deploy folder from `underpost.cluster.config.js`           |
-| `--sub-conf <type>`       | Create sub-configuration files (`client`, `server`)                                |
-| `--build`                 | Build deployment to pwa-microservices-template                                     |
-| `--build-repos`           | Create deployment ID repositories (`engine-<conf-id>`, `engine-<conf-id>-private`) |
-| `--clean-template`        | Clean the build directory                                                          |
-| `--sync-conf`             | Sync configuration to private repositories                                         |
-| `--purge`                 | Remove deploy ID and all related files                                             |
-| `--dev`                   | Development CLI context                                                            |
-| `--default-conf`          | Write the conf manifest of `--deploy-id` or of `--conf-workflow-id`                |
-| `--conf-workflow-id <id>` | Custom configuration workflow ID                                                   |
+| Option                    | Description                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `--deploy-id <id>`        | Create deployment ID configuration and env files (format: `dd-<conf-id>`)                 |
+| `--cluster`               | Create the base cluster deploy folder from `underpost.cluster.config.js`                  |
+| `--sub-conf <type>`       | Create sub-configuration files (`client`, `server`)                                       |
+| `--build`                 | Build deployment to pwa-microservices-template                                            |
+| `--build-repos`           | Create deployment ID repositories (`engine-<conf-id>`, `engine-<conf-id>-config-private`) |
+| `--clean-template`        | Clean the build directory                                                                 |
+| `--sync-conf`             | Sync configuration to private repositories                                                |
+| `--purge`                 | Remove deploy ID and all related files                                                    |
+| `--dev`                   | Development CLI context                                                                   |
+| `--default-conf`          | Write the conf manifest of `--deploy-id` or of `--conf-workflow-id`                       |
+| `--conf-workflow-id <id>` | Custom configuration workflow ID                                                          |
 
 The `package.json` of a deploy ID comes from `node bin package --sync`, which merges the engine manifest with the product catalog of the deploy ID.
 
@@ -181,7 +369,7 @@ When `--deploy-id dd-my-app` is used with `--cluster`, the engine creates:
 When `--build-repos` is used, the engine creates two repositories:
 
 - `engine-my-app` (public deployment repo)
-- `engine-my-app-private` (private configuration repo)
+- `engine-my-app-config-private` (private configuration repo)
 
 Database backups go to the object store, never to a repository: see
 [DB and Backup Management](../how-to/manage-databases-and-backups.md).
@@ -232,7 +420,7 @@ the node's own configuration, which `node bin host load` owns.
 
 **Command:** `npm run dev [deploy-id] [sub-conf]`
 
-Starts the server in development mode through `src/dev.js`.
+Starts the server in development mode through `packages/underpost-cli/src/dev/watch.js`.
 The server restarts when a `.js`, `.mjs`, `.cjs` or `.json` file under `src/` changes.
 This includes client components and API sources. Each restart rebuilds the client before the runtime starts.
 Separate API mode (`npm run dev:api`) excludes `src/client/`; use `npm run dev:client` for client rebuilds.
@@ -299,45 +487,33 @@ separate processes.
 
 ---
 
-## Cluster Build
-
-**Command:** `node bin run cluster-build [path] [options]`
-
-Full cluster build: clean → template-deploy → env clean → update default configs for all deployments in `dd.routes`.
-
-```bash
-node bin run cluster-build
-node bin run cluster-build cmt
-node bin run cluster-build --node-name worker-01
-```
-
-- `path=cmt` commits changes to engine and engine-private repositories.
-- `--node-name <name>` targets a specific node.
-
----
-
 ## Template Deploy
 
-**Command:** `node bin run template-deploy [path] [options]`
+**Command:** `node bin run template-deploy [options]`
 
-Two modes with separate responsibilities. The procedure is in
-[the development lifecycle](../../underpost/lab-notes/github-development-lifecycle.md).
+The publication and build pipeline. It takes no positional path, and it refuses each option that its mode does
+not use. The procedure is in [the development lifecycle](../../underpost/lab-notes/github-development-lifecycle.md).
 
-**Deploy mode** publishes `master`. It pushes `engine-private` to its private repository and the engine,
+**Publish mode** publishes `master`. It pushes `engine-private` to its private repository and the engine,
 then dispatches `npmpkg.ci.yml`, which builds `pwa-microservices-template` and then every
-`engine-<conf-id>` CI. The optional `path` uses the `engine-<conf-id>` repo name pattern: `sync-` also
-dispatches the CD `sync-and-deploy` of that conf after its build, and `init-` the CD `init`.
+`engine-<conf-id>` CI. It requests no CD.
+
+`--cd --deploy-id <id>` adds one CD request. After its build, the engine CI of that deployment dispatches its CD
+workflow with one [deployment operation](#deployment-targets-and-operations): `--sync` or `--init`. A deploy of a
+verified deployment publishes nothing: it is an `ssh-deploy --deployment <id>`. A build or a push that fails
+dispatches no CD.
 
 ```bash
-node bin run template-deploy
-node bin run template-deploy --force
-node bin run template-deploy sync-engine-core
-node bin run template-deploy sync-engine-cyberia --build
-node bin run template-deploy init-engine-core
+node bin run template-deploy                                      # pipeline only, no CD
+node bin run template-deploy --cd --deploy-id dd-cyberia --sync   # pipeline, then sync-and-deploy
+node bin run template-deploy --cd --deploy-id dd-core --init      # pipeline, then init
+node bin run template-deploy --cd --deploy-id dd-core --sync --dry-run   # prints each step, changes nothing
 ```
 
 It stops on any branch other than the default branch, and it refuses an `engine-private` origin that
-is not private.
+is not private. It resolves the target before it reads GitHub or pushes. When the push succeeds and the dispatch
+fails, it reports the publication as complete and the dispatch as failed. The same command again pushes nothing
+and sends the dispatch.
 
 **Pull request mode** publishes the checked out development branch (`feat/`, `chg/`, `fix/`, `chore/`,
 `exp/`) and opens or updates its pull request into the default branch. It pushes no default branch and
@@ -346,18 +522,26 @@ no private configuration, and dispatches no workflow: the merge into `master` st
 ```bash
 node bin run template-deploy --pr --issue 123 --dry-run
 node bin run template-deploy --pr --issue 123
-node bin run template-deploy --pr --issue underpost/cyberia-server#45 --keep-issue-open
+node bin run template-deploy --pr --issue underpostnet/cyberia-server#45 --keep-issue-open
 ```
 
-| Option              | Description                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------------- |
-| `--pr`              | Pull request mode; takes no `path` and no `--build`                                               |
-| `--issue <ref>`     | With `--pr`: the open Issue, `123`, `owner/repo#123` or its URL                                   |
-| `--keep-issue-open` | With `--pr`: `Refs` instead of `Closes`, for one step of a development                            |
-| `--dry-run`         | With `--pr`: runs every check and reads GitHub, writes nothing                                    |
-| `--force`           | Replaces a remote branch only while it holds what the checkout last fetched (lease)               |
-| `--from-n-commit`   | Deploy mode: how many latest commits the change summary covers (default: 1)                       |
-| `--build`           | Deploy mode, with `sync-engine-<conf-id>`: pushes the pre-built client bundle before the dispatch |
+**Stored plan modes** (`--plan`, `--execute`, `--deploy-plan`) run one stage of a
+[source release](../explanation/source-releases.md) plan. `--deploy-plan` checks a validation deployment of a
+stored plan; it is not the `deploy` operation.
+
+| Option              | Description                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------- |
+| `--cd`              | Publish mode: requests a CD of `--deploy-id` after the build; takes `--deploy-id`                        |
+| `--deploy-id <id>`  | With `--cd`: the runtime deployment; with `--plan` or `--deploy-plan`: the deploy id of the plan         |
+| `--sync`            | With `--cd`: the `sync-and-deploy` operation; not with `--init`                                          |
+| `--init`            | With `--cd`: the `init` operation; not with `--sync`                                                     |
+| `--build-bundle`    | With `--cd`: builds the client bundle of `--deploy-id` on this host and publishes it before the dispatch |
+| `--from-n-commit`   | Publish mode: how many latest commits the change summary covers (default: 1)                             |
+| `--pr`              | Pull request mode; takes no CD, target, operation or stored plan option                                  |
+| `--issue <ref>`     | With `--pr`: the open Issue, `123`, `owner/repo#123` or its URL                                          |
+| `--keep-issue-open` | With `--pr`: `Refs` instead of `Closes`, for one step of a development                                   |
+| `--dry-run`         | Publish mode: prints each push and each dispatch, sends none. With `--pr`: reads GitHub, writes nothing  |
+| `--force`           | Replaces a remote branch only while it holds what the checkout last fetched (lease)                      |
 
 ---
 
@@ -370,29 +554,29 @@ Brings a node's engine checkout and its private configuration to the tip of thei
 ```bash
 node bin run pull
 node bin run pull underpostnet/engine-lampp
-node bin run pull underpostnet/engine-test-lampp
+node bin run pull underpostnet/engine-lampp-private
 ```
 
 Only the source repository is named. The private configuration repository is derived from the conf id the two share, so the pair can never drift apart:
 
-| `source-repo`                    | Engine checkout                  | Private configuration               |
-| -------------------------------- | -------------------------------- | ----------------------------------- |
-| _(omitted)_                      | `<owner>/engine`                 | `<owner>/engine-private`            |
-| `underpostnet/engine-lampp`      | `underpostnet/engine-lampp`      | `underpostnet/engine-lampp-private` |
-| `underpostnet/engine-test-lampp` | `underpostnet/engine-test-lampp` | `underpostnet/engine-lampp-private` |
+| `source-repo`                       | Engine checkout                     | Private configuration                      |
+| ----------------------------------- | ----------------------------------- | ------------------------------------------ |
+| _(omitted)_                         | `<owner>/engine`                    | `<owner>/engine-private`                   |
+| `underpostnet/engine-lampp`         | `underpostnet/engine-lampp`         | `underpostnet/engine-lampp-config-private` |
+| `underpostnet/engine-lampp-private` | `underpostnet/engine-lampp-private` | `underpostnet/engine-lampp-config-private` |
 
 The owner is taken from the reference, which may be an `owner/repo` slug or a full clone URL.
 
-Both checkouts are **replaced**, not merged — the same git steps `underpost sync` and the fleet sync run, so a node reached by `run pull` and a node reached by `underpost wireguard --sync` land on the same commit by the same operation. A node that moved onto a test source repo comes back without being reprovisioned, and one that drifted onto commits of its own is brought back rather than refused by a fast-forward pull.
+Both checkouts are **replaced**, not merged — the same git steps `underpost sync` and the fleet sync run, so a node reached by `run pull` and a node reached by `underpost wireguard --sync` land on the same commit by the same operation. A node that moved onto a private source repo comes back without being reprovisioned, and one that drifted onto commits of its own is brought back rather than refused by a fast-forward pull.
 
 | Option                         | Description                                                                                                    |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | `--repo-engine-private <repo>` | Private configuration repository to check out, as `owner/repo` or a clone URL. Overrides the derivation above. |
 
-`--repo-engine-private` is for a conf repository the pairing cannot name — one whose name does not follow `engine-<conf-id>-private`, or one that lives under a different owner:
+`--repo-engine-private` is for a conf repository the pairing cannot name — one whose name does not follow `engine-<conf-id>-config-private`, or one that lives under a different owner:
 
 ```bash
-node bin run pull underpostnet/engine-test-lampp --repo-engine-private underpostnet/engine-core-private
+node bin run pull underpostnet/engine-lampp-private --repo-engine-private underpostnet/engine-core-config-private
 ```
 
 `underpost edge --sync` takes the same two flags, `--repo-engine` and `--repo-engine-private`, and resolves the pair identically.
@@ -402,12 +586,12 @@ node bin run pull underpostnet/engine-test-lampp --repo-engine-private underpost
 `deploy/lib/host.sh` exposes `ENGINE_SRC_REPO` and `ENGINE_SRC_PRIVATE_REPO` for this. Set them before calling `prepare_host`, or pass them as its second and third arguments:
 
 ```bash
-ENGINE_SRC_REPO=underpostnet/engine-test-lampp
-ENGINE_SRC_PRIVATE_REPO=underpostnet/engine-core-private
+ENGINE_SRC_REPO=underpostnet/engine-lampp-private
+ENGINE_SRC_PRIVATE_REPO=underpostnet/engine-core-config-private
 prepare_host "$ENGINE_ROOT"
 
 # or, per call
-prepare_host "$ENGINE_ROOT" underpostnet/engine-test-lampp underpostnet/engine-core-private
+prepare_host "$ENGINE_ROOT" underpostnet/engine-lampp-private underpostnet/engine-core-config-private
 ```
 
 Both are resolved in one order, most specific first:
@@ -422,23 +606,23 @@ Both keys are listed in `.env.example`.
 
 ### Shared deploy constants
 
-Everything more than one deploy script needs lives in `deploy/lib/config.sh`, which `lib/host.sh`
-and `lib/state.sh` both source. No script assigns any of them:
+`deploy/lib/config.sh` holds each value that more than one deploy script needs. `lib/host.sh` and `lib/state.sh`
+source it. No script assigns one of them:
 
 | Name                  | What it names                                              |
 | --------------------- | ---------------------------------------------------------- |
 | `ENGINE_ROOT`         | The engine checkout every step runs in.                    |
-| `HOST_NODE`           | The machine the deploy runs from.                          |
-| `WORKER_NODE`         | The second node deploys are pinned to.                     |
-| `INGRESS_NODE`        | The node carrying the shared host-network ingress.         |
 | `DEPLOY_SSH_KEY_PATH` | The key the sync and instance steps ship volume data with. |
-| `DEPLOY_WP_IMAGE`     | The published image the WordPress deploys run.             |
 
-Each resolves from the environment first, so a run is retargeted without editing a script:
+Each one resolves from the environment first:
 
 ```bash
-WORKER_NODE=other-node bash deploy/dd-test/sync-deploy.sh
+ENGINE_ROOT=/srv/engine bash deploy/target.sh dd-test state
 ```
+
+No script names a Kubernetes node, an image or a pod count. `cluster_placement` of `deploy/lib/host.sh` reads the
+node groups of `engine-private/deploy/conf.cluster.json` and exports them as `UNDERPOST_NODES_<CATEGORY>`. The
+image of a deployment comes from its build strategy, and the pod count from its rollout profile.
 
 A script declares only what belongs to its own deploy, in one block under the `source` lines:
 `DEPLOY_ID`, then `DEPLOY_ENV`, `TARGET_NODE`, `DEPLOY_IMAGE`, and the source repositories.
@@ -450,65 +634,153 @@ so the value is held once and the flag follows the command being driven.
 
 ## SSH Deploy
 
-**Command:** `node bin run ssh-deploy <path> [options]`
+**Command:** `node bin run ssh-deploy --deploy-id <id> [options]`
 
-Deploys via SSH using commit tags pushed to the engine repository. The `path` argument uses the `engine-<conf-id>` repo name pattern. The commit tag format is `cd ssh-<path>`.
+The CD-only dispatch. It dispatches the CD workflow of one deployment with one
+[deployment operation](#deployment-targets-and-operations): its jobs reach the host over SSH and run the host
+script of the operation. It pushes no source and no configuration, and it builds nothing. It takes no positional
+path and no `--cd`.
 
 ```bash
-node bin run ssh-deploy engine-core
-node bin run ssh-deploy engine-cyberia
-node bin run ssh-deploy sync-engine-core --dev
-node bin run ssh-deploy sync-engine-cyberia --force
+node bin run ssh-deploy --deploy-id dd-cyberia --deployment <id>          # deploy: one verified deployment
+node bin run ssh-deploy --deploy-id dd-cyberia --sync                      # sync-and-deploy
+node bin run ssh-deploy --deploy-id dd-core --init                         # init
+node bin run ssh-deploy --deploy-id dd-core --sync --dry-run               # prints the dispatch, sends nothing
 ```
 
-| Option    | Description      |
-| --------- | ---------------- |
-| `--dev`   | Development mode |
-| `--force` | Force push       |
+The workflow runs in the workload source repository (`engine-<conf-id>`), on the default branch that the
+repository reports. Each request starts a new run and prints its URL. A workload source repository receives its CD
+workflow from the build pipeline, so a change to that workflow needs one `template-deploy` before `ssh-deploy`
+can use it. Before the request, and also with `--dry-run`, `ssh-deploy` reads that workflow file on the default
+branch. It refuses a dispatch the file does not take: no file, no manual dispatch, a missing input (a workflow
+published before the `deployment_id` input included), or a value that a choice input does not take. The refusal
+names the repository to publish. An empty input is not sent: the workflow takes its default.
+
+The instance CDs `cyberia-client.cd.yml` and `cyberia-server.cd.yml` are not deployment targets: they declare no
+`deploy_id`, so `ssh-deploy` never dispatches them. Each one runs `deploy/<project>/deploy.sh`, which deploys one
+instance family from its deployment descriptor with `run instance --deployment` and promotes it with
+`run instance-promote --deployment`.
+
+| Option              | Description                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `--deploy-id <id>`  | The runtime deployment; required                                                                      |
+| `--deployment <id>` | The verified deployment a `deploy` reconciles; required by `deploy`, refused by the other operations  |
+| `--sync`            | The `sync-and-deploy` operation; not with `--init`                                                    |
+| `--init`            | The `init` operation; not with `--sync`                                                               |
+| `--engine-workflow` | Dispatches the CD workflow of the engine monorepo, not of the workload source repository              |
+| `--dry-run`         | Prints the target, the operation, the repository, the workflow, the ref and the inputs; sends nothing |
 
 ---
 
 ## Cluster
 
-**Command:** `node bin run cluster [options]`
+**Command:** `node bin run cluster --env <environment> [options]`
 
-Complete cluster initialization: reset → setup → pull images → deploy databases → deploy cache → ingress → certs → services. The runner uses `kubeadm` by default or `k3s` when `--k3s` is specified.
+Bootstraps the cluster of this host: the control plane, the datastores, the ingress stack, then the deployments
+and a last read of each one. The runner uses `kubeadm` by default, or the runtime of `--k3s` or `--kind`.
 
-`node bin run cluster` is the workflow of a whole bring-up: it calls `node bin cluster` once per component,
-then `node bin tls reconcile`. `node bin cluster` creates or resets one cluster runtime (`--kubeadm`,
-`--k3s`, Kind with `--dev`) and installs one component per flag (`--mongodb`, `--gateway-api`,
-`--cert-manager`, …).
+`node bin run cluster` is the workflow of a whole bring-up. It calls `node bin cluster` once for each component.
+`node bin cluster` creates or resets one cluster runtime (`--kubeadm`, `--k3s`, `--kind`) and installs one
+component for each flag (`--mongodb`, `--gateway-api`, `--cert-manager`, …).
 
-`--dev` means three things, and no more: the development environment when the command names no `--env`
-(`--dev` with another `--env` is refused); this checkout (`node bin`) instead of the global install; and,
-where a command acts on node runtimes without `--kind`, `--kubeadm` or `--k3s`, Kind instead of kubeadm.
-It selects no kubeconfig context: the context comes from `environments.development.context` or
-`--context`. Two of `--kind`, `--kubeadm` and `--k3s` are refused, except by `image`, which loads one
-archive into each runtime it names.
+**The bootstrap is not destructive.** It removes no cluster and no data unless the operator gives `--reset`. No
+stage drops, imports or restores a database, with or without `--reset`. `--dry-run` prints the target and the
+stages, and changes nothing. A destructive stage is marked `(DESTRUCTIVE)`.
 
 ```bash
-node bin run cluster
-node bin run cluster --deploy-id dd-core,dd-cyberia
-node bin run cluster --runtime-image lampp --deploy-id dd-core,dd-cyberia,dd-lampp
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server --dev
-node bin run cluster --dev
-node bin run cluster --k3s
+node bin run cluster --env production --dry-run
+node bin run cluster --env production --deploy-id dd-core,dd-cyberia
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server
+node bin run cluster --env production --k3s
+node bin run cluster --env production --resume <operation-id>
 ```
 
-**Inputs are flags:** `--runtime-image` defaults to `express` (valid values: `express`, `lampp`), `--deploy-id` takes a comma-separated list of `dd-<conf-id>` ids or the `dd` meta id and defaults to the `dd.routes` contents. When the runtime image is `lampp`, a MariaDB statefulset is additionally deployed alongside MongoDB. `--instance-id` names custom instances to deploy — see [Custom instances](#custom-instances).
+**Inputs are flags.** `--env` is required: `--dev` is refused. `--deploy-id` takes a comma-separated list of
+`dd-<conf-id>` ids and defaults to the content of `dd.routes`. Each id must be a deployment of the configuration.
+`--instance-id` names custom instances to deploy: see [Custom instances](#custom-instances). The runner takes no
+`--replicas`: each deployment starts with the pods its rollout profile declares.
 
-| Option                | Description                                                     |
-| --------------------- | --------------------------------------------------------------- |
-| `--dev`               | Development environment (its TLS policy + `/etc/hosts` mapping) |
-| `--namespace <name>`  | Kubernetes namespace (default: `default`)                       |
-| `--kubeadm`           | Kubeadm cluster (default)                                       |
-| `--k3s`               | K3s cluster                                                     |
-| `--gateway-class <n>` | GatewayClass to provision (default: `eg`)                       |
-| `--disable-http3`     | Omit the QUIC/HTTP3 listener config and the `Alt-Svc` header    |
+**The catalog selects the datastores.** MongoDB and Valkey always start. A product catalog adds a datastore with
+`capabilities.datastores` (`dd-lampp` declares `mariadb`) and an IPFS node with `capabilities.ipfs`. The runner takes
+no `--runtime-image`.
+
+**Stages.** The run is one operation under a host lock (`cluster-bootstrap-<environment>`). Each stage is recorded
+when it starts and when it ends.
+
+| Order | Stage                                               | Environment        | What it does                                                                                |
+| ----- | --------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- |
+| 1     | `target`                                            | all                | Reads the context, the API server and the UID of `kube-system`                              |
+| 2     | `prerequisites`                                     | all                | Checks the commands the control plane starts from; a missing one refuses                    |
+| 3     | `reset`                                             | with `--reset`     | Removes the cluster runtime of the host                                                     |
+| 4     | `control-plane`                                     | all                | Starts the control plane, or keeps the one that runs                                        |
+| 5     | `mongodb`, `ipfs`, each catalog datastore, `valkey` | all                | Starts each datastore on the volumes the host holds                                         |
+| 6     | `ingress`                                           | all                | Installs the configured routing provider                                                    |
+| 7     | `cert-manager`                                      | production         | Starts cert-manager                                                                         |
+| 8     | `first-deployment:<deploy-id>`                      | all                | The `init` of the rollout: its own lock, record and descriptor, its fallback proof, its TLS |
+| 8     | `instances:<deploy-id>`                             | other environments | The instance rollout of each instance, after its parent: its own descriptor                 |
+| 9     | `gateway-report`                                    | Gateway API        | Reports the data plane                                                                      |
+| 10    | `verify`                                            | all                | Reads the state of every deployment; a deployment that does not serve fails the run         |
+
+A production instance deploys from the deployment of its release: the bootstrap records `instances:<deploy-id>` as
+skipped, with that reason.
+
+**Operation record.** The record holds the user and the process that started the run, the cluster identity (host,
+environment, runtime, context, API server, cluster fingerprint and namespaces), the digest of the plan, the
+revision of the engine checkout and of the private configuration, the digest of the catalogs, each stage with its
+output, and the cause of a stop.
+
+**Resume.** `--resume <operation-id>` runs the same plan again and skips the stages that ended. It is refused when:
+
+- the operation is complete, or is not a bootstrap of this environment;
+- the flags give another plan;
+- the engine checkout, the private configuration or a catalog changed after the operation started;
+- the context, the API server or the cluster fingerprint is not the one the last finished stage recorded.
+
+A reset that ended never runs again. A reset that did not run takes a new confirmation.
+
+**Reset.** `--reset` adds one destructive stage: `reset` removes the cluster runtime of the host. It runs no data
+operation: each datastore starts on the volumes the reset keeps. To replace a database with its backup, run
+`node bin db <deploy-id> --import` as a separate operation.
+
+- `--reset --dry-run` prints what the reset removes and keeps, the datastores that start again, and the token.
+- `--confirm-reset <token>` takes that token. The token is a digest of the cluster identity and of the plan:
+  another host, context, cluster, environment or plan gives another token. The name of the host is not a token.
+- A reset of the production environment is refused. It runs only with `--allow-production-reset` and the token.
+- The runner reads the cluster again at the `reset` stage. A cluster that is not the one the token names stops the
+  run before the removal.
+- A Kind reset deletes one cluster: `node bin cluster --reset --kind --kind-cluster <name>`. The current context must
+  be `kind-<name>`, the host must have that cluster, and the context must reach the API server Kind gives for it.
+  With no such proof the reset is refused. No command deletes every Kind cluster of the host.
+
+| Runtime   | A reset removes                                                                                                                                   | A reset keeps                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `kubeadm` | The control plane and etcd, the kubelet, CNI and kubeadm state, the kubeconfig directory, the unused images and volumes of the container runtimes | The data of each hostPath PersistentVolume                                                            |
+| `kind`    | The one Kind cluster the current context `kind-<name>` names, with the data of its node containers                                                | Every other Kind cluster, each kubeconfig file, the images and caches, the host paths the nodes mount |
+| `k3s`     | The K3s server, its datastore, the local volumes of its state directory, the kubeconfig directory, the unused images and volumes                  | Nothing                                                                                               |
+
+```bash
+node bin run cluster --env development --reset --dry-run
+node bin run cluster --env development --reset --confirm-reset <token>
+```
+
+| Option                           | Description                                                                   |
+| -------------------------------- | ----------------------------------------------------------------------------- |
+| `--env <environment>`            | `production`, `development` or `test`; required                               |
+| `--deploy-id <ids>`              | The deployments to start; default: `dd.routes`                                |
+| `--instance-id <ids>`            | The custom instances to start                                                 |
+| `--kubeadm` / `--k3s` / `--kind` | Cluster runtime (default: `kubeadm`)                                          |
+| `--namespace <name>`             | Kubernetes namespace override                                                 |
+| `--gateway-class <n>`            | GatewayClass to provision (default: `eg`)                                     |
+| `--disable-http3`                | Omit the QUIC/HTTP3 listener config and the `Alt-Svc` header                  |
+| `--reset`                        | Adds the destructive `reset` stage; takes `--confirm-reset`                   |
+| `--confirm-reset <token>`        | The token `--reset --dry-run` prints; required by `--reset`                   |
+| `--allow-production-reset`       | The second approval of a production reset                                     |
+| `--resume <operation-id>`        | Skips the stages that ended in that operation, on the same cluster and source |
+| `--dry-run` / `--json`           | Prints the plan and changes nothing / prints one JSON document                |
 
 ### Host prerequisites
 
-`node bin cluster --init-host` installs the base packages (`scripts/rocky-setup.sh`), the tools of a
+`node bin cluster --init-host` installs the base packages (`packages/underpost-cli/scripts/rocky-setup.sh`), the tools of a
 cluster runtime, and SOPS and Age. `--kubeadm` or `--k3s` selects the tools of that runtime. Without
 them, the command installs the tools of every runtime. `--uninstall-host` removes the same tools and the
 host configuration of the runtimes.
@@ -523,7 +795,7 @@ host configuration of the runtimes.
 | `helm`       | kind, kubeadm, k3s | The pinned Helm release binary                                       |
 | `snapd`      | kind, kubeadm, k3s | `snapd` and its socket                                               |
 
-`src/server/ops/host-tooling.js` holds the table. The Kubernetes and CRI-O repositories use one
+`packages/underpost-cli/src/server/ops/host-tooling.js` holds the table. The Kubernetes and CRI-O repositories use one
 Kubernetes minor release. A release binary has a pinned version and a pinned SHA-256 for each
 architecture. The command downloads it as the invoking user, checks the SHA-256, installs it in
 `/usr/local/bin` with a link in `/bin`, and checks the version that it reports. Each step is idempotent.
@@ -565,7 +837,7 @@ the privilege boundary.
 On RHEL and Rocky Linux, host configuration keeps SELinux in Enforcing mode. Kubeadm enables containerd SELinux labeling, while K3s installs its policy package and starts with `--selinux`. Because the kubeadm control-plane static pods and tigera-operator are unprivileged (`container_t`), `/etc/kubernetes`, `/var/lib/etcd`, and `/var/lib/calico` get a persistent `container_file_t` mapping before `kubeadm init`; without it the API server, scheduler, controller-manager, and etcd crash-loop on AVC denials reading `pki/sa.key` and the component kubeconfigs, and the Calico rollout stalls on `/var/lib/calico/mtu`. K3s relabels its own trees (`/var/lib/rancher`, `/etc/rancher`, `/var/lib/kubelet`, `/var/lib/cni`) after the installer drops the `k3s-selinux` policy module, and both confined runtimes share the hostPath PV roots (`/data`, `/opt/local-path-provisioner`) with `container_file_t` so unprivileged pods can use their volumes. Kind needs none of this: Docker runs without `--selinux-enabled`, so its node containers are never confined. A node found with SELinux Disabled (some LXD guest images ship that way) has an unlabeled filesystem, so `/.autorelabel` is scheduled instead of flipping it straight to Enforcing — the switch completes on the next boot. Diagnose deployment denials with:
 
 ```bash
-sudo scripts/audit-selinux.sh --since boot
+sudo packages/underpost-cli/scripts/audit-selinux.sh --since boot
 sudo ausearch -m AVC,USER_AVC,SELINUX_ERR -ts recent -i
 ```
 
@@ -586,29 +858,32 @@ A transient timer, `underpost-ipv4-revert-<interface>`, restores the previous pr
 
 A pinned address stops renewing its DHCP lease, so the DHCP server can lease it to another device. Reserve the address for the interface's MAC address on the DHCP server, or remove it from the DHCP range.
 
-### What `--dev` sets up on its own
+### What a development bootstrap sets up
 
-The dev cluster is a single command — there are no extra flags to remember, because everything the browser needs is derived from `conf.server.json` and applied by the runner itself:
+The development cluster is one command. Everything the browser needs comes from `conf.server.json`, and the runner
+applies it:
 
 ```bash
-node bin run cluster --deploy-id dd-cyberia --dev
+node bin run cluster --env development --deploy-id dd-cyberia
 ```
 
 - **The routing provider of `development`** decides the stack: `environments.development.routing.provider` of `conf.cluster.json`, `gateway-api` (Envoy Gateway) or `contour`.
 - **HTTP/3 (QUIC) is on by default**, alongside HTTP/2 and HTTP/1.1. Each route advertises it with `Alt-Svc: h3=":443"`, and one `ClientTrafficPolicy` targets every hostname-scoped HTTPS listener in the merged data plane. QUIC has no cleartext transport, so this only exists where TLS does.
-- **TLS follows the policy of `development`**; with `{"mode": "self-signed"}` it is locally trusted. `node bin tls reconcile` issues a certificate for every host the deploy declares from `scripts/ssl.sh` (mkcert, which installs its root CA into the system and NSS trust stores), keeps it in the development TLS root, and applies it as a `kubernetes.io/tls` secret named after the host.
+- **TLS follows the policy of `development`**; with `{"mode": "self-signed"}` it is locally trusted. `node bin tls reconcile` issues a certificate for every host the deploy declares from `packages/underpost-cli/scripts/ssl.sh` (mkcert, which installs its root CA into the system and NSS trust stores), keeps it in the development TLS root, and applies it as a `kubernetes.io/tls` secret named after the host.
 - **`/etc/hosts` is mapped** for those same hosts in a single rewrite, so `https://www.cyberiaonline.com` resolves to the local data plane. In development Envoy binds 80/443 on the host network, so no port-forward is involved.
 - **The gateway static tier is seeded** with each deploy's status pages and intercepted contexts before the routes are applied. See [Gateway infrastructure service](#gateway-infrastructure-service).
 
-The runner now has an explicit no-backend checkpoint before any application Deployment YAML is applied:
+Each deployment starts through the first deployment of the rollout (`run sync --init`), as in production: under the
+rollout lock of its target, with an ephemeral descriptor. Before any application Deployment of a target that serves
+nothing, its `gateway` and `fallback` stages:
 
-1. Wait for the shared `underpost-gateway` Deployment.
-2. Build SSR documents on the host, place every configured PWA context and instance status page, and fail if any declared asset is missing.
-3. Install and validate the Nginx host blocks, then apply parent and selected-instance Gateway/HTTPRoute objects with application Services deliberately absent.
-4. Run `gateway-status`, then request every configured fallback over HTTPS. The response must keep a 502/503/504 status and its body hash must match the configured maintenance/custom-status document.
-5. Only after that checkpoint passes, apply workload manifests with `--disable-update-proxy`; instance pods still wait for the parent gRPC workload to become Ready.
+1. Wait for the shared `underpost-gateway` Deployment, and place each status page of the target.
+2. Publish the route of the colour with its Service deliberately absent, then request every configured fallback over HTTPS. The response must keep a 502/503/504 status and its body hash must match the configured maintenance/custom-status document.
+3. Only then apply the workload with `--disable-update-proxy`, wait for its readiness and route it.
 
-The runner calls `run gateway-status` again at the end, so the workflow verifies both the deliberate fallback state and the completed runtime state.
+The instances of a deployment start after it (stage `instances:<deploy-id>`): each instance rollout proves the
+fallback of its own routes the same way, then waits for the parent gRPC workload. The runner inspects the Gateway
+again at the end (stage `gateway-report`).
 
 ### Gateway infrastructure service
 
@@ -681,7 +956,7 @@ Installing one stack no longer breaks the other. `--contour` on a cluster that a
 
 `underpost-ingress` owns the node's ports and hands each connection to the data plane that has a route object for that hostname. Both data planes are moved off the host: Contour's `hostPort` claim is released (the DaemonSet is patched, not deleted, so it keeps serving through its ClusterIP), and the Envoy Gateway `EnvoyProxy` is re-applied without `hostNetwork`. Neither is uninstalled, and neither has to be.
 
-Application placement and edge placement are independent. `run instance --node-name worker-01` and `deploy --node worker-01` move only that application; route publication preserves the node already running `underpost-ingress`. To explicitly recover or relocate the public listener, use `node bin run ingress-refresh <public-node> --kubeadm` (or `--ingress-node <public-node>`). The command waits for the replacement ingress to become Ready before migration may delete the old route kind. Its Nginx image uses `IfNotPresent`, so restarting on an edge node with the image cached does not require Docker Hub access.
+Application placement and edge placement are independent. `run instance --node-name worker-01` and `deploy --node worker-01` move only that application; route publication preserves the node already running `underpost-ingress`. To explicitly recover or relocate the public listener, use `node bin ingress refresh --apply --ingress-node <public-node>`. The command waits for the replacement ingress to become Ready before migration may delete the old route kind. Its Nginx image uses `IfNotPresent`, so restarting on an edge node with the image cached does not require Docker Hub access.
 
 It is a distinct workload from `underpost-gateway`, and the two sit on opposite sides of the data plane: `underpost-ingress` is in front of Contour and Envoy Gateway, while `underpost-gateway` is a backend they route to for status pages and intercepted contexts.
 
@@ -701,24 +976,24 @@ Single-stack installs are unchanged: with only one data plane present the old be
 
 ```bash
 # One instance of one deploy
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server --dev
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server
 
 # Several, across several deploys
-node bin run cluster --deploy-id dd-cyberia,dd-core --instance-id mmo-server,mmo-client,worker --dev
+node bin run cluster --env development --deploy-id dd-cyberia,dd-core --instance-id mmo-server,mmo-client,worker
 
 # A single variant rather than the whole family
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server-forest --dev
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server-forest
 ```
 
 An instance belongs to a deploy through that deploy's own `conf.instances.json` — nothing else relates the two. Each requested id is resolved against every deploy in the list, and only runs where it is declared; an id no deploy declares is reported as a warning rather than silently skipped. Naming a template id (`mmo-server`) selects its whole variant family, exactly as `run instance` resolves it.
 
-**Ordering.** Instance static documents, Nginx host blocks and HTTPRoutes are bootstrapped before any application pod, so the instance hostname already returns its configured document while its Service does not exist. The instance pod itself is still deployed _after_ its parent workload is Ready: it reads world configuration over the parent's gRPC ClusterIP at boot. Each id is then handed to [`run instance`](#cluster) whole, which owns variant expansion, the new blue/green colour, the readiness gate and the final atomic promotion; the pre-existing route keeps serving fallback until that promotion.
+**Ordering.** Instance static documents, Nginx host blocks and HTTPRoutes are bootstrapped before any application pod, so the instance hostname already returns its configured document while its Service does not exist. The instance pod itself is still deployed _after_ its parent workload is Ready: it reads world configuration over the parent's gRPC ClusterIP at boot. Each id then goes to the instance rollout whole, with one pod for each instance. The rollout owns variant expansion, the new blue/green colour, the readiness gate and the final atomic promotion; the pre-existing route keeps serving fallback until that promotion.
 
 **Environment.** Instance hosts share the deploy's environment rather than getting a parallel one:
 
 | Environment | TLS (`node bin tls reconcile` of the deploy)                 | Hosts                                     |
 | ----------- | ------------------------------------------------------------ | ----------------------------------------- |
-| `--dev`     | self-signed secret per instance host (same `scripts/ssl.sh`) | written into the single `/etc/hosts` pass |
+| development | self-signed secret per instance host (same `packages/underpost-cli/scripts/ssl.sh`) | written into the single `/etc/hosts` pass |
 | production  | cert-manager `Certificate` per instance host                 | resolved by real DNS                      |
 
 `/etc/hosts` is rewritten wholesale, so instance hosts are resolved _before_ any deploy runs and written together with the deploy hosts in one pass — the runner never passes `--etc-hosts` down to `run instance`, which would rewrite the file with only its own hosts.
@@ -745,7 +1020,7 @@ node bin cluster --kubeadm --mongo-express --node-name hp-envy-iso-ram-rocky9
 
 **Credentials follow the storage secret convention.** The client owns none of its own: both the mongod connection and the UI's own session read `mongodb-secret` — the same Secret the StatefulSet consumes — through `secretKeyRef`, never through a literal. The Secret is applied before the workload from the source the environment declares for `mongodb`: the SOPS/Age store (`engine-private/secrets/<environment>/mongodb/credentials.enc.yaml`) when it is `sops`, the origin seed files (`mongodb-username`, `mongodb-password`) when it is `seed`. See [SOPS + Age Secret Management](../how-to/manage-secrets-with-sops.md).
 
-**Auth mode is read from the cluster, not from the flags.** `manifests/mongodb` starts mongod with `--auth`; `manifests/mongodb-4.4` does not. Credentials sent to a server that enforces none are not ignored — the driver still runs SCRAM and the handshake fails — so the deployed StatefulSet's own mongod arguments select the kustomization: `manifests/deployment/mongo-express` with the admin pair, or `manifests/deployment/mongo-express-no-auth`, which drops it and keeps the UI's basic auth. Where no StatefulSet is deployed yet, `--mongodb4` selects the no-auth overlay and everything else the default auth-enabled one.
+**Auth mode is read from the cluster, not from the flags.** `packages/underpost-cli/manifests/mongodb` starts mongod with `--auth`; `packages/underpost-cli/manifests/mongodb-4.4` does not. Credentials sent to a server that enforces none are not ignored — the driver still runs SCRAM and the handshake fails — so the deployed StatefulSet's own mongod arguments select the kustomization: `packages/underpost-cli/manifests/deployment/mongo-express` with the admin pair, or `packages/underpost-cli/manifests/deployment/mongo-express-no-auth`, which drops it and keeps the UI's basic auth. Where no StatefulSet is deployed yet, `--mongodb4` selects the no-auth overlay and everything else the default auth-enabled one.
 
 | Surface    | Value                                                                           |
 | ---------- | ------------------------------------------------------------------------------- |
@@ -762,35 +1037,6 @@ Without `--node-port` the UI stays inside the cluster, which is the intended def
 kubectl port-forward -n default svc/mongo-express-service 8081:8081
 # http://localhost:8081/mongo/
 ```
-
-`node bin run service <deploy-id>,mongo-express-service,<host>,<path>` publishes the same Deployment through a deploy's router instead, and shares this one deploy path.
-
----
-
-## DD Container
-
-**Command:** `node bin run dd-container [path] [options]`
-
-Creates a development container in the cluster for testing.
-
-```bash
-node bin run dd-container
-node bin run dd-container "npm test"
-node bin run dd-container --pod-name my-dev-pod
-node bin run dd-container --image-name custom-image:latest --dev
-node bin run dd-container --host-network
-```
-
-| Option                       | Description                                   |
-| ---------------------------- | --------------------------------------------- |
-| `--pod-name <name>`          | Pod name (default: `underpost-dev-container`) |
-| `--image-name <name>`        | Docker image                                  |
-| `--node-name <name>`         | Target node                                   |
-| `--claim-name <name>`        | PVC name (default: `pvc-dd`)                  |
-| `--volume-host-path <path>`  | Host path (default: `/home/dd`)               |
-| `--volume-mount-path <path>` | Container mount path                          |
-| `--host-network`             | Use host networking                           |
-| `--dev`                      | Development mode (Kind cluster)               |
 
 ---
 
@@ -814,7 +1060,7 @@ node bin image --pull-dockerhub underpost --kind
 
 | Option                           | Description                                                    |
 | -------------------------------- | -------------------------------------------------------------- |
-| `--pull-base`                    | Pull base images and build `rockylinux9-underpost` image       |
+| `--pull-base`                    | Ensure the baseline images on the host                         |
 | `--build`                        | Build a Docker image using Podman                              |
 | `--ls`                           | List all available Underpost Dockerfile images                 |
 | `--rm <image-id>`                | Remove specified image                                         |
@@ -882,18 +1128,42 @@ node bin new --default-conf --conf-workflow-id template
 
 ## Promote
 
-**Command:** `node bin run promote <deploy-config> [options]`
+**Command:** `node bin run promote --deploy-id <id> --env <environment> --traffic <blue|green> [options]`
 
-Blue-green deployment promotion — switches traffic between blue and green environments.
+Routes one deployment, or every routed one, to the colour that the command names. It never selects a colour: the
+same command again changes nothing (`already-serving`). It changes no replica count.
 
 ```bash
-node bin run promote dd-core,production,2
-node bin run promote dd,production,1
-node bin run promote dd-cyberia
-node bin run promote dd-my-app,development
+node bin run promote --deploy-id dd-core --env development --traffic green --kind
+node bin run promote --all --env production --traffic green --kubeadm     # every deployment of dd.routes
+node bin run promote --deployment <deployment-id> --kubeadm               # the candidate colour of a descriptor
+node bin run promote --deployment <deployment-id> --rollback --recover    # its previous colour
+node bin run promote --deploy-id dd-core --env development --traffic green --dry-run --json
 ```
 
-**Config format:** `<deploy-id>,<environment>,<replicas>` — environment defaults to `production`, replicas to `1`. Deploy IDs use the `dd-<conf-id>` format. Use `dd` as deploy-id to promote all deployments listed in `dd.routes`.
+The promotion reads every target before the first change. It refuses a target that is not `initialized` (see
+[Deployment state](#deployment-state)), a colour with no ready endpoint, and a production route change that no
+deployment descriptor proves: the descriptor that deployed the colour, or with `--rollback` the previous deployment of
+the descriptor, verifies the pods first. Each target is one operation: it takes the rollout lock of the target, then
+reads it and plans; a target that already serves the colour ends with no stage. `--all` promotes the targets in the
+order of their deploy IDs and stops at the first one that fails. After the route change, the promotion verifies that
+the stable Service routes the colour. When the
+verification fails, it routes back to the colour that served (`rolled-back`); when that colour no longer serves, it
+keeps the record open (`recovery-required`).
+
+| Option                                         | Description                                                                      |
+| ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| `--deploy-id <id>`                             | One deployment; not with `--all`                                                 |
+| `--all`                                        | Every deployment of `engine-private/deploy/dd.routes`                            |
+| `--env <environment>`                          | `production`, `development` or `test`; required without `--deployment`           |
+| `--traffic <colour>`                           | `blue` or `green`; required without `--deployment`                               |
+| `--deployment <id>`                            | A deployment descriptor: its candidate colour, its deploy id and its environment |
+| `--rollback`                                   | With `--deployment`: the previous colour of the descriptor                       |
+| `--recover`                                    | Also starts from `inconsistent`; closes the stopped operation records on success |
+| `--kind` / `--kubeadm` / `--k3s`               | Cluster type                                                                     |
+| `--namespace <name>`, `--namespace-<resource>` | Namespace overrides                                                              |
+| `--dry-run`                                    | Prints the plan of each target; changes nothing                                  |
+| `--json`                                       | Prints the result as one JSON document                                           |
 
 ---
 
@@ -1010,7 +1280,7 @@ Each enabled job generates a Kubernetes CronJob YAML manifest at `./manifests/cr
 The `sync` command automatically triggers cron setup when `--deploy-id-cron-jobs` is not set to `none`:
 
 ```bash
-node bin run sync --deploy-id dd-my-app --dev --kind --create-job-now
+node bin run sync --deploy-id dd-my-app --env development --kind
 ```
 
 This runs `node bin cron <cron-deploy-id> --setup-start --apply` with the resolved cluster flags, applying cron manifests as part of the full deployment sync cycle. `--cmd-cron-jobs <cmd>` reaches it as `--cmd <cmd>`: the commands each CronJob runs before its jobs.
@@ -1021,21 +1291,56 @@ The cron deploy-id is independent of the deploy-id being synced: `--deploy-id-cr
 
 ## Sync
 
-**Command:** `node bin run sync --deploy-id <deploy-id> [options]`
+**Command:** `node bin run sync --deploy-id <deploy-id> --env <environment> [options]`
 
-Synchronizes deployment replicas, configurations, and traffic across the cluster. Reads deployment IDs from `./engine-private/deploy/dd.routes`, validates version states, updates cron jobs, and handles blue-green traffic switching.
+Synchronizes one deployment in one environment: the image on the nodes, the timezone, the cron jobs, the host and
+application configuration, the SSR views and the manifests, then the colour that takes no traffic, its readiness and
+its promotion. The target must be `initialized` (see [Deployment state](#deployment-state)). `--init` is the first
+deployment: it runs the same stages on a target that routes no colour, and refuses a target that routes one.
+
+The run is one operation under the rollout lock of the deployment. It takes the lock first, with no wait: a second
+operation on the same target is refused and names the holder. Under the lock it reads the state of the target,
+plans and records the plan. A refusal of the plan changes nothing and ends the record as `failed-before-change`.
+
+Every rollout runs from a deployment descriptor (see [Descriptors](#deployment-targets-and-operations)). With no
+`--deployment`, an `init` and a sync make the descriptor under the same lock. A production one is immutable: the
+rollout plans it from the catalog (`capabilities.build`), resolves it and builds the staged image (stages `plan`,
+`resolve`, `build`), reads the target again, then configures it (`configure`). A development or test one is
+ephemeral: the rollout plans it, resolves its sources and records the image and the start command of its pods (stages
+`plan`, `resolve`, `configure`). A target that changed while the descriptor was made stops the operation before the
+first change. The descriptor moves through `applied`, `ready`, `promoted` and `verified` with the rollout, and every
+deploy command of the rollout names it. `--deployment <id>` runs a descriptor that another use case made and left
+`configured`; a `verified` one is reconciled by `deploy`. A production rollout takes no `--image` and no `--cmd`; an
+ephemeral one records the ones it gets.
 
 ```bash
-node bin run sync --deploy-id dd-core --dev --kind
-node bin run sync --deploy-id dd-core --kubeadm
-node bin run sync --deploy-id dd --dev --kind --create-job-now
-node bin run sync --deploy-id dd-my-app --dev --kind --deploy-id-cron-jobs dd-cron
-node bin run sync --deploy-id dd-my-app --k3s --namespace production
-node bin run sync --deploy-id dd-core --kubeadm --image-pull-policy Always
-node bin run sync --deploy-id dd-lampp --replicas 2 --image underpost/wp:v4.5.0 --kubeadm
+node bin run sync --deploy-id dd-core --env development --kind
+node bin run sync --init --deploy-id dd-test --env production --kubeadm              # first deployment; makes its descriptor
+node bin run sync --deploy-id dd-test --env production --kubeadm                     # makes its descriptor
+node bin run sync --deploy-id dd-core --env production --deployment <deployment-id> --kubeadm
+node bin run sync --deploy-id dd-my-app --env development --kind --deploy-id-cron-jobs dd-cron
+node bin run sync --deploy-id dd-my-app --env test --k3s --namespace apps
+node bin run sync --deploy-id dd-lampp --env development --replicas 2 --image underpost/wp:v4.5.0 --kubeadm
+node bin run sync --deploy-id dd-core --env development --dry-run --json            # the plan; changes nothing
+node bin run sync --deploy-id dd-core --env development --render-only --replicas 1  # the manifests; reaches no cluster
 ```
 
-On a **first bring-up**, before `sync` applies the target colour's `deployment.yaml`, it enforces the same no-backend checkpoint as `run cluster`: it builds (or reuses, with `--skip-full-build`) configured SSR assets, syncs them into `underpost-gateway`, applies only the target-colour Gateway/HTTPRoute configuration, and requests every `maintenanceDefault` fallback. Each response must preserve a 502/503/504 status and exactly match the configured document. Only then does sync execute its existing `--disable-update-proxy` workload apply, readiness monitor and final traffic reconciliation.
+The pod count comes from the first source that names one. The result names the source (`replicasFrom`). No command
+has a default count: a target with no source is refused before any change.
+
+| Order | Source                                                               | `replicasFrom`     |
+| ----- | -------------------------------------------------------------------- | ------------------ |
+| 1     | `--replicas <n>`                                                     | `--replicas`       |
+| 2     | The deployment descriptor (`rollout.replicas`)                       | `deployment`       |
+| 3     | The rollout profile of the catalog (`capabilities.rollout.replicas`) | `profile`          |
+| 4     | A first deployment: `capabilities.rollout.baselineReplicas`          | `profile-baseline` |
+| 4     | A re-deployment: the pods of the colour that serves                  | `serving-colour`   |
+
+The stages run in this order: `image`, `timezone`, `cron`, `host-config`, `app-config`, `ssr`, `manifest-render`,
+`gateway`, `fallback`, `backup`, `candidate-apply`, `readiness`, `promotion`, `tls`, `post-verify`. A stage that
+the target does not need is recorded as skipped, with its reason. `--dry-run` prints the stages.
+
+When **no colour serves** (a `--recover` run on a target whose routed colour serves nothing), before `sync` applies the target colour's `deployment.yaml`, it enforces the same no-backend checkpoint as `run cluster`: it builds (or reuses, with `--skip-full-build`) configured SSR assets, syncs them into `underpost-gateway`, applies only the target-colour Gateway/HTTPRoute configuration, and requests every `maintenanceDefault` fallback. Each response must preserve a 502/503/504 status and exactly match the configured document. Only then does sync execute its existing `--disable-update-proxy` workload apply, readiness monitor and final traffic reconciliation.
 
 On a **re-deploy the checkpoint is skipped**, and `sync` logs `Live colour serving; holding traffic until the target colour is Ready`. Publishing a route to a colour that has no workload yet is what proves the fallback, so running it against a host that is already serving would take that host down for the whole image pull and rollout. A colour counts as serving only when it is both routed and still has a ready endpoint — a route naming a colour whose workload is gone is a dead route, not traffic, and the checkpoint still runs. This is the same gate `run instance` uses, from one shared predicate.
 
@@ -1046,113 +1351,63 @@ The re-deploy ordering is therefore:
 3. Readiness is monitored on the target colour.
 4. `switchTraffic` regenerates the routes against the target colour and applies them in place — the single, atomic hand-over.
 
-Passing `dd` as the deploy-id syncs all deployments listed in `./engine-private/deploy/dd.routes`.
-
 | Option                              | Description                                                                                                                                                                                                                                                               |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dev`                             | Development mode (uses Kind cluster and `--etc-hosts`)                                                                                                                                                                                                                    |
+| `--deploy-id <id>`                  | One deployment; required                                                                                                                                                                                                                                                  |
+| `--env <environment>`               | `production`, `development` or `test`; required without `--deployment`                                                                                                                                                                                                    |
+| `--deployment <id>`                 | A `configured` deployment descriptor. Without it, the sync makes one. Not with `--image` or `--cmd`                                                                                                                                                                       |
 | `--kind` / `--kubeadm` / `--k3s`    | Cluster type                                                                                                                                                                                                                                                              |
-| `--namespace <name>`                | Kubernetes namespace (default: `default`)                                                                                                                                                                                                                                 |
-| `--replicas <n>`                    | Number of replicas                                                                                                                                                                                                                                                        |
+| `--namespace <name>`                | Kubernetes namespace override                                                                                                                                                                                                                                             |
+| `--init`                            | The first deployment of a target that routes no colour                                                                                                                                                                                                                    |
+| `--replicas <n>`                    | Pods of the colour to deploy; else the deployment, the rollout profile, then the colour that serves                                                                                                                                                                       |
+| `--render-only`                     | Writes the manifests and reaches no cluster; without `--replicas` it takes the count of the rollout profile                                                                                                                                                               |
+| `--recover`                         | Also starts from `inconsistent`; closes the stopped operation records on success                                                                                                                                                                                          |
 | `--deploy-id-cron-jobs <deploy-id>` | Cron deploy-id to set up (defaults to `dd.cron`; `none` skips cron setup)                                                                                                                                                                                                 |
 | `--cmd-cron-jobs <cmd>`             | Pre-script commands before cron execution, forwarded to `cron --setup-start --apply` as `--cmd`                                                                                                                                                                           |
-| `--create-job-now`                  | Create immediate Job from each CronJob after applying                                                                                                                                                                                                                     |
-| `--timezone <tz>`                   | Set timezone for the deployment                                                                                                                                                                                                                                           |
-| `--disable-private-conf-update`     | Prevent private configuration updates during execution                                                                                                                                                                                                                    |
+| `--timezone <tz>`                   | Set timezone for the deployment; `none` skips it                                                                                                                                                                                                                          |
+| `--dry-run` / `--json`              | Prints the plan; changes nothing / prints the result as one JSON document                                                                                                                                                                                                 |
 | `--image-pull-policy <policy>`      | Override container `imagePullPolicy` in the generated `deployment.yaml` (`Always`, `IfNotPresent`, `Never`). Defaults to `Never` for `localhost/` images and `IfNotPresent` otherwise. Forwarded to `deploy --build-manifest` and the subsequent `switchTraffic` rebuild. |
 
 ---
 
 ## Deploy Job
 
-**Command:** `node bin run deploy-job <name> [options]`
+**Command:** `node bin run deploy-job [<script>] [options]`
 
-Deploys a Kubernetes Job resource with configurable container settings, volumes, and resource limits.
-
-```bash
-node bin run deploy-job my-job --image-name my-app:latest --namespace default
-node bin run deploy-job my-job --image-name my-app:v1 --tty --stdin --restart-policy Never
-node bin run deploy-job my-job --image-name my-app:v1 --requests-memory 256Mi --limits-memory 512Mi
-node bin run deploy-job my-job --image-name my-app:v1 --host-aliases "127.0.0.1=foo.local,bar.local;10.1.2.3=baz.remote"
-```
-
-| Option                         | Description                                                                                                    |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `--image-name <name>`          | Docker image for the Job                                                                                       |
-| `--namespace <name>`           | Kubernetes namespace (default: `default`)                                                                      |
-| `--node-name <name>`           | Target node                                                                                                    |
-| `--tty`                        | Enables TTY for the container                                                                                  |
-| `--stdin`                      | Keeps STDIN open                                                                                               |
-| `--restart-policy <policy>`    | Job restart policy (e.g., `Never`, `OnFailure`)                                                                |
-| `--runtime-class-name <name>`  | Runtime class name                                                                                             |
-| `--image-pull-policy <policy>` | Image pull policy (e.g., `Always`, `IfNotPresent`)                                                             |
-| `--api-version <version>`      | Kubernetes API version for the manifest                                                                        |
-| `--labels <labels>`            | Comma-separated key-value pairs (e.g., `app=my-app,env=prod`)                                                  |
-| `--claim-name <name>`          | PVC claim name for volume mounting                                                                             |
-| `--volume-host-path <path>`    | Host path for volume                                                                                           |
-| `--volume-mount-path <path>`   | Container mount path                                                                                           |
-| `--requests-memory <mem>`      | Memory request (e.g., `256Mi`)                                                                                 |
-| `--requests-cpu <cpu>`         | CPU request (e.g., `250m`)                                                                                     |
-| `--limits-memory <mem>`        | Memory limit (e.g., `512Mi`)                                                                                   |
-| `--limits-cpu <cpu>`           | CPU limit (e.g., `500m`)                                                                                       |
-| `--resource-template-id <id>`  | Predefined resource template ID                                                                                |
-| `--host-aliases <aliases>`     | Pod `/etc/hosts` entries. Format: semicolons separate entries, `=` separates IP from comma-separated hostnames |
-| `--cmd <cmd>`                  | Comma-separated list of commands to execute                                                                    |
-
----
-
-## Node Move
-
-**Command:** `node bin run node-move [resource] [options]`
-
-Moves the pods of a Deployment, StatefulSet or DaemonSet, or the Jobs of a CronJob, onto a node with a
-`nodeSelector`. It reaches the cluster of the command target, reads it before it changes anything, and
-refuses a move it cannot complete safely.
+Replaces the Pod of a name with a new one, applies it and waits for its status. The environment of the container is
+the host store. The command prints the manifest with each environment value redacted. `--dry-run` prints that manifest
+and changes nothing.
 
 ```bash
-# Move one deployment to a node (the built-in hostname label)
-node bin run node-move deployment/dd-cyberia-production-blue --node-name machine-node-hostname
-
-# Preview every StatefulSet of the namespace: the checks run, nothing changes
-node bin run node-move statefulset --node-name machine-node-hostname --dry-run
-
-# Label a pool on the node and select by that label
-node bin run node-move deployment/dd-core-production-blue --node-name machine-node-hostname --labels workload=worker2
-
-# Remove the keys node-move set; every other nodeSelector key stays
-node bin run node-move deployment/dd-cyberia-production-blue --remove
+node bin run deploy-job --pod-name my-job --image-name my-app:latest --args "npm test" --dry-run
+node bin run deploy-job --pod-name my-job --image-name my-app:v1 --tty --stdin --restart-policy Never
+node bin run deploy-job --pod-name my-job --image-name my-app:v1 --volume-host-path /home/dd/data --volume-mount-path /data
+node bin run deploy-job --pod-name my-job --image-name my-app:v1 --host-aliases "127.0.0.1=foo.local,bar.local;10.1.2.3=baz.remote"
 ```
 
-**Resource selector (`path`):**
-
-| Form            | Selects                                                           |
-| --------------- | ----------------------------------------------------------------- |
-| `<kind>/<name>` | One resource (e.g. `deployment/dd-core-production-blue`)          |
-| `<kind>`        | Every resource of that kind in the namespace (e.g. `statefulset`) |
-| _(empty)_       | Every Deployment, StatefulSet and DaemonSet in the namespace      |
-
-| Option               | Description                                                                                    |
-| -------------------- | ---------------------------------------------------------------------------------------------- |
-| `--node-name <node>` | The destination node (required unless `--remove`).                                             |
-| `--namespace <name>` | The namespace (the workloads namespace of the placement by default).                           |
-| `--labels <k=v,...>` | Labels the node with these pairs and selects them, instead of `kubernetes.io/hostname=<node>`. |
-| `--dry-run`          | Runs every check and prints each `kubectl patch`; changes nothing.                             |
-| `--remove`           | Removes the nodeSelector keys node-move recorded, each after a test of its value.              |
-
-**Refusals.** A resource is refused, and nothing of it changes, when:
-
-- the node is not Ready, is cordoned, or has a `NoSchedule` or `NoExecute` taint the pods do not tolerate;
-- a nodeSelector key or the required node affinity that node-move did not set excludes the node: change
-  the node group of its category in `conf.cluster.json` instead;
-- it keeps data on a host path, or on a claim bound to a host path or local volume, that the node does not
-  hold, or on a node topology Underpost cannot read (`src/server/runtime/storage-placement.js`);
-- it is a StatefulSet whose ordinals share a written volume of the pod template;
-- it is another kind: move its controller.
-
-**Mechanics.** It sets its keys with a merge patch and records them in the `underpost.net/node-placement`
-annotation; tolerations, affinity and every other nodeSelector key stay. The pod template change starts
-the rollout; node-move then waits for `kubectl rollout status` (5 minutes) and fails when a pod runs on
-another node or stays Pending. Underpost moves no data between nodes.
+| Option                              | Description                                                                              |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| `--pod-name <name>`                 | The Pod name (default: `deploy-job`)                                                     |
+| `--image-name <name>`               | The container image                                                                      |
+| `--args <lines>`                    | Comma-separated script lines the command runs                                            |
+| `--cmd <cmd>`                       | Comma-separated command of the container (default: `/bin/bash -c`)                       |
+| `--namespace <name>`                | Kubernetes namespace override                                                            |
+| `--tty` / `--stdin`                 | Enables a TTY / keeps STDIN open                                                         |
+| `--restart-policy <policy>`         | Restart policy (default: `Never`)                                                        |
+| `--runtime-class-name <name>`       | Runtime class name                                                                       |
+| `--image-pull-policy <policy>`      | Image pull policy (default: `IfNotPresent`)                                              |
+| `--kind-type <kind>`                | Kubernetes kind of the manifest (default: `Pod`)                                         |
+| `--api-version <version>`           | Kubernetes API version of the manifest                                                   |
+| `--labels <labels>`                 | Comma-separated key-value pairs (e.g., `app=my-app,env=prod`)                            |
+| `--claim-name <name>`               | PVC claim name of the volume                                                             |
+| `--volume-host-path <path>`         | Host path of the volume                                                                  |
+| `--volume-mount-path <path>`        | Container mount path                                                                     |
+| `--volume-type <type>`              | hostPath type (`Directory`, `File`, …)                                                   |
+| `--host-network`                    | Uses host networking                                                                     |
+| `--host-aliases <aliases>`          | Pod `/etc/hosts` entries: semicolons separate entries, `=` separates IP from host names  |
+| `--monitor-status <status>`         | The status to wait for (default: `Running`)                                              |
+| `--logs`                            | Follows the logs once the status is reached                                              |
+| `--dry-run`                         | Prints the redacted manifest; changes nothing                                            |
 
 ---
 
@@ -1160,7 +1415,7 @@ another node or stays Pending. Underpost moves no data between nodes.
 
 **Commands:** `node bin monitor --observability`, `node bin event [event-id] [options]`
 
-One cluster-scoped stack — Prometheus, Alertmanager, the Blackbox Exporter and Grafana — provisioned entirely from configuration that already exists. Scrape targets come from each deploy's `conf.server.json`; probe targets, alert rules and the Alertmanager route come from the event registry in `src/cli/event.js`, which also holds the remediation handler each alert triggers.
+One cluster-scoped stack — Prometheus, Alertmanager, the Blackbox Exporter and Grafana — provisioned entirely from configuration that already exists. Scrape targets come from each deploy's `conf.server.json`; probe targets, alert rules and the Alertmanager route come from the event registry in `packages/underpost-cli/src/cli/event.js`, which also holds the remediation handler each alert triggers.
 
 Two WireGuard events ship with it: `wireguard-server-down` (one probe per registered hub, each repaired through the hub's external SSH endpoint so the failed tunnel is not in the repair path) and `wireguard-spoke-down` (one probe per peer of this node's hub, each repaired locally or over its own LAN SSH). Both also carry the notification routes declared in `engine-private/deploy/conf.event.json`.
 
@@ -1215,7 +1470,7 @@ Full reference: [Observability and Events](../how-to/run-observability-and-event
 
 **Command:** `node bin baremetal <workflow-id> [options]`
 
-Provisions a physical machine through MAAS commissioning, installs the OS, and dispatches a workflow-configured post-install infra setup. The infra setup type is read from the `infraSetup` attribute in `baremetal/commission-workflows.json` (first supported value: `underpost-kubeadm-contour`, which runs `scripts/kubeadm-node-setup.sh`).
+Provisions a physical machine through MAAS commissioning, installs the OS, and dispatches a workflow-configured post-install infra setup. The infra setup type is read from the `infraSetup` attribute in `packages/underpost-cli/baremetal/commission-workflows.json` (first supported value: `underpost-kubeadm-contour`, which runs `packages/underpost-cli/scripts/kubeadm-node-setup.sh`).
 
 The post-install role is selected with `--worker` (join an existing cluster) or omitted (initialize a control-plane). Two resume flags skip earlier phases so an already-installed node can be (re)driven into the cluster without re-imaging.
 
@@ -1238,7 +1493,7 @@ node bin baremetal machine-node-hostname --dev --worker \
 | `--control <ip>`              | Control-plane IP the worker joins. The retrieved join command's endpoint host is auto-mapped to this IP on the worker so it never dials `localhost.localdomain`.                                                                                                                         |
 | `--deploy-id <id>` / `--user` | `--user` resolves the cluster scoped SSH key for orchestration (`engine-private/deploy/users/<user>/id_rsa`, or `engine-private/deploy/id_rsa` for root) and the login user on an existing control-plane; `--deploy-id` only selects the private engine repo. Mirrors the `ssh` command. |
 | `--engine-repo <url>`         | Engine repo cloned + normalized to `/home/dd/engine` on the node (default: `<GITHUB_USERNAME>/engine`).                                                                                                                                                                                  |
-| `--engine-private-repo <url>` | Private repo cloned + normalized to `/home/dd/engine/engine-private` on the node (default: `<GITHUB_USERNAME>/engine-<id>-private`).                                                                                                                                                     |
+| `--engine-private-repo <url>` | Private repo cloned + normalized to `/home/dd/engine/engine-private` on the node (default: `<GITHUB_USERNAME>/engine-<id>-config-private`).                                                                                                                                              |
 | `--resume-infra-setup`        | Skip commissioning + OS install + bootstrapping; resume only the SSH-based infra setup (kubeadm join/init) on a reachable, already-installed node.                                                                                                                                       |
 | `--resume-join`               | Skip everything except the kubeadm join — assumes engine, Node.js, CRI-O, kubelet, and kubeadm are already installed. Retrieves a fresh token and joins directly.                                                                                                                        |
 
@@ -1252,13 +1507,13 @@ Rocky bare-metal images persist `SELINUX=enforcing`, restore SSH and sudoers con
 
 | Option                           | Scope     | Description                                         |
 | -------------------------------- | --------- | --------------------------------------------------- |
-| `--dev`                          | All       | Development mode                                    |
+| `--env <environment>`            | Run       | The environment of a runner; `--dev` is refused     |
 | `--kind` / `--kubeadm` / `--k3s` | Cluster   | Cluster type                                        |
 | `--namespace <name>`             | Cluster   | Kubernetes namespace                                |
 | `--node-name <name>`             | Cluster   | Target node                                         |
-| `--labels <k=v,...>`             | Cluster   | Node/workload labels (node-move, deploy-job)        |
+| `--labels <k=v,...>`             | Cluster   | Workload labels (deploy-job)                        |
 | `--dry-run`                      | Cluster   | Preview commands without applying                   |
-| `--remove`                       | Cluster   | Clear/teardown resources or placement               |
+| `--remove`                       | Cluster   | Clear/teardown resources                            |
 | `--worker` / `--control <ip>`    | Baremetal | Post-install role + control-plane IP                |
 | `--resume-join`                  | Baremetal | Skip setup; run only kubeadm join                   |
 | `--replicas <n>`                 | Deploy    | Replica count                                       |
@@ -1270,11 +1525,11 @@ Rocky bare-metal images persist `SELINUX=enforcing`, restore SSH and sudoers con
 | `--claim-name <name>`            | Container | PVC name                                            |
 | `--host-network`                 | Container | Use host networking                                 |
 | `--tls`                          | Deploy    | Enable TLS                                          |
-| `run status [deploy-list]`       | Run       | Inspect production status (`--dev` for development) |
+| `run get-traffic [hosts]`        | Run       | Live colour and public probes of each deployment    |
 | `run expose <partial-name>`      | Run       | Expose matching Services, falling back to Pods      |
 | `--etc-hosts`                    | Deploy    | Modify /etc/hosts for local DNS                     |
 | `--build`                        | Build     | Trigger build                                       |
-| `--reset`                        | Cluster   | Reset cluster state; Kind keeps its node image      |
+| `--reset`                        | Cluster   | Reset cluster state; see [Cluster](#cluster)        |
 
 ## Prerequisites
 
@@ -1308,7 +1563,7 @@ See Deploy custom instance to K8S for the full contract.
 
 ## Process execution model (`shellExec` / `shellCd`)
 
-The CLI executes shell commands through `src/server/runtime/process.js`. The module ships a backward-compatible, hardened wrapper around `shelljs.exec` plus a process-wide signal-forwarding controller. Code paths that need deterministic CI behavior should opt into the strict modes.
+The CLI executes shell commands through `packages/underpost-cli/src/server/runtime/process.js`. The module ships a backward-compatible, hardened wrapper around `shelljs.exec` plus a process-wide signal-forwarding controller. Code paths that need deterministic CI behavior should opt into the strict modes.
 
 ### `shellExec(cmd, options)`
 
@@ -1411,7 +1666,7 @@ script: |
 Wrapping pattern inside these scripts:
 
 ```bash
-sudo -n -- /bin/bash -lc "node bin run sync --kubeadm --deploy-id dd-cyberia"
+sudo -n -- /bin/bash -lc "node bin run sync --deploy-id dd-cyberia --deployment $DEPLOYMENT_ID --kubeadm"
 ```
 
 `bash -lc "cmd"` exits with `cmd`'s exit code; `sudo -n --` preserves that exit; the outer `set -e` aborts the script. Three layers all forwarding the same code. The Node link in the chain is automatic now: `shellExec` is fail-fast by default, so any subprocess non-zero throws `ShellExecError`. Uncaught, that becomes a non-zero `process.exit` — observable by the SSH wrapper, observable by GitHub Actions.

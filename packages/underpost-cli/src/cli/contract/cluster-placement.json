@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "id": "cluster.placement",
+  "description": "Where a resource runs: its namespace, the host its Service answers on from the workloads, the cluster domain and the kubeconfig context of the environment. Reads the cluster configuration of the working directory; changes nothing.",
+  "readOnly": true,
+  "idempotent": true,
+  "requires": {
+    "workingDirectory": "the cluster configuration of a workspace, else the defaults",
+    "privilege": "none",
+    "network": "none"
+  },
+  "timeoutMs": 10000,
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["resource"],
+    "properties": {
+      "resource": { "type": "string", "minLength": 1 },
+      "member": { "type": "string" },
+      "service": { "type": "string" },
+      "env": { "type": "string" },
+      "dev": { "type": "boolean" },
+      "deployId": { "type": "string" },
+      "overrides": {
+        "type": "object",
+        "propertyNames": { "pattern": "^namespace(?:[A-Z][A-Za-z0-9]*)?$" },
+        "additionalProperties": { "type": "string" }
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["resource", "environment", "namespace", "serviceHost", "clusterDomain", "context"],
+    "properties": {
+      "resource": { "type": "string" },
+      "environment": { "type": "string" },
+      "namespace": { "type": "string" },
+      "serviceHost": { "type": "string" },
+      "clusterDomain": { "type": "string" },
+      "context": { "type": "string" }
+    }
+  }
+}

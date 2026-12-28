@@ -1,6 +1,6 @@
 /**
  * MongoDB Replica Set Bootstrap Module
- * @module src/server/storage/mongo-bootstrap.js
+ * @module packages/underpost-cli/src/server/storage/mongo-bootstrap.js
  * @namespace MongoBootstrap
  * @description Centralized logic for bootstrapping a MongoDB replica set inside Kubernetes.
  * Provides class-based static methods for initializing MongoDB clusters across all
@@ -10,7 +10,7 @@
 
 import fs from 'fs-extra';
 import os from 'node:os';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { makeHostDirectory, removeHostPath, shellExec } from '../runtime/process.js';
 import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../ops/cri.js';
 import { ensureContainerStorage } from '../security/container-storage.js';
@@ -19,19 +19,23 @@ import { resolveReplicaCount } from '../runtime/conf.js';
 // Safe because the binding is only dereferenced inside method bodies, never at module scope.
 import Underpost from '../../index.js';
 import {
-  MONGODB_DATA_ROOT,
   MONGODB_DEFAULT_AUTH_SOURCE,
   MONGODB_DEFAULT_PORT,
   MONGODB_DEFAULT_REPLICA_COUNT,
   MONGODB_DEFAULT_REPLICA_SET,
   MONGODB_SERVICE_NAME,
   MONGODB_STATEFULSET_NAME,
-  MONGODB_STORAGE_CLASS_NAME,
-  MONGODB_STORAGE_CLASS_PROVISIONER,
   resolveMongoReplicaHosts,
-} from '@underpost/runtime/mongodb';
+} from '@underpostnet/runtime/mongodb';
+import { resourceRootFactory } from '../runtime/environment.js';
 
 const logger = loggerFactory(import.meta);
+
+const MONGODB_DATA_ROOT = '/data/mongodb';
+const MONGODB_STORAGE_CLASS_NAME = 'mongodb-storage-class';
+const MONGODB_STORAGE_CLASS_PROVISIONER = 'kubernetes.io/no-provisioner';
+/** A MongoDB database name: no separator, space or reserved character, at most 63 bytes. */
+const MONGODB_DATABASE_NAME = /^[^/\\. "$*<>:|?]{1,63}$/;
 
 const MONGODB_PRIMARY_PROBE_URI =
   `mongodb://127.0.0.1:${MONGODB_DEFAULT_PORT}/${MONGODB_DEFAULT_AUTH_SOURCE}` +
@@ -843,7 +847,7 @@ class MongoBootstrap {
    * @param {string} [options.underpostRoot] - The root path of the underpost project (manifests location).
    * @memberof MongoBootstrap
    */
-  static async reset(options = { namespace: 'default', clusterType: 'kind', underpostRoot: '.' }) {
+  static async reset(options = { namespace: 'default', clusterType: 'kind', underpostRoot: resourceRootFactory() }) {
     const { namespace = 'default', clusterType = 'kind', underpostRoot } = options;
     const isKind = clusterType === 'kind' || !clusterType;
     logger.info(`Starting MongoDB-only reset in namespace '${namespace}' (cluster type: ${clusterType})...`);
@@ -1038,4 +1042,4 @@ class MongoBootstrap {
   }
 }
 
-export { MongoBootstrap, parsePrimaryHost, parseDivergentSetIds, MONGODB_PRIMARY_PROBE_URI };
+export { MONGODB_DATABASE_NAME, MongoBootstrap, parsePrimaryHost, parseDivergentSetIds, MONGODB_PRIMARY_PROBE_URI };

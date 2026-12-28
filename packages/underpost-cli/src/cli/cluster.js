@@ -1,13 +1,14 @@
 /**
  * Cluster module for managing Kubernetes cluster initialization, configuration, and component deployment.
- * @module src/cli/cluster.js
+ * @module packages/underpost-cli/src/cli/cluster.js
  * @namespace UnderpostCluster
  */
 
+import { kindResetRefusal } from '../server/cluster/kind-target.js';
 import { clusterTypeFactory, resolveReplicaCount } from '../server/runtime/conf.js';
 import { deployEnvFactory, HOST_VOLUME_ROOT, resourceRootFactory } from '../server/runtime/environment.js';
 import { HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import {
   invokingUser,
   makeHostDirectory,
@@ -16,7 +17,7 @@ import {
   shellExec,
   writeHostFile,
 } from '../server/runtime/process.js';
-import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { CRICTL_PRIVILEGE, crictlCommandFactory, resolveCriSocket } from '../server/ops/cri.js';
 import {
   controlHostService,
@@ -47,7 +48,7 @@ import {
   underpostIngressHostMapFactory,
   underpostIngressManifestsFactory,
 } from '../server/network/underpost-ingress.js';
-import { MONGODB_DEFAULT_REPLICA_COUNT } from '@underpost/runtime/mongodb';
+import { MONGODB_DEFAULT_REPLICA_COUNT } from '@underpostnet/runtime/mongodb';
 import { MongoBootstrap } from '../server/storage/mongo-bootstrap.js';
 import { MongoExpress } from '../server/storage/mongo-express.js';
 import os from 'os';
@@ -78,7 +79,6 @@ const logger = loggerFactory(import.meta);
 const KIND_NODE_IMAGE = 'kindest/node:v1.33.1@sha256:050072256b9a903bd914c0b2866828150cb229cea0efe5892e2b644d5dd3b34f';
 
 /** The Docker repository of the Kind node images. */
-const KIND_NODE_REPOSITORY = KIND_NODE_IMAGE.split(':')[0];
 
 const GATEWAY_API_RELEASE = 'v1.5.1';
 /** The kubeconfig each cluster type writes for its administrator. */
@@ -208,8 +208,7 @@ class UnderpostCluster {
      * @param {boolean} [options.resetMongodb=false] - Perform a targeted reset of MongoDB components without restarting the entire cluster. Combined with `--mongodb` it instead wipes the retained volumes as part of that deploy.
      * @param {boolean} [options.dev=false] - Run in development mode (adjusts paths).
      * @param {string} [options.namespace] - The legacy namespace override of the workloads and datastores; conf.cluster.json places each one without it.
-     * @param {boolean} [options.infoCapacity=false] - Display resource capacity information for the cluster.
-     * @param {boolean} [options.infoCapacityPod=false] - Display resource capacity information for pods.
+     * @param {boolean} [options.infoCapacity=false] - Prints the allocatable CPU and memory of `nodeName`, or of this node.
      * @param {boolean} [options.pullImage=false] - Pull necessary Docker images before deployment.
      * @param {boolean} [options.dedicatedGpu=false] - Configure for dedicated GPU usage (e.g., NVIDIA GPU Operator).
      * @param {boolean} [options.kubeadm=false] - Initialize the cluster using Kubeadm.
@@ -253,7 +252,6 @@ class UnderpostCluster {
         dev: false,
         namespace: '',
         infoCapacity: false,
-        infoCapacityPod: false,
         pullImage: false,
         dedicatedGpu: false,
         kubeadm: false,
@@ -273,7 +271,7 @@ class UnderpostCluster {
         nodeName: '',
       },
     ) {
-      const underpostRoot = resourceRootFactory(options.dev);
+      const underpostRoot = resourceRootFactory();
 
       if (options.initHost)
         return Underpost.cluster.initHost({ underpostRoot, runtime: clusterTypeFactory(options, '') });
@@ -287,6 +285,7 @@ class UnderpostCluster {
       const serviceHost = Underpost.cluster.resolveServiceHost(options);
 
       if (options.listPods) return console.table(Underpost.kubectl.get(podName ?? undefined));
+      if (options.infoCapacity) return console.table(Underpost.cluster.getResourcesCapacity(options.nodeName));
       const ns = (resource) => Underpost.namespace.of(resource, { options });
       // A resource deploys into its namespace, which the deploy creates when it is missing.
       const placed = (resource) => Underpost.namespace.ensure({ resource, options });
@@ -298,6 +297,16 @@ class UnderpostCluster {
           scheduling: scheduling(resource),
         });
 
+      // Calico of a kubeadm cluster takes the node InternalIP: the WireGuard address of each node.
+      if (options.calicoNodeInternalIp) {
+        shellExec(
+          `kubectl patch installation.operator.tigera.io default --type='json' -p='[{"op":"replace",` +
+            `"path":"/spec/calicoNetwork/nodeAddressAutodetectionV4","value":{"kubernetes":"NodeInternalIP"}}]'`,
+        );
+        shellExec(`kubectl rollout restart daemonset/calico-node -n calico-system`);
+        return;
+      }
+
       // Route reset to the per-type method. Each only touches what its runtime owns.
       if (options.reset) {
         if (options.k3s)
@@ -307,10 +316,7 @@ class UnderpostCluster {
             underpostRoot,
             removeVolumeHostPaths: options.removeVolumeHostPaths,
           });
-        return await Underpost.cluster.safeResetKind({
-          underpostRoot,
-          removeVolumeHostPaths: options.removeVolumeHostPaths,
-        });
+        return Underpost.cluster.safeResetKind({ clusterName: options.kindCluster });
       }
 
       // Targeted MongoDB-only reset (does not restart the whole node). Combined
@@ -1668,7 +1674,7 @@ EOF
      * @param {string} [options.underpostRoot] - The root path of the underpost project, used for locating scripts if needed.
      * @memberof UnderpostCluster
      */
-    config(options = { underpostRoot: '.' }) {
+    config(options = { underpostRoot: resourceRootFactory() }) {
       const { underpostRoot } = options;
       console.log('Applying host configuration: SELinux, Docker, Containerd, and Sysctl settings.');
       // Label before enforcing, never after: flipping the mode first would put the host into
@@ -1765,7 +1771,7 @@ EOF
      * @param {string} [options.underpostRoot] - The root path of the underpost project, used to locate the nat-iptables.sh script.
      * @memberof UnderpostCluster
      */
-    natSetup(options = { underpostRoot: '.' }) {
+    natSetup(options = { underpostRoot: resourceRootFactory() }) {
       const { underpostRoot } = options;
       // Loads br_netfilter, applies bridge/forward sysctls, opens firewall ports, enables masquerade.
       // Must run before kubeadm init / kind create so kernel networking is ready.
@@ -1909,7 +1915,7 @@ EOF
       return { context, written };
     },
 
-    // Shared reset helpers (internal — used by safeResetKind / safeResetKubeadm).
+    // Shared reset helpers of safeResetKubeadm and safeResetK3s.
 
     /**
      * @method _truncateLargeLogs
@@ -1971,7 +1977,6 @@ EOF
      * images and overlay layers under /var/lib/{docker,containers}.
      * @param {object} [options]
      * @param {boolean} [options.all=true] - Remove all unused images, not just dangling ones.
-     * @param {string[]} [options.keepImages=[]] - Docker repositories whose images survive an `all` prune.
      * @param {boolean} [options.crictl=false] - Also prune the CRI runtime via crictl.
      * @param {string} [options.criSocket] - Optional CRI endpoint override; otherwise the live runtime is resolved.
      * @private
@@ -1979,19 +1984,11 @@ EOF
     _pruneContainerCaches(options = {}) {
       const all = options.all !== false;
       const a = all ? '-a ' : '';
-      const keep = all ? (options.keepImages ?? []) : [];
-      logger.info(`  -> Pruning container-runtime caches (all=${all})...`, { keepImages: keep });
-      // Docker prunes cannot exclude a repository, so a kept one turns the image pass into a listing.
-      const keptImages = ['<none>', ...keep.map((repository) => `${repository}:`)]
-        .map((pattern) => `-e ${shellArgumentFactory(pattern)}`)
-        .join(' ');
-      const dockerImages = keep.length
-        ? `docker image prune -f; docker images --format '{{.Repository}}:{{.Tag}}' | grep -vF ${keptImages} | xargs -r docker rmi >/dev/null 2>&1 || true;`
-        : `docker image prune ${a}-f;`;
+      logger.info(`  -> Pruning container-runtime caches (all=${all})...`);
       // Containers, images and volumes only, never networks: Podman reads the CNI configuration of a
       // Kubernetes node as its own networks, and a network prune deletes it. `docker` may be the Podman shim.
       shellExec(
-        `if command -v docker >/dev/null 2>&1; then docker container prune -f; ${dockerImages} docker volume prune -f; docker builder prune ${a}-f; fi`,
+        `if command -v docker >/dev/null 2>&1; then docker container prune -f; docker image prune ${a}-f; docker volume prune -f; docker builder prune ${a}-f; fi`,
         { silentOnError: true, privileged: DOCKER_PRIVILEGE },
       );
       // Podman native — on this host images/overlays live under /var/lib/containers/storage.
@@ -2055,49 +2052,42 @@ done`,
 
     /**
      * @method safeResetKind
-     * @description Kind (Kubernetes in Docker) reset — Docker-scoped only.
-     * Does not touch host kubelet / containerd / iptables / SELinux.
-     * @param {object} [options]
-     * @param {string} [options.underpostRoot='.']
-     * @param {boolean} [options.removeVolumeHostPaths=false]
+     * @description Deletes one Kind cluster: the one `clusterName` names, when the current context is its
+     * `kind-<name>` context and reaches the API server Kind gives for it ({@link kindResetRefusal}). Kind writes into
+     * a scratch kubeconfig. Every other Kind cluster, each kubeconfig file, the container images and caches and the
+     * host paths the node containers mount stay as they are.
+     * @param {{clusterName?: string}} [params]
+     * @returns {{deleted: string}}
+     * @throws {Error} A refusal when the reset names no cluster, or nothing proves it.
      * @memberof UnderpostCluster
      */
-    async safeResetKind(options = { underpostRoot: '.', removeVolumeHostPaths: false }) {
-      logger.info('=== KIND SAFE RESET (development) ===');
-
-      logger.info('Phase 1/5: Cleaning Kind node-local MongoDB hostPath directories...');
-      Underpost.cluster.cleanKindMongoHostPaths({ basePath: '/data/mongodb', replicaCount: 3 });
-
-      logger.info('Phase 2/5: PersistentVolume hostPath cleanup...');
-      if (options.removeVolumeHostPaths) Underpost.cluster._cleanHostPathPvs();
-      else logger.info('  -> Skipping (pass --remove-volume-host-paths to enable).');
-
-      logger.info('Phase 3/6: Deleting all Kind clusters...');
-      shellExec(
-        `clusters=$(kind get clusters)
-if [ -n "$clusters" ]; then
-  for c in $clusters; do
-    echo "Deleting cluster: $c"
-    kind delete cluster --name "$c"
-  done
-fi`,
-        { privileged: DOCKER_PRIVILEGE },
-      );
-
-      logger.info('Phase 4/6: Cleaning kubeconfig and Kind Docker networks...');
-      fs.removeSync(path.join(os.homedir(), '.kube'));
-      Underpost.cluster.recoverKindDockerNetworks();
-
-      // The node image stays: the next cluster boots from it instead of pulling it again.
-      logger.info(
-        'Phase 5/6: Pruning container-runtime caches (unused images but the Kind node, build cache, volumes)...',
-      );
-      Underpost.cluster._pruneContainerCaches({ all: true, keepImages: [KIND_NODE_REPOSITORY] });
-
-      logger.info('Phase 6/6: Re-applying host configuration (Docker, containerd, sysctl).');
-      Underpost.cluster.config();
-
-      logger.info('=== KIND SAFE RESET COMPLETE ===');
+    safeResetKind({ clusterName = '' } = {}) {
+      const read = (command, privileged) =>
+        `${shellExec(command, { stdout: true, silent: true, silentOnError: true, disableLog: true, privileged }) || ''}`.trim();
+      const kindServer = clusterName
+        ? (/server:\s*(\S+)/.exec(
+            read(`kind get kubeconfig --name ${shellArgumentFactory(clusterName)}`, DOCKER_PRIVILEGE),
+          )?.[1] ?? '')
+        : '';
+      const refused = kindResetRefusal({
+        clusterName,
+        clusters: read('kind get clusters', DOCKER_PRIVILEGE).split('\n').filter(Boolean),
+        context: read('kubectl config current-context'),
+        server: read(`kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'`),
+        kindServer,
+      });
+      if (refused) throw Object.assign(new Error(refused), { expected: true });
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-kind-'));
+      try {
+        logger.info(`Deleting the Kind cluster ${clusterName}; no other cluster changes`);
+        shellExec(
+          `kind delete cluster --name ${shellArgumentFactory(clusterName)} --kubeconfig ${shellArgumentFactory(path.join(scratch, 'config'))}`,
+          { privileged: DOCKER_PRIVILEGE },
+        );
+      } finally {
+        fs.removeSync(scratch);
+      }
+      return { deleted: clusterName };
     },
 
     /**
@@ -2107,11 +2097,11 @@ fi`,
      * `kubeadm reset --force`, wipe kubeadm-managed FS + network state.
      * Does not touch K3s or Kind state.
      * @param {object} [options]
-     * @param {string} [options.underpostRoot='.']
+     * @param {string} [options.underpostRoot] - The root of the scripts and manifests: this package by default.
      * @param {boolean} [options.removeVolumeHostPaths=false]
      * @memberof UnderpostCluster
      */
-    async safeResetKubeadm(options = { underpostRoot: '.', removeVolumeHostPaths: false }) {
+    async safeResetKubeadm(options = { underpostRoot: resourceRootFactory(), removeVolumeHostPaths: false }) {
       logger.info('=== KUBEADM SAFE RESET ===');
 
       logger.info('Phase 0/7: Truncating large /var/log files...');
@@ -2175,15 +2165,15 @@ fi`,
      * @method safeResetK3s
      * @description Centralized K3s teardown. Runs the same way on a physical
      * host (`node bin cluster --dev --reset --k3s`) or inside an LXD VM via
-     * `lxc exec` (driven by `_resetK3sInVm` in src/cli/lxd.js).
+     * `lxc exec` (driven by `_resetK3sInVm` in packages/underpost-cli/src/cli/lxd.js).
      * @param {object} [options]
-     * @param {string} [options.underpostRoot='.']
+     * @param {string} [options.underpostRoot] - The root of the scripts and manifests: this package by default.
      * @param {'drain'|'full'} [options.resetMode='full'] - `drain` stops
      *   services + runs `k3s-killall.sh` (K3s persists, returns on next boot).
      *   `full` also runs `k3s-uninstall.sh` and cleans residual state.
      * @memberof UnderpostCluster
      */
-    async safeResetK3s(options = { underpostRoot: '.', resetMode: 'full' }) {
+    async safeResetK3s(options = { underpostRoot: resourceRootFactory(), resetMode: 'full' }) {
       const resetMode = options.resetMode === 'drain' ? 'drain' : 'full';
       logger.info(`=== K3s SAFE RESET (resetMode=${resetMode}) ===`);
 
@@ -2261,7 +2251,7 @@ fi`,
      * @description Installs the host prerequisites of Kubernetes: the base packages, the tools of the cluster
      * runtime in {@link HOST_TOOLS}, and SOPS and Age. Every step is idempotent and fails loudly.
      * @param {object} params
-     * @param {string} params.underpostRoot - The root that holds `scripts/rocky-setup.sh`.
+     * @param {string} params.underpostRoot - The root that holds `packages/underpost-cli/scripts/rocky-setup.sh`.
      * @param {string} [params.runtime] - 'kind', 'kubeadm' or 'k3s'; the tools of every runtime when empty.
      * @memberof UnderpostCluster
      */
@@ -2291,57 +2281,14 @@ fi`,
     },
 
     /**
-     * @method cleanKindMongoHostPaths
-     * @description Best-effort cleanup of MongoDB hostPath directories inside Kind node containers.
-     * This prevents stale replica/auth state when hostPath data lives in node-local container filesystems.
-     * @param {object} [options]
-     * @param {string} [options.basePath='/data/mongodb'] - Node-internal base path for MongoDB data.
-     * @param {number} [options.replicaCount=3] - Number of replica ordinal directories (v0..vN-1).
-     * @memberof UnderpostCluster
-     */
-    cleanKindMongoHostPaths(options = { basePath: '/data/mongodb', replicaCount: 3 }) {
-      const basePath = options.basePath || '/data/mongodb';
-      const replicaCount = Math.max(Number(options.replicaCount) || 3, 1);
-      const nodes = kindNodes();
-
-      if (nodes.length === 0) {
-        logger.info('No Kind nodes detected for node-local MongoDB hostPath cleanup.');
-        return;
-      }
-
-      for (const node of nodes) {
-        logger.info(
-          `Cleaning Kind node-local MongoDB paths '${basePath}/v0..v${replicaCount - 1}' on node '${node}'...`,
-        );
-        const prepareReplicaDirsCmd = Array.from(
-          { length: replicaCount },
-          (_, index) => `mkdir -p ${basePath}/v${index}; rm -rf ${basePath}/v${index}/*;`,
-        ).join(' ');
-        const verifyReplicaDirsCmd = Array.from(
-          { length: replicaCount },
-          (_, index) => `test -d ${basePath}/v${index};`,
-        ).join(' ');
-        shellExec(`docker exec ${node} sh -lc 'mkdir -p ${basePath}; ${prepareReplicaDirsCmd}'`, {
-          silentOnError: true,
-          privileged: DOCKER_PRIVILEGE,
-        });
-        shellExec(`docker exec ${node} sh -lc '${verifyReplicaDirsCmd}'`, { privileged: DOCKER_PRIVILEGE });
-      }
-    },
-
-    /**
      * @method recoverKindDockerNetworks
-     * @description Best-effort cleanup of stale Kind Docker resources when Docker bridge
-     * address pools are exhausted and new networks cannot be allocated.
+     * @description Frees Docker bridge address pools for a new Kind cluster: it removes the networks no container
+     * uses. A container of any cluster, running or stopped, keeps its network.
      * @memberof UnderpostCluster
      */
     recoverKindDockerNetworks() {
-      logger.warn('Attempting Docker network recovery for Kind (address pool exhaustion detected)...');
-      const options = { silentOnError: true, privileged: DOCKER_PRIVILEGE };
-      shellExec('docker ps -aq --filter label=io.x-k8s.kind.cluster | xargs -r docker rm -f', options);
-      shellExec('docker network ls -q --filter label=io.x-k8s.kind.cluster | xargs -r docker network rm', options);
-      shellExec('docker network rm kind', options);
-      shellExec('docker network prune -f', options);
+      logger.warn('Removing the Docker networks no container uses (address pool exhaustion detected)...');
+      shellExec('docker network prune -f', { silentOnError: true, privileged: DOCKER_PRIVILEGE });
     },
 
     /**

@@ -1,13 +1,13 @@
 /**
  * Kickstart configuration generator for Underpost Engine
- * @module src/cli/kickstart.js
+ * @module packages/underpost-cli/src/cli/kickstart.js
  * @namespace UnderpostKickStart
  */
 
 import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 const __filename = fileURLToPath(import.meta.url);
@@ -45,7 +45,7 @@ class UnderpostKickStart {
      * @method kickstartPreVariables
      * @description Generates the shell variable-assignment block injected at the top of the
      * kickstart `%pre` script. These variables drive both the ephemeral commissioning runtime
-     * and the unattended disk installer in `scripts/rocky-kickstart.sh`. Passwords are emitted
+     * and the unattended disk installer in `packages/underpost-cli/scripts/rocky-kickstart.sh`. Passwords are emitted
      * base64-encoded (`*_B64`) and decoded by an in-script `ks_b64d` helper; all other values
      * are single-quote escaped so arbitrary content survives the shell/heredoc layers.
      * @param {object} options - Variable values to bake into the `%pre` block.
@@ -132,7 +132,7 @@ class UnderpostKickStart {
     /**
      * @method kickstartFactory
      * @description Generates a complete kickstart configuration by combining the header,
-     * the `%pre` variable-assignment block, and the `scripts/rocky-kickstart.sh` body.
+     * the `%pre` variable-assignment block, and the `packages/underpost-cli/scripts/rocky-kickstart.sh` body.
      * @param {object} options - Kickstart generation options.
      * @param {string} [options.lang='en_US.UTF-8'] - System language for the ephemeral runtime.
      * @param {string} [options.keyboard='us'] - Keyboard layout for the ephemeral runtime AND the deployed OS.

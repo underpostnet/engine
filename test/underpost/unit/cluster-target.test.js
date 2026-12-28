@@ -4,8 +4,8 @@
 // harness answers every command; nothing runs on the host.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setExecutionTarget } from '../../../src/server/build/execution.js';
-import { runCommand, shellExec, shellSpawn } from '../../../src/server/runtime/process.js';
+import { setExecutionTarget } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import { runCommand, shellExec, shellSpawn } from '../../../packages/underpost-cli/src/server/runtime/process.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const REFUSED = { environment: 'production', context: '', source: '', override: false, refusal: 'name a context' };

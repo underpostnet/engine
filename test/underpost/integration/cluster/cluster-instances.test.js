@@ -1,22 +1,14 @@
 'use strict';
 
+import { etcHostFactory } from '@underpostnet/runtime/http';
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import {
-  clusterContextFactory,
-  clusterInstancesFactory,
-  clusterTypeFactory,
-  deployHostsFactory,
-  etcHostFactory,
-  instanceInterceptStatusesFactory,
-  instanceProjectPathFactory,
-  instanceStatusPageEntriesFactory,
-  loadConfInstances,
-  loadProjectInstanceEnvBuilder,
-  normalizeInstanceTopology,
-} from '../../../../src/server/runtime/conf.js';
-import { statusPageAssetPathFactory } from '../../../../src/server/network/underpost-gateway.js';
-import UnderpostDockerCompose from '../../../../src/cli/docker-compose.js';
+import { clusterContextFactory, clusterInstancesFactory, clusterTypeFactory, deployHostsFactory, instanceInterceptStatusesFactory, instanceStatusPageEntriesFactory, loadConfInstances, loadProjectInstanceEnvBuilder } from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
+import { instanceProjectPathFactory, normalizeInstanceTopology } from '@underpostnet/runtime/config';
+import { statusPageAssetPathFactory } from '../../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
+import UnderpostDockerCompose from '../../../../packages/underpost-cli/src/cli/docker-compose.js';
+import { SYNC_STAGES } from '../../../../packages/underpost-cli/src/server/rollout/deploy-sync.js';
+import { clusterBootstrapPlanFactory } from '../../../../packages/underpost-cli/src/server/cluster/bootstrap.js';
 import { cyberiaContext } from '../../../support/product-context.js';
 
 // `clusterInstancesFactory` reads `./engine-private/conf/<deployId>/conf.instances.json`
@@ -133,7 +125,7 @@ describe('cluster custom instances', () => {
       );
     });
 
-    it('loads an optional project env builder by deploy-id convention', async () => {
+    it('loads the optional instanceEnv hook that the product catalog declares', async () => {
       // A project's builder loads with the project's modules, so it loads only in the project's context.
       if (cyberiaContext)
         expect(await loadProjectInstanceEnvBuilder('dd-cyberia'))
@@ -319,51 +311,50 @@ describe('cluster custom instances', () => {
   });
 
   describe('cluster gateway bootstrap order', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-    const clusterRunner = source.slice(source.indexOf('cluster: async'), source.indexOf("'gateway-status': async"));
+    const params = {
+      cli: 'node bin',
+      clusterType: 'kubeadm',
+      deployList: ['dd-fixture-a'],
+      instancesByDeployId: { 'dd-fixture-a': { ids: ['api'] } },
+      gatewayApi: true,
+      platformNamespace: 'platform',
+      workloadNamespace: 'workloads',
+      deployFlags: '--kubeadm',
+    };
+    // Every environment gives the order to the first deployment of the rollout, which the sync case reads.
+    const plan = clusterBootstrapPlanFactory({ ...params, env: 'development' });
+    const at = (id) => plan.findIndex((stage) => stage.id === id);
+    const source = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/server/cluster/bootstrap.js', import.meta.url),
+      'utf8',
+    );
 
-    it('tests the ingress-only fallback before applying any workload Deployment', () => {
-      const ingressOnly = clusterRunner.indexOf('--disable-update-deployment ${deployFlags}');
-      const checkpoint = clusterRunner.indexOf('gatewayFallbackProbeRunner({');
-      const workloadsOnly = clusterRunner.indexOf('--disable-update-proxy ${deployFlags}');
-      expect(ingressOnly).to.be.greaterThan(-1);
-      expect(checkpoint).to.be.greaterThan(ingressOnly);
-      expect(workloadsOnly).to.be.greaterThan(checkpoint);
+    it('deploys each development target through its first deployment, then its instances', () => {
+      expect(plan[at('first-deployment:dd-fixture-a')]).to.include({ step: 'first-deployment', destructive: false });
+      expect(plan[at('instances:dd-fixture-a')]).to.include({ step: 'instances' });
+      expect(at('instances:dd-fixture-a')).to.equal(at('first-deployment:dd-fixture-a') + 1);
+      expect(plan.flatMap(({ commands }) => commands).join('\n')).to.not.match(/ deploy | run /);
     });
 
-    it('bootstraps instance routes before the no-backend checkpoint', () => {
-      const instanceGateway = clusterRunner.indexOf("RUNNERS['instance-promote']");
-      const checkpoint = clusterRunner.indexOf('gatewayFallbackProbeRunner({');
-      const instanceRuntime = clusterRunner.indexOf('RUNNERS.instance(');
-      expect(instanceGateway).to.be.greaterThan(-1);
-      expect(checkpoint).to.be.greaterThan(instanceGateway);
-      expect(instanceRuntime).to.be.greaterThan(checkpoint);
+    it('gives a production deployment to the first deployment of the rollout: no stage applies a workload itself', () => {
+      const production = clusterBootstrapPlanFactory({ ...params, env: 'production' });
+      const ids = production.map(({ id }) => id);
+      expect(ids).to.include('first-deployment:dd-fixture-a');
+      expect(ids.filter((id) => /^(gateway-tier|workloads):/.test(id))).to.deep.equal([]);
+      expect(production.flatMap(({ commands }) => commands).join('\n')).to.not.match(/ deploy | run /);
+    });
+
+    it('deploys the instances of a target through the instance use case, which proves its own fallback', () => {
+      const instances = source.slice(source.indexOf('instances: async'), source.indexOf('report: async'));
+      expect(instances).to.include('deployInstances(');
     });
 
     it('enforces the same ingress/fallback/workload order in direct sync', () => {
-      const syncRunner = source.slice(source.indexOf('sync: async'), source.indexOf('stop: async'));
-      const ingressOnly = syncRunner.indexOf('--disable-update-deployment');
-      const checkpoint = syncRunner.indexOf('gatewayFallbackProbeRunner');
-      const workloadsOnly = syncRunner.indexOf('--disable-update-proxy');
-      expect(ingressOnly).to.be.greaterThan(-1);
-      expect(checkpoint).to.be.greaterThan(ingressOnly);
-      expect(workloadsOnly).to.be.greaterThan(checkpoint);
-    });
-
-    it('proves direct instance fallback before rendering or applying deployment YAML', () => {
-      const instanceRunner = source.slice(source.indexOf('instance: async'), source.indexOf("'deploy-key':"));
-      const staticAssets = instanceRunner.indexOf('placeInstanceStaticAssets');
-      const instanceGateway = instanceRunner.indexOf("RUNNERS['instance-promote']");
-      const checkpoint = instanceRunner.indexOf('gatewayFallbackProbeRunner');
-      const deploymentYaml = instanceRunner.indexOf('let deploymentYaml');
-      expect(staticAssets).to.be.greaterThan(-1);
-      expect(instanceGateway).to.be.greaterThan(staticAssets);
-      expect(checkpoint).to.be.greaterThan(instanceGateway);
-      expect(deploymentYaml).to.be.greaterThan(checkpoint);
-    });
-
-    it('marks cluster-invoked instances so they do not repeat the gateway probe', () => {
-      expect(clusterRunner.indexOf('gatewayBootstrapComplete: true')).to.be.greaterThan(-1);
+      const stage = (name) => SYNC_STAGES.indexOf(name);
+      expect(stage('gateway')).to.be.greaterThan(-1);
+      expect(stage('fallback')).to.be.greaterThan(stage('gateway'));
+      expect(stage('candidate-apply')).to.be.greaterThan(stage('fallback'));
+      expect(stage('promotion')).to.be.greaterThan(stage('readiness'));
     });
   });
 

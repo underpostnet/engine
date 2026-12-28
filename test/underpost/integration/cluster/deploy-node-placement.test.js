@@ -2,8 +2,8 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import Underpost from '../../../../src/index.js';
-import { podSchedulingFactory } from '../../../../src/server/runtime/pod-scheduling.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 
 const deploymentManifest = (nodeName = '') =>
   Underpost.deploy.deploymentYamlPartsFactory({
@@ -29,21 +29,18 @@ describe('deployment node placement', () => {
     expect(deploymentManifest()).to.not.include('affinity:');
   });
 
-  it('does not restart a controller after node-move patches its pod template', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-    const start = source.indexOf("    'node-move':");
-    const end = source.indexOf('\n    /**', start);
-    const runner = source.slice(start, end);
-    expect(runner).to.include('kubectl patch');
-    expect(runner).to.not.match(/shellExec\(`kubectl rollout restart/);
-  });
-
   it('schedules live and generated custom-instance manifests as workloads, with --node-name above the scheduling', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/run.js', import.meta.url), 'utf8');
-    const placements =
-      source.match(
-        /scheduling: Underpost\.namespace\.podScheduling\(\{\s*resource: 'workloads',\s*environment: env,\s*node: options\.nodeName,?\s*\}\)/g,
-      ) || [];
-    expect(placements).to.have.length(2);
+    // The generated manifests of `instance-build-manifest`, and the live rollout of `instance`.
+    for (const module of ['server/rollout/instance-manifest.js', 'server/rollout/instance-rollout.js']) {
+      const source = fs.readFileSync(
+        new URL(`../../../../packages/underpost-cli/src/${module}`, import.meta.url),
+        'utf8',
+      );
+      const placements =
+        source.match(
+          /scheduling: Underpost\.namespace\.podScheduling\(\{\s*resource: 'workloads',\s*environment: env,\s*node: options\.nodeName,?\s*\}\)/g,
+        ) || [];
+      expect(placements, module).to.have.length(1);
+    }
   });
 });
