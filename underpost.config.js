@@ -188,7 +188,7 @@ const config = /**/ {
     'default.net': {
       '/': {
         client: 'default',
-        runtime: 'nodejs',
+        runtime: 'express',
         apis: ['default', 'core', 'user', 'test', 'file', 'document', 'instance'],
         publicRoutes: ['entry'],
         origins: [],
@@ -216,7 +216,7 @@ const config = /**/ {
         valkey: { port: 'env:VALKEY_PORT:int:6379', host: 'env:VALKEY_HOST:127.0.0.1' },
       },
     },
-    'www.default.net': { '/': { client: null, runtime: 'nodejs', apis: [], origins: [], proxy: [80, 443] } },
+    'www.default.net': { '/': { client: null, runtime: 'express', apis: [], origins: [], proxy: [80, 443] } },
   },
 }; /**/
 

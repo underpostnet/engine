@@ -30,8 +30,7 @@
     "install:test": "npm install -g coveralls-next",
     "install:tools": "npm run install:global && npm run install:test",
     "prettier": "prettier --write .",
-    "fix": "npm audit fix --force && npm audit",
-    "baremetal": "node bin baremetal --dev --commission --ls --create-machine",
+    "fix": "npm audit fix && npm audit",
     "security:secrets": "gitleaks detect --source . --config .gitleaks.toml --report-path ./gitleaks-report.json --report-format json --redact=0",
     "security:secrets:ci": "gitleaks detect --source . --config .gitleaks.toml --redact=1",
     "security:deps": "npm audit",
@@ -75,7 +74,7 @@
     "@underpostnet/pwa-builder": "^4.5.0",
     "@underpostnet/runtime": "^4.5.0",
     "ag-grid-community": "^36.3.0",
-    "axios": "^1.21.1",
+    "axios": "^1.23.0",
     "canonicalize": "^5.1.0",
     "cloudinary": "^2.11.0",
     "colors": "^1.4.0",
@@ -88,7 +87,7 @@
     "dotenv": "^18.0.10",
     "easymde": "^2.21.0",
     "esbuild": "^0.28.2",
-    "ethers": "~6.17.0",
+    "ethers": "~6.18.0",
     "express": "^5.3.0",
     "express-fileupload": "^1.6.0",
     "express-rate-limit": "^8.7.4",
@@ -106,7 +105,7 @@
     "jsonwebtoken": "^9.0.3",
     "jszip": "^3.10.2",
     "marked": "^18.2.1",
-    "mongoose": "^9.12.1",
+    "mongoose": "^9.12.2",
     "nodemailer": "^10.6.0",
     "peer": "^1.0.2",
     "peerjs": "^1.5.5",
@@ -130,7 +129,7 @@
     "workbox-strategies": "^7.4.1"
   },
   "devDependencies": {
-    "@socketsecurity/cli": "^1.15.0",
+    "@socketsecurity/cli": "^1.23.0",
     "@vitest/coverage-v8": "5.1.1",
     "allure-vitest": "3.15.0",
     "bumpp": "^12.3.0",
@@ -141,23 +140,5 @@
     "provenance": true,
     "access": "public",
     "registry": "https://registry.npmjs.org/"
-  },
-  "overrides": {
-    "minimatch": "^11.0.1",
-    "glob": "^11.0.0",
-    "diff": ">=8.0.3",
-    "js-yaml": "^5.4.1",
-    "debug": ">=4.3.6",
-    "serialize-javascript": ">=7.0.5",
-    "router": {
-      "path-to-regexp": ">=8.4.0"
-    },
-    "@socketsecurity/socket-patch": {
-      "zod": "^4.6.6"
-    },
-    "ws": "^8.20.2",
-    "qs": "^6.16.0",
-    "proxy-addr": "^2.0.8",
-    "sharp": "^0.35.5"
   }
 }

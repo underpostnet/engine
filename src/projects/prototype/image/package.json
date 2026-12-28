@@ -28,8 +28,5 @@
     "socket.io": "^4.8.4",
     "swagger-ui-express": "^5.0.0",
     "validator": "^13.15.35"
-  },
-  "overrides": {
-    "ws": "^8.23.0"
   }
 }
