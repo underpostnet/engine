@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { PLATFORM_RUNTIME_CATALOGS } from '@underpostnet/runtime/catalog';
+import { PLATFORM_RUNTIMES } from '@underpostnet/runtime/catalog';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { EXECUTION_TARGET_ENV_KEY } from '../../../packages/underpost-cli/src/server/build/execution.js';
 import {
@@ -378,8 +378,8 @@ describe('the coordinator', () => {
     for (const deployId of ['dd-fixture', 'dd-other'])
       fs.outputJsonSync(`./engine-private/conf/${deployId}/conf.server.json`, {});
     fs.outputFileSync(
-      PLATFORM_RUNTIME_CATALOGS.nodejs,
-      `export default { runtime: 'nodejs', capabilities: ${JSON.stringify({
+      PLATFORM_RUNTIMES.express.catalog,
+      `export default { runtime: 'express', capabilities: ${JSON.stringify({
         datastores: ['mariadb'],
         rollout: { baselineReplicas: 1 },
       })} };\n`,

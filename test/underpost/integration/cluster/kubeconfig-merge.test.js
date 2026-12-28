@@ -9,6 +9,9 @@ import nodePath from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { findBinary } from '../../../support/binary.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const kubeconfig = (name, server) => `apiVersion: v1
 kind: Config
@@ -90,7 +93,7 @@ describe.skipIf(!findBinary('kubectl'))('the kubeconfig of a cluster', () => {
   it('merges the cluster context into an existing kubeconfig and keeps its contexts and its current context', async () => {
     actingAs();
     fs.outputFileSync(target(), kubeconfig('production', 'https://192.168.1.85:6443'), { mode: 0o644 });
-    expect(await Underpost.cluster.chown('kind')).toEqual({ context: 'kind-kind', written: [target()] });
+    expect(await Underpost.cluster.chown('kind')).toEqual({ context: 'kind-kind', written: [target()], skipped: [] });
     expect(view('{.contexts[*].name}').split(' ').sort()).toEqual(['kind-kind', 'production']);
     expect(view('{.current-context}')).toBe('production');
     expect(fs.statSync(target()).mode & 0o777).toBe(0o600);

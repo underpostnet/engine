@@ -3,6 +3,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { shellHarness } from '../../support/shell-harness.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const DESCRIBE = `Capacity:
   cpu:                16
