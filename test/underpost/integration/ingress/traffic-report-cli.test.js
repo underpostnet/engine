@@ -5,7 +5,7 @@ import net from 'node:net';
 import nodePath from 'node:path';
 import os from 'node:os';
 
-const BIN = new URL('../../../../bin/index.js', import.meta.url).pathname;
+const BIN = new URL('../../../../packages/underpost-cli/bin/index.js', import.meta.url).pathname;
 
 /** Resolves when the stream has printed text that matches, or rejects after the limit. */
 const waitFor = (stream, pattern, limitMs) =>

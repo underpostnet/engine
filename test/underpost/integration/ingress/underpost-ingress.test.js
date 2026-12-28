@@ -4,14 +4,14 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 // Named import: js-yaml's ESM build exports no default.
 import { loadAll } from 'js-yaml';
-import { podSchedulingFactory } from '../../../../src/server/runtime/pod-scheduling.js';
+import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import {
   UNDERPOST_INGRESS,
   ingressBackendFactory,
   underpostIngressConfFactory,
   underpostIngressHostMapFactory,
   underpostIngressManifestsFactory,
-} from '../../../../src/server/network/underpost-ingress.js';
+} from '../../../../packages/underpost-cli/src/server/network/underpost-ingress.js';
 
 const CONTOUR = ingressBackendFactory({ services: ['envoy'], namespace: 'projectcontour' });
 const GATEWAY = ingressBackendFactory({ services: ['envoy-eg-d8c59e83'], namespace: 'envoy-gateway-system' });
@@ -263,7 +263,7 @@ describe('shared ingress front', () => {
     });
 
     it('validates and reloads a live config before persisting it', () => {
-      const clusterSource = fs.readFileSync(new URL('../../../../src/cli/cluster.js', import.meta.url), 'utf8');
+      const clusterSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/cluster.js', import.meta.url), 'utf8');
       const install = clusterSource.slice(
         clusterSource.indexOf('    installUnderpostIngress('),
         clusterSource.indexOf('    pruneEndpointlessService(', clusterSource.indexOf('    installUnderpostIngress(')),
@@ -277,7 +277,7 @@ describe('shared ingress front', () => {
     });
 
     it('never inherits an application node flag during a route-table refresh', () => {
-      const clusterSource = fs.readFileSync(new URL('../../../../src/cli/cluster.js', import.meta.url), 'utf8');
+      const clusterSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/cluster.js', import.meta.url), 'utf8');
       const install = clusterSource.slice(
         clusterSource.indexOf('    installUnderpostIngress('),
         clusterSource.indexOf('    pruneEndpointlessService(', clusterSource.indexOf('    installUnderpostIngress(')),
@@ -290,7 +290,7 @@ describe('shared ingress front', () => {
     });
 
     it('waits for an explicit ingress-node replacement before reporting refresh success', () => {
-      const clusterSource = fs.readFileSync(new URL('../../../../src/cli/cluster.js', import.meta.url), 'utf8');
+      const clusterSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/cluster.js', import.meta.url), 'utf8');
       const install = clusterSource.slice(
         clusterSource.indexOf('    installUnderpostIngress('),
         clusterSource.indexOf('    pruneEndpointlessService(', clusterSource.indexOf('    installUnderpostIngress(')),

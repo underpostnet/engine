@@ -14,7 +14,7 @@ import {
   trafficFromRoutingInfoFactory,
   trafficProbePathsFactory,
   trafficTableRowsFactory,
-} from '../../../../src/server/runtime/conf.js';
+} from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
 
 // Pure resolution over the conf: the cluster lookups are injected, so every case
 // here fixes the routed colour and the endpoint readiness explicitly.

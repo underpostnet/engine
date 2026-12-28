@@ -3,8 +3,8 @@
 import { expect } from 'chai';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import Underpost from '../../../../src/index.js';
-import UnderpostEvent, { EVENT_E2E } from '../../../../src/cli/event.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostEvent, { EVENT_E2E } from '../../../../packages/underpost-cli/src/cli/event.js';
 
 const EVENT_ID = 'wireguard-server-down';
 const event = () => UnderpostEvent.API;

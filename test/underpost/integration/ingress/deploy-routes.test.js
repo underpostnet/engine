@@ -14,8 +14,8 @@ import {
   readDeployRoutes,
   registerDeployRoute,
   resolveDeployList,
-} from '../../../../src/server/network/router.js';
-import { Config } from '../../../../src/server/runtime/conf.js';
+} from '../../../../packages/underpost-cli/src/server/network/router.js';
+import { Config } from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
 
 describe('DEPLOY_ROUTES_PATH', () => {
   it('names the route table by what it holds — a list of routes', () => {

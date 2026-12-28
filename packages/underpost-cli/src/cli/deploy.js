@@ -1,6 +1,6 @@
 /**
  * Deploy module for managing the deployment of applications and services.
- * @module src/cli/deploy.js
+ * @module packages/underpost-cli/src/cli/deploy.js
  * @namespace UnderpostDeploy
  */
 
@@ -8,7 +8,6 @@ import {
   clusterTypeFactory,
   Config,
   deployHostsFactory,
-  getCapVariableName,
   getDataDeploy,
   instanceStatusPageEntriesFactory,
   loadConfInstances,
@@ -16,7 +15,7 @@ import {
   schedulableNodeFactory,
   trafficFromRoutingInfoFactory,
 } from '../server/runtime/conf.js';
-import { loadConfServerJson, loadReplicas } from '@underpost/runtime/config';
+import { loadConfServerJson, loadReplicas } from '@underpostnet/runtime/config';
 import {
   buildKindPorts,
   buildPortProxyRouter,
@@ -25,15 +24,22 @@ import {
   pathPortAssignmentFactory,
   readDeployRoutes,
 } from '../server/network/router.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { HOST_VOLUME_ROOT } from '../server/runtime/environment.js';
 import { shellExec } from '../server/runtime/process.js';
 import { discardChanges } from '../server/git/git.js';
 import { podSchedulingYaml } from '../server/runtime/pod-scheduling.js';
 import { activeExecutionProfile } from '../server/build/execution.js';
 import { ensureContainerStorage, ensureContainerStorageSubtree } from '../server/security/container-storage.js';
-import { INTERNAL_READY_PATH, INTERNAL_HEALTH_PATH } from '@underpost/runtime/status';
-import { staticContextRoutesFactory, statusPageRoutesFactory, viewShipsBundle } from '../server/network/view-routes.js';
+import { INTERNAL_READY_PATH, INTERNAL_HEALTH_PATH } from '@underpostnet/runtime/status';
+import { getCapVariableName } from '@underpostnet/runtime/config';
+import {
+  apiPathOf,
+  staticContextRoutesFactory,
+  statusPageBuildSegment,
+  statusPageRoutesFactory,
+  viewShipsBundle,
+} from '@underpostnet/runtime/routes';
 import {
   UNDERPOST_GATEWAY,
   assertStaticAssets,
@@ -42,7 +48,6 @@ import {
   underpostGatewayManifestsFactory,
   staticLocationFactory,
   statusPageAssetPathFactory,
-  statusPageBuildSegment,
   syncStaticAssetFromPod,
   syncStaticTreeFromPod,
   writeHostServerConf,
@@ -53,30 +58,22 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import dotenv from 'dotenv';
 import os from 'node:os';
-import crypto from 'node:crypto';
+import { colourServiceName, kubernetesLabelName, trafficServiceName } from '@underpostnet/runtime/service-dns';
 import { appSecretName } from './app.js';
 import { domainContextFactory } from './domains.js';
-import { KUBECTL_SERVER_SIDE_APPLY } from './kubectl.js';
 import { refusal } from './namespace.js';
-import { apiPathOf } from '../server/domain/api-contract.js';
-import { pathRoutePlan } from '../server/network/path-routes.js';
+import { pathRoutePlan } from '@underpostnet/runtime/path-routes';
+import {
+  CONFIGURATION_MOUNT,
+  configurationCommand,
+  configurationVolume,
+  instanceVolume,
+  podIdentity,
+} from '../server/release/workload-config.js';
+import { descriptorOfColour, policyOf, readDescriptor } from '../server/release/deployment-descriptor.js';
+import { KUBECTL_SERVER_SIDE_APPLY, declaredReplicas } from '../server/rollout/scope.js';
+import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import Underpost from '../index.js';
-
-/**
- * Clamps an identifier to the Kubernetes DNS-1123 label limit (63 chars),
- * used for pod-local `volumes[].name` / `volumeMounts[].name`. Names within the
- * limit are returned verbatim so existing short names are stable; longer ones
- * are truncated and suffixed with an 8-char content hash to stay unique and
- * deterministic (e.g. the per-variant instance volume names, which append the
- * full `<deployId>-<env>-<traffic>` and can exceed 63).
- * @param {string} name - Candidate name.
- * @returns {string} A name no longer than 63 characters.
- */
-const k8sVolumeName = (name) => {
-  if (typeof name !== 'string' || name.length <= 63) return name;
-  const hash = crypto.createHash('sha1').update(name).digest('hex').slice(0, 8);
-  return `${name.slice(0, 54)}-${hash}`;
-};
 
 // Where `bin client <deployId> --env <env>` writes each host's bundle, including the
 // SSR status views declared in conf.ssr.json (`<host><path>/<status>/index.html`).
@@ -176,7 +173,7 @@ class UnderpostDeploy {
      * @memberof UnderpostDeploy
      */
     trafficServiceNameFactory({ deployId, env }) {
-      return k8sVolumeName(`${deployId}-${env}-traffic-service`);
+      return trafficServiceName({ deployId, env });
     },
     /**
      * Renders the stable traffic Service. Both Envoy/Contour and the fallback
@@ -289,7 +286,7 @@ EOF
     ${(serviceId ? [null] : deploymentVersions)
       .map(
         (version, i) =>
-          `    - name: ${serviceId ? serviceId : `${deployId}-${env}-${version}-service`}
+          `    - name: ${serviceId ? serviceId : colourServiceName(deployId, env, version)}
           port: ${port}
           weight: ${i === 0 ? 100 : 0}
     `,
@@ -387,6 +384,10 @@ EOF
      * @param {object} startupProbe - Kubernetes startup probe configuration for the deployment container.
      * @param {number} containerPort - Container port to expose for the deployment.
      * @param {{affinity?:Object, tolerations?:Object[]}} [scheduling] - The pod scheduling of the workloads ({@link UnderpostNamespace.podScheduling}).
+     * @param {object} [configuration] - The configuration section of a deployment descriptor: the pod mounts its
+     *   immutable ConfigMap and Secret, reads no other Secret, and starts with no source or configuration pull.
+     * @param {{secret: string, identity: Object<string, string>}} [environment] - The immutable Secret of an instance
+     *   deployment: the pod reads it through `envFrom`, reads no other Secret, and checks itself before its command.
      * @returns {string} - YAML deployment configuration for the specified deployment.
      * @memberof UnderpostDeploy
      */
@@ -419,8 +420,20 @@ EOF
       // in-pod endpoint binds exactly what the probes and the monitor target,
       // independent of the ambient `PORT` baked into the image/secret.
       internalStatusPort,
+      configuration,
+      environment,
     }) {
       if (!readinessProbe) throw new Error(`Refusing to build ${deployId}-${env}-${suffix} without a readiness probe`);
+      const mounted = configuration ? configurationVolume(configuration) : environment ? instanceVolume() : null;
+      if (environment) cmd = [`underpost deployment check-pod ${CONFIGURATION_MOUNT}`, ...(cmd ?? [])];
+      const identity = configuration?.identity ?? environment?.identity;
+      if (configuration && !cmd)
+        cmd = configurationCommand({
+          deployId,
+          env,
+          items: [...configuration.configMap.items, ...configuration.secret.items],
+          bundle: configuration.bundle,
+        });
       if (!cmd)
         // One command, and deliberately only `start`. This string is executed by whatever
         // underpost the image happens to ship, which is as new as the last npm publish and no
@@ -431,14 +444,22 @@ EOF
         cmd = [
           `underpost start --build --run${pullBundle || skipFullBuild ? ' --pull-bundle --skip-full-build' : ''} ${deployId} ${env}`,
         ];
-      const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
       if (!volumes) volumes = [];
       const confVolume = fs.existsSync(`./engine-private/conf/${deployId}/conf.volume.json`)
         ? JSON.parse(fs.readFileSync(`./engine-private/conf/${deployId}/conf.volume.json`, 'utf8'))
         : [];
       volumes = volumes.concat(confVolume);
-      // const containerImage = image ? image : `localhost/rockylinux9-underpost:v${packageJson.version}`;
-      const containerImage = image ? image : `underpost/underpost-engine:v${packageJson.version}`;
+      if (mounted)
+        volumes.push({
+          volumeName: mounted.volume.name,
+          volumeMountPath: mounted.mount.mountPath,
+          projected: mounted.volume.projected,
+        });
+      const plainEnv = {
+        ...(configuration ? { NODE_ENV: env } : {}),
+        ...(internalStatusPort ? { UNDERPOST_INTERNAL_PORT: `${internalStatusPort}` } : {}),
+      };
+      const containerImage = image || Underpost.deploy.defaultImageFactory();
       return `apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -457,12 +478,26 @@ spec:
       labels:
         app: ${deployId}-${env}-${suffix}
         deploy-id: ${deployId}-${env}
-    spec:
+${
+  identity
+    ? `      annotations:\n${Object.entries(identity)
+        .map(([key, value]) => `        ${key}: ${JSON.stringify(value)}`)
+        .join('\n')}\n`
+    : ''
+}    spec:
 ${podSchedulingYaml(scheduling, 6)}      containers:
         - name: ${deployId}-${env}-${suffix}
           image: ${containerImage}
           imagePullPolicy: ${imagePullPolicy ? imagePullPolicy : containerImage.startsWith('localhost/') ? 'Never' : 'IfNotPresent'}
-          envFrom:
+${
+  configuration
+    ? ''
+    : environment
+      ? `          envFrom:
+            - secretRef:
+                name: ${environment.secret}
+`
+      : `          envFrom:
             - secretRef:
                 name: underpost-config
             # The deployment's own environment, with its .env.<env>.oci overlay already
@@ -471,14 +506,16 @@ ${podSchedulingYaml(scheduling, 6)}      containers:
             - secretRef:
                 name: ${appSecretName(deployId, env)}
                 optional: true
-${
-  internalStatusPort
-    ? `          env:
-            - name: UNDERPOST_INTERNAL_PORT
-              value: "${internalStatusPort}"
 `
-    : ''
 }${
+        Object.keys(plainEnv).length
+          ? `          env:
+${Object.entries(plainEnv)
+  .map(([name, value]) => `            - name: ${name}\n              value: ${JSON.stringify(value)}`)
+  .join('\n')}
+`
+          : ''
+      }${
         containerPort
           ? `          ports:
             - containerPort: ${containerPort}
@@ -551,7 +588,7 @@ ${
 apiVersion: v1
 kind: Service
 metadata:
-  name: ${deployId}-${env}-${suffix}-service
+  name: ${colourServiceName(deployId, env, suffix)}
   namespace: ${namespace}
 spec:
   selector:
@@ -559,6 +596,61 @@ spec:
   ports:
 {{ports}}  type: LoadBalancer`;
     },
+    /**
+     * The image a workload runs when nothing names one: the engine image of the version of this CLI.
+     * @returns {string}
+     * @memberof UnderpostDeploy
+     */
+    defaultImageFactory() {
+      return `underpost/underpost-engine:${Underpost.version}`;
+    },
+
+    /**
+     * The image, the start and the configuration of a workload manifest. A deployment descriptor (`--deployment`)
+     * names them: an `immutable` one the image by digest, the command it implies and its immutable ConfigMap and
+     * Secret; an `ephemeral` one the image and the start command it recorded, with the host configuration. A
+     * production workload without a descriptor is refused, so no production pod clones its configuration.
+     * @param {string} deployId
+     * @param {string} env
+     * @param {{deployment?: string, image?: string, cmd?: string}} options
+     * @returns {{image: string, configuration?: object, start?: {cmd: string, skipFullBuild: boolean,
+     *   pullBundle: boolean}}}
+     * @memberof UnderpostDeploy
+     */
+    deploymentInputs(deployId, env, options = {}) {
+      if (!options.deployment) {
+        if (env === 'production')
+          throw new Error(
+            `A production workload reads immutable configuration: deploy ${deployId} with --deployment <id> ` +
+              '(node bin deployment plan|configure)',
+          );
+        return { image: options.image };
+      }
+      const descriptor = readDescriptor(options.deployment);
+      if (descriptor.deployId !== deployId || descriptor.env !== env)
+        throw new Error(
+          `Deployment ${descriptor.deploymentId} is ${descriptor.deployId} ${descriptor.env}, not ${deployId} ${env}`,
+        );
+      const image = descriptor.artifacts?.image?.reference ?? '';
+      if (options.image && options.image !== image)
+        throw new Error(`--image ${options.image} is not the image of deployment ${descriptor.deploymentId}: ${image}`);
+      if (options.cmd)
+        throw new Error('--cmd and --deployment exclude each other: the descriptor names the pod command');
+      if (policyOf(descriptor) === 'ephemeral') {
+        if (!image || !descriptor.workload)
+          throw new Error(`Deployment ${descriptor.deploymentId} is not configured: it names no image and no start`);
+        const { command, skipFullBuild, pullBundle } = descriptor.workload;
+        return { image, start: { cmd: command, skipFullBuild, pullBundle } };
+      }
+      if (!descriptor.configuration?.configMap?.uid || !descriptor.configuration?.secret?.uid)
+        throw new Error(
+          `Deployment ${descriptor.deploymentId} has no materialized configuration: run deployment configure`,
+        );
+      if (!/@sha256:[0-9a-f]{64}$/.test(image))
+        throw new Error(`Deployment ${descriptor.deploymentId} names no image digest`);
+      return { image, configuration: { ...descriptor.configuration, identity: podIdentity(descriptor) } };
+    },
+
     /**
      * Builds a manifest for a list of deployments.
      * @param {string} deployList - List of deployment IDs to include in the manifest.
@@ -592,13 +684,13 @@ spec:
      */
     async buildManifest(deployList, env, buildOptions) {
       const replicas = buildOptions.replicas;
-      const image = buildOptions.image;
 
       for (const _deployId of deployList.split(',')) {
         const deployId = _deployId.trim();
         if (!deployId) continue;
+        const { image, configuration, start } = Underpost.deploy.deploymentInputs(deployId, env, buildOptions);
         // Each deployment resolves its own placement: a migration can move one deployment alone.
-        const options = { ...buildOptions, env, deployId };
+        const options = { ...buildOptions, ...start, env, deployId };
         const namespace = Underpost.namespace.of('workloads', { options });
         const confServer = loadReplicas(
           deployId,
@@ -652,6 +744,7 @@ ${Underpost.deploy
     readinessProbe: probes.readinessProbe,
     livenessProbe: probes.livenessProbe,
     startupProbe: probes.startupProbe,
+    configuration,
   })
   .replace('{{ports}}', buildKindPorts(fromPort, toPort))}
 `;
@@ -1277,12 +1370,40 @@ ${grpcPortsList}
      * @memberof UnderpostDeploy
      */
     serviceHasReadyEndpoints({ service, namespace = 'default' }) {
+      return Underpost.deploy.serviceReadyEndpoints({ service, namespace }) > 0;
+    },
+
+    /**
+     * The ready endpoints of a Service.
+     * @param {string} service - Service name.
+     * @param {string} [namespace] - Namespace.
+     * @returns {number} 0 when the Service has none or does not exist.
+     * @memberof UnderpostDeploy
+     */
+    serviceReadyEndpoints({ service, namespace = 'default' }) {
       const ready = shellExec(
         `kubectl get endpointslice -n ${namespace} -l kubernetes.io/service-name=${service} ` +
           `-o jsonpath='{.items[*].endpoints[*].conditions.ready}' 2>/dev/null`,
         { stdout: true, silent: true, silentOnError: true },
       );
-      return `${ready}`.includes('true');
+      return `${ready}`.split(/\s+/).filter((condition) => condition === 'true').length;
+    },
+
+    /**
+     * The pods a Deployment asks for.
+     * @param {string} deployment - Deployment name.
+     * @param {string} [namespace] - Kubernetes namespace.
+     * @returns {number|null} `null` when the Deployment does not exist.
+     * @memberof UnderpostDeploy
+     */
+    deploymentReplicas({ deployment, namespace = 'default' }) {
+      const replicas = `${
+        shellExec(
+          `kubectl get deployment ${deployment} -n ${namespace} --ignore-not-found -o jsonpath='{.spec.replicas}'`,
+          { stdout: true, silent: true, silentOnError: true },
+        ) || ''
+      }`.trim();
+      return /^\d+$/.test(replicas) ? Number(replicas) : null;
     },
 
     /**
@@ -1516,7 +1637,7 @@ ${grpcPortsList}
     edgeSiteFactory({ confServer, confClient, host, path }) {
       const entry = confServer?.[host]?.[path];
       const views = confClient?.[entry?.client]?.views ?? [];
-      if (path !== '/' || views.length === 0 || views.some(viewShipsBundle)) return null;
+      if (path !== '/' || views.length === 0 || views.some((view) => viewShipsBundle(view, '.'))) return null;
       if (entry.apis?.length || entry.ws || entry.db || entry.peer || entry.redirect) return null;
       const { dir, assetPath } = staticLocationFactory({ host, path, context: 'site', file: '' });
       return {
@@ -1738,7 +1859,6 @@ ${grpcPortsList}
           explicitVersions || explicitTraffic || nextTrafficFactory(liveTrafficByDeployId[deployId]),
         ]),
       );
-      if (!options.replicas) options.replicas = 1;
       if (options.sync)
         await getDataDeploy({
           buildSingleReplica: true,
@@ -1747,6 +1867,8 @@ ${grpcPortsList}
         for (const deployId of deployIds)
           await Underpost.deploy.buildManifest(deployId, env, {
             ...options,
+            // A manifest of a colour with no count takes the count its catalog declares.
+            replicas: options.replicas || (await declaredReplicas(deployId)),
             versions: versionsByDeployId[deployId],
             traffic: explicitTraffic || liveTrafficByDeployId[deployId] || versionsByDeployId[deployId].split(',')[0],
           });
@@ -1764,7 +1886,8 @@ ${grpcPortsList}
       }
       // Before the `--build-manifest` return: a manifest build is when the Secrets it mounts
       // must exist, and `run sync` reaches this command with `--build-manifest --info-router`.
-      if (!options.disableUpdateUnderpostConfig) {
+      // A descriptor deployment mounts its own immutable Secret and reads neither projection.
+      if (!options.disableUpdateUnderpostConfig && !options.deployment) {
         const placement = Underpost.namespace.overrides(options);
         // A profile without cluster writes, such as a hermetic manifest build, reports the projections as intent.
         const dryRun = !activeExecutionProfile().permits.includes('cluster:write');
@@ -1793,7 +1916,9 @@ ${grpcPortsList}
 
         if (!options.disableUpdateDeployment)
           for (const version of deploymentVersions) {
-            shellExec(`kubectl delete svc ${deployId}-${env}-${version}-service -n ${namespace} --ignore-not-found`);
+            shellExec(
+              `kubectl delete svc ${colourServiceName(deployId, env, version)} -n ${namespace} --ignore-not-found`,
+            );
             shellExec(`kubectl delete deployment ${deployId}-${env}-${version} -n ${namespace} --ignore-not-found`);
             if (!options.disableUpdateVolume)
               for (const volume of confVolume)
@@ -1846,7 +1971,7 @@ ${grpcPortsList}
             const currentReady =
               !!currentTraffic &&
               Underpost.deploy.serviceHasReadyEndpoints({
-                service: `${deployId}-${env}-${currentTraffic}-service`,
+                service: colourServiceName(deployId, env, currentTraffic),
                 namespace,
               });
             // With no explicit traffic request, deploying the opposite colour is
@@ -1858,7 +1983,10 @@ ${grpcPortsList}
             if (
               !options.disableUpdateDeployment &&
               (!Underpost.deploy.awaitDeploymentReady({ deployment: desiredDeployment, namespace }) ||
-                !Underpost.deploy.awaitServiceEndpoints({ service: `${desiredDeployment}-service`, namespace }))
+                !Underpost.deploy.awaitServiceEndpoints({
+                  service: colourServiceName(deployId, env, desiredTraffic),
+                  namespace,
+                }))
             )
               throw new Error(`Refusing to route ${deployId}-${env} to unready colour ${desiredTraffic}`);
 
@@ -1959,7 +2087,7 @@ ${grpcPortsList}
      * @param {string} deployId - Deployment ID for which the traffic is being switched.
      * @param {string} env - Environment for which the traffic is being switched.
      * @param {string} targetTraffic - Target traffic status for the deployment.
-     * @param {number} replicas - Number of replicas for the deployment.
+     * @param {number} [replicas] - The pods the rendered manifest names; the pods of the target colour by default.
      * @param {string} [namespace='default'] - Kubernetes namespace for the deployment.
      * @param {object} options - Options for the traffic switch.
      * @param {string} options.timeoutResponse - Timeout response setting for the deployment.
@@ -1973,7 +2101,7 @@ ${grpcPortsList}
       deployId,
       env,
       targetTraffic,
-      replicas = 1,
+      replicas,
       namespace = 'default',
       options = {
         timeoutResponse: '',
@@ -1987,6 +2115,9 @@ ${grpcPortsList}
       const timeoutFlags = Underpost.deploy.timeoutFlagsFactory(options);
       const imagePullPolicyFlag = options.imagePullPolicy ? ` --image-pull-policy ${options.imagePullPolicy}` : '';
       const gatewayApiFlags = Underpost.deploy.gatewayApiFlagsFactory(options);
+      // A production manifest reads its image and configuration from the deployment that deployed the colour.
+      const deployment = options.deployment || descriptorOfColour(deployId, env, targetTraffic)?.deploymentId || '';
+      const deploymentFlag = deployment ? ` --deployment ${shellArgumentFactory(deployment)}` : '';
 
       // Readiness is a promotion precondition, not advisory. All callers use
       // this same gate, including monitor/failover paths, so no code path can
@@ -1997,7 +2128,7 @@ ${grpcPortsList}
           deployment: `${deployId}-${env}-${targetTraffic}`,
           namespace,
         }) ||
-        !Underpost.deploy.awaitServiceEndpoints({ service: `${deployId}-${env}-${targetTraffic}-service`, namespace })
+        !Underpost.deploy.awaitServiceEndpoints({ service: colourServiceName(deployId, env, targetTraffic), namespace })
       )
         throw new Error(`Refusing to switch ${deployId}-${env} to unready colour ${targetTraffic}`);
       const currentTraffic = Underpost.deploy.getCurrentTraffic(deployId, {
@@ -2008,7 +2139,7 @@ ${grpcPortsList}
       const currentReady =
         !!currentTraffic &&
         Underpost.deploy.serviceHasReadyEndpoints({
-          service: `${deployId}-${env}-${currentTraffic}-service`,
+          service: colourServiceName(deployId, env, currentTraffic),
           namespace,
         });
       const bootstrapTraffic = currentReady ? currentTraffic : targetTraffic;
@@ -2016,8 +2147,13 @@ ${grpcPortsList}
       // Regenerates the manifests against the target colour only: `--build-manifest`
       // returns before any cluster mutation, so the workload is untouched and the
       // applies below are the whole switch.
+      // A promotion routes traffic only: the rendered manifest keeps the pods of the colour it routes to.
+      const pods =
+        replicas ||
+        Underpost.deploy.deploymentReplicas({ deployment: `${deployId}-${env}-${targetTraffic}`, namespace });
+      if (!pods) throw new Error(`${deployId}-${env}-${targetTraffic} names no pod count`);
       shellExec(
-        `node bin deploy --info-router --build-manifest --traffic ${targetTraffic} --replicas ${replicas}${Underpost.namespace.flags(options)}${timeoutFlags}${imagePullPolicyFlag}${gatewayApiFlags} ${deployId} ${env}`,
+        `node bin deploy --info-router --build-manifest --traffic ${targetTraffic} --replicas ${pods}${Underpost.namespace.flags(options)}${timeoutFlags}${imagePullPolicyFlag}${gatewayApiFlags}${deploymentFlag} ${deployId} ${env}`,
       );
 
       const buildPath = `./engine-private/conf/${deployId}/build/${env}`;
@@ -2269,6 +2405,7 @@ EOF
      * @param {string|null} volume.claimName - Name of the persistent volume claim (if applicable).
      * @param {string|null} volume.configMap - Name of the config map (if applicable).
      * @param {string|null} volume.secret - Name of the Kubernetes Secret (if applicable). Mounts as readOnly.
+     * @param {object|null} volume.projected - A projected volume source (if applicable). Mounts as readOnly.
      * @param {boolean} [volume.emptyDir=false] - If true, uses an emptyDir volume (writable tmpfs).
      * @returns {object} - Object containing the rendered volume mounts and volumes.
      * @memberof UnderpostDeploy
@@ -2299,6 +2436,7 @@ EOF
           claimName,
           configMap,
           secret,
+          projected,
           emptyDir,
           version,
         } = volumeData;
@@ -2310,27 +2448,29 @@ EOF
         // `claimName` it references is a subdomain (max 253) and stays verbatim.
         // Per-variant instance names append <deployId>-<env>-<traffic> and can
         // exceed 63, so clamp only the pod-local name (mount name must match it).
-        const podVolumeName = k8sVolumeName(volumeName);
+        const podVolumeName = kubernetesLabelName(volumeName);
         _volumeMounts += `
         - name: ${podVolumeName}
           mountPath: ${volumeMountPath}
-${secret ? `          readOnly: true\n` : ''}`;
+${secret || projected ? `          readOnly: true\n` : ''}`;
 
         _volumes += `
     - name: ${podVolumeName}
  ${
    emptyDir
      ? `     emptyDir: {}`
-     : secret
-       ? `     secret:
+     : projected
+       ? `     projected: ${JSON.stringify(projected)}`
+       : secret
+         ? `     secret:
         secretName: ${secret}`
-       : configMap
-         ? `     configMap:
+         : configMap
+           ? `     configMap:
         name: ${configMap}`
-         : claimName
-           ? `     persistentVolumeClaim:
+           : claimName
+             ? `     persistentVolumeClaim:
         claimName: ${claimName}`
-           : `     hostPath:
+             : `     hostPath:
         path: ${volumeHostPath}
         type: ${volumeType}
 `

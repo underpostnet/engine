@@ -12,7 +12,7 @@
  * remediation path with root-equivalent reach, so every delivery
  * authenticates with the bearer token the Alertmanager Secret carries.
  *
- * @module src/cli/event.js
+ * @module packages/underpost-cli/src/cli/event.js
  * @namespace UnderpostEvent
  */
 
@@ -24,7 +24,7 @@ import nodePath from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadCronDeployEnv, parseList, processDeployEnvResolve } from '../server/ops/cron.js';
 import { shellExec, writeHostFile } from '../server/runtime/process.js';
-import { sleepSync } from '@underpost/runtime/process';
+import { sleepSync } from '@underpostnet/runtime/process';
 import {
   homeDirectoryPathFactory,
   journalctlCommandFactory,
@@ -36,9 +36,9 @@ import {
   systemdStatusCommandsFactory,
   systemdUnitFactory,
 } from '../server/ops/systemd.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { shellArgumentFactory } from '../server/security/selinux.js';
-import { mailerInterceptorFactory } from '../mailer/mailer-interceptor.js';
+import { loadWorkspaceModule } from '../server/runtime/workspace-contract.js';
 import {
   EVENT_CONF_PATH,
   assertNotificationRoutes,
@@ -50,19 +50,23 @@ import {
   readEventConf,
 } from '../server/ops/event-notification.js';
 import { publicIngressProbeFactory, publicIngressUrlsFactory } from '../server/runtime/conf.js';
+import { headRevision } from '@underpostnet/runtime/git';
 import { resolveDeployList } from '../server/network/router.js';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
 import {
   EDGE_TOPOLOGY_PATH,
-  hostAddressesFactory,
   hubTunnelAddressFactory,
   localPeerFactory,
   readEdgeContext,
   readNodeConfigs,
   readTopology,
-  tunnelAddressFactory,
 } from './wireguard.js';
-import { assertRoleCapability, roleHasCapability } from '../server/network/node-capability.js';
+import {
+  assertRoleCapability,
+  hostAddressesFactory,
+  roleHasCapability,
+  tunnelAddressFactory,
+} from '@underpostnet/runtime/edge';
 import Underpost from '../index.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -95,6 +99,22 @@ const EVENT_SERVICE = {
   restartSeconds: 5,
   settleTimeoutMs: 15000,
   settleIntervalMs: 500,
+  // `--service-status` reads this much journal and reports this many entries.
+  journalScanLines: 2000,
+  statusEntries: 6,
+};
+
+/** Splits logger output into entries and returns the last `count` whose header matches. */
+const journalEntriesFactory = (journal = '', pattern = /./, count = 1) => {
+  const entries = [];
+  for (const line of `${journal}`.split('\n')) {
+    if (/^\[[\w.-]+\.js\] \d{4}-/.test(line)) entries.push([line]);
+    else if (entries.length > 0) entries[entries.length - 1].push(line);
+  }
+  return entries
+    .filter(([header]) => pattern.test(header))
+    .slice(-count)
+    .map((entry) => entry.join('\n').trimEnd());
 };
 
 /**
@@ -181,15 +201,13 @@ const eventCooldownKeyFactory = (eventId, alerts = []) => {
   return `${eventId}:${subjects.join(',') || 'global'}`;
 };
 
-/** Opens or closes the authenticated dispatcher port when firewalld is active. */
+/** Opens or closes the authenticated dispatcher port when firewalld is active; reloads only on a change. */
 const eventFirewallCommandsFactory = ({ port = UNDERPOST_MONITORING.eventWebhook.port, remove = false } = {}) => {
-  const resolvedPort = Number(port) || UNDERPOST_MONITORING.eventWebhook.port;
-  const action = remove ? '--remove-port' : '--add-port';
+  const rule = `${Number(port) || UNDERPOST_MONITORING.eventWebhook.port}/tcp`;
   const guard = 'command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld';
-  return [
-    `sudo sh -c '${guard} && firewall-cmd --permanent ${action}=${resolvedPort}/tcp >/dev/null || true'`,
-    `sudo sh -c '${guard} && firewall-cmd --reload >/dev/null || true'`,
-  ];
+  const query = `firewall-cmd --permanent --query-port=${rule} >/dev/null 2>&1`;
+  const change = `firewall-cmd --permanent ${remove ? '--remove-port' : '--add-port'}=${rule} >/dev/null && firewall-cmd --reload >/dev/null`;
+  return [`sudo sh -c '${guard} && { ${remove ? `! ${query}` : query} || { ${change}; }; } || true'`];
 };
 
 const eventServicePortFactory = (unit = '') => {
@@ -1793,6 +1811,7 @@ class UnderpostEvent {
       const subjects = await scenario.subjects(context);
       if (subjects.length === 0) throw new Error(`[event] '${eventId}' has no subject to rehearse`);
 
+      const { mailerInterceptorFactory } = await loadWorkspaceModule('notifications/interceptor');
       const interceptor = mailerInterceptorFactory({
         filter: ({ id }) => `${id}`.startsWith('event-notification:'),
       });
@@ -1842,6 +1861,7 @@ class UnderpostEvent {
      * The unit depends only on the host network so it survives the tunnel it repairs.
      * It pins `NODE_ENV`, so the receiver loads the same host configuration as the installer.
      * The token fingerprint changes the unit when the token rotates, so `--service` restarts it.
+     * The engine revision changes the unit when the checkout moves, so `--service` restarts it.
      * @param {object} [params]
      * @param {number} [params.port] - Listening port.
      * @param {string} [params.workingDirectory] - Engine checkout the unit runs from.
@@ -1849,6 +1869,7 @@ class UnderpostEvent {
      * @param {string} [params.execPath] - Node binary the unit executes; probed by the caller.
      * @param {string} [params.env] - Deploy environment the receiver loads.
      * @param {string} [params.tokenFingerprint] - Short digest of the webhook token.
+     * @param {string} [params.revision] - Engine commit the receiver runs.
      * @returns {string} Rendered unit file.
      * @memberof UnderpostEvent
      */
@@ -1859,12 +1880,14 @@ class UnderpostEvent {
       execPath = process.execPath,
       env = processDeployEnvResolve(),
       tokenFingerprint = '',
+      revision = '',
     } = {}) {
       return systemdUnitFactory({
         header:
           '# Generated by `underpost event --service`. Do not edit by hand:\n' +
           '# the next run rewrites the file and restarts the service.' +
-          (tokenFingerprint ? `\n# Webhook token sha256: ${tokenFingerprint}` : ''),
+          (tokenFingerprint ? `\n# Webhook token sha256: ${tokenFingerprint}` : '') +
+          (revision ? `\n# Engine revision: ${revision}` : ''),
         sections: {
           Unit: {
             Description: `Underpost operational event dispatcher on :${port}`,
@@ -1930,15 +1953,27 @@ class UnderpostEvent {
       };
     },
 
-    /** Returns the recent dispatcher journal without echoing the command. */
-    serviceJournal(lines = 30) {
+    /** Returns the recent dispatcher journal without echoing the command; `cat` drops the journal prefix. */
+    serviceJournal(lines = 30, { cat = false } = {}) {
       return (
-        shellExec(`${journalctlCommandFactory({ name: EVENT_SERVICE.name, lines })} --no-pager`, {
-          stdout: true,
-          silent: true,
-          silentOnError: true,
-          disableLog: true,
-        }) || ''
+        shellExec(
+          `${journalctlCommandFactory({ name: EVENT_SERVICE.name, lines })}${cat ? ' -o cat' : ''} --no-pager`,
+          {
+            stdout: true,
+            silent: true,
+            silentOnError: true,
+            disableLog: true,
+          },
+        ) || ''
+      );
+    },
+
+    /** The latest dispatches and notification outcomes in the dispatcher journal, oldest first. */
+    serviceDispatches() {
+      return journalEntriesFactory(
+        Underpost.event.serviceJournal(EVENT_SERVICE.journalScanLines, { cat: true }),
+        /Dispatching event|Event notification/,
+        EVENT_SERVICE.statusEntries,
       );
     },
 
@@ -2039,11 +2074,17 @@ class UnderpostEvent {
       if (options.serviceStatus) {
         const state = Underpost.event.serviceState();
         logger.info('Event dispatcher service', state);
+        const dispatches = Underpost.event.serviceDispatches();
+        console.log(
+          dispatches.length > 0
+            ? dispatches.join('\n')
+            : `No dispatch in the last ${EVENT_SERVICE.journalScanLines} journal lines.`,
+        );
         if (state.active !== 'active' || !state.settled) {
           console.log(Underpost.event.serviceJournal());
           process.exitCode = 1;
         }
-        return state;
+        return { ...state, dispatches };
       }
 
       const installedPort = Underpost.event.serviceInstalledPort();
@@ -2090,6 +2131,7 @@ class UnderpostEvent {
         execPath: node.path,
         env,
         tokenFingerprint: crypto.createHash('sha256').update(token).digest('hex').slice(0, 12),
+        revision: headRevision(process.cwd()),
       });
       const changed = writeHostFile({
         target: EVENT_SERVICE.unitPath,
@@ -2106,9 +2148,9 @@ class UnderpostEvent {
       );
       if (options.dryRun === true) return { service: EVENT_SERVICE.name, active: 'dry-run', enabled: 'dry-run' };
 
-      const state = Underpost.event.serviceState();
+      const state = { ...Underpost.event.serviceState(), changed };
       if (state.active === 'active' && state.settled) {
-        logger.info('Event dispatcher service reconciled', { ...state, changed, node: node.path });
+        logger.info('Event dispatcher service reconciled', { ...state, node: node.path });
         return state;
       }
 
@@ -2128,6 +2170,18 @@ class UnderpostEvent {
       console.log(journal);
       process.exitCode = 1;
       return state;
+    },
+
+    /**
+     * @method serviceReconcile
+     * @description Reconciles the dispatcher on a host that installed it and whose role runs it.
+     * @returns {object|undefined} The unit's state, or undefined where no dispatcher belongs.
+     * @memberof UnderpostEvent
+     */
+    serviceReconcile() {
+      if (!fs.existsSync(EVENT_SERVICE.unitPath)) return undefined;
+      if (!roleHasCapability(readEdgeContext().role, 'event-service')) return undefined;
+      return Underpost.event.service();
     },
 
     /**
@@ -2156,14 +2210,20 @@ class UnderpostEvent {
       const token = options.token || Underpost.monitor.eventWebhookTokenFactory();
       const cooldownMs = Number(options.cooldownMs) || 5 * 60 * 1000;
       const lastDispatch = new Map();
+      // The code this process loaded; a later pull does not change it.
+      const revision = headRevision(process.cwd());
+      const { path, syncPath, syncEventId, revisionHeader } = UNDERPOST_MONITORING.eventWebhook;
 
       const server = http.createServer((req, res) => {
         const reply = (code, body) => {
-          res.writeHead(code, { 'Content-Type': 'application/json' });
+          res.writeHead(code, {
+            'Content-Type': 'application/json',
+            ...(revision ? { [revisionHeader]: revision } : {}),
+          });
           res.end(JSON.stringify(body));
         };
-        if (req.method !== 'POST' || req.url.split('?')[0] !== UNDERPOST_MONITORING.eventWebhook.path)
-          return reply(404, { error: 'not found' });
+        const route = req.url.split('?')[0];
+        if (req.method !== 'POST' || (route !== path && route !== syncPath)) return reply(404, { error: 'not found' });
         if (req.headers.authorization !== `Bearer ${token}`) {
           logger.warn('Event webhook refused a delivery with a different token; nothing is remediated', {
             remote: req.socket.remoteAddress,
@@ -2184,6 +2244,16 @@ class UnderpostEvent {
             payload = JSON.parse(body || '{}');
           } catch (_) {
             return reply(400, { error: 'invalid payload' });
+          }
+          // A sync report is mailed before the answer, so the caller learns whether delivery works.
+          if (route === syncPath) {
+            const subject = `${payload.subject || ''}`.trim();
+            const text = `${payload.text || ''}`.trim();
+            if (!subject || !text) return reply(400, { error: 'a sync report needs a subject and a text' });
+            return deliverEventNotification({ eventId: syncEventId, subject, text }).then(
+              (result) => reply(200, result),
+              (error) => reply(500, { error: `${error?.message || error}` }),
+            );
           }
           const eventIds = Underpost.event.webhookEventIds(payload);
           reply(202, { accepted: eventIds });
@@ -2221,6 +2291,7 @@ class UnderpostEvent {
           logger.info('Event webhook listening', {
             url: `http://0.0.0.0:${port}${UNDERPOST_MONITORING.eventWebhook.path}`,
             events: Object.keys(EVENTS),
+            revision,
           });
           resolve(server);
         });
@@ -2347,6 +2418,7 @@ export {
   eventCooldownKeyFactory,
   eventFirewallCommandsFactory,
   eventServicePortFactory,
+  journalEntriesFactory,
   probeDetail,
   wireguardRepairCommandFactory,
 };

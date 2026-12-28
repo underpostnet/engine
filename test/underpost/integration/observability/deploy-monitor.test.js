@@ -36,10 +36,10 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import Underpost from '../../../../src/index.js';
-import { shellExec } from '../../../../src/server/runtime/process.js';
-import { containerStateLocation } from '@underpost/runtime/state';
-import { startInternalStatusServer, stopInternalStatusServer } from '@underpost/runtime/status';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { shellExec } from '../../../../packages/underpost-cli/src/server/runtime/process.js';
+import { containerStateLocation } from '@underpostnet/runtime/state';
+import { startInternalStatusServer, stopInternalStatusServer } from '@underpostnet/runtime/status';
 
 const node = process.execPath;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -121,7 +121,7 @@ exit 0
     monitorScriptPath = path.join(tmpPrefix, 'monitor-ready.mjs');
     fs.writeFileSync(
       monitorScriptPath,
-      `import Underpost from ${JSON.stringify(pathToFileURL(path.join(repoRoot, 'src/index.js')).href)};
+      `import Underpost from ${JSON.stringify(pathToFileURL(path.join(repoRoot, 'packages/underpost-cli/src/index.js')).href)};
 const options = {};
 if (process.env.MON_READY_GATE) options.readyGate = process.env.MON_READY_GATE;
 if (process.env.MON_TRANSPORT) options.statusTransport = process.env.MON_TRANSPORT;

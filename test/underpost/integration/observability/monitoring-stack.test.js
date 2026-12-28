@@ -3,13 +3,15 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import http from 'node:http';
-import Underpost from '../../../../src/index.js';
-import UnderpostMonitor from '../../../../src/cli/monitor.js';
-import { cronJobYamlFactory } from '../../../../src/server/ops/cron.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostMonitor from '../../../../packages/underpost-cli/src/cli/monitor.js';
+import { cronJobYamlFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
 import {
   UNDERPOST_MONITORING,
   alertRulesFactory,
   deployedEventIdsFactory,
+  dispatcherReportFactory,
+  observabilitySyncNoticeFactory,
   nodeExporterManifestFactory,
   nodeExporterServiceFactory,
   nodeExporterServiceScriptFactory,
@@ -26,7 +28,6 @@ import {
   grafanaNodePortFactory,
   grafanaResetPlanFactory,
   grafanaStorageResetRequiredFactory,
-  metricsPathFactory,
   monitoringConfigFactory,
   probeGroupsFactory,
   prometheusConfFactory,
@@ -34,9 +35,10 @@ import {
   serviceDnsFactory,
   staleSeriesMatchersFactory,
   webhookSecretFactory,
-} from '../../../../src/server/ops/monitoring.js';
-import { hubTunnelAddressFactory } from '../../../../src/cli/wireguard.js';
-import { podSchedulingFactory } from '../../../../src/server/runtime/pod-scheduling.js';
+} from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
+import { metricsPathFactory } from '@underpostnet/runtime/routes';
+import { hubTunnelAddressFactory } from '../../../../packages/underpost-cli/src/cli/wireguard.js';
+import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 // A deploy that mixes every runtime shape the router can carry: two scrapeable
@@ -297,6 +299,55 @@ describe('alertmanagerConfFactory', () => {
   });
 });
 
+describe('dispatcherReportFactory', () => {
+  const settled = { active: 'active', settled: true };
+
+  it('says what the sync did to the unit and what the receiver answered', () => {
+    expect(dispatcherReportFactory({ ...settled, changed: true }, { accepted: true, current: true })).to.equal(
+      'restarted, on this revision',
+    );
+    expect(dispatcherReportFactory({ ...settled, changed: false }, { accepted: true, current: false })).to.equal(
+      'unchanged, on another revision',
+    );
+  });
+
+  it('reports a host that does not run the dispatcher, and a receiver that does not answer', () => {
+    expect(dispatcherReportFactory(undefined, { accepted: false })).to.equal(
+      'not reconciled from this host, not answering',
+    );
+    expect(dispatcherReportFactory({ active: 'failed', settled: false }, { accepted: true })).to.equal(
+      'not running (failed), answering',
+    );
+  });
+});
+
+describe('observabilitySyncNoticeFactory', () => {
+  it('names the stack, the source, the dispatcher and what was provisioned', () => {
+    const { subject, text } = observabilitySyncNoticeFactory({
+      namespace: 'underpost-observability',
+      host: 'control-node',
+      deployIds: ['dd-core', 'dd-test'],
+      scrapeTargets: 15,
+      events: ['wireguard-spoke-down'],
+      revision: 'abc123',
+      dispatcher: 'restarted, on this revision',
+      timestamp: '2026-12-04T00:00:00.000Z',
+    });
+    expect(subject).to.equal('[underpost] observability-sync — underpost-observability — synced');
+    expect(text.split('\n')).to.deep.equal([
+      'event:          observability-sync',
+      'namespace:      underpost-observability',
+      'synced from:    control-node',
+      'revision:       abc123',
+      'dispatcher:     restarted, on this revision',
+      'deploys:        dd-core, dd-test',
+      'scrape targets: 15',
+      'events:         wireguard-spoke-down',
+      'timestamp:      2026-12-04T00:00:00.000Z',
+    ]);
+  });
+});
+
 describe('blackboxConfFactory', () => {
   it('defines exactly the modules the probes name', () => {
     const conf = blackboxConfFactory();
@@ -304,7 +355,7 @@ describe('blackboxConfFactory', () => {
   });
 
   it('lets the icmp prober open its unprivileged socket, with the raw socket as fallback', () => {
-    const deployment = fs.readFileSync('./manifests/blackbox-exporter/deployment.yaml', 'utf8');
+    const deployment = fs.readFileSync('./packages/underpost-cli/manifests/blackbox-exporter/deployment.yaml', 'utf8');
     expect(deployment).to.include("- name: net.ipv4.ping_group_range\n            value: '0 2147483647'");
     expect(deployment).to.include('- NET_RAW');
   });
@@ -413,25 +464,27 @@ describe('grafanaExposureFactory', () => {
 
 describe('grafana rollout constraints', () => {
   it('rolls Grafana with Recreate so one process owns its data directory', () => {
-    const deployment = fs.readFileSync('./manifests/grafana/deployment.yaml', 'utf8');
-    const pvc = fs.readFileSync('./manifests/grafana/pvc.yaml', 'utf8');
+    const deployment = fs.readFileSync('./packages/underpost-cli/manifests/grafana/deployment.yaml', 'utf8');
+    const pvc = fs.readFileSync('./packages/underpost-cli/manifests/grafana/pvc.yaml', 'utf8');
     expect(pvc).to.include('ReadWriteOnce');
     expect(deployment).to.include('strategy:');
     expect(deployment).to.include('type: Recreate');
   });
 
   it('keeps the URL model out of the manifest, so the exposure owns it', () => {
-    const deployment = fs.readFileSync('./manifests/grafana/deployment.yaml', 'utf8');
+    const deployment = fs.readFileSync('./packages/underpost-cli/manifests/grafana/deployment.yaml', 'utf8');
     expect(deployment).to.not.include('GF_SERVER_ROOT_URL:');
     expect(deployment).to.not.include('GF_SERVER_SERVE_FROM_SUB_PATH:');
   });
 
   it('publishes browser access separately from the datasource Service', () => {
-    expect(fs.readFileSync('./manifests/grafana/service.yaml', 'utf8')).to.include('type: ClusterIP');
+    expect(fs.readFileSync('./packages/underpost-cli/manifests/grafana/service.yaml', 'utf8')).to.include(
+      'type: ClusterIP',
+    );
   });
 
   it('resets the persisted admin through stdin against Grafana container paths', () => {
-    const monitor = fs.readFileSync('./src/cli/monitor.js', 'utf8');
+    const monitor = fs.readFileSync('./packages/underpost-cli/src/cli/monitor.js', 'utf8');
     expect(monitor).to.include('admin reset-admin-password --password-from-stdin');
     expect(monitor).to.include('GF_PATHS_CONFIG:-/etc/grafana/grafana.ini');
     expect(monitor).to.include('GF_PATHS_DATA:-/var/lib/grafana');
@@ -711,7 +764,10 @@ describe('deployedEventIdsFactory', () => {
 
 describe('event webhook host', () => {
   it('resolves the control plane, not whichever node the API server lists first', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/monitor.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/monitor.js', import.meta.url),
+      'utf8',
+    );
     const body = source.slice(source.indexOf('nodeInternalIp(nodeName = '));
     const method = body.slice(0, body.indexOf('\n    },'));
     expect(method).to.include('node-role.kubernetes.io/control-plane');
