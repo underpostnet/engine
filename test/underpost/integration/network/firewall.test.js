@@ -1,7 +1,7 @@
 'use strict';
 
 import { expect } from 'chai';
-import { Firewall, UnderpostFirewall, portListOf } from '../../../../src/server/network/firewall.js';
+import { Firewall, UnderpostFirewall, portListOf } from '../../../../packages/underpost-cli/src/server/network/firewall.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 // The suite replaces the shell boundary: it asserts the nft command vector and the branch that

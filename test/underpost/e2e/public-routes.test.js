@@ -21,12 +21,12 @@ import fs from 'fs-extra';
 import express from 'express';
 import { expect } from 'chai';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
-import { applySecurity } from '../../../src/server/security/auth.js';
+import { applySecurity } from '../../../src/runtime/express/security/auth.js';
 import { startTestApi } from '../../support/api-module.js';
-import { publicRouteFallbackFactory } from '../../../src/server/network/middlewares.js';
+import { publicRouteFallbackFactory } from '../../../src/runtime/express/network/middlewares.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { findBinary } from '../../support/binary.js';
-import { apiPathOf } from '../../../src/server/domain/api-contract.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 
 const puppeteer = await import('puppeteer-core').then((module) => module.default).catch(() => null);
 const clientRoot = nodePath.resolve('public/underpost.net');

@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 
 // A process outside the cluster reaches one replica set member: a forward to it, then a direct connection.
 const spawned = vi.hoisted(() => []);
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   shellSpawn: vi.fn((command) => {
     let exit;
@@ -22,12 +22,12 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
 
 // Whether this process runs in a container; the real answer unless a case sets it.
 const container = vi.hoisted(() => ({ value: undefined }));
-vi.mock('@underpost/runtime/status', async (importOriginal) => {
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => {
   const original = await importOriginal();
   return { ...original, isOciRuntime: () => container.value ?? original.isOciRuntime() };
 });
 
-const { default: Underpost } = await import('../../../src/index.js');
+const { default: Underpost } = await import('../../../packages/underpost-cli/src/index.js');
 const { MongooseDB } = await import('../../../src/db/mongo/mongoose-db.js');
 
 afterEach(() => {

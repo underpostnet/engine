@@ -17,10 +17,10 @@ import {
   MongoCollectionOperations as Mongo,
   OPERATIONS_COLLECTION,
 } from '../../../src/db/mongo/mongo-collection-operations.js';
-import { MONGO_ARCHIVE_MAGIC, mongoArchiveTap } from '../../../src/server/storage/mongo-archive.js';
-import { objectStore } from '../../../src/server/storage/object-store.js';
-import { recordVerification, writeBackup } from '../../../src/server/storage/backup.js';
-import UnderpostDB, { DR_BACKUP_PROFILE } from '../../../src/cli/db.js';
+import { MONGO_ARCHIVE_MAGIC, mongoArchiveTap } from '../../../packages/underpost-runtime/src/mongo-archive.js';
+import { objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
+import { DR_BACKUP_PROFILE, recordVerification, writeBackup } from '../../../packages/underpost-runtime/src/backup.js';
+import UnderpostDB from '../../../packages/underpost-cli/src/cli/db.js';
 
 const { BSON } = mongoose.mongo;
 const { ObjectId, Decimal128, Long, Double, Int32, Binary } = BSON;

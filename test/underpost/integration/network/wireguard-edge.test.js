@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import http from 'node:http';
 import net from 'node:net';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import {
   FORWARD_PROXY,
   fetchViaForwardProxy,
@@ -20,24 +20,23 @@ import {
   forwardProxyTargetFactory,
   forwardProxyTunnelTargetFactory,
   forwardProxyUnitFactory,
-} from '../../../../src/server/network/forward-proxy.js';
-import { redactSensitiveText } from '@underpost/runtime/logging';
-import { gitAuth } from '@underpost/runtime/git';
+} from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
+import { redactSensitiveText } from '@underpostnet/runtime/logging';
+import { gitAuth } from '@underpostnet/runtime/git';
 
 // The default branch of a repository, as the remote would report it.
 const defaultBranchOf = vi.hoisted(() => ({ resolve: (repo) => (repo.endsWith('/engine') ? 'master' : 'main') }));
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: (repo) => defaultBranchOf.resolve(repo),
 }));
-import { ShellExecError, shellArgumentFactory } from '@underpost/runtime/process';
-import { probeGroupsFactory, prometheusConfFactory } from '../../../../src/server/ops/monitoring.js';
+import { ShellExecError, shellArgumentFactory } from '@underpostnet/runtime/process';
+import { probeGroupsFactory, prometheusConfFactory } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
 import fs from 'node:fs';
-import { Firewall, portListOf } from '../../../../src/server/network/firewall.js';
-import { homeDirectoryPathFactory } from '../../../../src/server/ops/systemd.js';
+import { Firewall, portListOf } from '../../../../packages/underpost-cli/src/server/network/firewall.js';
+import { homeDirectoryPathFactory } from '../../../../packages/underpost-cli/src/server/ops/systemd.js';
 import UnderpostWireguard, {
   ENGINE_SYNC_STEPS,
-  UNDERPOST_EDGE,
   localPeerFactory,
   allowedIpsConflictsFactory,
   assertEdgeIdentity,
@@ -60,14 +59,14 @@ import UnderpostWireguard, {
   quicForwardCommandsFactory,
   redirectHostFactory,
   topologyFactory,
-  tunnelAddressFactory,
   tunnelNetworkCidrFactory,
   unregisteredPeersFactory,
   wireguardClientConfFactory,
   wireguardHealthFactory,
   wireguardServerConfFactory,
   wireguardStatusFactory,
-} from '../../../../src/cli/wireguard.js';
+} from '../../../../packages/underpost-cli/src/cli/wireguard.js';
+import { UNDERPOST_EDGE, tunnelAddressFactory } from '../../../../packages/underpost-runtime/src/edge.js';
 
 // The conf shape the PRD names: two published sites, each fronted by a bare
 // domain that only redirects to its `www` host.
@@ -117,9 +116,8 @@ const PEERS = [
   { id: 'homelab-b', address: '10.0.0.3', publicKey: 'BBB=', hosts: ['www.nexodev.org'], instances: ['mmo-server'] },
 ];
 
-// Emitted only when this checkout ships the script it names, so the case needs a tree that
-// carries the deploy: the base template restores no deploy id of its own.
-const shipsCyberiaPackageScript = fs.existsSync('./deploy/dd-cyberia/package.sh');
+// The package operation of a deploy runs through the deploy entry point of the checkout.
+const shipsDeployEntryPoint = fs.existsSync('./deploy/target.sh');
 
 describe('edge hub routing', () => {
   describe('hostProxyEntriesFactory', () => {
@@ -1432,10 +1430,10 @@ describe('engine sync', () => {
       engine: 'someone/engine',
       enginePrivate: 'someone/engine-private',
     });
-    for (const engine of ['underpostnet/engine-test-lampp', 'underpostnet/engine-lampp'])
+    for (const engine of ['underpostnet/engine-lampp-private', 'underpostnet/engine-lampp'])
       expect(Underpost.repo.enginePairFactory({ engine }), engine).to.deep.equal({
         engine,
-        enginePrivate: 'underpostnet/engine-lampp-private',
+        enginePrivate: 'underpostnet/engine-lampp-config-private',
       });
   });
 
@@ -1451,12 +1449,12 @@ describe('engine sync', () => {
     process.env.GITHUB_USERNAME = 'someone';
     expect(
       Underpost.repo.enginePairFactory({
-        engine: 'underpostnet/engine-test-lampp',
-        enginePrivate: 'https://github.com/underpostnet/engine-core-private.git',
+        engine: 'underpostnet/engine-lampp-private',
+        enginePrivate: 'https://github.com/underpostnet/engine-core-config-private.git',
       }),
     ).to.deep.equal({
-      engine: 'underpostnet/engine-test-lampp',
-      enginePrivate: 'underpostnet/engine-core-private',
+      engine: 'underpostnet/engine-lampp-private',
+      enginePrivate: 'underpostnet/engine-core-config-private',
     });
   });
 
@@ -1467,7 +1465,7 @@ describe('engine sync', () => {
     process.env.GITHUB_USERNAME = 'someone';
     const steps = UnderpostWireguard.API.syncCommands();
     expect(steps.map((step) => `${step.label ?? ''} ${step.command}`).join('\n')).to.not.match(/<[a-z-]+>/);
-    expect(steps.some(({ command }) => command.includes('package.sh'))).to.equal(false);
+    expect(steps.some(({ command }) => command.includes('target.sh'))).to.equal(false);
     expect(labelsOf()).to.include('switch . to someone/engine master');
     expect(labelsOf()).to.include('switch ./engine-private to someone/engine-private main');
   });
@@ -1507,10 +1505,10 @@ describe('engine sync', () => {
     process.env.GITHUB_USERNAME = 'someone';
     const commands = UnderpostWireguard.API.syncCommands({
       repoEngine: 'https://github.com/underpostnet/engine.git',
-      repoEnginePrivate: 'https://github.com/underposnet/engine-core-private.git',
+      repoEnginePrivate: 'https://github.com/underposnet/engine-core-config-private.git',
     }).map((step) => step.label ?? step.command);
     expect(commands).to.include('switch . to underpostnet/engine master');
-    expect(commands).to.include('switch ./engine-private to underposnet/engine-core-private main');
+    expect(commands).to.include('switch ./engine-private to underposnet/engine-core-config-private main');
   });
 
   it('runs only --cmd in place of the sync sequence, no placeholders unresolved', () => {
@@ -1625,15 +1623,15 @@ describe('engine sync', () => {
     // deploy/lib/host.sh reads these back out of the host configuration store to decide which
     // source a later `prepare_host` pulls from; without them the node's own deploy scripts
     // prepare it from their built-in default and undo the switch.
-    const labels = labelsOf({ repoEngine: 'underpostnet/engine-test-cyberia' });
+    const labels = labelsOf({ repoEngine: 'underpostnet/engine-cyberia-private' });
     const at = (command) => labels.indexOf(command);
 
-    expect(at('node bin host set ENGINE_SRC_REPO underpostnet/engine-test-cyberia')).to.be.greaterThan(
-      labels.indexOf('switch . to underpostnet/engine-test-cyberia master'),
+    expect(at('node bin host set ENGINE_SRC_REPO underpostnet/engine-cyberia-private')).to.be.greaterThan(
+      labels.indexOf('switch . to underpostnet/engine-cyberia-private master'),
     );
-    expect(at('node bin host set ENGINE_SRC_PRIVATE_REPO underpostnet/engine-cyberia-private')).to.be.greaterThan(
-      labels.indexOf('switch . to underpostnet/engine-test-cyberia master'),
-    );
+    expect(
+      at('node bin host set ENGINE_SRC_PRIVATE_REPO underpostnet/engine-cyberia-config-private'),
+    ).to.be.greaterThan(labels.indexOf('switch . to underpostnet/engine-cyberia-private master'));
   });
 
   it('republishes the cron manifests from the control node alone', () => {
@@ -1649,8 +1647,8 @@ describe('engine sync', () => {
     for (const nodeRole of ['worker', 'hub', '']) expect(cron(nodeRole), nodeRole).to.equal(undefined);
   });
 
-  it.skipIf(!shipsCyberiaPackageScript)(
-    'runs a deploy package script when the deploy ships one, and installs the checkout when it does not',
+  it.skipIf(!shipsDeployEntryPoint)(
+    'runs the package operation of the deploy a source belongs to, and installs the checkout for a source of no deploy',
     () => {
       process.env.GITHUB_USERNAME = 'someone';
       const scripts = (repoEngine) =>
@@ -1658,15 +1656,18 @@ describe('engine sync', () => {
           .filter((step) => step.command.startsWith('bash '))
           .map((step) => step.command);
 
-      expect(scripts('underpostnet/engine-test-cyberia')).to.deep.equal(['bash ./deploy/dd-cyberia/package.sh']);
-      expect(scripts('underpostnet/engine-test-absent')).to.deep.equal([]);
+      // The entry point runs the script a product owns, else the generic one: no deploy needs a script of its own.
+      expect(scripts('underpostnet/engine-cyberia-private')).to.deep.equal([
+        'bash ./deploy/target.sh dd-cyberia package',
+      ]);
+      expect(scripts('underpostnet/engine-test-private')).to.deep.equal(['bash ./deploy/target.sh dd-test package']);
       expect(scripts('underpostnet/engine')).to.deep.equal([]);
 
       // A sync that belongs to no deploy still lands new source, so the install is never dropped
       // — it falls back to the checkout's own manifest rather than leaving none.
       const commands = (repoEngine) => UnderpostWireguard.API.syncCommands({ repoEngine }).map((step) => step.command);
       expect(commands('underpostnet/engine')).to.include('npm install');
-      expect(commands('underpostnet/engine-test-cyberia')).to.not.include('npm install');
+      expect(commands('underpostnet/engine-cyberia-private')).to.not.include('npm install');
     },
   );
 
@@ -1674,7 +1675,7 @@ describe('engine sync', () => {
     process.env.GITHUB_USERNAME = 'someone';
     // Every later step is the node's own CLI, so none of them may observe a checkout whose packages
     // predate it, and the install reads the manifest the conf switch lands.
-    for (const repoEngine of ['underpostnet/engine', 'underpostnet/engine-test-cyberia']) {
+    for (const repoEngine of ['underpostnet/engine', 'underpostnet/engine-cyberia-private']) {
       const steps = UnderpostWireguard.API.syncCommands({ repoEngine, nodeRole: 'control' });
       const labels = steps.map((step) => step.label ?? step.command);
       const switchAt = labels.findIndex((label) => label.startsWith('switch . to'));
@@ -1825,7 +1826,7 @@ describe('port-scoped ingress blocking', () => {
   it('creates the chain its rules live in before touching it', () => {
     // `inet filter` exists on a firewalld host with no `input` chain, so every
     // ingress command fails on a table that looks present.
-    const source = fs.readFileSync(new URL('../../../../src/server/network/firewall.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/server/network/firewall.js', import.meta.url), 'utf8');
     for (const method of ['blockAllIngress', 'unblockAllIngress', 'blockIngressPort', 'unblockIngressPort']) {
       const body = source.slice(source.indexOf(`static ${method}(`));
       expect(body.slice(0, body.indexOf('\n  }')), method).to.include('Firewall.ensureIngressChain()');

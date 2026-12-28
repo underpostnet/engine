@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertCookieOrigin, clearRefreshCookie, cookieOptionsFactory } from '../../../src/server/security/auth.js';
+import { assertCookieOrigin, clearRefreshCookie, cookieOptionsFactory } from '../../../src/runtime/express/security/auth.js';
 
 const request = ({ protocol = 'https', forwarded, origin, host = 'services.fixture.test' } = {}) => ({
   protocol,

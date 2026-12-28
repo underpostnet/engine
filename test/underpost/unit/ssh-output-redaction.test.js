@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import { vi } from 'vitest';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 describe('SSH command output redaction', () => {
   afterEach(() => vi.restoreAllMocks());

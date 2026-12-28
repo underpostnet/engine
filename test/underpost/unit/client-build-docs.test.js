@@ -3,10 +3,10 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import shell from 'shelljs';
-import { COVERAGE_BUNDLE_DIRECTORY } from '../../../src/server/build/coverage.js';
-import { buildCoverage, buildDocs, buildDocsReferences } from '@underpost/pwa-builder/docs';
+import { COVERAGE_BUNDLE_DIRECTORY } from '../../../packages/underpost-cli/src/server/build/coverage.js';
+import { buildCoverage, buildDocs, buildDocsReferences } from '@underpostnet/pwa-builder/docs';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -21,7 +21,7 @@ const workload = vi.hoisted(() => ({
   fetchError: null,
   typedoc: { path: '/npm-cache/node_modules/typedoc/bin/typedoc', version: '0.28.20' },
 }));
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   fetchPackageBin: async (spec, name) => {
     workload.fetches.push({ spec, name });
@@ -29,7 +29,7 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
     return workload.typedoc;
   },
 }));
-vi.mock('../../../src/server/runtime/managed-process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/managed-process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   runManagedProcess: async (params) => {
     const config = (await import('fs-extra')).default.readJsonSync(params.args[2]);
@@ -55,7 +55,7 @@ vi.mock('../../../src/server/runtime/managed-process.js', async (importOriginal)
     };
   },
 }));
-vi.mock('../../../src/server/runtime/resource-governor.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/resource-governor.js', async (importOriginal) => ({
   ...(await importOriginal()),
   hostCapacityFactory: () => ({
     hostMemoryBytes: 16 * 1024 ** 3,
@@ -66,7 +66,7 @@ vi.mock('../../../src/server/runtime/resource-governor.js', async (importOrigina
     cgroupCpus: null,
   }),
 }));
-vi.mock('../../../src/server/runtime/linux-resources.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/linux-resources.js', async (importOriginal) => ({
   ...(await importOriginal()),
   systemdScopeSupport: () => ({ available: false, reason: 'fixture host' }),
 }));

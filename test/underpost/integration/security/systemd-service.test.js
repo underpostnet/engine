@@ -8,7 +8,7 @@ import SystemdService, {
   nodeProbeCommandFactory,
   scriptProbeCommandFactory,
   systemdRunCommandFactory,
-} from '../../../../src/server/ops/systemd.js';
+} from '../../../../packages/underpost-cli/src/server/ops/systemd.js';
 
 describe('nodeCandidatesFactory', () => {
   // systemd cannot enter /root or /home on an SELinux host, so a unit pointed at

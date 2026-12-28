@@ -3,11 +3,8 @@
 import { expect } from 'chai';
 import express from 'express';
 import http from 'node:http';
-import {
-  proxyErrorStatusFactory,
-  proxyMiddlewareFactory,
-  proxyTargetFactory,
-} from '../../../../src/server/network/proxy.js';
+import { proxyMiddlewareFactory } from '../../../../packages/underpost-cli/src/server/network/proxy.js';
+import { proxyErrorStatusFactory, proxyTargetFactory } from '@underpostnet/runtime/http';
 
 // The router keys the proxy builds: `host`, `host:port`, `host/path` and `/path`, longest first.
 const ROUTER = {

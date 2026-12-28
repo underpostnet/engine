@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { REPOSITORY_DEFAULTS } from '@underpost/runtime/git';
-import { buildManifestFactory } from '@underpost/pwa-builder/manifest';
+import { REPOSITORY_DEFAULTS } from '@underpostnet/runtime/git';
+import { buildManifestFactory } from '@underpostnet/pwa-builder/manifest';
 import { BUILD_MANIFEST_ELEMENT_ID } from '../../../src/client/components/core/BuildManifest.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 // The browser modules the documentation menu imports; only its links are under test.
 vi.mock('../../../src/client/components/core/Css.js', () => ({

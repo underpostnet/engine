@@ -5,7 +5,7 @@ import { cyberiaContext } from '../../support/product-context.js';
 
 const models = {};
 const deploy = vi.hoisted(() => ({ conf: null }));
-vi.mock('../../../src/server/domain/consumed-api.js', async (importOriginal) => ({
+vi.mock('../../../src/runtime/express/domain/consumed-api.js', async (importOriginal) => ({
   ...(await importOriginal()),
   deployConfServer: () => deploy.conf,
 }));
@@ -25,17 +25,17 @@ const objectLayerDomain = fs.existsSync('./src/api/object-layer');
 const objectLayerModule = async (path) => (objectLayerDomain ? await import(path) : {});
 
 const { resolveLedgerBindings, resolveObjectLayer, resolveRegisteredCids, resolveTokenSupply, publishObjectLayer } =
-  await objectLayerModule('../../../src/server/domain/object-layer-resolver.js');
-const { clearDomainCache, domainHost, domainOrigin } = await import('../../../src/server/domain/domain-client.js');
-const { loadApiExtension } = await import('../../../src/server/domain/consumed-api.js');
-const { developmentOrigins, localHostAddress } = await import('../../../src/server/network/router.js');
-const { hostPortsFactory } = await import('@underpost/runtime/http');
-const { isServiceKey, servicePrincipal } = await import('../../../src/server/security/auth.js');
+  await objectLayerModule('../../../src/runtime/express/domain/object-layer-resolver.js');
+const { clearDomainCache, domainHost, domainOrigin } = await import('../../../src/runtime/express/domain/domain-client.js');
+const { loadApiExtension } = await import('../../../src/runtime/express/domain/consumed-api.js');
+const { developmentOrigins, localHostAddress } = await import('@underpostnet/runtime/http');
+const { hostPortsFactory } = await import('@underpostnet/runtime/http');
+const { isServiceKey, servicePrincipal } = await import('../../../src/runtime/express/security/auth.js');
 const { cacheCanonical, isObjectLayerAuthority, publishDefinition } = await objectLayerModule(
   '../../../src/api/object-layer/object-layer.publication.js',
 );
 const { ObjectLayerService } = await objectLayerModule('../../../src/api/object-layer/object-layer.service.js');
-const { ownRoutesOf } = await import('../../../src/server/domain/api-document.js');
+const { ownRoutesOf } = await import('../../../src/runtime/express/domain/api-document.js');
 const { testApiContext } = await import('../../support/api-module.js');
 const { objectLayerIdentity } = await objectLayerModule('../../../src/api/object-layer/object-layer.identity.js');
 

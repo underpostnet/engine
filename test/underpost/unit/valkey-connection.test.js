@@ -20,9 +20,9 @@ vi.mock('iovalkey', () => ({
     async del() {}
   },
 }));
-vi.mock('../../../src/index.js', () => ({ default: {} }));
+vi.mock('../../../packages/underpost-cli/src/index.js', () => ({ default: {} }));
 const failures = vi.hoisted(() => ({ recorded: [], cleared: [] }));
-vi.mock('@underpost/runtime/status', () => ({
+vi.mock('@underpostnet/runtime/status', () => ({
   recordConnectionFailure: (key) => failures.recorded.push(key),
   recordConnectionSuccess: (key) => failures.cleared.push(key),
 }));

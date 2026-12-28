@@ -1,23 +1,24 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   GRAPHIFY_VERSION,
+  checkGraph,
+  graphifyTool,
+  writeGraph,
+} from '../../../packages/underpost-cli/src/server/release/graphify.js';
+import {
   GRAPH_STAMP,
   assertGraphDir,
   assertGraphFiles,
-  checkGraph,
   graphPaths,
   graphifyEnabled,
-  graphifyTool,
   releaseGraphs,
-  staleGraphs,
-  writeGraph,
-} from '../../../src/server/release/graphify.js';
+} from '../../../packages/underpost-runtime/src/release.js';
 import { ENGINE_GRAPH } from '../../../src/projects/underpost/catalog-underpost.js';
-import UnderpostGraphify from '../../../src/cli/graphify.js';
+import UnderpostGraphify from '../../../packages/underpost-cli/src/cli/graphify.js';
 
 // The real boundary is git. A stand-in `graphify` on the PATH records each run and writes the graph files.
 const OUT = 'docs/graphify-out';
@@ -272,13 +273,14 @@ describe('the Graphify adapter', () => {
 
     it('carries one build through lock and publish: the locked revision stays fresh while HEAD moves on', () => {
       const { revision: locked } = build();
-      expect(staleGraphs([{ name: 'code', root, out: OUT, revision: locked }])).toEqual([]);
+      expect(checkGraph({ root, out: OUT, revision: locked })).toEqual({ fresh: true });
       write('src/run.js', 'export const run = () => 5;\n');
       const head = commit('after the lock');
-      expect(staleGraphs([{ name: 'code', root, out: OUT, revision: locked }])).toEqual([]);
-      expect(staleGraphs([{ name: 'code', root, out: OUT, revision: head }])).toEqual([
-        { name: 'code', root, out: OUT, revision: head, fresh: false, reason: 'is older than its sources' },
-      ]);
+      expect(checkGraph({ root, out: OUT, revision: locked })).toEqual({ fresh: true });
+      expect(checkGraph({ root, out: OUT, revision: head })).toEqual({
+        fresh: false,
+        reason: 'is older than its sources',
+      });
       expect(runs()).toHaveLength(1);
     });
   });
@@ -329,19 +331,37 @@ describe('the Graphify adapter', () => {
     });
 
     it('builds from the command, and fails a check of a stale graph with the command that builds it', () => {
-      expect(() => inRoot(() => UnderpostGraphify.API.callback({ check: true }))).toThrow(
+      expect(() => inRoot(() => UnderpostGraphify.API.callback(undefined, { check: true }))).toThrow(
         `The code graph ${path.join(root, out)} has no ${GRAPH_STAMP}: no release built it: run underpost graphify`,
       );
-      expect(inRoot(() => UnderpostGraphify.API.callback({})).built).toBe(true);
-      expect(inRoot(() => UnderpostGraphify.API.callback({ check: true }))).toEqual({ fresh: true });
-      expect(() => inRoot(() => UnderpostGraphify.API.callback({ revision: 'HEAD' }))).toThrow(
+      expect(inRoot(() => UnderpostGraphify.API.callback(undefined, {})).built).toBe(true);
+      expect(inRoot(() => UnderpostGraphify.API.callback(undefined, { check: true }))).toEqual({ fresh: true });
+      expect(() => inRoot(() => UnderpostGraphify.API.callback(undefined, { revision: 'HEAD' }))).toThrow(
         /has no graph\.stamp\.json/,
       );
       write('src/run.js', 'export const run = () => 2;\n');
-      expect(() => inRoot(() => UnderpostGraphify.API.callback({ check: true }))).toThrow(
+      expect(() => inRoot(() => UnderpostGraphify.API.callback(undefined, { check: true }))).toThrow(
         /is older than its sources: run underpost graphify$/,
       );
       expect(runs()).toHaveLength(1);
+    });
+
+    it('builds and checks the graph of another checkout in the directory --out names, as JSON', () => {
+      const other = 'graphs/product';
+      const printed = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((line) => printed.push(line));
+      try {
+        expect(UnderpostGraphify.API.callback(root, { out: other, check: true, json: true })).toEqual({
+          fresh: false,
+          reason: `has no ${GRAPH_STAMP}: no release built it`,
+        });
+        expect(UnderpostGraphify.API.callback(root, { out: other, json: true }).built).toBe(true);
+        expect(fs.existsSync(path.join(root, other, GRAPH_STAMP))).toBe(true);
+        expect(UnderpostGraphify.API.callback(root, { out: other, check: true, json: true })).toEqual({ fresh: true });
+      } finally {
+        log.mockRestore();
+      }
+      expect(printed.map((line) => JSON.parse(line).fresh ?? 'built')).toEqual([false, 'built', true]);
     });
   });
 

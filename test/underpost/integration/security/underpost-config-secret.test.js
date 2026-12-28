@@ -2,8 +2,8 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import Underpost from '../../../../src/index.js';
-import { program } from '../../../../src/cli/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { program } from '../../../../packages/underpost-cli/src/cli/index.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const host = () => Underpost.host;
@@ -151,7 +151,7 @@ describe('ipfs cluster origin credentials', () => {
 
   it('projects exactly the data keys the StatefulSet mounts', () => {
     const statefulset = fs.readFileSync(
-      new URL('../../../../manifests/ipfs/statefulset.yaml', import.meta.url),
+      new URL('../../../../packages/underpost-cli/manifests/ipfs/statefulset.yaml', import.meta.url),
       'utf8',
     );
     const mounted = [...statefulset.matchAll(/name: ipfs-cluster-secret\s*\n\s*key: ([\w-]+)/g)].map((m) => m[1]);
@@ -159,7 +159,10 @@ describe('ipfs cluster origin credentials', () => {
   });
 
   it('keeps the public peer id in the ConfigMap and out of the Secret', () => {
-    const ipfsSource = fs.readFileSync(new URL('../../../../src/cli/ipfs.js', import.meta.url), 'utf8');
+    const ipfsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/ipfs.js', import.meta.url),
+      'utf8',
+    );
     expect(ipfsSource).to.include('--from-literal=bootstrap-peer-id=${IDENTITY_JSON.id}');
     // The private half must never be spelled into a command string.
     expect(ipfsSource).to.not.include('--from-literal=bootstrap-peer-priv-key');
@@ -167,18 +170,30 @@ describe('ipfs cluster origin credentials', () => {
   });
 
   it('names no credential path of its own', () => {
-    const ipfsSource = fs.readFileSync(new URL('../../../../src/cli/ipfs.js', import.meta.url), 'utf8');
+    const ipfsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/ipfs.js', import.meta.url),
+      'utf8',
+    );
     expect(ipfsSource).to.include("Underpost.secret.seedSources(Underpost.secret.reference('ipfs/cluster').name)");
     expect(ipfsSource).to.not.match(/['"`][^'"`]*engine-private\/ipfs-cluster/);
   });
 });
 
 describe('host configuration store access boundary', () => {
-  const cliSource = fs.readFileSync(new URL('../../../../src/cli/index.js', import.meta.url), 'utf8');
-  const hostSource = fs.readFileSync(new URL('../../../../src/cli/host.js', import.meta.url), 'utf8');
+  const cliSource = fs.readFileSync(
+    new URL('../../../../packages/underpost-cli/src/cli/index.js', import.meta.url),
+    'utf8',
+  );
+  const hostSource = fs.readFileSync(
+    new URL('../../../../packages/underpost-cli/src/cli/host.js', import.meta.url),
+    'utf8',
+  );
 
   it('reaches the store through the host domain rather than a command of its own', () => {
-    const domainsSource = fs.readFileSync(new URL('../../../../src/cli/domains.js', import.meta.url), 'utf8');
+    const domainsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/domains.js', import.meta.url),
+      'utf8',
+    );
     // A second top-level command over the same file is what `underpost config` was. The
     // operators are the host domain's now, so there is one command addressing that store.
     expect(cliSource).to.not.include("command('config')");
@@ -192,7 +207,10 @@ describe('host configuration store access boundary', () => {
   });
 
   it('offers the key-level operators only to the domains that own a store', () => {
-    const domainsSource = fs.readFileSync(new URL('../../../../src/cli/domains.js', import.meta.url), 'utf8');
+    const domainsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/domains.js', import.meta.url),
+      'utf8',
+    );
     // The canonical seven are symmetric across every domain by construction; the operators are
     // opt-in, so a domain owning no key-value store never grows a key argument. `host` and
     // `state` own one each; `secret` and `app` own none.
@@ -228,7 +246,10 @@ describe('host configuration store access boundary', () => {
 });
 
 describe('container state store', () => {
-  const cliSource = fs.readFileSync(new URL('../../../../src/cli/index.js', import.meta.url), 'utf8');
+  const cliSource = fs.readFileSync(
+    new URL('../../../../packages/underpost-cli/src/cli/index.js', import.meta.url),
+    'utf8',
+  );
   const statusSource = fs.readFileSync(
     new URL('../../../../packages/underpost-runtime/src/status.js', import.meta.url),
     'utf8',
@@ -246,7 +267,10 @@ describe('container state store', () => {
     // when it is listening. Held in the host store it was erased by `host load` (which cleans
     // the file before repopulating it) and by the `host clean` the start pipeline runs once a
     // production deployment is serving — both host-domain operations that know nothing about it.
-    const confSource = fs.readFileSync(new URL('../../../../src/server/runtime/conf.js', import.meta.url), 'utf8');
+    const confSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/server/runtime/conf.js', import.meta.url),
+      'utf8',
+    );
     const runtimeSource = fs.readFileSync(
       new URL('../../../../packages/underpost-runtime/src/launcher.js', import.meta.url),
       'utf8',
@@ -288,14 +312,17 @@ describe('container state store', () => {
   });
 
   it('is the only location the monitor exec transport reads', () => {
-    const monitorSource = fs.readFileSync(new URL('../../../../src/cli/monitor.js', import.meta.url), 'utf8');
+    const monitorSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/monitor.js', import.meta.url),
+      'utf8',
+    );
     expect(monitorSource).to.include('underpost state get container-status --plain');
     expect(monitorSource).to.not.include('underpost config');
   });
 
   it('latches a failure through one helper rather than a literal in each module', () => {
     for (const [module, helper] of [
-      ['../../../../src/server/runtime/process.js', 'latchRuntimeError()'],
+      ['../../../../packages/underpost-cli/src/server/runtime/process.js', 'latchRuntimeError()'],
       ['../../../../src/db/database-provider.js', 'latchRuntimeError()'],
       ['../../../../src/db/valkey/valkey.js', 'recordConnectionFailure('],
     ]) {
@@ -307,7 +334,10 @@ describe('container state store', () => {
 });
 
 describe('image bootstrap ABI', () => {
-  const deploySource = fs.readFileSync(new URL('../../../../src/cli/deploy.js', import.meta.url), 'utf8');
+  const deploySource = fs.readFileSync(
+    new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url),
+    'utf8',
+  );
   const cmdBlock = deploySource.slice(deploySource.indexOf('if (!cmd)'), deploySource.indexOf('const packageJson'));
 
   it('names only `start` in the pod command', () => {
@@ -330,7 +360,10 @@ describe('image bootstrap ABI', () => {
 });
 
 describe('container status read', () => {
-  const monitorSource = fs.readFileSync(new URL('../../../../src/cli/monitor.js', import.meta.url), 'utf8');
+  const monitorSource = fs.readFileSync(
+    new URL('../../../../packages/underpost-cli/src/cli/monitor.js', import.meta.url),
+    'utf8',
+  );
   const read = monitorSource.slice(
     monitorSource.indexOf('const CONTAINER_STATUS_READ'),
     monitorSource.indexOf('const grafanaAdminSyncState'),

@@ -6,10 +6,10 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { alive } from '../../support/process.js';
 
-const ENTRY = fileURLToPath(new URL('../../../src/index.js', import.meta.url));
+const ENTRY = fileURLToPath(new URL('../../../packages/underpost-cli/src/index.js', import.meta.url));
 
 // Like sudo, it survives a SIGTERM from its own process group and returns when its command ends.
 const SUDO = `#!/bin/sh

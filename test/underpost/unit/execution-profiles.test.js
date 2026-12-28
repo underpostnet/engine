@@ -15,7 +15,7 @@ import {
   targetDecisionFactory,
   targetIdentityRefusal,
   withExecutionProfile,
-} from '../../../src/server/build/execution.js';
+} from '../../../packages/underpost-cli/src/server/build/execution.js';
 
 describe('command capability classification', () => {
   it('separates cluster reads from cluster writes', () => {

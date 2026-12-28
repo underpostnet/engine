@@ -13,7 +13,7 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import http from 'http';
-import Downloader from '../../../src/server/storage/downloader.js';
+import Downloader from '../../../packages/underpost-cli/src/server/storage/downloader.js';
 
 const BODY = Buffer.from('a'.repeat(64 * 1024));
 

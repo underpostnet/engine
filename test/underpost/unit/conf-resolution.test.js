@@ -7,36 +7,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import shell from 'shelljs';
-import {
-  awaitDeployMonitor,
-  clientPublicTreesFactory,
-  clusterContextFactory,
-  clusterTypeFactory,
-  devProxyHostFactory,
-  ensureTemplateCheckout,
-  exposePartialMatchesFactory,
-  exposePathPartsFactory,
-  exposePortListFactory,
-  exposePortPlanFactory,
-  exposeTcpPortsFactory,
-  generateSecurePassword,
-  getPathsSSR,
-  getTlsHosts,
-  gitOriginRepositoryName,
-  isDevProxyContext,
-  isTlsDevProxy,
-  pruneTemplateWorkTree,
-  publicClientIdFactory,
-  resolveHostKeyContext,
-  resolveReplicaCount,
-  syncDeployIdSources,
-  syncDeployIdSourcesBack,
-  syncPrivateConf,
-  undeclaredInstanceBuildsFactory,
-  updatePrivateEngineTestRepo,
-  updatePrivateTemplateRepo,
-  waitForPort,
-} from '../../../src/server/runtime/conf.js';
+import { awaitDeployMonitor, clusterContextFactory, clusterTypeFactory, ensureTemplateCheckout, exposePartialMatchesFactory, exposePathPartsFactory, exposePortListFactory, exposePortPlanFactory, exposeTcpPortsFactory, generateSecurePassword, getPathsSSR, getTlsHosts, gitOriginRepositoryName, pruneTemplateWorkTree, resolveReplicaCount, syncDeployIdSources, syncDeployIdSourcesBack, undeclaredInstanceBuildsFactory, updatePrivateTemplateRepo, waitForPort } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
+import { resolveHostKeyContext } from '../../../src/runtime/express/host-key.js';
+import { devProxyHostFactory, isDevProxyContext, isTlsDevProxy } from '@underpostnet/runtime/http';
+import { clientPublicTreesFactory } from '@underpostnet/runtime/routes';
 import {
   DEFAULT_DEPLOY_ID,
   buildReplicaId,
@@ -45,9 +19,10 @@ import {
   getInstanceContext,
   readConfJson,
   resolveConfSecrets,
-} from '@underpost/runtime/config';
-import { containerStateStore } from '@underpost/runtime/state';
-import { cloneRepository } from '@underpost/runtime/git';
+} from '@underpostnet/runtime/config';
+import { containerStateStore } from '@underpostnet/runtime/state';
+import { publicClientIdFactory } from '@underpostnet/runtime/routes';
+import { cloneRepository } from '@underpostnet/runtime/git';
 
 // The Git runtime records what the conf flows ask of it; no repository is touched.
 const gitState = vi.hoisted(() => ({ calls: [], status: '', origin: '' }));
@@ -58,7 +33,7 @@ const recordGit = vi.hoisted(
       return {};
     }),
 );
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   cloneRepository: recordGit('clone'),
   commitChanges: recordGit('commit'),
@@ -72,7 +47,7 @@ vi.mock('@underpost/runtime/git', async (importOriginal) => ({
     return { code: 0, stdout: '', stderr: '' };
   }),
 }));
-vi.mock('../../../src/server/git/git.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOriginal) => ({
   ...(await importOriginal()),
   discardChanges: recordGit('discard'),
 }));
@@ -278,7 +253,7 @@ describe('conf file resolution', () => {
     // `client` accepts `[sub-conf]` but the two reads that actually drive the build used to take
     // it from DEPLOY_SUB_CONF, so a build could read a different conf.server than the loadConf
     // its caller had just run — and did, whenever the ambient environment was not development.
-    const clientSource = fs.readFileSync(new URL('../../../src/cli/client.js', import.meta.url), 'utf8');
+    const clientSource = fs.readFileSync(new URL('../../../packages/underpost-cli/src/cli/client.js', import.meta.url), 'utf8');
     const buildSource = fs.readFileSync(
       new URL('../../../packages/pwa-builder/src/client-build.js', import.meta.url),
       'utf8',
@@ -288,9 +263,9 @@ describe('conf file resolution', () => {
     );
     expect(clientSource).to.include("subConf: subConf ?? '',");
     for (const call of [
-      "readConfJson(deployId, 'client', { subConf })",
-      "readConfJson(deployId, 'server', { subConf, loadReplicas: true })",
-      "readConfJson(deployId, 'ssr', { subConf })",
+      "project.readConf(deployId, 'client', { subConf })",
+      "project.readConf(deployId, 'server', { subConf, loadReplicas: true })",
+      "project.readConf(deployId, 'ssr', { subConf })",
     ])
       expect(buildSource, call).to.include(call);
   });
@@ -407,7 +382,7 @@ describe('deploy monitor wait', () => {
     // `host load` cleans that file before repopulating it and `host clean` removes it outright,
     // both while a deployment may be mid-boot. A latch held there is one a host operation can
     // silently drop.
-    const source = readFileSync(new URL('../../../src/server/runtime/conf.js', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../../../packages/underpost-cli/src/server/runtime/conf.js', import.meta.url), 'utf8');
     const body = source.slice(source.indexOf('const awaitDeployMonitor ='), source.indexOf('const getPathsSSR ='));
     expect(body).to.not.include('Underpost.host');
     expect(body).to.include('latchAwaitDeploy()');
@@ -742,30 +717,9 @@ describe('instance topology builds', () => {
   });
 });
 
-describe('private conf sync', () => {
-  const CRON_ID_PATH = './engine-private/deploy/dd.cron';
-  let commands;
-
-  // `existsSync` is answered per path, never blanket-true: the sync reads the cron deploy id
-  // straight after its own existence check, so a blanket answer fabricates
-  // `engine-private/deploy/dd.cron` and sends the read at whatever the runner happens to have
-  // cloned — present on a full checkout, absent in CI. `cronId` states which case is under test.
-  const checkout = ({ present, cronId = null }) => {
-    vi.spyOn(fs, 'existsSync').mockImplementation((filePath) =>
-      `${filePath}` === CRON_ID_PATH ? cronId !== null : present,
-    );
-    vi.spyOn(fs, 'readFileSync').mockImplementation((filePath, ...rest) => {
-      if (`${filePath}` === CRON_ID_PATH) return `${cronId}\n`;
-      return readFileSync(filePath, ...rest);
-    });
-  };
-
+describe('deploy source sync', () => {
   beforeEach(() => {
-    commands = [];
-    vi.spyOn(shell, 'exec').mockImplementation((command) => {
-      commands.push(command);
-      return { code: 0, stdout: '', stderr: '', toString: () => '' };
-    });
+    vi.spyOn(shell, 'exec').mockImplementation(() => ({ code: 0, stdout: '', stderr: '', toString: () => '' }));
     vi.spyOn(fs, 'removeSync').mockImplementation(() => undefined);
     vi.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined);
     vi.spyOn(fs, 'copySync').mockImplementation(() => undefined);
@@ -773,106 +727,6 @@ describe('private conf sync', () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
-
-  it('clones the private repository when the checkout is missing', () => {
-    checkout({ present: false });
-    gitState.status = ' M conf/dd-core/conf.server.json';
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    expect(gitOperations('clone')).to.deep.equal([
-      { operation: 'clone', repository: 'fixture-org/engine-core-private', destination: '../engine-core-private' },
-    ]);
-    expect(gitOperations('commit').map(({ message }) => message)).to.deep.equal([
-      'ci(engine-core-conf): ⚙️ Update dd-core conf',
-    ]);
-    expect(gitOperations('push')).to.deep.equal([
-      { operation: 'push', path: '../engine-core-private', repository: 'fixture-org/engine-core-private' },
-    ]);
-  });
-
-  it('discards the changes of an existing checkout and fast-forwards it rather than cloning over it', () => {
-    checkout({ present: true, cronId: 'dd-cron' });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    expect(gitOperations('discard')).to.deep.equal([
-      { operation: 'discard', path: '../engine-core-private', force: true, root: true },
-    ]);
-    expect(gitOperations('pull')).to.deep.equal([{ operation: 'pull', path: '../engine-core-private' }]);
-    expect(gitOperations('clone')).to.deep.equal([]);
-  });
-
-  it('commits and pushes nothing when the mirror changed nothing', () => {
-    checkout({ present: true });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    expect(gitOperations('commit')).to.deep.equal([]);
-    expect(gitOperations('push')).to.deep.equal([]);
-  });
-
-  it('mirrors only the payload entries belonging to the deploy', () => {
-    const copied = [];
-    checkout({ present: true, cronId: 'dd-cron' });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue(['dd-core-blue', 'dd-other-green']);
-    vi.spyOn(fs, 'copySync').mockImplementation((src, dest) => copied.push(`${src} -> ${dest}`));
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core', ['catalog/items.json']));
-    expect(copied).to.include('./engine-private/replica/dd-core-blue -> ../engine-core-private/replica/dd-core-blue');
-    expect(copied.some((entry) => entry.includes('dd-other-green'))).to.equal(false);
-    expect(copied).to.include('./engine-private/catalog/items.json -> ../engine-core-private/catalog/items.json');
-  });
-
-  // Regression: an instance backup that dropped an item left the item's stale atlas in the
-  // mirror, and the pod restored it over the current one from another instance.
-  it('replaces each payload entry in the checkout instead of merging into it', () => {
-    const calls = [];
-    checkout({ present: true });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    vi.spyOn(fs, 'removeSync').mockImplementation((target) => calls.push(`remove ${target}`));
-    vi.spyOn(fs, 'copySync').mockImplementation((src, dest) => calls.push(`copy ${src} -> ${dest}`));
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core', ['payloads/TEST']));
-    const remove = calls.indexOf('remove ../engine-core-private/payloads/TEST');
-    const copy = calls.indexOf('copy ./engine-private/payloads/TEST -> ../engine-core-private/payloads/TEST');
-    expect(remove).to.be.greaterThan(-1);
-    expect(copy).to.be.greaterThan(remove);
-  });
-
-  it('never mirrors the cluster state: the placement, its backups, the captures and the migration plans', () => {
-    let filter;
-    checkout({ present: true });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    vi.spyOn(fs, 'copySync').mockImplementation((src, _dest, options) => {
-      if (src === './engine-private/deploy') filter = options.filter;
-    });
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    for (const path of [
-      'conf.cluster.json',
-      'conf.cluster.json.20261108T120000Z.bak',
-      'captures',
-      'captures/production/x.json',
-      'migrations/20261108T120000Z-production-recommended/plan.json',
-    ])
-      expect(filter(`./engine-private/deploy/${path}`), path).to.equal(false);
-    for (const path of ['dd.routes', 'dd.cron', 'capture-notes.md'])
-      expect(filter(`./engine-private/deploy/${path}`), path).to.equal(true);
-  });
-
-  it('mirrors the cron conf the checkout declares', () => {
-    const copied = [];
-    checkout({ present: true, cronId: 'dd-cron' });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    vi.spyOn(fs, 'copySync').mockImplementation((src, dest) => copied.push(`${src} -> ${dest}`));
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    expect(copied).to.include('./engine-private/conf/dd-cron -> ../engine-core-private/conf/dd-cron');
-  });
-
-  // A checkout with no `deploy/dd.cron` is the CI one. Mirroring `conf/null` fails the whole
-  // sync over an optional the deploy never declared.
-  it('mirrors no cron conf when the checkout declares none', () => {
-    const copied = [];
-    checkout({ present: true });
-    vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
-    vi.spyOn(fs, 'copySync').mockImplementation((src, dest) => copied.push(`${src} -> ${dest}`));
-    withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => syncPrivateConf('dd-core'));
-    expect(copied.some((entry) => entry.includes('null'))).to.equal(false);
-  });
 
   it('reports that a deploy declares no sources', () => {
     expect(syncDeployIdSources('engine-x')).to.equal(false);
@@ -908,14 +762,14 @@ describe('private conf sync', () => {
     vi.spyOn(fs, 'removeSync').mockImplementation((target) => calls.push(`remove ${target}`));
     vi.spyOn(fs, 'copySync').mockImplementation((src, dest) => calls.push(`copy ${src} -> ${dest}`));
     vi.spyOn(fs, 'moveSync').mockImplementation(() => calls.push('move'));
-    expect(syncDeployIdSourcesBack('engine-test-x', ['src/api/present.js', 'src/api/absent.js'])).to.deep.equal([
-      '../engine-test-x/src/api/present.js',
+    expect(syncDeployIdSourcesBack('engine-x-private', ['src/api/present.js', 'src/api/absent.js'])).to.deep.equal([
+      '../engine-x-private/src/api/present.js',
     ]);
     expect(calls).to.deep.equal([
-      'remove ../engine-test-x/src/api/present.js',
-      'copy src/api/present.js -> ../engine-test-x/src/api/present.js',
+      'remove ../engine-x-private/src/api/present.js',
+      'copy src/api/present.js -> ../engine-x-private/src/api/present.js',
     ]);
-    expect(syncDeployIdSourcesBack('engine-test-x')).to.deep.equal([]);
+    expect(syncDeployIdSourcesBack('engine-x-private')).to.deep.equal([]);
   });
 });
 
@@ -1031,59 +885,5 @@ describe('private template publishing', () => {
     await updatePrivateTemplateRepo();
     expect(gitOperations('commit')).to.deep.equal([]);
     expect(gitOperations('push')).to.deep.equal([]);
-  });
-
-  it('refuses to publish a test repo before the template is assembled', async () => {
-    stubShell(true);
-    vi.spyOn(fs, 'existsSync').mockReturnValue(false);
-    await expect(updatePrivateEngineTestRepo('dd-core')).rejects.toThrow('assemble the template first');
-  });
-
-  it('publishes the assembled template from a work tree of its own', async () => {
-    stubShell(true);
-    vi.spyOn(fs, 'existsSync').mockImplementation((filePath) => filePath !== '/home/dd/engine-test-core/.git');
-    const copied = [];
-    vi.spyOn(fs, 'copySync').mockImplementation((src, dest, options) => copied.push({ src, dest, options }));
-    await withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => updatePrivateEngineTestRepo('dd-core'));
-
-    expect(gitOperations('clone')).to.deep.equal([
-      {
-        operation: 'clone',
-        repository: 'fixture-org/engine-test-core',
-        destination: '/home/dd/engine-test-core.git',
-        bare: true,
-      },
-    ]);
-    expect(copied[0].dest).to.equal('/home/dd/engine-test-core');
-    // The template's own git history and installed modules belong to the
-    // checkout, not to the published source.
-    expect(copied[0].options.filter('/home/dd/pwa-microservices-template/.git')).to.equal(false);
-    expect(copied[0].options.filter('/home/dd/pwa-microservices-template/node_modules/x')).to.equal(false);
-    expect(copied[0].options.filter('/home/dd/pwa-microservices-template/src/index.js')).to.equal(true);
-    expect(gitOperations('commit').map(({ message }) => message)).to.deep.equal(['Update engine-test-core']);
-  });
-
-  it('fetches only what the test repo gained since the last publish', async () => {
-    stubShell(true);
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'copySync').mockImplementation(() => undefined);
-    await withEnv({ GITHUB_USERNAME: 'fixture-org' }, () => updatePrivateEngineTestRepo('dd-core'));
-
-    expect(gitOperations('clone')).to.deep.equal([]);
-    expect(gitOperations('git').map(({ args }) => args.join(' '))).to.include.members([
-      '--git-dir=/home/dd/engine-test-core.git fetch --quiet -- https://github.com/fixture-org/engine-test-core HEAD',
-      '--git-dir=/home/dd/engine-test-core.git update-ref HEAD FETCH_HEAD',
-    ]);
-    const kept = commands.indexOf('move /home/dd/engine-test-core/.git /home/dd/engine-test-core.git');
-    expect(kept).to.be.greaterThan(-1);
-    expect(kept).to.be.lessThan(commands.indexOf('remove /home/dd/engine-test-core'));
-  });
-
-  it('reports nothing to publish when the test repo is up to date', async () => {
-    stubShell(false);
-    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
-    vi.spyOn(fs, 'copySync').mockImplementation(() => undefined);
-    await updatePrivateEngineTestRepo('dd-core');
-    expect(gitOperations('commit')).to.deep.equal([]);
   });
 });

@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { Config } from '../../../src/server/runtime/conf.js';
+import { Config } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 
 // `deployIdFactory` and the proxy builders read and write paths relative to the engine root,
 // so every case runs in a fixture tree of its own.

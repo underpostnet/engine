@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import express from 'express';
-import { applySecurity } from '../../../src/server/security/auth.js';
+import { applySecurity } from '../../../src/runtime/express/security/auth.js';
 
 const KEYS = ['NODE_ENV', 'DISABLE_API_RATE_LIMIT', 'JWT_SECRET'];
 const saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));

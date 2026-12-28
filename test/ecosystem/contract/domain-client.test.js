@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { DomainError, clearDomainCache, domainRead, domainWrite } from '../../../src/server/domain/domain-client.js';
-import { API_BASE_PATH, DOMAIN_API_VERSION } from '../../../src/server/domain/api-contract.js';
+import { DomainError, clearDomainCache, domainRead, domainWrite } from '../../../src/runtime/express/domain/domain-client.js';
+import { API_BASE_PATH, DOMAIN_API_VERSION } from '@underpostnet/runtime/routes';
 
 const BASE = 'https://itemledger.test';
 const answers = [];

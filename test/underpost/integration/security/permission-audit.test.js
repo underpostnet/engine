@@ -6,16 +6,16 @@ import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { acquireHostLock, hostLockName } from '../../../../src/server/runtime/host-lock.js';
+import { acquireHostLock, hostLockName } from '../../../../packages/underpost-cli/src/server/runtime/host-lock.js';
 import {
   auditPermissions,
   classifyFile,
   pendingRepairs,
   repairPermissions,
   rollbackPermissions,
-} from '../../../../src/server/security/permission-audit.js';
+} from '../../../../packages/underpost-cli/src/server/security/permission-audit.js';
 
-const MODULE = new URL('../../../../src/server/security/permission-audit.js', import.meta.url).pathname;
+const MODULE = new URL('../../../../packages/underpost-cli/src/server/security/permission-audit.js', import.meta.url).pathname;
 
 const KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key-material\n-----END OPENSSH PRIVATE KEY-----\n';
 const CERTIFICATE = '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n';

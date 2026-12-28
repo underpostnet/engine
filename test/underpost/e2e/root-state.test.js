@@ -7,11 +7,11 @@ import nodePath from 'path';
 import express from 'express';
 import swaggerUi from 'swagger-ui-express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { srcFormatted } from '@underpost/pwa-builder/formatted';
-import { ssrFactory } from '@underpost/pwa-builder/ssr';
+import { srcFormatted } from '@underpostnet/pwa-builder/formatted';
+import { ssrFactory } from '@underpostnet/pwa-builder/ssr';
 import { findBinary } from '../../support/binary.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 const puppeteer = await import('puppeteer-core').then((module) => module.default).catch(() => null);
 const browserBinary = findBinary('firefox', 'UNDERPOST_BROWSER_BIN');

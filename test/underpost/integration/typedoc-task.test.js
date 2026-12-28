@@ -11,9 +11,9 @@ import { spawn } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { TYPEDOC_PACKAGE_ENV } from '../../../src/server/build/docs.js';
-import { acquireHostLock } from '../../../src/server/runtime/host-lock.js';
-import { runCommand } from '../../../src/server/runtime/process.js';
+import { TYPEDOC_PACKAGE_ENV } from '../../../packages/underpost-cli/src/server/build/docs.js';
+import { acquireHostLock } from '../../../packages/underpost-cli/src/server/runtime/host-lock.js';
+import { runCommand } from '../../../packages/underpost-cli/src/server/runtime/process.js';
 import { alive } from '../../support/process.js';
 
 const engineRoot = process.cwd();
@@ -63,7 +63,7 @@ describe('TypeDoc task', { timeout: 120000 }, () => {
         '--input-type=module',
         '-e',
         `process.chdir(${JSON.stringify(cwd)});
-         await import(${JSON.stringify(`${engineRoot}/src/server/build/pwa-builder.js`)});
+         await import(${JSON.stringify(`${engineRoot}/packages/underpost-cli/src/server/build/pwa-builder.js`)});
          const { runTypedoc } = await import(${JSON.stringify(`${engineRoot}/packages/pwa-builder/src/client-build-docs.js`)});
          const result = await runTypedoc(${JSON.stringify({ host, path: '/', docs, version: VERSION, mode, buildId: 'fixture' })});
          console.log('RESULT ' + JSON.stringify(result));

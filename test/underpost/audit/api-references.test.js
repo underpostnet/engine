@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 const ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../../..');
 

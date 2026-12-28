@@ -3,7 +3,7 @@
  * with a database and an optional database override. The resolution never picks among several.
  */
 import { describe, expect, it } from 'vitest';
-import { collectionTargetOf } from '../../../src/cli/db-collection.js';
+import { collectionTargetOf } from '../../../packages/underpost-cli/src/cli/db-collection.js';
 import { MongooseDB } from '../../../src/db/mongo/mongoose-db.js';
 import { dataOperationsProvider } from '../../../src/db/data-operations.js';
 

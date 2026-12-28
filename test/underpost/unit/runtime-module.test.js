@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { loadRuntimeModule, resolveRuntimeModule, runtimeRegistryFactory } from '@underpost/runtime/launcher';
+import { loadRuntimeModule, resolveRuntimeModule, runtimeRegistryFactory } from '@underpostnet/runtime/launcher';
 
 // A fixture package root: the platform runtime, and two products with their catalogs. A module loads once per path,
 // so each changed catalog gets a new root.
@@ -21,7 +21,7 @@ describe('runtime module loader', () => {
       ['shop', { shopd: 'runtime/shopd.js' }],
       ['blog', blog],
     ])
-      write(`src/projects/${id}/catalog-${id}.js`, `export default ${JSON.stringify({ runtimes })};\n`);
+      write(`src/projects/${id}/catalog-${id}.js`, `export default ${JSON.stringify({ schemaVersion: 1, displayName: id, runtimes })};\n`);
     runtime('src/projects/shop/runtime/shopd.js');
     runtime('src/projects/blog/runtime/blogd.js');
   };

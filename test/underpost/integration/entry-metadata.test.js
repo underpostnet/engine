@@ -27,12 +27,12 @@ import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { ApiModule as DocumentModule } from '../../../src/api/document/document.router.js';
 import { ApiModule as FileModule } from '../../../src/api/file/file.router.js';
 import { testApiContext } from '../../support/api-module.js';
-import { publicRouteFallbackFactory } from '../../../src/server/network/middlewares.js';
-import { TEXT_SOURCE_MAX_BYTES, entryShellRendererFactory } from '../../../src/server/network/entry-metadata.js';
-import { buildManifestFactory, buildManifestHead } from '@underpost/pwa-builder/manifest';
-import { jwtSign } from '../../../src/server/security/auth.js';
+import { publicRouteFallbackFactory } from '../../../src/runtime/express/network/middlewares.js';
+import { TEXT_SOURCE_MAX_BYTES, entryShellRendererFactory } from '../../../src/runtime/express/network/entry-metadata.js';
+import { buildManifestFactory, buildManifestHead } from '@underpostnet/pwa-builder/manifest';
+import { jwtSign } from '../../../src/runtime/express/security/auth.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 const context = { host: 'entry-metadata.test', path: '/' };
 

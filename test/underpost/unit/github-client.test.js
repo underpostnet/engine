@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { githubCredential, isGithubHttpsUrl, githubSlug, remoteUrl } from '@underpost/runtime/git';
+import { githubCredential, isGithubHttpsUrl, githubSlug, remoteUrl } from '@underpostnet/runtime/git';
 import {
   branchPullRequests,
   dispatchWorkflow,
@@ -12,9 +12,10 @@ import {
   githubGraphql,
   githubRequest,
   issueMetadata,
+  ownerRepositories,
   repositoryMetadata,
-} from '../../../src/server/github/github-client.js';
-import UnderpostGithub from '../../../src/cli/github.js';
+} from '../../../packages/underpost-cli/src/server/github/github-client.js';
+import UnderpostGithub from '../../../packages/underpost-cli/src/cli/github.js';
 
 const TOKEN = 'ghp_fixturefixturefixturefixture0001';
 
@@ -143,6 +144,113 @@ describe('GitHub REST client', () => {
   });
 });
 
+describe('owner repository listings', () => {
+  const repo = (owner, name, visibility, extra = {}) => ({
+    full_name: `${owner}/${name}`,
+    name,
+    visibility,
+    private: visibility !== 'public',
+    archived: false,
+    fork: false,
+    is_template: false,
+    default_branch: 'main',
+    description: null,
+    html_url: `https://github.com/${owner}/${name}`,
+    updated_at: '2026-12-05T00:00:00Z',
+    pushed_at: '2026-12-04T00:00:00Z',
+    ...extra,
+  });
+
+  it('lists every page of the own private repositories of the credential user, and checks the counts', async () => {
+    vi.stubEnv('GITHUB_TOKEN', TOKEN);
+    const first = Array.from({ length: 100 }, (_, index) =>
+      repo('me', `r${String(index).padStart(3, '0')}`, 'private'),
+    );
+    const requests = github({
+      'GET /users/me': { body: { login: 'me', type: 'User', public_repos: 1 } },
+      'GET /user': { body: { login: 'me', public_repos: 1, owned_private_repos: 100, total_private_repos: 100 } },
+      'GET /user/repos?affiliation=owner&visibility=all&per_page=100&page=1': { body: first },
+      'GET /user/repos?affiliation=owner&visibility=all&per_page=100&page=2': {
+        body: [repo('me', 'a-public', 'public', { archived: true })],
+      },
+    });
+    const listing = await ownerRepositories('me');
+    expect(listing).to.deep.include({
+      owner: 'me',
+      ownerType: 'user',
+      credential: { login: 'me', source: 'GITHUB_TOKEN' },
+      listed: { public: 1, private: 100, internal: 0 },
+      reported: { public: 1, private: 100 },
+      complete: true,
+    });
+    expect(listing.repositories).to.have.length(101);
+    expect(listing.pages).to.equal(2);
+    expect(listing.repositories[0]).to.deep.equal({
+      repository: 'me/a-public',
+      name: 'a-public',
+      visibility: 'public',
+      archived: true,
+      fork: false,
+      template: false,
+      defaultBranch: 'main',
+      description: '',
+      url: 'https://github.com/me/a-public',
+      updatedAt: '2026-12-05T00:00:00Z',
+      pushedAt: '2026-12-04T00:00:00Z',
+    });
+    expect(requests.map(({ route }) => route).join(' ')).to.not.include(TOKEN);
+  });
+
+  it('lists all the repositories of an organization, and says partial when GitHub hides its private count', async () => {
+    vi.stubEnv('GITHUB_TOKEN', TOKEN);
+    github({
+      'GET /users/acme': { body: { login: 'acme', type: 'Organization', public_repos: 1 } },
+      'GET /user': { body: { login: 'me' } },
+      'GET /orgs/acme': { body: { login: 'acme', public_repos: 1 } },
+      'GET /orgs/acme/repos?type=all&per_page=100&page=1': {
+        body: [repo('acme', 'mirror', 'public'), repo('acme', 'inner', 'internal')],
+      },
+    });
+    const listing = await ownerRepositories('acme');
+    expect(listing).to.deep.include({
+      ownerType: 'organization',
+      listed: { public: 1, private: 0, internal: 1 },
+      reported: { public: 1, private: null },
+      complete: false,
+    });
+  });
+
+  it('lists only the public repositories of another user, and without a credential', async () => {
+    github({
+      'GET /users/other': { body: { login: 'other', type: 'User', public_repos: 1 } },
+      'GET /users/other/repos?type=owner&per_page=100&page=1': { body: [repo('other', 'pub', 'public')] },
+    });
+    const listing = await ownerRepositories('other');
+    expect(listing).to.deep.include({
+      credential: null,
+      complete: false,
+      listed: { public: 1, private: 0, internal: 0 },
+    });
+    await expect(ownerRepositories('not a login')).rejects.toThrow('is not a GitHub login');
+  });
+
+  it('prints one JSON document with --json, and a line per repository otherwise', async () => {
+    github({
+      'GET /users/other': { body: { login: 'other', type: 'User', public_repos: 1 } },
+      'GET /users/other/repos?type=owner&per_page=100&page=1': { body: [repo('other', 'pub', 'public')] },
+    });
+    const lines = [];
+    vi.spyOn(console, 'log').mockImplementation((line) => lines.push(line));
+    await UnderpostGithub.API.reposObserved('other', { json: true });
+    expect(JSON.parse(lines[0]).repositories[0].name).to.equal('pub');
+    await UnderpostGithub.API.reposObserved('other');
+    expect(lines.slice(1)).to.deep.equal([
+      'public    active    pub',
+      'other (user): listed 1 public, 0 private, 0 internal; GitHub reports 1 public, ? private: partial',
+    ]);
+  });
+});
+
 describe('Issues, pull requests and GraphQL', () => {
   it('reads an Issue, and refuses a pull request named as one', async () => {
     github({
@@ -214,7 +322,7 @@ describe('workflow dispatch', () => {
     const run = await dispatchWorkflow({
       repository: 'o/r',
       workflow: 'engine-core.ci.yml',
-      inputs: { sync: true, deploy_type: '', change_summary: '{"schema":1}', job: undefined },
+      inputs: { publish: true, deploy_id: '', change_summary: '{"schema":1}', deploy_operation: undefined },
     });
     vi.mocked(process.stdout.write).mockRestore();
     expect(run).to.deep.equal({
@@ -226,7 +334,7 @@ describe('workflow dispatch', () => {
     });
     expect(requests.at(-1).body).to.deep.equal({
       ref: 'trunk',
-      inputs: { sync: 'true', change_summary: '{"schema":1}' },
+      inputs: { publish: 'true', change_summary: '{"schema":1}' },
       return_run_details: true,
     });
     expect(output.join('')).to.not.include(TOKEN);

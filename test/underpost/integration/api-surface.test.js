@@ -6,8 +6,8 @@ import express from 'express';
 import { expect } from 'chai';
 import { ApiModule as TestModule } from '../../../src/api/test/test.router.js';
 import { testApiContext } from '../../support/api-module.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { apiPathOf } from '../../../src/server/domain/api-contract.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 
 const logger = loggerFactory(import.meta);
 

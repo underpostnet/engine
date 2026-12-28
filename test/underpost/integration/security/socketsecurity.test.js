@@ -42,7 +42,7 @@ import SocketSecurityService, {
   sourceLocationFactory,
   sourceTasksFactory,
   writeSecurityReports,
-} from '../../../../src/server/security/socketsecurity.js';
+} from '../../../../packages/underpost-cli/src/server/security/socketsecurity.js';
 
 const tempRoot = () => fs.mkdtempSync(nodePath.join(os.tmpdir(), 'socketsecurity-'));
 

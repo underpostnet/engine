@@ -4,13 +4,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   HOST_REPOSITORIES,
   hostToolsFor,
   installHostTool,
   uninstallHostTool,
-} from '../../../src/server/ops/host-tooling.js';
+} from '../../../packages/underpost-cli/src/server/ops/host-tooling.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 
 const elevated = (call) => /^'?sudo'? /.test(call);

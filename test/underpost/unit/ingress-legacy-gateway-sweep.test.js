@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import UnderpostIngress from '../../../src/cli/ingress.js';
+import UnderpostIngress from '../../../packages/underpost-cli/src/cli/ingress.js';
 
 describe('ingress legacy Gateway API sweep', () => {
   let commands;

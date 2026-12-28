@@ -5,8 +5,7 @@ import nodePath from 'node:path';
 import fs from 'fs-extra';
 import JSZip from 'jszip';
 import { v2 as cloudinary } from 'cloudinary';
-import Downloader from '../../../src/server/storage/downloader.js';
-import { assertObjectKey, objectStore } from '../../../src/server/storage/object-store.js';
+import { assertObjectKey, objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
 
 vi.mock('cloudinary', () => ({
   v2: {
@@ -91,16 +90,17 @@ describe('the Cloudinary object store', () => {
     cloudinary.utils.download_archive_url.mockImplementation(
       ({ public_ids }) => `https://example.test/${public_ids[0]}`,
     );
-    vi.spyOn(Downloader, 'downloadFile').mockImplementation(async (url, target) => {
+    vi.stubGlobal('fetch', async (url) => {
       const key = url.replace('https://example.test/', '');
-      if (!uploads.has(key)) throw Object.assign(new Error('404'), { response: { status: 404 } });
+      if (!uploads.has(key)) return new Response(null, { status: 404 });
       const zip = new JSZip();
       zip.file(nodePath.basename(key), uploads.get(key));
-      fs.writeFileSync(target, await zip.generateAsync({ type: 'nodebuffer' }));
+      return new Response(await zip.generateAsync({ type: 'nodebuffer' }));
     });
   });
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

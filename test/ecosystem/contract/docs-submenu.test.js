@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import { DOCS_ROOT, DOCS_VIEWS } from '../../../src/server/build/docs.js';
+import { DOCS_ROOT, DOCS_VIEWS } from '../../../packages/underpost-cli/src/server/build/docs.js';
 import { callText, shellEntries } from '../../support/shell-entries.js';
 
 /**

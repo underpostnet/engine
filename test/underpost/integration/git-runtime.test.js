@@ -16,7 +16,7 @@ import {
   pushRepository,
   remoteHead as remoteBranchHead,
   setOrigin,
-} from '@underpost/runtime/git';
+} from '@underpostnet/runtime/git';
 import {
   discardChanges,
   mergeDependabot,
@@ -24,12 +24,12 @@ import {
   trackedFiles,
   undoCommits,
   unpushedCommits,
-} from '../../../src/server/git/git.js';
-import { changeSummaryFactory, changelogFactory, writeChangelog } from '../../../src/server/release/change-summary.js';
+} from '../../../packages/underpost-cli/src/server/git/git.js';
+import { changeSummaryFactory, changelogFactory, writeChangelog } from '../../../packages/underpost-cli/src/server/release/change-summary.js';
 
 // Every Git process the runtime starts, as it starts it.
 const started = vi.hoisted(() => []);
-vi.mock('@underpost/runtime/process', async (importOriginal) => {
+vi.mock('@underpostnet/runtime/process', async (importOriginal) => {
   const original = await importOriginal();
   return {
     ...original,

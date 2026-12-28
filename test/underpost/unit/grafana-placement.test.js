@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../src/index.js';
-import { podSchedulingFactory } from '../../../src/server/runtime/pod-scheduling.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { podSchedulingFactory } from '../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const CONTROL_PLANE = { key: 'node-role.kubernetes.io/control-plane', effect: 'NoSchedule' };

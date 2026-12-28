@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import { afterEach, vi } from 'vitest';
 import { shellHarness } from '../../../support/shell-harness.js';
-import { shellExec } from '../../../../src/server/runtime/process.js';
+import { shellExec } from '../../../../packages/underpost-cli/src/server/runtime/process.js';
 import ContainerStorageService, {
   absoluteStoragePaths,
   assertSafeStoragePaths,
@@ -18,8 +18,8 @@ import ContainerStorageService, {
   localPathRootsFactory,
   normalizeStorageRoots,
   storageDirectoryCommandFactory,
-} from '../../../../src/server/security/container-storage.js';
-import { MongoBootstrap } from '../../../../src/server/storage/mongo-bootstrap.js';
+} from '../../../../packages/underpost-cli/src/server/security/container-storage.js';
+import { MongoBootstrap } from '../../../../packages/underpost-cli/src/server/storage/mongo-bootstrap.js';
 
 const collect = (paths, options = {}) => {
   const executed = [];

@@ -1,23 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CONF_MANIFEST_BASENAME, Config, validateTemplatePath } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 
 // A fixture project config, so the filter runs the same in the engine tree and in a product build,
 // which ships a config of its own.
-vi.mock('../../../underpost.config.js', () => ({
-  default: {
-    server: { 'default.net': { '/': { apis: ['user'] } } },
-    client: { default: { services: ['user'], components: { core: ['Docs'] } } },
-    ssr: {
-      Default: {
-        head: ['Seo'],
-        body: ['CacheControl'],
-        mailer: { userVerifyEmail: 'DefaultVerifyEmail' },
-        views: [{ client: 'Default' }],
-      },
+vi.spyOn(Config, 'default', 'get').mockReturnValue({
+  server: { 'default.net': { '/': { apis: ['user'] } } },
+  client: { default: { services: ['user'], components: { core: ['Docs'] } } },
+  ssr: {
+    Default: {
+      head: ['Seo'],
+      body: ['CacheControl'],
+      mailer: { userVerifyEmail: 'DefaultVerifyEmail' },
+      views: [{ client: 'Default' }],
     },
   },
-}));
-
-const { CONF_MANIFEST_BASENAME, validateTemplatePath } = await import('../../../src/server/runtime/conf.js');
+});
 
 describe('template path filter of the default conf', () => {
   it.each([

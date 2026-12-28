@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import UnderpostRun from '../../../src/cli/run.js';
+import { runPlaywright } from '../../../packages/underpost-cli/src/server/ops/playwright-run.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const logs = vi.hoisted(() => ({ children: [] }));
@@ -26,12 +26,18 @@ vi.mock('node:child_process', async (importOriginal) => ({
   }),
 }));
 
-describe('run playwright', () => {
+describe('runPlaywright', () => {
   let root;
   let harness;
   let hostPath;
 
-  const options = () => ({ underpostRoot: '.', namespace: 'qa', args: ['/app/ok.json', hostPath] });
+  const params = (script = '/scripts/r0d.js') => ({
+    script,
+    artifactPath: '/app/ok.json',
+    hostPath,
+    namespace: 'qa',
+    underpostRoot: '.',
+  });
   const copied = (command) => {
     if (!command.startsWith('kubectl cp')) return false;
     fs.outputFileSync(hostPath, '{}');
@@ -60,7 +66,7 @@ describe('run playwright', () => {
     ]);
     fs.outputFileSync(hostPath, 'stale');
 
-    expect(await UnderpostRun.RUNNERS.playwright('/scripts/r0d.js', options())).to.equal(hostPath);
+    expect(await runPlaywright(params())).to.equal(hostPath);
 
     expect(harness.calls.slice(0, 5)).to.deep.equal([
       "kubectl create configmap playwright-script --from-file=script.js='/scripts/r0d.js' -n 'qa' --dry-run=client -o yaml | kubectl apply -n 'qa' -f -",
@@ -82,9 +88,7 @@ describe('run playwright', () => {
 
   it('fails when the copy does not reach the host, and stops the log stream', async () => {
     harness = shellHarness([{ match: 'kubectl get pods', stdout: 'playwright-server-x1' }]);
-    await expect(UnderpostRun.RUNNERS.playwright('/scripts/r0d.js', options())).rejects.toThrow(
-      'copy of /app/ok.json not found',
-    );
+    await expect(runPlaywright(params())).rejects.toThrow('copy of /app/ok.json not found');
     expect(logs.children[0].kill).toHaveBeenCalled();
   });
 
@@ -94,7 +98,7 @@ describe('run playwright', () => {
       { match: 'kubectl get pods', stdout: 'playwright-server-x1' },
       { match: '-- test -f', code: 1 },
     ]);
-    const run = UnderpostRun.RUNNERS.playwright('/scripts/r0d.js', options());
+    const run = runPlaywright(params());
     const failure = expect(run).rejects.toThrow('not written in pod playwright-server-x1 within the timeout');
     await vi.advanceTimersByTimeAsync(11 * 60 * 1000);
     await failure;
@@ -104,10 +108,8 @@ describe('run playwright', () => {
 
   it('requires a script and an artifact path', async () => {
     harness = shellHarness();
-    await expect(UnderpostRun.RUNNERS.playwright('', options())).rejects.toThrow('playwright requires');
-    await expect(UnderpostRun.RUNNERS.playwright('/scripts/r0d.js', { ...options(), args: undefined })).rejects.toThrow(
-      'playwright requires',
-    );
+    await expect(runPlaywright(params(''))).rejects.toThrow('playwright requires');
+    await expect(runPlaywright({ ...params(), artifactPath: undefined })).rejects.toThrow('playwright requires');
     expect(harness.calls).to.deep.equal([]);
   });
 });

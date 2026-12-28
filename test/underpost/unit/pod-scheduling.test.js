@@ -7,13 +7,13 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { dump } from 'js-yaml';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   blockingTaints,
   podSchedulingFactory,
   podSchedulingYaml,
   schedulePodTemplate,
-} from '../../../src/server/runtime/pod-scheduling.js';
+} from '../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const CONTROL_PLANE = { key: 'node-role.kubernetes.io/control-plane', effect: 'NoSchedule' };

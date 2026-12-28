@@ -2,10 +2,10 @@
 
 import { expect } from 'chai';
 import express from 'express';
-import Underpost from '../../../../src/index.js';
-import { Config } from '../../../../src/server/runtime/conf.js';
-import { ProxyService } from '../../../../src/server/network/proxy.js';
-import { TLS } from '../../../../src/server/network/tls.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { Config } from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
+import { ProxyService } from '../../../../packages/underpost-cli/src/server/network/proxy.js';
+import { TLS } from '../../../../packages/underpost-cli/src/server/network/tls.js';
 
 // The proxy builds one listener per configured port. Listening and certificates are stubbed, so what
 // is asserted is the port each listener binds, its server, and the certificate root it reads.

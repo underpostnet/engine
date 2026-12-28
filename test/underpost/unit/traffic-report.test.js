@@ -15,7 +15,7 @@ import {
   renderTrafficTables,
   runBounded,
   trafficCellsFactory,
-} from '../../../src/server/ops/traffic-report.js';
+} from '../../../packages/underpost-cli/src/server/ops/traffic-report.js';
 
 const NAMESPACE = 'apps';
 const stableServiceOf = ({ deployId, env }) => `${deployId}-${env}-service`;

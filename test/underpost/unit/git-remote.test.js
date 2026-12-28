@@ -1,11 +1,11 @@
 'use strict';
 
 import { expect } from 'chai';
-import { gitAuth, githubSlug, remoteUrlFactory } from '@underpost/runtime/git';
-import { syncScript } from '../../../src/server/git/git.js';
+import { gitAuth, githubSlug, remoteUrlFactory } from '@underpostnet/runtime/git';
+import { syncScript } from '../../../packages/underpost-cli/src/server/git/git.js';
 
 const store = vi.hoisted(() => ({ token: '' }));
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/environment.js', async (importOriginal) => ({
   ...(await importOriginal()),
   environmentValueFactory: (key) => (key === 'GITHUB_TOKEN' ? store.token : ''),
 }));

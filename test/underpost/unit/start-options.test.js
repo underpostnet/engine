@@ -13,21 +13,20 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import { program } from '../../../src/cli/index.js';
-import Underpost from '../../../src/index.js';
+import { program } from '../../../packages/underpost-cli/src/cli/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 const startCommand = () => program.commands.find((command) => command.name() === 'start');
 const camelCase = (flag) => flag.replace(/^--/, '').replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 
 describe('start receives every flag its command registers', () => {
-  const source = fs.readFileSync(new URL('../../../src/server/runtime/start.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../../../packages/underpost-cli/src/server/runtime/start.js', import.meta.url), 'utf8');
   const contract = source.slice(source.indexOf('async callback('), source.indexOf('Underpost.host.load'));
   const buildStart = source.indexOf('async build(');
   const buildContract = source.slice(buildStart, source.indexOf('async run(', buildStart));
 
   it('names each registered flag in the callback options', () => {
-    // Regression: `--private-test-repo` selects the repository the base pull clones, and the
-    // callback's option contract never named it — the flag reached a default that dropped it.
+    // A flag the callback contract does not name reaches a default that drops it.
     for (const { long } of startCommand().options) expect(contract, long).to.include(`${camelCase(long)}:`);
   });
 
@@ -83,13 +82,26 @@ describe('the build phase of a pod', () => {
 
   it('restores the exact bundle and never builds the client', async () => {
     const commands = await build({ bundle: REFERENCE });
-    expect(commands).to.include(`node bin run pull-bundle --deploy-id dd-test --bundle '${REFERENCE}'`);
+    expect(commands).to.include(`node bin pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`);
     expect(commands.some((command) => /bin client|typedoc/.test(command))).to.equal(false);
-    expect(await build({ pullBundle: true })).to.include('node bin run pull-bundle --deploy-id dd-test');
+    expect(await build({ pullBundle: true })).to.include('node bin pwa bundle pull --deploy-id dd-test');
   });
 
   it('builds the client from source only without a bundle', async () => {
     expect(await build({})).to.include('node bin client dd-test --env production');
+  });
+
+  it('refuses any clone in a production pod, before running a command', async () => {
+    vi.spyOn(Underpost.state, 'isInsideContainer').mockReturnValue(true);
+    for (const skip of [{ skipPullRepoBase: false }, { skipPullPrivateRepo: false }]) {
+      const error = await build(skip).catch((caught) => caught);
+      expect(error.message).to.equal(
+        'A production pod clones no repository: it runs the engine of its image and reads its mounted configuration',
+      );
+    }
+    expect(await build({ bundle: REFERENCE })).to.include(
+      `node bin pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`,
+    );
   });
 });
 

@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import underpostConfig from '../../../underpost.config.js';
 
 // Site operations read and write paths relative to the engine root, so every case runs in a fixture tree.

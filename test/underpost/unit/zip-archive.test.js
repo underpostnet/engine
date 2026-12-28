@@ -21,7 +21,7 @@ import {
   loadZip,
   readZipEntry,
   zipFromLocalFiles,
-} from '../../../src/server/storage/zip.js';
+} from '../../../packages/underpost-runtime/src/zip.js';
 
 describe('zip archive helpers', () => {
   let fixturePath;

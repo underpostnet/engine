@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import path from 'node:path';
 import os from 'node:os';
-import { dependencyInventoryFactory, startupImportGraphFactory } from '../../../src/server/build/package.js';
+import { dependencyInventoryFactory, startupImportGraphFactory } from '../../../packages/underpost-cli/src/server/build/package.js';
 
 /**
  * The Node packages only the client build loads. A CLI command that builds no client must not load
@@ -60,16 +60,16 @@ describe('CLI core boundary', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-dependency-inventory-'));
     try {
       const write = (file, text) => fs.outputFileSync(path.join(root, file), text);
-      write('bin/index.js', "import '../src/cli.js';\nimport '../src/index.js';\n");
-      write('src/index.js', "import './cli/db.js';\nimport './cli/fs.js';\nexport default {};\n");
-      write('src/cli/db.js', "import mongoose from 'mongoose';\nimport Underpost from '../index.js';\n");
-      write('src/cli/fs.js', "export const store = () => import('cloudinary');\n");
+      write('packages/underpost-cli/bin/index.js', "import '../src/cli.js';\nimport '../src/index.js';\n");
+      write('packages/underpost-cli/src/index.js', "import './cli/db.js';\nimport './cli/fs.js';\nexport default {};\n");
+      write('packages/underpost-cli/src/cli/db.js', "import mongoose from 'mongoose';\nimport Underpost from '../index.js';\n");
+      write('packages/underpost-cli/src/cli/fs.js', "export const store = () => import('cloudinary');\n");
       write(
-        'src/cli.js',
-        "import fs from 'fs-extra';\nexport const build = () => import('@underpost/pwa-builder/build');\n",
+        'packages/underpost-cli/src/cli.js',
+        "import fs from 'fs-extra';\nexport const build = () => import('@underpostnet/pwa-builder/build');\n",
       );
       write('packages/pwa-builder/src/build.js', "import esbuild from 'esbuild';\n");
-      write('src/server.js', "import mongoose from 'mongoose';\n");
+      write('src/runtime/express/server.js', "import mongoose from 'mongoose';\n");
       write('src/client/Default.index.js', "import Sortable from 'sortablejs';\n");
       write(
         'underpost.config.js',
@@ -80,7 +80,7 @@ describe('CLI core boundary', () => {
         catalogs: [{ packageDependencies: { sharp: '^0.35.0' } }],
         packageJson: {
           dependencies: {
-            '@underpost/pwa-builder': '0.1.0',
+            '@underpostnet/pwa-builder': '0.1.0',
             'fs-extra': '^11',
             esbuild: '^0.28',
             mongoose: '^9',
@@ -92,7 +92,7 @@ describe('CLI core boundary', () => {
       });
       const byName = Object.fromEntries(inventory.packages.map((entry) => [entry.name, entry]));
       expect(Object.keys(byName)).to.have.members([
-        '@underpost/pwa-builder',
+        '@underpostnet/pwa-builder',
         '@fullcalendar/rrule',
         'dexie',
         'esbuild',
@@ -107,16 +107,20 @@ describe('CLI core boundary', () => {
         declared: 'dependencies',
         groups: ['cli-startup', 'cli-command'],
         domains: [],
-        importers: ['src/cli.js'],
-        startupChain: ['bin/index.js', 'src/cli.js'],
+        importers: ['packages/underpost-cli/src/cli.js'],
+        startupChain: ['packages/underpost-cli/bin/index.js', 'packages/underpost-cli/src/cli.js'],
       });
       // The CLI loads the Builder by its package name; the Builder entry points own esbuild.
-      expect(byName['@underpost/pwa-builder']).to.deep.include({ groups: ['cli-command'], startupChain: [] });
+      expect(byName['@underpostnet/pwa-builder']).to.deep.include({ groups: ['cli-command'], startupChain: [] });
       expect(byName.esbuild).to.deep.include({ groups: ['client-build'], startupChain: [] });
       expect(byName.mongoose).to.deep.include({
         groups: ['cli-startup', 'cli-command', 'app-runtime'],
         domains: ['db'],
-        startupChain: ['bin/index.js', 'src/index.js', 'src/cli/db.js'],
+        startupChain: [
+          'packages/underpost-cli/bin/index.js',
+          'packages/underpost-cli/src/index.js',
+          'packages/underpost-cli/src/cli/db.js',
+        ],
       });
       expect(byName.cloudinary).to.deep.include({ declared: 'none', groups: ['cli-command'], domains: ['fs'] });
       expect(byName.sortablejs).to.deep.include({ declared: 'none', groups: ['browser'] });
@@ -130,7 +134,7 @@ describe('CLI core boundary', () => {
   });
 
   it('starts the CLI without the client build, its packages or the browser sources', async () => {
-    const graph = await startupImportGraphFactory({ entryPoints: ['bin/index.js'] });
+    const graph = await startupImportGraphFactory({ entryPoints: ['packages/underpost-cli/bin/index.js'] });
     expect(graph.files.filter((file) => file.startsWith('packages/pwa-builder/'))).to.deep.equal([]);
     expect(
       graph.files.filter((file) => file.startsWith('src/client/') && !SHARED_CLIENT_MODULES.includes(file)),

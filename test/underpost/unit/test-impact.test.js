@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import fs from 'node:fs';
-import { TEST_DOMAINS, TEST_IMPACT, impactSelector, impactedDomains } from '../../../src/server/build/testing.js';
+import { TEST_DOMAINS, TEST_IMPACT, impactSelector, impactedDomains } from '../../../packages/underpost-cli/src/server/build/testing.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // What a change selects. The model is deterministic and reviewable rather than derived from a
@@ -13,7 +13,11 @@ describe('test impact', () => {
     expect(impactedDomains(['src/projects/cyberia/instance-data.js'])).to.deep.equal(['cyberia']);
     expect(impactedDomains(['src/api/item-ledger/item-ledger.indexer.js'])).to.deep.equal(['item-ledger']);
     expect(impactedDomains(['src/client/components/wallet/EmbeddedWallet.js'])).to.deep.equal(['cryptokoyn']);
-    expect(impactedDomains(['src/server/network/underpost-gateway.js'])).to.deep.equal(['underpost']);
+    // A Core source runs the platform suites and the tests of the Core package.
+    expect(impactedDomains(['packages/underpost-cli/src/server/network/underpost-gateway.js'])).to.deep.equal([
+      'underpost',
+      'cli',
+    ]);
     expect(impactedDomains(['src/projects/lampp/runtime/wp.js'])).to.deep.equal(['lampp']);
   });
 
@@ -41,7 +45,7 @@ describe('test impact', () => {
   });
 
   it('selects the ecosystem contracts when a domain boundary changes', () => {
-    expect(impactedDomains(['src/server/domain/api-contract.js'])).to.include('ecosystem');
+    expect(impactedDomains(['packages/underpost-runtime/src/routes.js'])).to.include('ecosystem');
     expect(impactedDomains(['src/client/public/docs/cyberia/overview/index.md'])).to.deep.equal([
       'underpost',
       'ecosystem',
@@ -59,7 +63,7 @@ describe('test impact', () => {
   });
 
   it('widens to everything when the change decides what runs', () => {
-    for (const path of ['vitest.config.js', 'package.json', 'src/server/build/testing.js', 'test/support/mongod.js'])
+    for (const path of ['vitest.config.js', 'package.json', 'packages/underpost-cli/src/server/build/testing.js', 'test/support/mongod.js'])
       expect(impactSelector([path]), path).to.equal('all');
   });
 
@@ -75,9 +79,9 @@ describe('test impact', () => {
   });
 
   it('unions the domains of a mixed change, in declaration order', () => {
-    expect(impactSelector(['src/projects/cyberia/stats/stat-balance.js', 'src/cli/deploy.js'])).to.equal(
-      'underpost,cyberia',
-    );
+    expect(
+      impactSelector(['src/projects/cyberia/stats/stat-balance.js', 'packages/underpost-cli/src/cli/deploy.js']),
+    ).to.equal('underpost,cyberia,cli');
   });
 
   it('names only domains it documents, and reaches every one of them', () => {

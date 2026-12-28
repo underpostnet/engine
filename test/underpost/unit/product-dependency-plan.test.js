@@ -4,7 +4,12 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { productDependencyPlanFactory } from '../../../src/server/build/package.js';
+import {
+  imageManifestMatchesPlan,
+  imageTargetFactory,
+  productDependencyPlanFactory,
+  productImageManifestFactory,
+} from '../../../packages/underpost-cli/src/server/build/package.js';
 
 // A fixture package: each role of the plan reaches one package.
 describe('product dependency plan', () => {
@@ -37,7 +42,7 @@ describe('product dependency plan', () => {
     );
     write('src/server.js', "import eager from 'eager';\nexport const load = () => import('lazy');\nimport('stray');\n");
     write('src/api/items/items.router.js', "import api from 'api';\nexport default api;\n");
-    write('src/projects/shop/catalog-shop.js', "export default { runtimes: { shopd: 'runtime/shopd.js' } };\n");
+    write('src/projects/shop/catalog-shop.js', "export default { schemaVersion: 1, displayName: 'Shop', runtimes: { shopd: 'runtime/shopd.js' } };\n");
     write('src/projects/shop/runtime/shopd.js', "import served from 'served';\nexport default served;\n");
     write('src/client/Shop.index.js', "import bundled from 'bundled';\nexport default bundled;\n");
     write(
@@ -121,5 +126,49 @@ describe('product dependency plan', () => {
     fs.removeSync(nodePath.join(root, 'engine-private/conf/dd-shop/conf.client.json'));
     const roles = (await plan()).packages.flatMap(({ roles }) => roles);
     expect(roles).to.not.include('client-build').and.not.include('client-dist');
+  });
+
+  it('sorts the image manifest as npm sorts the lockfile, and matches the vendored workspace closure only', () => {
+    const plan = { deployId: 'dd-shop', runtimeDependencies: { underpost: '^4.5.0', eager: '^1.0.0' } };
+    const vendored = {
+      underpost: 'file:vendor/underpost-4.5.0.tgz',
+      '@underpostnet/runtime': 'file:vendor/underpostnet-runtime-0.1.0.tgz',
+    };
+    const manifest = productImageManifestFactory({ plan, vendored });
+    expect(Object.keys(manifest.dependencies)).to.deep.equal(['@underpostnet/runtime', 'eager', 'underpost']);
+    expect(imageManifestMatchesPlan(manifest, plan)).to.equal(true);
+    expect(imageManifestMatchesPlan({ dependencies: { ...manifest.dependencies, extra: '^1.0.0' } }, plan)).to.equal(
+      false,
+    );
+    expect(imageManifestMatchesPlan({ dependencies: { ...manifest.dependencies, eager: '^2.0.0' } }, plan)).to.equal(
+      false,
+    );
+    const { eager, ...missing } = manifest.dependencies;
+    expect(eager).to.equal('^1.0.0');
+    expect(imageManifestMatchesPlan({ dependencies: missing }, plan)).to.equal(false);
+  });
+
+  it('names the image of a deploy from its catalog: the product directory, else the runtime target', () => {
+    const express = {
+      runtime: 'nodejs',
+      image: {
+        name: '<deploy-id>',
+        directory: 'src/runtime/express/image/<deploy-id>',
+        dockerfile: 'src/runtime/express/Dockerfile',
+      },
+    };
+    expect(imageTargetFactory('dd-plain', express, root)).to.deep.equal({
+      name: 'dd-plain',
+      directory: 'src/runtime/express/image/dd-plain',
+      dockerfile: 'src/runtime/express/Dockerfile',
+    });
+    write('src/projects/shop/catalog-shop.js', "export default { schemaVersion: 1, displayName: 'Shop' };\n");
+    expect(imageTargetFactory('dd-shop', express, root)).to.deep.include({
+      name: 'dd-shop',
+      directory: 'src/projects/shop/image',
+      dockerfile: 'src/runtime/express/Dockerfile',
+    });
+    write('src/projects/shop/image/Dockerfile', 'FROM scratch\n');
+    expect(imageTargetFactory('dd-shop', express, root).dockerfile).to.equal('src/projects/shop/image/Dockerfile');
   });
 });

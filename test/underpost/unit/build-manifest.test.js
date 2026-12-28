@@ -3,7 +3,7 @@ import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'path';
 import { minify } from 'html-minifier-terser';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   buildManifestFactory,
   buildManifestHead,
@@ -12,7 +12,7 @@ import {
   retiringServiceWorker,
   serviceWorkerManifest,
   writeBuildManifest,
-} from '@underpost/pwa-builder/manifest';
+} from '@underpostnet/pwa-builder/manifest';
 import {
   BUILD_MANIFEST_ELEMENT_ID,
   BUILD_MANIFEST_FILE,
@@ -20,10 +20,10 @@ import {
   BUILD_MANIFEST_SCHEMA,
   assertBuildManifest,
 } from '../../../src/client/components/core/BuildManifest.js';
-import { ssrFactory } from '@underpost/pwa-builder/ssr';
-import { instanceOriginsFactory } from '../../../src/server/network/router.js';
+import { ssrFactory } from '@underpostnet/pwa-builder/ssr';
+import { instanceOriginsFactory } from '@underpostnet/runtime/routes';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 const INLINE = new RegExp(`<script id="${BUILD_MANIFEST_ELEMENT_ID}" type="application/json">([\\s\\S]*?)</script>`);
 const inlineTextOf = (html) => html.match(INLINE)[1];

@@ -23,7 +23,7 @@ import {
   testRunStatus,
   vitestArgsFactory,
   vitestEnvFactory,
-} from '../../../src/server/build/testing.js';
+} from '../../../packages/underpost-cli/src/server/build/testing.js';
 
 const names = (projects) => projects.map(({ name }) => name);
 const vitestProjects = TEST_PROJECTS.filter(({ delegate }) => !delegate);

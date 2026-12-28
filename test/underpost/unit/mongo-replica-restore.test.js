@@ -13,7 +13,7 @@ const respond = (command) => {
   if (volume) return `/data/mongodb/v${volume[1]}`;
   return '';
 };
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   makeHostDirectory: (target) => commands.push(`makeHostDirectory ${target}`),
   removeHostPath: (target) => commands.push(`removeHostPath ${target}`),
@@ -24,13 +24,18 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
   },
 }));
 
-const { MongoBootstrap } = await import('../../../src/server/storage/mongo-bootstrap.js');
-const { default: Underpost } = await import('../../../src/index.js');
+const { MongoBootstrap } = await import('../../../packages/underpost-cli/src/server/storage/mongo-bootstrap.js');
+const { default: Underpost } = await import('../../../packages/underpost-cli/src/index.js');
 
 const WIPE = /delete pvc|delete pv |removeHostPath \/data\/mongodb|-mindepth 1 -delete/;
 
 const restore = (options) =>
-  MongoBootstrap.initReplicaSet({ namespace: 'default', clusterType: 'kind', underpostRoot: '.', ...options });
+  MongoBootstrap.initReplicaSet({
+    namespace: 'default',
+    clusterType: 'kind',
+    underpostRoot: './packages/underpost-cli',
+    ...options,
+  });
 
 describe('MongoDB replica restore', () => {
   let harness;
@@ -61,7 +66,7 @@ describe('MongoDB replica restore', () => {
     // A module reaches the mocked process boundary or the shell harness by its import order: both are the commands.
     const all = [...commands, ...harness.calls];
     expect(commands.filter((command) => WIPE.test(command))).to.deep.equal([]);
-    expect(all).to.include("kubectl kustomize './manifests/mongodb'");
+    expect(all).to.include("kubectl kustomize './packages/underpost-cli/manifests/mongodb'");
     expect(all.some((call) => call.startsWith("kubectl apply -n 'default' -f - <<'EOF'"))).to.equal(true);
     // The volume guard reads each replica volume, finds its own claim, and changes nothing.
     expect(all.filter((call) => call.startsWith("kubectl get pv 'mongodb-pv-"))).to.have.length(3);

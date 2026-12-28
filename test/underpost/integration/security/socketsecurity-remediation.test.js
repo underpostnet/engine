@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { remediationTransaction } from '../../../../src/cli/socketsecurity.js';
+import { remediationTransaction } from '../../../../packages/underpost-cli/src/cli/socketsecurity.js';
 
 // The remediation and the audit are stand-ins: the case decides what the pass rewrites and whether the
 // audit after it passes the gate. Git runs for real in a scratch repository.
