@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { REPOSITORY_DEFAULTS } from '../../../src/server/storage/repository.js';
+import { REPOSITORY_DEFAULTS } from '@underpost/runtime/git';
 import { buildManifestFactory } from '@underpost/pwa-builder/manifest';
 import { BUILD_MANIFEST_ELEMENT_ID } from '../../../src/client/components/core/BuildManifest.js';
+// The Builder runs with the services of the CLI.
 import '../../../src/server/build/pwa-builder.js';
 
 // The browser modules the documentation menu imports; only its links are under test.

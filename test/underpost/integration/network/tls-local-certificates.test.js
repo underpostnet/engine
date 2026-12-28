@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { SSL_BASE, TLS } from '../../../../src/server/network/tls.js';
-import { storageRootsFactory } from '../../../../src/server/runtime/storage-roots.js';
+import { storageRootsFactory } from '@underpost/runtime/storage';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const opensslPresent = (() => {

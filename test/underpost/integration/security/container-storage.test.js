@@ -19,7 +19,7 @@ import ContainerStorageService, {
   normalizeStorageRoots,
   storageDirectoryCommandFactory,
 } from '../../../../src/server/security/container-storage.js';
-import { MongoBootstrap } from '../../../../src/db/mongo/mongo-bootstrap.js';
+import { MongoBootstrap } from '../../../../src/server/storage/mongo-bootstrap.js';
 
 const collect = (paths, options = {}) => {
   const executed = [];

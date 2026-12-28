@@ -10,7 +10,7 @@ import {
   isWorkspaceRoot,
   resourceRootFactory,
 } from '../../../src/server/runtime/environment.js';
-import { storageScopeFactory } from '../../../src/server/runtime/storage-roots.js';
+import { storageScopeFactory } from '@underpost/runtime/storage';
 
 describe('execution context', () => {
   let scratch;

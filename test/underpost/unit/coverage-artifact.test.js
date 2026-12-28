@@ -22,7 +22,7 @@ import {
   resolveCoverageReportPath,
 } from '../../../src/server/build/coverage.js';
 import { EXECUTION_PROFILE_ENV_KEY } from '../../../src/server/build/execution.js';
-import { isTestRuntime, runtimeStatusWritable } from '../../../src/server/runtime/runtime-status.js';
+import { isTestRuntime, runtimeStatusWritable } from '@underpost/runtime/status';
 
 describe('coverage report declaration', () => {
   it('reads each declared report with its label defaulting to the id', () => {

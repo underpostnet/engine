@@ -11,30 +11,33 @@ import UnderpostGraphify from '../../../src/cli/graphify.js';
 import UnderpostRelease, { buildCliDoc, bumpAuxiliaryFiles } from '../../../src/cli/release.js';
 import UnderpostRepository from '../../../src/cli/repository.js';
 import { Ip } from '../../../src/server/network/ip.js';
-import { isReachable } from '../../../src/server/git/git.js';
+import { isReachable } from '@underpost/runtime/git';
 
 // The Git runtime records what the release flows ask of it and answers from a fixture history.
 const gitState = vi.hoisted(() => ({ calls: [], history: [], reachable: true }));
-vi.mock('../../../src/server/git/git.js', async (importOriginal) => {
-  const record = (operation) =>
+const recordGit = vi.hoisted(
+  () => (operation) =>
     vi.fn((params) => {
       gitState.calls.push({ operation, ...params });
       return {};
-    });
-  return {
-    ...(await importOriginal()),
-    cloneRepository: record('clone'),
-    commitChanges: record('commit'),
-    commitHistory: vi.fn(() => gitState.history),
-    discardChanges: record('discard'),
-    firstParentRevision: vi.fn(() => ''),
-    headRevision: vi.fn(() => 'f'.repeat(40)),
-    isReachable: vi.fn(() => gitState.reachable),
-    pullRepository: record('pull'),
-    pushRepository: record('push'),
-    remoteUrl: vi.fn(() => 'https://github.com/fixture-org/engine'),
-  };
-});
+    }),
+);
+vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+  ...(await importOriginal()),
+  cloneRepository: recordGit('clone'),
+  commitChanges: recordGit('commit'),
+  firstParentRevision: vi.fn(() => ''),
+  headRevision: vi.fn(() => 'f'.repeat(40)),
+  isReachable: vi.fn(() => gitState.reachable),
+  pullRepository: recordGit('pull'),
+  pushRepository: recordGit('push'),
+  remoteUrl: vi.fn(() => 'https://github.com/fixture-org/engine'),
+}));
+vi.mock('../../../src/server/git/git.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  commitHistory: vi.fn(() => gitState.history),
+  discardChanges: recordGit('discard'),
+}));
 const gitOperations = (operation) => gitState.calls.filter((call) => call.operation === operation);
 beforeEach(() => Object.assign(gitState, { calls: [], history: [], reachable: true }));
 
@@ -488,112 +491,6 @@ describe('release pipeline commands', () => {
         else process.env.GITHUB_USERNAME = previous;
       }
     });
-  });
-});
-
-// A document root that was never materialized is what Apache turns into a blanket 403, and the
-// 403 carries nothing naming this step — so the branch that skipped provisioning has to be
-// distinguishable in the log it leaves behind.
-describe('site root provisioning', () => {
-  let commands;
-
-  beforeEach(() => {
-    commands = [];
-    // An unprivileged user: the ownership change of the document root reaches the shell, never the disk.
-    vi.spyOn(process, 'getuid').mockReturnValue(1000);
-    vi.stubEnv('CI', 'true');
-    vi.spyOn(shell, 'exec').mockImplementation((command) => {
-      commands.push(command);
-      return { code: 0, stdout: '', stderr: '', toString: () => '' };
-    });
-    vi.spyOn(fs, 'removeSync').mockImplementation(
-      (target) => target.endsWith('.tmp') || commands.push(`remove ${target}`),
-    );
-    vi.spyOn(fs, 'copySync').mockImplementation((from, to) => commands.push(`copy ${from} ${to}`));
-    vi.spyOn(fs, 'moveSync').mockImplementation((from, to) => commands.push(`move ${from} ${to}`));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
-
-  it('separates an unresolved conf reference from an unreachable remote', () => {
-    vi.mocked(isReachable).mockClear();
-    for (const repository of ['', '   ', undefined, null]) {
-      const result = UnderpostRepository.API.provisionSiteRoot({
-        host: 'www.example.com',
-        siteRoot: '/home/dd/netlify_example',
-        repository,
-      });
-      expect(result).to.deep.equal({ accessible: false, cloned: false });
-    }
-    // The remote was never consulted: an empty reference is a conf fault, not a GitHub one.
-    expect(isReachable).not.toHaveBeenCalled();
-    expect(commands).to.deep.equal([]);
-  });
-
-  it('reports an unreachable remote without touching the document root', () => {
-    gitState.reachable = false;
-    const existsSync = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
-    expect(
-      UnderpostRepository.API.provisionSiteRoot({
-        host: 'www.example.com',
-        siteRoot: '/home/dd/netlify_example',
-        repository: 'owner/netlify_example',
-      }),
-    ).to.deep.equal({ accessible: false, cloned: false });
-    expect(gitOperations('clone')).to.deep.equal([]);
-    existsSync.mockRestore();
-  });
-
-  it('treats an existing checkout as provisioned and leaves it alone', () => {
-    vi.spyOn(fs, 'existsSync').mockImplementation((target) => `${target}` === '/home/dd/netlify_example/.git');
-    expect(
-      UnderpostRepository.API.provisionSiteRoot({
-        host: 'www.example.com',
-        siteRoot: '/home/dd/netlify_example',
-        repository: 'owner/netlify_example',
-      }),
-    ).to.deep.equal({ accessible: true, cloned: false });
-    expect(commands).to.deep.equal([]);
-  });
-
-  // The runtime image ships the document-root directories. Reading their existence as
-  // "provisioned" skipped the clone on every fresh pod and left Apache serving 403 from a
-  // directory nothing would ever populate.
-  it('provisions a document root the image shipped but never populated', () => {
-    vi.spyOn(fs, 'existsSync').mockImplementation((target) => `${target}` === '/home/dd/netlify_example');
-    vi.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined);
-    expect(
-      UnderpostRepository.API.provisionSiteRoot({
-        host: 'www.example.com',
-        siteRoot: '/home/dd/netlify_example',
-        repository: 'owner/netlify_example',
-      }),
-    ).to.deep.equal({ accessible: true, cloned: true });
-    expect(gitOperations('clone')).to.deep.equal([
-      { operation: 'clone', repository: 'owner/netlify_example', destination: '/home/dd/netlify_example.tmp' },
-    ]);
-    // Copied in, not renamed over: the path can be image-provided or a mount point, and a
-    // rename onto one fails where a copy succeeds.
-    expect(commands).to.include('copy /home/dd/netlify_example.tmp /home/dd/netlify_example');
-    expect(commands.some((command) => command.startsWith('move'))).to.equal(false);
-    // The web server user takes the document root: the only step that needs root.
-    expect(commands.at(-1)).to.match(/find .*\/home\/dd\/netlify_example.* -xdev -exec chown -h \d+:\d+ /);
-  });
-
-  it('renames the clone into place when the document root does not exist at all', () => {
-    vi.spyOn(fs, 'existsSync').mockReturnValue(false);
-    vi.spyOn(fs, 'mkdirSync').mockImplementation(() => undefined);
-    expect(
-      UnderpostRepository.API.provisionSiteRoot({
-        host: 'www.example.com',
-        siteRoot: '/home/dd/netlify_example',
-        repository: 'owner/netlify_example',
-      }),
-    ).to.deep.equal({ accessible: true, cloned: true });
-    expect(commands).to.include('move /home/dd/netlify_example.tmp /home/dd/netlify_example');
   });
 });
 

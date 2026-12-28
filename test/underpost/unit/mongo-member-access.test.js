@@ -22,7 +22,7 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
 
 // Whether this process runs in a container; the real answer unless a case sets it.
 const container = vi.hoisted(() => ({ value: undefined }));
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => {
+vi.mock('@underpost/runtime/status', async (importOriginal) => {
   const original = await importOriginal();
   return { ...original, isOciRuntime: () => container.value ?? original.isOciRuntime() };
 });

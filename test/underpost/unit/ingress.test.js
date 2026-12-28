@@ -20,7 +20,7 @@ import {
 import { shellHarness } from '../../support/shell-harness.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
+vi.mock('@underpost/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));

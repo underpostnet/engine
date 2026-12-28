@@ -24,7 +24,7 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
   },
 }));
 
-const { MongoBootstrap } = await import('../../../src/db/mongo/mongo-bootstrap.js');
+const { MongoBootstrap } = await import('../../../src/server/storage/mongo-bootstrap.js');
 const { default: Underpost } = await import('../../../src/index.js');
 
 const WIPE = /delete pvc|delete pv |removeHostPath \/data\/mongodb|-mindepth 1 -delete/;

@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { withExecutionProfile } from '../../../src/server/build/execution.js';
-import { storageRootsFactory } from '../../../src/server/runtime/storage-roots.js';
+import { storageRootsFactory } from '@underpost/runtime/storage';
 import {
   applyChangeSet,
   fileChange,

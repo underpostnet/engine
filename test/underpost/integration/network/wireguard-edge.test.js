@@ -21,16 +21,16 @@ import {
   forwardProxyTunnelTargetFactory,
   forwardProxyUnitFactory,
 } from '../../../../src/server/network/forward-proxy.js';
-import { redactSensitiveText } from '../../../../src/server/ops/logger.js';
-import { gitAuth } from '../../../../src/server/git/git.js';
+import { redactSensitiveText } from '@underpost/runtime/logging';
+import { gitAuth } from '@underpost/runtime/git';
 
 // The default branch of a repository, as the remote would report it.
 const defaultBranchOf = vi.hoisted(() => ({ resolve: (repo) => (repo.endsWith('/engine') ? 'master' : 'main') }));
-vi.mock('../../../../src/server/git/git.js', async (importOriginal) => ({
+vi.mock('@underpost/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: (repo) => defaultBranchOf.resolve(repo),
 }));
-import { ShellExecError, shellArgumentFactory } from '../../../../src/server/runtime/process.js';
+import { ShellExecError, shellArgumentFactory } from '@underpost/runtime/process';
 import { probeGroupsFactory, prometheusConfFactory } from '../../../../src/server/ops/monitoring.js';
 import fs from 'node:fs';
 import { Firewall, portListOf } from '../../../../src/server/network/firewall.js';

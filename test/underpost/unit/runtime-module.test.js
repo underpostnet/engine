@@ -4,11 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import {
-  loadRuntimeModule,
-  resolveRuntimeModule,
-  runtimeRegistryFactory,
-} from '../../../src/server/runtime/runtime-module.js';
+import { loadRuntimeModule, resolveRuntimeModule, runtimeRegistryFactory } from '@underpost/runtime/launcher';
 
 // A fixture package root: the platform runtime, and two products with their catalogs. A module loads once per path,
 // so each changed catalog gets a new root.

@@ -9,10 +9,10 @@ import {
   deployBasePortFactory,
   deployEnvContentFactory,
   deployOciEnvFilePath,
-  getConfFilePath,
   loadConf,
   ociEnvContentFactory,
 } from '../../../src/server/runtime/conf.js';
+import { getConfFilePath } from '@underpost/runtime/config';
 import { deployHostPortsFactory } from '../../../src/server/network/router.js';
 
 const restoreEnv = (name, value) => {
