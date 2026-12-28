@@ -1,10 +1,22 @@
 'use strict';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { catalogDeclarationProblems } from '@underpostnet/runtime/catalog';
+import { INTERNAL_METRICS_PATH } from '@underpostnet/runtime/status';
+import {
+  dependencyPolicyOf,
+  dependencyPolicyProblems,
+  lockfileProblems,
+} from '../../../packages/underpost-cli/src/server/release/dependency-policy.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import {
+  planDeployment,
+  transitionDeployment,
+} from '../../../packages/underpost-cli/src/server/release/deployment-descriptor.js';
+import { buildInputProblems } from '../../../packages/underpost-cli/src/server/release/image-build.js';
 import catalog from '../../../src/projects/static/catalog-static.js';
 import { routeServer, routeServerName, syncSites } from '../../../src/projects/static/image/sync-sites.js';
 
@@ -26,9 +38,65 @@ const prepared = (routes, files) => {
   return out;
 };
 
+describe('the pods of a static deployment', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** A `kubectl` on the PATH that answers one pod with the volumes of a test. */
+  const pods = (volumes) => {
+    const items = [
+      {
+        metadata: { name: 'pod-a', uid: 'uid-a' },
+        spec: { nodeName: 'worker-a', volumes },
+        status: { containerStatuses: [{ name: 'app', image: 'app', imageID: `localhost/static@${digest}` }] },
+      },
+    ];
+    fs.writeJsonSync(nodePath.join(root, 'pods.json'), { items });
+    fs.outputFileSync(nodePath.join(root, 'bin/kubectl'), `#!/bin/sh\nexec cat ${root}/pods.json\n`, { mode: 0o755 });
+  };
+
+  it('match their deployment with no mounted configuration, and differ from it with one', async () => {
+    vi.stubEnv('XDG_STATE_HOME', nodePath.join(root, 'state'));
+    vi.stubEnv('PATH', `${nodePath.join(root, 'bin')}:${process.env.PATH}`);
+    let descriptor = planDeployment({
+      deployId: 'dd-static',
+      env: 'production',
+      channel: 'private',
+      cluster: { namespace: 'default', nodes: ['worker-a'] },
+    });
+    const image = { reference: `localhost/static@${digest}`, digest, nodes: [] };
+    const configuration = { configMap: { name: 'conf-1' }, secret: { name: 'env-1' } };
+    for (const [state, sections] of [
+      ['resolved', {}],
+      ['built', { artifacts: { image } }],
+      ['distributed', {}],
+      ['configured', { configuration }],
+      ['applied', {}],
+    ])
+      descriptor = transitionDeployment(descriptor, state, sections);
+    const verify = () => Underpost.deployment.verify(descriptor.deploymentId, { colour: 'green', dryRun: true });
+    pods([]);
+    expect(await verify()).toMatchObject({ ok: true, problems: [] });
+    pods([{ name: 'configuration', projected: { sources: [{ configMap: { name: 'conf-1' } }] } }]);
+    await expect(verify()).rejects.toThrow('pod-a mounts conf-1 and no Secret');
+  });
+});
+
 describe('the static image', () => {
-  it('has a valid catalog', () => {
+  it('has a valid catalog that serves its routes from the image', () => {
     expect(catalogDeclarationProblems(catalog)).toEqual([]);
+    expect(catalog.capabilities.build.routes).toBe('image');
+  });
+
+  it('passes the dependency stage of a release with the policy of its catalog, which names no npm registry', () => {
+    const policy = dependencyPolicyOf(catalog);
+    expect(dependencyPolicyProblems(policy)).toEqual([]);
+    expect(buildInputProblems({ text: image('Dockerfile'), profile: 'connected', policy })).toEqual([]);
+    const json = (name) => fs.readJsonSync(new URL(`../../../${name}`, import.meta.url));
+    expect(
+      lockfileProblems({ manifest: json('package.json'), lock: json('package-lock.json'), policy }).problems,
+    ).toEqual([]);
   });
 
   it('writes one server for each route: files, a fallback, a path and a redirect', () => {
@@ -72,7 +140,7 @@ describe('the static image', () => {
     );
     expect(routeServerName({ offset: 2, host: 'app.test', path: '/docs' })).toContain('\tname app.test/docs\n');
     const [, internal] = image('Caddyfile').match(/^:\{\$UNDERPOST_INTERNAL_PORT\} \{\n([\s\S]*?)^\}$/m);
-    expect(internal).toContain('\thandle /metrics {\n\t\tmetrics\n');
+    expect(internal).toContain(`\thandle ${INTERNAL_METRICS_PATH} {\n\t\tmetrics\n`);
     expect(image('Caddyfile').replace(internal, '')).not.toMatch(/\/metrics/);
   });
 

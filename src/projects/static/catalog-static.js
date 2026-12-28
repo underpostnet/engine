@@ -25,8 +25,17 @@ export default {
       image: 'underpost/static-workload',
       dockerfile: 'src/projects/static/image/Dockerfile',
       sources: [],
+      routes: 'image',
+      endpoints: [
+        { host: 'registry-1.docker.io', category: 'oci-registry' },
+        { host: 'auth.docker.io', category: 'oci-registry' },
+        { host: 'production.cloudflare.docker.com', category: 'oci-registry' },
+        { host: 'production.cloudfront.docker.com', category: 'oci-registry' },
+      ],
+      resources: { engine: { memory: '1g', cpus: 1, disk: '4g', timeoutMinutes: 15 } },
     },
     rollout: { baselineReplicas: 1, cronJobs: 'none' },
+    releaseGroup: { components: [] },
   },
   // The base template drops what this product owns.
   templatePaths: ['/src/projects/static', '/test/static', '/.github/workflows/static-image.ci.yml'],
