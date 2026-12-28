@@ -30,7 +30,7 @@ vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
 // The deployment policy is the fixture one, not a private conf.baremetal.json of the checkout.
 vi.mock('../../../../packages/underpost-cli/src/server/provisioning/baremetal-config.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  readDeploymentConfig: () => ({ profiles: ['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs'] }),
+  readDeploymentConfig: () => ({ profiles: ['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs-pftf-rpi4-uefi'] }),
 }));
 // A fleet request names the policy of the workstation: a test sets a verified one, the others read the host.
 const workstationPolicy = vi.hoisted(() => ({ verified: null }));
@@ -40,6 +40,7 @@ vi.mock('../../../../packages/underpost-cli/src/server/auth/auth-store.js', asyn
 });
 import { FORWARD_PROXY } from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
 import { shellHarness } from '../../../support/shell-harness.js';
+import { AUTHORITY_KEY } from '../../support/provisioning-fixtures.js';
 
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
@@ -434,7 +435,7 @@ describe('edge host provisioning', () => {
       expect(JSON.parse(cleared.written.get(`${NODES_PATH}/hub-node.json`))).to.not.have.property('capabilities');
       edgeFixture({ files });
       expect(() => UnderpostWireguard.API.nodeConfig({ nodeCapabilities: 'kubernetes-administration' })).to.throw(
-        '--node-capabilities takes baremetal-provisioning, private-release-build or none',
+        '--node-capabilities takes baremetal-provisioning, private-release-build, nfs-root-storage, lxd-vm-host or none',
       );
       edgeFixture({ files: { [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY) } });
       expect(() =>
@@ -799,7 +800,7 @@ describe('edge host provisioning', () => {
           workflowStatus: 'verified',
           machine: { macAddresses: ['aa:bb:cc:00:00:01'] },
           disk: { action: 'wipe-and-install' },
-          network: {},
+          network: { managementAddress: '192.0.2.20' },
         },
       });
     });
@@ -851,13 +852,72 @@ describe('edge host provisioning', () => {
       );
     });
 
+    it('takes a corrected MAC until the machine proved its install', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      const corrected = 'aa:bb:cc:00:00:02';
+      const document = () => JSON.parse(written.get(`${NODES_PATH}/node-c.json`));
+      UnderpostWireguard.API.peerAdd(provisioned());
+      UnderpostWireguard.API.peerAdd(provisioned({ provisioningMac: corrected }));
+      expect(document()).to.deep.include({ lifecycle: 'commissioning', peerId: 'homelab-node-c' });
+      expect(document().provisioning.machine).to.deep.equal({ macAddresses: [corrected] });
+
+      const installed = { ...document(), nodeName: 'node-c', sshHostKeys: [AUTHORITY_KEY] };
+      edgeFixture({ files: { ...HUB_IDENTITY_FILES, [`${NODES_PATH}/node-c.json`]: nodeDocument(installed) } });
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned())).to.throw('a MAC change is a new node');
+    });
+
+    it('records the model, the NFS target and the boot network of a network-root node, and keeps them', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      const network = provisioned({
+        provisioningWorkflow: 'rocky9-arm64-chroot-nfs-pftf-rpi4-uefi',
+        provisioningDiskAction: undefined,
+        provisioningModel: 'Raspberry Pi 4 Model B',
+        provisioningNfsTarget: 'worker-b',
+        provisioningNfsMountPoint: '/srv/nfs-root',
+        provisioningNetworkMode: 'static',
+        managementHost: '192.0.2.21',
+      });
+      const recorded = () => JSON.parse(written.get(`${NODES_PATH}/node-c.json`)).provisioning;
+      UnderpostWireguard.API.peerAdd(network);
+      const expected = {
+        workflow: 'rocky9-arm64-chroot-nfs-pftf-rpi4-uefi',
+        workflowStatus: 'verified',
+        machine: { macAddresses: ['aa:bb:cc:00:00:01'], model: 'Raspberry Pi 4 Model B' },
+        rootfs: { storage: { kind: 'nfs', targetNode: 'worker-b', mountPoint: '/srv/nfs-root' } },
+        boot: { networkMode: 'static' },
+        network: { managementAddress: '192.0.2.21' },
+      };
+      expect(recorded()).to.deep.equal(expected);
+      UnderpostWireguard.API.peerAdd({
+        ...network,
+        provisioningModel: undefined,
+        provisioningNfsTarget: undefined,
+        provisioningNfsMountPoint: undefined,
+        provisioningNetworkMode: undefined,
+        managementHost: undefined,
+      });
+      expect(recorded()).to.deep.equal(expected);
+      expect(() => UnderpostWireguard.API.peerAdd({ ...network, managementHost: '192.0.2.22' })).to.throw(
+        'a node keeps its address',
+      );
+      expect(() => UnderpostWireguard.API.peerAdd({ ...network, provisioningDiskAction: 'wipe-and-install' })).to.throw(
+        'an NFS root has no disk',
+      );
+      expect(() => UnderpostWireguard.API.peerAdd({ ...network, provisioningNfsMountPoint: undefined })).to.throw(
+        'name one storage together',
+      );
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned({ provisioningNfsTarget: 'worker-b' }))).to.throw(
+        'are for an NFS root',
+      );
+    });
+
     it('refuses an incomplete provisioning, and writes nothing', () => {
       const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
       const refusals = [
         [{ buildConf: undefined, publicKey: 'k=' }, 'add --build-conf'],
         [{ provisioningWorkflow: 'missing' }, "'missing' is no profile conf.baremetal.json enables"],
         [{ nodeName: '' }, 'needs --node-name'],
-        [{ nodeRole: 'hub' }, 'needs --node-role control, worker, workstation'],
+        [{ nodeRole: 'hub' }, 'needs --node-role control, worker, hypervisor, workstation'],
         [{ provisioningMac: 'not-a-mac' }, '--provisioning-mac takes the MAC addresses'],
         [{ provisioningDiskAction: 'wipe' }, 'provisioning.disk.action'],
       ];
@@ -1548,6 +1608,26 @@ describe('edge host provisioning', () => {
       const { up } = peerPolicyRulesFactory({ policies });
       expect(up.filter((rule) => rule.includes('-j DROP'))).to.have.length(2);
       expect(up.some((rule) => rule.includes('-s 10.0.0.2'))).to.equal(false);
+    });
+
+    it('opens the K3s API of a server VM to the control node alone', () => {
+      const chain = UNDERPOST_EDGE.peerChain;
+      const vm = (id, address) => ({ ...WORKSTATION_PEER, id, address, allowedIPs: [`${address}/32`] });
+      const { up } = peerPolicyRulesFactory({
+        policies: peerPoliciesFactory({
+          peers: [...TOPOLOGY[HUB_HOST].peers, vm('k3s-control', '10.0.0.8'), vm('k3s-worker', '10.0.0.10')],
+          nodes: [
+            { role: 'control', hubHost: HUB_HOST, peerId: 'control-a' },
+            { role: 'worker', hubHost: HUB_HOST, peerId: 'worker-b' },
+          ],
+          apiPorts: { 'k3s-control': 6443 },
+        }),
+      });
+      const open = `iptables -A ${chain} -s 10.0.0.2 -d 10.0.0.8 -p tcp --dport 6443 -j RETURN`;
+      expect(up.filter((rule) => rule.includes('--dport 6443'))).to.deep.equal([open]);
+      expect(up.indexOf(open)).to.be.below(
+        up.indexOf(`iptables -A ${chain} -d 10.0.0.8 -m conntrack --ctstate NEW -j DROP`),
+      );
     });
 
     it('withdraws the peer filter when the hub stops', () => {

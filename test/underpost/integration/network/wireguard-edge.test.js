@@ -223,6 +223,22 @@ describe('edge hub routing', () => {
       ]);
     });
 
+    it('sends the hosts of a further cluster to its ingress peer, after each explicit binding', () => {
+      const WORKER = { id: 'k3s-worker', address: '10.0.0.9', publicKey: 'DDD=' };
+      const confServer = { 'app.test': { '/': { proxy: [443] } }, 'pinned.test': { '/': { proxy: [443] } } };
+      const peers = [
+        { id: 'homelab-a', address: '10.0.0.2', publicKey: 'AAA=', hosts: ['pinned.test'], default: true },
+        WORKER,
+      ];
+      const { routes } = edgeRouteTableFactory({ confServer, peers, ingressPeers: ['k3s-worker'] });
+      expect(routes.map(({ host, peerId, via }) => [host, peerId, via])).to.deep.equal([
+        ['app.test', 'k3s-worker', 'cluster'],
+        ['pinned.test', 'homelab-a', 'host'],
+      ]);
+      // A cluster with no ingress peer never falls back to the ingress of another cluster.
+      expect(edgeRouteTableFactory({ confServer, peers, ingressPeers: [] }).unresolved).to.deep.equal(['app.test']);
+    });
+
     it('treats a lone spoke as its own fallback', () => {
       const { routes } = edgeRouteTableFactory({
         confServer: { 'orphan.test': { '/': { proxy: [443] } } },
@@ -1550,11 +1566,12 @@ describe('engine sync', () => {
       expect(argvOf(role, ['underpost-event.service']), role).to.include('event --service-stop');
   });
 
-  it('reconciles the hub tunnel before the hub services, and the forward proxy on the hub only', () => {
+  it('reconciles the hub tunnel before the hub services, and the routes and the forward proxy on the hub only', () => {
     const hub = argvOf('hub', ['underpost-event.service', 'underpost-forward-proxy.service']);
-    expect(hub.indexOf('wireguard --wireguard-setup')).to.be.lessThan(hub.indexOf('wireguard --forward-proxy-server'));
+    for (const service of ['wireguard --haproxy-sync', 'wireguard --forward-proxy-server'])
+      expect(hub.indexOf('wireguard --wireguard-setup'), service).to.be.lessThan(hub.indexOf(service));
     for (const role of ['control', 'worker'])
-      expect(argvOf(role, ['underpost-forward-proxy.service']).join('\n'), role).to.not.include('forward-proxy');
+      expect(argvOf(role, ['underpost-forward-proxy.service']).join('\n'), role).to.not.match(/proxy/);
   });
 
   it('republishes the cron manifests from the control node alone', () => {
@@ -1570,6 +1587,19 @@ describe('engine sync', () => {
     }
     for (const role of ['hub', 'workstation'])
       expect(argvOf(role, [], SET, build).join('\n'), role).to.not.include('builder-setup');
+  });
+
+  it('keeps the VM network of a hypervisor, and of no other role', () => {
+    expect(argvOf('hypervisor', [], SET, ['lxd-vm-host'])).to.deep.equal(['lxd --topology-sync']);
+    for (const role of ['worker', 'control', 'workstation'])
+      expect(argvOf(role, [], SET, ['lxd-vm-host']).join('\n'), role).to.not.include('--topology-sync');
+  });
+
+  it('keeps the NFS service of a worker its document makes an NFS target', () => {
+    const storage = ['nfs-root-storage'];
+    expect(argvOf('worker', [], SET, storage).at(-1)).to.equal('baremetal --nfs-target-setup');
+    for (const role of ['control', 'hub', 'workstation'])
+      expect(argvOf(role, [], SET, storage).join('\n'), role).to.not.include('--nfs-target-setup');
   });
 
   it('refuses a branch channel that a repository of the pair lacks before any node', () => {
