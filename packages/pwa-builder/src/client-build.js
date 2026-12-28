@@ -764,6 +764,7 @@ const buildClient = async (
                 client,
                 references: true,
                 typedoc: docsPlan.typedoc === 'build' ? 'build' : 'skip',
+                profile: docsPlan.profile,
                 buildId: buildRunId,
               }),
             );
@@ -1139,6 +1140,7 @@ const buildClient = async (
               client,
               references: fullBuildEnabled,
               typedoc: docsPlan.typedoc === 'build' ? 'build' : 'skip',
+              profile: docsPlan.profile,
               buildId: buildRunId,
             }),
           );
