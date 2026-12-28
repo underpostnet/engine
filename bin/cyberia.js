@@ -228,7 +228,8 @@ import { program as underpostProgram } from '../src/cli/index.js';
 import os from 'os';
 import nodePath from 'path';
 import Underpost from '../src/index.js';
-import { MONGODB_STATEFULSET_NAME, MongooseDB } from '../src/db/mongo/mongoose-db.js';
+import { MongooseDB } from '../src/db/mongo/mongoose-db.js';
+import { MONGODB_STATEFULSET_NAME } from '../src/db/mongo/mongo-topology.js';
 import cyberiaCatalog from '../src/projects/cyberia/catalog-cyberia.js';
 import {
   assertSagaOperable,
