@@ -257,7 +257,7 @@ Between steps 2 and 3, roll the change out to the fleet: see [Roll out a network
 The hub applies one packet filter, the `UNDERPOST_WG_PEERS` chain, to each peer that is not a fleet member:
 
 - It may open TCP `7735`, the workstation port, on the tunnel address of a fleet peer, and nothing else: no Kubernetes API, kubelet, SSH, MongoDB or hub service.
-- No peer may open a connection to it.
+- No peer may open a connection to it. One exception: the control node opens the API port of a VM that serves a K3s cluster (`machines` of `conf.hypervisor.json`).
 - Replies to its own connections pass.
 
 WireGuard binds the source address of each packet to the key of its peer, so the filter applies to the peer. The hub applies the filter at `--wireguard-setup`, `--peer-add`, `--peer-remove` and each start of the tunnel, and removes it at `--wireguard-stop`. On the workstation, the tunnel stays in the default firewall zone and the setup enables no IP forwarding.
@@ -350,7 +350,10 @@ Bindings resolve in this order:
 
 1. `hosts`: explicit hostname.
 2. `instances`: deployment instance or template id.
-3. `default`: unmatched TCP traffic, UDP `:443`, and optional SSH forwarding.
+3. The [cluster of the deployment](place-resources-in-namespaces.md#run-a-deployment-in-a-further-cluster), when it is not the one of the environment.
+4. `default`: unmatched TCP traffic, UDP `:443`, and optional SSH forwarding.
+
+Each `wireguard --sync` runs `--haproxy-sync` on the hub, so a pushed configuration publishes its routes.
 
 With only one peer, that peer is the implicit default. With multiple peers, select one explicitly with `--default`.
 
@@ -363,10 +366,10 @@ Routing is derived, never hand-written. `--haproxy-sync` reads the deploy's own 
 0. **Deploy expansion** — without `--deploy-id`, the command reads `engine-private/deploy/dd.routes` through the same helper every other runner uses, so the edge routes exactly the set the cluster deploys. A listed deploy whose private conf is not checked out locally is skipped with a warning rather than failing the run.
 1. **Domain extraction** — top-level keys of each deploy's `conf.server.json`, plus every `conf.instances.json` host (all variants of a family included).
 2. **Proxy filter** — a hostname is published only when one of its sub-paths declares a `proxy` array. Ports are unioned across sub-paths, because the edge routes a hostname, not a path.
-3. **Peer resolution**, most specific first. Three bindings, and one derived hop:
+3. **Peer resolution**, most specific first. Three bindings, and two derived hops:
 
    ```
-   host → instance → redirect → default
+   host → instance → redirect → cluster → default
    ```
 
    | Order | Match                                                    | Example                               |
@@ -374,9 +377,13 @@ Routing is derived, never hand-written. `--haproxy-sync` reads the deploy's own 
    | 1     | `peer.hosts` contains the hostname                       | `"hosts": ["www.nexodev.org"]`        |
    | 2     | `peer.instances` contains the instance id or template id | `"instances": ["mmo-server"]`         |
    | 3     | the hostname its `redirect` points at resolves           | `dogmadual.com` → `www.dogmadual.com` |
-   | 4     | the peer marked `"default": true`, or a lone peer        | —                                     |
+   | 4     | the VM that holds the ingress of the deploy's cluster    | `dd-test` → `k3s-worker`              |
+   | 5     | the peer marked `"default": true`, or a lone peer        | —                                     |
 
-   A peer with no `hosts` and no `instances` claims nothing at steps 1–2. It answers everything only while it is the sole peer, via the lone-peer fallback in step 4.
+   A peer with no `hosts` and no `instances` claims nothing at steps 1–2. It answers everything only while it is the sole peer, via the lone-peer fallback in step 5.
+
+   Step 4 counts only for a deploy that `conf.cluster.json` puts in a further cluster. Such a deploy never takes step 5: with no
+   ingress VM, its hostnames are reported as unresolved.
 
    `redirect` is not a fourth binding — it is derived from `conf.server.json`, not written in the registry. It exists because a redirect host publishes nothing of its own: `dogmadual.com` only says "go to `www.dogmadual.com`", and the spoke that answers the target has to answer the redirect too. Redirect chains are cycle-guarded, and a redirect only inherits a _specific_ match — never the target's fallback.
 
@@ -541,8 +548,9 @@ git -C <path> fetch --force <bundle> +refs/heads/<branch>:refs/remotes/origin/<b
 It fetches both checkouts before it switches either, then removes the bundles. Then it makes the Core CLI
 environment of the pair ([ADR 0051](../../underpost/adr/0051-a-release-plan-owns-the-host-dependencies-of-its-product.md)):
 
-1. It stages both commits beside the active checkout and runs `npm ci` there. When the lockfile, the manifests and the
-   toolchain are the ones of the active environment, it links the active packages and reads no registry.
+1. It stages both commits beside the active checkout and installs the locked packages there. When the lockfile, the
+   manifests and the toolchain are the ones of the active packages, it links those and reads no registry
+   ([ADR 0063](../../underpost/adr/0063-a-node-installs-its-engine-one-time.md)).
 2. It checks in the stage that the CLI starts and that the catalog and the verified policy are the ones of the request.
 3. It activates the stage by rename, then runs `node bin auth reconcile`.
 
@@ -561,6 +569,7 @@ its `deploy/nodes/<node-name>.json` document:
 | Step                       | Why it is part of a sync                                                                                                                                                                                                                                                                                                                                                                                                 |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `<cron-reconcile-command>` | The CronJob pod bodies run the checkout that just changed, so the manifests are regenerated and republished against the new scope. A **control** node gets `node bin cron --setup-start --apply`; every other role gets nothing, because only the control plane can publish them — a worker carrying `kubectl` without cluster access rewrote the cron deploy's manifests and relabeled host directories before failing. |
+| `<edge-route-command>`     | The routes of the edge come from the configuration that just changed, so a **hub** gets `node bin wireguard --haproxy-sync` after its tunnel is converged.                                                                                                                                                                                                                                                               |
 | `<event-service-command>`  | The dispatcher is long-running and holds the code it started with. A **control** node gets `node bin event --service`; a **worker** or **hub** gets `node bin event --service-stop`, because only a control node can answer Alertmanager and repair the tunnel.                                                                                                                                                          |
 | `<forward-proxy-command>`  | The hub's forward proxy runs the same checkout, so a **hub** gets `node bin wireguard --forward-proxy-server`; no other role owns one, and it refuses to configure itself off the hub.                                                                                                                                                                                                                                   |
 | `<builder-tools-command>`  | The build stage of a private release scans each context with `gitleaks`. A **control** node gets `node bin private-release builder-setup`, which installs the pinned version after a SHA-256 check; a node that runs it changes nothing.                                                                                                                                                                                 |
@@ -645,7 +654,7 @@ Three environment variables control it, read wherever the manifests are rendered
 | Variable                         | Default        | Effect                                                               |
 | -------------------------------- | -------------- | -------------------------------------------------------------------- |
 | `UNDERPOST_NGINX_COMPRESSION`    | on             | `off` / `0` / `false` / `no` renders no compression directive at all |
-| `UNDERPOST_NGINX_IMAGE`          | `nginx:alpine` | Image for both Nginx workloads                                       |
+| `UNDERPOST_NGINX_IMAGE`          | `nginx:alpine` | Image for both Nginx workloads. It must hold `curl`                  |
 | `UNDERPOST_NGINX_BROTLI_MODULES` | unset          | Directory holding `ngx_http_brotli_*_module.so`                      |
 
 **Brotli is off unless you supply an image that carries it.** It is not part of the stock Nginx build — `gzip_static` is, brotli is not — and `brotli on;` in an image without the module is an unknown directive, which is a start-up failure rather than a degraded mode. On `underpost-ingress` that pod holds the node's 80/443, so the failure would be the whole edge. Setting `UNDERPOST_NGINX_BROTLI_MODULES` is the declaration that the image has them; it renders the `load_module` lines and the `brotli` directives together, and nothing without it.

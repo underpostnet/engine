@@ -81,6 +81,22 @@ const RESOURCES = Object.freeze({
   HTTPProxy: 'httpproxies.projectcontour.io',
 });
 
+/** The names of the objects of a kind in a namespace. A cluster that does not know the kind has none. */
+const objectNamesOf = (kind, namespace) =>
+  new Set(
+    `${
+      shellExec(`kubectl get ${kind} -n ${namespace} -o name --ignore-not-found`, {
+        stdout: true,
+        silent: true,
+        silentOnError: true,
+        disableLog: true,
+      }) ?? ''
+    }`
+      .split('\n')
+      .map((line) => line.trim().split('/').pop())
+      .filter(Boolean),
+  );
+
 /** The operations of `underpost ingress`. */
 export const INGRESS_OPERATIONS = Object.freeze(['status', 'audit', 'reconcile', 'gateway', 'refresh', 'hosts']);
 
@@ -111,9 +127,10 @@ const runsFactory =
  * serves it where it runs, grouped by the Gateway it names there: that Gateway when it still exists, the routes
  * and policies it owns that attach only to such Gateways, the routes that keep a live parent, and the leftovers
  * Underpost cannot prove it owns. A Gateway it cannot prove it owns keeps its group. The labeled Gateway of a
- * deployment outside the route table that runs no workload is stale for the deployment that now serves its hosts.
+ * deployment outside this cluster (retired, or in another cluster) that runs no workload here is stale for the
+ * deployment that serves each of its hosts, without the hosts that the other clusters serve.
  */
-const staleRouting = ({ environment, gateways, routes, policies, controllers, deploymentOf }) => {
+const staleRouting = ({ environment, gateways, routes, policies, controllers, deploymentOf, hostsElsewhere }) => {
   const runs = runsFactory({ controllers, deploymentOf });
   const hostnamesOf = ({ listeners }) => listeners.map(({ hostname }) => hostname).filter(Boolean);
   const targetsOf = ({ namespace, targets }) =>
@@ -136,9 +153,10 @@ const staleRouting = ({ environment, gateways, routes, policies, controllers, de
   const succeededBy = (gateway) => {
     if (!gateway || ownerLabel(gateway) !== gateway.name) return undefined;
     const retiredId = baseOf(gateway.name, environment);
+    const hostnames = hostnamesOf(gateway).filter((hostname) => !hostsElsewhere.includes(hostname));
     return controllers.some(({ labels = {} }) => ownerOf(baseOf(labels['deploy-id'] ?? '', environment), [retiredId]))
       ? undefined
-      : gateways.find((other) => deploymentOf(ownerLabel(other)) && covers(other, hostnamesOf(gateway)));
+      : gateways.find((other) => deploymentOf(ownerLabel(other)) && covers(other, hostnames));
   };
   const groups = [...named].flatMap((key) => {
     const [namespace, name] = key.split('/');
@@ -332,8 +350,9 @@ const statusFindings = ({ gateways, routes, proxies, policies, services, retired
  * deployment, the leftovers Underpost cannot prove it owns, the live status, the steps of a reconcile and the
  * findings of an audit. Each finding and step names the deployment it belongs to, when one does.
  * @param {Object} observation - {@link UnderpostNamespace.observe}.
- * @param {string[]} deployments - The deployments of the route table: one of them owns each finding and step.
- * @param {{gatewayClass?:string}} [expected] - The GatewayClass of the labeled Gateways.
+ * @param {string[]} deployments - The deployments of the cluster: one of them owns each finding and step.
+ * @param {{gatewayClass?:string, hostsElsewhere?:string[]}} [expected] - The GatewayClass of the labeled Gateways, and
+ *   the hosts that the other clusters of the environment serve.
  * @returns {{stale:Object[], retired:string[], steps:Object[], findings:Object[]}} `retired` holds the ids of
  *   the Gateways a reconcile removes.
  * @memberof UnderpostIngress
@@ -344,7 +363,15 @@ export const routingPlan = ({ environment, controllers, routing, services = [] }
   const policies = routing.policies ?? [];
   const proxies = routing.proxies ?? [];
   const deploymentOf = (name) => ownerOf(baseOf(name, environment), deployments);
-  const { stale, unowned } = staleRouting({ environment, gateways, routes, policies, controllers, deploymentOf });
+  const { stale, unowned } = staleRouting({
+    environment,
+    gateways,
+    routes,
+    policies,
+    controllers,
+    deploymentOf,
+    hostsElsewhere: expected.hostsElsewhere ?? [],
+  });
   const retired = stale.filter(({ gateway }) => gateway).map(({ gateway }) => objectId(gateway));
   const steps = [
     ...stale.flatMap(({ deployment, detached }) =>
@@ -392,7 +419,8 @@ export const routingPlan = ({ environment, controllers, routing, services = [] }
               code: 'gateway-stale',
               message:
                 `${objectId(gateway)} belongs to ${name}, which runs no workload in ${namespace}, and ` +
-                `${objectId(servedBy)} has its hosts: reconcile removes it with the routes and policies it owns`,
+                `${objectId(servedBy)} has its hosts in this cluster: reconcile removes it with the routes and ` +
+                'policies it owns',
               deployId: deployment,
             },
           ]
@@ -725,11 +753,11 @@ class UnderpostIngress {
     /**
      * Every host the deployments declare, with its deployment: the hosts of `conf.server.json`, its `www` and
      * redirect hosts included, and the hosts of `conf.instances.json`.
-     * @param {{deployIds?:string[]}} [params] - The route table by default.
+     * @param {{deployIds?:string[]}} [params] - The deployments of the cluster of the command by default.
      * @returns {Array<{host:string, deployId:string}>}
      * @memberof UnderpostIngress
      */
-    hosts({ deployIds = readDeployRoutes() } = {}) {
+    hosts({ deployIds = Underpost.namespace.deployments() } = {}) {
       return deployIds.flatMap((deployId) => deployHostsFactory(deployId).map((host) => ({ host, deployId })));
     },
 
@@ -770,7 +798,7 @@ class UnderpostIngress {
 
     /**
      * The hosts a command acts on: each host of `--host`, with its one owner; else each host of the deployments
-     * of `--deploy-id`; else, with `all` or when the command only reads, each host of the route table.
+     * of `--deploy-id`; else, with `all` or when the command only reads, each host of the cluster of the command.
      * @param {{deployIds?:string[], hosts?:string[], all?:boolean}} selection
      * @returns {Array<{host:string, deployId:string}>}
      * @throws {Error} On a deployment outside the route table, a host it does not declare, or `all` with a selector.
@@ -787,7 +815,7 @@ class UnderpostIngress {
         const inventory = UnderpostIngress.API.hosts({ deployIds: routes });
         return hosts.map((host) => ({ host, deployId: UnderpostIngress.API.owner(host, { deployIds, inventory }) }));
       }
-      return UnderpostIngress.API.hosts({ deployIds: deployIds.length ? deployIds : routes });
+      return UnderpostIngress.API.hosts(deployIds.length ? { deployIds } : {});
     },
 
     /**
@@ -829,23 +857,9 @@ class UnderpostIngress {
      * @memberof UnderpostIngress
      */
     sweepLegacyGatewayObjects({ hosts = [], namespace = 'default' }) {
-      const existing = (kind) =>
-        new Set(
-          `${
-            shellExec(`kubectl get ${kind} -n ${namespace} -o name --ignore-not-found`, {
-              stdout: true,
-              silent: true,
-              silentOnError: true,
-              disableLog: true,
-            }) ?? ''
-          }`
-            .split('\n')
-            .map((line) => line.trim().split('/').pop())
-            .filter(Boolean),
-        );
       const legacy = [...new Set(hosts.filter(Boolean)), 'undefined'];
-      const gateways = existing('Gateway');
-      const policies = existing('ClientTrafficPolicy');
+      const gateways = objectNamesOf('Gateway', namespace);
+      const policies = objectNamesOf('ClientTrafficPolicy', namespace);
       const removed = {
         gateways: legacy.filter((name) => gateways.has(name)),
         policies: legacy.map((name) => `${name}-http3`).filter((name) => policies.has(name)),
@@ -875,7 +889,8 @@ class UnderpostIngress {
       const unique = [...new Set(hosts.filter(Boolean))];
       const retired = unique.filter((host) => served.has(host));
       const kept = unique.filter((host) => !served.has(host));
-      for (const host of retired)
+      const present = retired.length ? objectNamesOf(RESOURCES[kind], namespace) : new Set();
+      for (const host of retired.filter((name) => present.has(name)))
         shellExec(`kubectl delete ${RESOURCES[kind]} ${host} -n ${namespace} --ignore-not-found`, { silent: true });
       if (kept.length)
         logger.warn(`The ${kind} of each host stays until the new route serves it: node bin ingress reconcile`, {
@@ -921,7 +936,8 @@ spec:
      * the UDP port QUIC is served on, and the `Alt-Svc` value that advertises
      * it. Single source of truth — no other factory reads these options. QUIC
      * rides on the HTTPS listener, so `http3` needs an environment that
-     * terminates TLS ({@link UnderpostTls.terminates}).
+     * terminates TLS ({@link UnderpostTls.terminates}), and the cluster of the environment: the hub sends its one UDP
+     * port 443 to that ingress, never to a further cluster.
      * @param {object} [options] - Deploy/run options.
      * @param {string} [options.gatewayClass] - GatewayClass name (env: UNDERPOST_GATEWAY_CLASS, default `contour`).
      * @param {boolean} [options.disableHttp3] - Disables QUIC/HTTP3 listener config and `Alt-Svc` advertisement.
@@ -936,7 +952,10 @@ spec:
       return {
         gatewayClassName: options.gatewayClass || process.env.UNDERPOST_GATEWAY_CLASS || GATEWAY_CLASS_DEFAULT,
         http3:
-          options.disableHttp3 !== true && Boolean(environment) && Underpost.tls.terminates({ environment, options }),
+          options.disableHttp3 !== true &&
+          Boolean(environment) &&
+          !Underpost.namespace.cluster({ environment, options }).clusterId &&
+          Underpost.tls.terminates({ environment, options }),
         quicPort,
         altSvc: `h3=":${quicPort}"; ma=${parseInt(options.altSvcMaxAge || 86400, 10)}`,
       };
@@ -1554,7 +1573,22 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
       );
     },
 
-    plan: routingPlan,
+    /**
+     * The {@link routingPlan} of an observation, with the deployments of its cluster, the GatewayClass of the options
+     * and the hosts that the other clusters of the environment serve.
+     * @param {{observation:Object, options?:Object, path?:string}} params - `path` is conf.cluster.json.
+     * @returns {Object}
+     * @memberof UnderpostIngress
+     */
+    plan({ observation, options = {}, path }) {
+      const deployments = Underpost.namespace.deployments({ environment: observation.environment, options, path });
+      const elsewhere = readDeployRoutes().filter((deployId) => !deployments.includes(deployId));
+      return routingPlan(observation, deployments, {
+        gatewayClass: UnderpostIngress.API.gatewayApiConfigFactory(options).gatewayClassName,
+        hostsElsewhere: UnderpostIngress.API.hosts({ deployIds: elsewhere }).map(({ host }) => host),
+      });
+    },
+
     applySteps: applyRoutingSteps,
     unchanged: unchangedOf,
     stepText,
@@ -1645,9 +1679,7 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
           hosts: entries.map(({ host }, index) => hostRouting({ host, consumer: consumers[index], observation })),
         };
       });
-      const plan = routingPlan(observation, readDeployRoutes(), {
-        gatewayClass: UnderpostIngress.API.gatewayApiConfigFactory(options).gatewayClassName,
-      });
+      const plan = UnderpostIngress.API.plan({ observation, options });
       return {
         environment,
         context: observation.context,
@@ -1680,7 +1712,7 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
      */
     async stale({ deployId, environment, options = {} }) {
       const observation = await Underpost.namespace.observe({ environment, options });
-      return routingPlan(observation, readDeployRoutes()).findings.filter(
+      return UnderpostIngress.API.plan({ observation, options }).findings.filter(
         (finding) => finding.deployId === deployId && STALE_CODES.includes(finding.code),
       );
     },
@@ -1699,10 +1731,10 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
 
     /**
      * Removes the stale routing of the selected deployments: each owned Gateway that stays where its
-     * deployment no longer runs, and each Gateway of a retired deployment whose hosts a selected one serves, with
-     * the routes and policies it owns, and detaches each route that keeps a live parent. It never removes a shared
-     * object, an object it cannot prove it owns, or a workload. A dry run sends each change as a server dry run; a
-     * change needs a selection and `--env`.
+     * deployment no longer runs, and each Gateway of a deployment outside this cluster whose hosts a selected one
+     * serves, with the routes and policies it owns, and detaches each route that keeps a live parent. It never
+     * removes a shared object, an object it cannot prove it owns, or a workload. A dry run sends each change as a
+     * server dry run; a change needs a selection and `--env`.
      * @param {{apply?:boolean, options?:Object}} [params]
      * @returns {Promise<{context:string, plan:Object[], applied:boolean, unchanged:string[]}>}
      * @memberof UnderpostIngress
@@ -1720,7 +1752,7 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
       const { context, environment } = observation;
       const provider = UnderpostIngress.API.provider({ environment, options });
       const planOf = (observed) => {
-        const plan = routingPlan(observed, readDeployRoutes());
+        const plan = UnderpostIngress.API.plan({ observation: observed, options });
         const transition = providerTransition(observed, selected, provider);
         return {
           steps: [...plan.steps.filter(({ deployId }) => chosen(deployId)), ...transition.steps],

@@ -18,11 +18,16 @@ const logger = loggerFactory(import.meta);
 
 /**
  * @constant STATIC_IPV4
- * @description Bounds for pinning the default interface's IPv4 binding. The revert timer restores
- * the previous profile unless the new one is verified first.
+ * @description Bounds for a change of the default interface's IPv4 profile. The revert timer restores
+ * the previous profile unless the new one is verified first. A DHCP lease can take 45 s.
  * @memberof UnderpostIp
  */
-const STATIC_IPV4 = Object.freeze({ revertSeconds: 300, verifyTimeoutMs: 10000, unitPrefix: 'underpost-ipv4-revert' });
+const STATIC_IPV4 = Object.freeze({
+  revertSeconds: 300,
+  verifyTimeoutMs: 10000,
+  leaseTimeoutMs: 60000,
+  unitPrefix: 'underpost-ipv4-revert',
+});
 
 /** The fields `ip route show` gives after a key word, as the columns of one route. */
 const ROUTE_ROWS = `ip route show | awk '{
@@ -106,6 +111,54 @@ const nmcliFieldsFactory = (output = '') => {
 
 /** Splits a NetworkManager list property (`a,b`) into its entries. */
 const nmcliListFactory = (values = []) => values.flatMap((value) => value.split(/\s*,\s*/)).filter(Boolean);
+
+/** The IPv4 state of a NetworkManager profile, each empty field with its default. */
+const profileStateOf = ({ method, addresses, gateway, dns } = {}) => ({
+  method: method || 'auto',
+  addresses: addresses || [],
+  gateway: gateway || '',
+  dns: dns || [],
+});
+
+/** Why the IPv4 profile of an interface cannot change; empty when it can. */
+const unmanagedReason = ({ device, connection }) =>
+  device && connection ? '' : `${device || 'the default interface'} is not managed by NetworkManager`;
+
+/**
+ * The commands that bring the IPv4 profile of an interface from one state to another, with a timer that restores the
+ * first one. `reapply` changes the running interface without a link drop.
+ * @param {{device: string, connection: string, previous: object, target: object, changed: boolean}} change
+ * @returns {object}
+ * @memberof UnderpostIp
+ */
+const ipv4PlanOf = ({ device, connection, previous, target, changed }) => {
+  const unit = `${STATIC_IPV4.unitPrefix}-${device}`;
+  const scriptFactory = (state) =>
+    `nmcli connection modify ${shellArgumentFactory(connection)} ipv4.method ${state.method} ` +
+    `ipv4.addresses ${shellArgumentFactory(state.addresses.join(','))} ipv4.gateway ${shellArgumentFactory(state.gateway)} ` +
+    `ipv4.dns ${shellArgumentFactory(state.dns.join(','))} && ` +
+    `{ nmcli device reapply ${shellArgumentFactory(device)} || nmcli connection up ${shellArgumentFactory(connection)}; }`;
+  return {
+    supported: true,
+    changed,
+    device,
+    connection,
+    target,
+    previous,
+    unit,
+    commands: {
+      pending: systemctlCommandFactory({ action: 'is-active --quiet', name: `${unit}.timer`, sudo: false }),
+      arm: systemdRunCommandFactory({
+        command: `sh -c ${shellArgumentFactory(scriptFactory(previous))}`,
+        unit,
+        onActive: `${STATIC_IPV4.revertSeconds}s`,
+      }),
+      apply: `sudo sh -c ${shellArgumentFactory(scriptFactory(target))}`,
+      revert: `sudo sh -c ${shellArgumentFactory(scriptFactory(previous))}`,
+      disarm: systemctlCommandFactory({ action: 'stop', name: `${unit}.timer` }),
+    },
+  };
+};
 
 /**
  * IP address and IPv4 binding operations, as static methods.
@@ -201,7 +254,8 @@ class Ip {
   }
 
   /**
-   * Reads the NetworkManager IPv4 state of one interface: the live binding and the profile behind it.
+   * Reads the NetworkManager IPv4 state of one interface: the live binding, if it holds a DHCP lease, and the profile
+   * behind it.
    * @static
    * @memberof UnderpostIp
    * @param {string} [device] - Interface name; defaults to the default route interface.
@@ -212,7 +266,7 @@ class Ip {
       nmcliFieldsFactory(shellExec(command, { stdout: true, silent: true, silentOnError: true, disableLog: true }));
     const live = device
       ? read(
-          `nmcli -t -f GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS device show ${shellArgumentFactory(device)}`,
+          `nmcli -t -f GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,DHCP4.OPTION device show ${shellArgumentFactory(device)}`,
         )
       : {};
     const connection = live['GENERAL.CONNECTION']?.[0] || '';
@@ -228,6 +282,7 @@ class Ip {
         addresses: live['IP4.ADDRESS'] || [],
         gateway: live['IP4.GATEWAY']?.[0] || '',
         dns: live['IP4.DNS'] || [],
+        lease: Boolean(live['DHCP4.OPTION']?.length),
       },
       profile: {
         method: profile['ipv4.method']?.[0] || '',
@@ -239,66 +294,45 @@ class Ip {
   }
 
   /**
-   * Plans the pinning of an interface's live IPv4 binding as a static NetworkManager profile.
-   *
-   * The revert restores the profile exactly as it was, so it covers DHCP and a previous static
-   * profile alike. `reapply` changes the running interface without a link drop.
+   * Plans the pinning of an interface's live IPv4 binding as a static NetworkManager profile. The revert restores the
+   * profile exactly as it was, so it covers DHCP and a previous static profile alike.
    * @static
    * @memberof UnderpostIp
    * @param {{device: string, connection: string, live: object, profile: object}} binding - From {@link Ip.readIpv4Binding}.
    * @returns {object} `{supported: false, reason}`, or the target, the previous state and the commands.
    */
-  static staticIpv4PlanFactory({ device, connection, live = {}, profile = {} } = {}) {
-    if (!device || !connection)
-      return { supported: false, reason: `${device || 'the default interface'} is not managed by NetworkManager` };
-    const target = {
-      method: 'manual',
-      addresses: live.addresses || [],
-      gateway: live.gateway || '',
-      dns: live.dns || [],
-    };
+  static staticIpv4PlanFactory({ device, connection, live = {}, profile } = {}) {
+    const reason = unmanagedReason({ device, connection });
+    if (reason) return { supported: false, reason };
+    const target = { ...profileStateOf(live), method: 'manual' };
     if (target.addresses.length === 0 || !target.gateway)
       return { supported: false, reason: `${device} has no IPv4 address and default gateway to pin` };
-    const previous = {
-      method: profile.method || 'auto',
-      addresses: profile.addresses || [],
-      gateway: profile.gateway || '',
-      dns: profile.dns || [],
-    };
-    const unit = `${STATIC_IPV4.unitPrefix}-${device}`;
-    const scriptFactory = (state) =>
-      `nmcli connection modify ${shellArgumentFactory(connection)} ipv4.method ${state.method} ` +
-      `ipv4.addresses ${shellArgumentFactory(state.addresses.join(','))} ipv4.gateway ${shellArgumentFactory(state.gateway)} ` +
-      `ipv4.dns ${shellArgumentFactory(state.dns.join(','))} && ` +
-      `{ nmcli device reapply ${shellArgumentFactory(device)} || nmcli connection up ${shellArgumentFactory(connection)}; }`;
-    return {
-      supported: true,
-      changed: JSON.stringify(previous) !== JSON.stringify(target),
-      device,
-      connection,
-      target,
-      previous,
-      unit,
-      commands: {
-        pending: systemctlCommandFactory({ action: 'is-active --quiet', name: `${unit}.timer`, sudo: false }),
-        arm: systemdRunCommandFactory({
-          command: `sh -c ${shellArgumentFactory(scriptFactory(previous))}`,
-          unit,
-          onActive: `${STATIC_IPV4.revertSeconds}s`,
-        }),
-        apply: `sudo sh -c ${shellArgumentFactory(scriptFactory(target))}`,
-        revert: `sudo sh -c ${shellArgumentFactory(scriptFactory(previous))}`,
-        disarm: systemctlCommandFactory({ action: 'stop', name: `${unit}.timer` }),
-      },
-    };
+    const previous = profileStateOf(profile);
+    const changed = JSON.stringify(previous) !== JSON.stringify(target);
+    return ipv4PlanOf({ device, connection, previous, target, changed });
   }
 
   /**
-   * Pins the default interface's live IPv4 binding as a static NetworkManager profile.
-   *
-   * A timer reverts the change unless the pinned binding is verified: the profile and the live
-   * address must match the target, and name resolution must keep working when it worked before.
-   * A failed verification reverts at once.
+   * Plans the return of an interface from a static profile to DHCP. A DHCP profile keeps its own values, and changes
+   * only while the interface holds no lease.
+   * @static
+   * @memberof UnderpostIp
+   * @param {{device: string, connection: string, live: object, profile: object}} binding - From {@link Ip.readIpv4Binding}.
+   * @returns {object} As {@link Ip.staticIpv4PlanFactory}.
+   */
+  static dhcpIpv4PlanFactory({ device, connection, live = {}, profile } = {}) {
+    const reason = unmanagedReason({ device, connection });
+    if (reason) return { supported: false, reason };
+    const previous = profileStateOf(profile);
+    if (!['auto', 'manual'].includes(previous.method))
+      return { supported: false, reason: `${connection} has the IPv4 method ${previous.method}, not a static address` };
+    const target = previous.method === 'auto' ? previous : profileStateOf();
+    const changed = previous.method !== 'auto' || !live.lease;
+    return ipv4PlanOf({ device, connection, previous, target, changed });
+  }
+
+  /**
+   * Pins the default interface's live IPv4 binding as a static NetworkManager profile ({@link Ip.changeIpv4Profile}).
    * @static
    * @async
    * @memberof UnderpostIp
@@ -306,47 +340,98 @@ class Ip {
    * @param {boolean} [options.dryRun=false] - Print the commands without applying them.
    * @param {number} [options.timeoutMs] - Maximum wait for the pinned binding to verify.
    * @returns {Promise<object>} The plan that was applied, or why none applies.
-   * @throws {Error} When a revert is pending, or when the pinned binding failed and was reverted.
    */
   static async ensureStaticIpv4({ dryRun = false, timeoutMs = STATIC_IPV4.verifyTimeoutMs } = {}) {
     const plan = Ip.staticIpv4PlanFactory(Ip.readIpv4Binding());
+    return Ip.changeIpv4Profile({
+      plan,
+      dryRun,
+      timeoutMs,
+      state: 'static',
+      holds: (binding) => {
+        const pinned = Ip.staticIpv4PlanFactory(binding);
+        return pinned.supported && !pinned.changed && JSON.stringify(pinned.target) === JSON.stringify(plan.target);
+      },
+      unverified: 'the interface does not hold the pinned binding',
+      noticeOf: () =>
+        `reserve ${plan.target.addresses.join(', ')} for ${Ip.getMainInterfaceMac()} on the DHCP server; a static ` +
+        'address stops renewing its lease',
+    });
+  }
+
+  /**
+   * Returns the default interface from a static profile to DHCP: the undo of {@link Ip.ensureStaticIpv4}. The change
+   * holds only when the DHCP server gives a lease ({@link Ip.changeIpv4Profile}).
+   * @static
+   * @async
+   * @memberof UnderpostIp
+   * @param {object} [options]
+   * @param {boolean} [options.dryRun=false] - Print the commands without applying them.
+   * @param {number} [options.timeoutMs] - Maximum wait for the lease.
+   * @returns {Promise<object>} The plan that was applied, or why none applies.
+   */
+  static async removeStaticIpv4({ dryRun = false, timeoutMs = STATIC_IPV4.leaseTimeoutMs } = {}) {
+    const binding = Ip.readIpv4Binding();
+    return Ip.changeIpv4Profile({
+      plan: Ip.dhcpIpv4PlanFactory(binding),
+      dryRun,
+      timeoutMs,
+      state: 'DHCP',
+      holds: (current) => {
+        const plan = Ip.dhcpIpv4PlanFactory(current);
+        return plan.supported && !plan.changed && current.live.addresses.length > 0;
+      },
+      unverified: 'the DHCP server gave no lease',
+      noticeOf: () =>
+        `the DHCP server can replace ${binding.live.addresses.join(', ')}: a control plane and the TFTP server of an ` +
+        'NFS root need an address that stays',
+    });
+  }
+
+  /**
+   * Applies a plan of the IPv4 profile of an interface. A second run changes nothing.
+   *
+   * A timer reverts the change unless the new binding is verified: `holds` accepts it, and name resolution keeps
+   * working when it worked before. A failed verification reverts at once.
+   * @static
+   * @async
+   * @memberof UnderpostIp
+   * @param {{plan: object, dryRun: boolean, timeoutMs: number, state: string, holds: (binding: object) => boolean,
+   *   unverified: string, noticeOf: () => string}} change - `state`: the name of the new state; `unverified`: the
+   *   failure when `holds` refuses the binding; `noticeOf`: what the operator must know about the new state.
+   * @returns {Promise<object>} The plan.
+   * @throws {Error} When a revert is pending, or when the new binding failed and was reverted.
+   */
+  static async changeIpv4Profile({ plan, dryRun, timeoutMs, state, holds, unverified, noticeOf }) {
     if (!plan.supported) {
-      logger.warn('IPv4 binding not pinned', { reason: plan.reason });
+      logger.warn(`IPv4 binding not changed to ${state}`, { reason: plan.reason });
       return plan;
     }
-    const binding = {
-      device: plan.device,
-      connection: plan.connection,
-      addresses: plan.target.addresses,
-      gateway: plan.target.gateway,
-      dns: plan.target.dns,
-    };
-    if (!plan.changed) {
-      logger.info('IPv4 binding is already static', binding);
-      return plan;
-    }
-    const reservation = `reserve ${plan.target.addresses.join(', ')} for ${Ip.getMainInterfaceMac()} on the DHCP server; a static address stops renewing its lease`;
+    const { device, connection, target } = plan;
     const { pending, arm, apply, revert, disarm } = plan.commands;
+    if (!dryRun && shellExec(pending, { silent: true, silentOnError: true, disableLog: true }).code === 0)
+      throw new Error(`[ip] a revert of ${device} is pending (${plan.unit}.timer); let it run or stop it first`);
+    if (!plan.changed) {
+      logger.info(`IPv4 binding is already ${state}`, { device, connection, ...target });
+      return plan;
+    }
+    const notice = noticeOf();
     if (dryRun) {
       for (const command of [arm, apply, disarm]) logger.info(`[dry-run] ${command}`);
-      logger.warn(reservation);
+      logger.warn(notice);
       return plan;
     }
-    if (shellExec(pending, { silent: true, silentOnError: true, disableLog: true }).code === 0)
-      throw new Error(`[ip] a revert of ${plan.device} is pending (${plan.unit}.timer); let it run or stop it first`);
 
     const resolvedBefore = await Ip.isInternetConnection();
     shellExec(arm, { silent: true });
     let failure = '';
+    let current;
     try {
       shellExec(apply, { silent: true });
       const deadline = Date.now() + timeoutMs;
       do {
-        const pinned = Ip.staticIpv4PlanFactory(Ip.readIpv4Binding(plan.device));
-        failure =
-          pinned.supported && !pinned.changed && JSON.stringify(pinned.target) === JSON.stringify(plan.target)
-            ? ''
-            : 'the interface does not hold the pinned binding';
+        current = Ip.readIpv4Binding(device);
+        failure = holds(current) ? '' : unverified;
         if (!failure && resolvedBefore && !(await Ip.isInternetConnection()))
           failure = 'name resolution stopped working';
         if (failure && Date.now() < deadline) sleepSync(1000);
@@ -357,11 +442,11 @@ class Ip {
     if (failure) {
       shellExec(revert, { silent: true, silentOnError: true });
       shellExec(disarm, { silent: true, silentOnError: true });
-      throw new Error(`[ip] ${plan.device} was reverted to its previous IPv4 profile: ${failure}`);
+      throw new Error(`[ip] ${device} was reverted to its previous IPv4 profile: ${failure}`);
     }
     shellExec(disarm, { silent: true });
-    logger.info('IPv4 binding pinned', binding);
-    logger.warn(reservation);
+    logger.info(`IPv4 binding is now ${state}`, { device, connection, ...current.live });
+    logger.warn(notice);
     return plan;
   }
 
@@ -395,8 +480,8 @@ class Ip {
 
   /**
    * The `ip` command: prints the public address, or the local one with `dhcp`, or the MAC address with
-   * `mac`, or the network tables with `tables`; pins the IPv4 binding with `staticIpv4`. An address it cannot
-   * resolve prints nothing on stdout and sets exit code 3. A firewall flag runs its
+   * `mac`, or the network tables with `tables`; pins the IPv4 binding with `staticIpv4`, and returns it to DHCP with
+   * `removeStaticIpv4`. An address it cannot resolve prints nothing on stdout and sets exit code 3. A firewall flag runs its
    * {@link UnderpostFirewall.Firewall} action instead: nodes of every CLI version run those flags on `ip`.
    * @static
    * @memberof UnderpostIp
@@ -413,7 +498,10 @@ class Ip {
       options,
     );
     if (firewallAction) return firewallAction();
+    if (options.staticIpv4 && options.removeStaticIpv4)
+      throw new Error('[ip] give --static-ipv4 or --remove-static-ipv4, not both');
     if (options.staticIpv4) return await Ip.ensureStaticIpv4({ dryRun: options.dryRun === true });
+    if (options.removeStaticIpv4) return await Ip.removeStaticIpv4({ dryRun: options.dryRun === true });
     if (options.tables) return Ip.tables();
     if (options.mac) {
       const mac = Ip.getMainInterfaceMac();

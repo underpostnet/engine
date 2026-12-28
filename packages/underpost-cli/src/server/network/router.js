@@ -94,6 +94,20 @@ const registerDeployRoute = (deployId) => {
 };
 
 /**
+ * @method unregisterDeployRoute
+ * @description Takes a deploy id out of the route table. Idempotent: an id the table does not hold changes nothing.
+ * @param {string} deployId - Deploy id to unroute.
+ * @returns {string[]} The resulting route table.
+ * @memberof ServerRouter
+ */
+const unregisterDeployRoute = (deployId) => {
+  const routes = readDeployRoutes();
+  const kept = routes.filter((id) => id !== `${deployId || ''}`.trim());
+  if (kept.length < routes.length) fs.outputFileSync(DEPLOY_ROUTES_PATH, kept.join(','), 'utf8');
+  return kept;
+};
+
+/**
  * @method routedDeployIds
  * @description Every deployment of the route table, or {@link ServerConfBuilder.DEFAULT_DEPLOY_ID}
  * in a checkout with no table.
@@ -136,14 +150,16 @@ const assertDeployIds = (deployIds) => {
  * @param {object} selection
  * @param {string} [selection.deployList] - Comma separated deploy ids.
  * @param {boolean} [selection.all]
+ * @param {string[]} [selection.routes] - The deployments `--all` selects: those of one cluster for a command that
+ *   reaches it, `UnderpostNamespace.deployments`.
  * @returns {string[]} Distinct deploy ids, in order.
  * @throws {Error} On an unknown id, on both selectors and on none.
  * @memberof ServerRouter
  */
-const selectDeployIds = ({ deployList = '', all = false } = {}) => {
+const selectDeployIds = ({ deployList = '', all = false, routes = readDeployRoutes() } = {}) => {
   const named = [...new Set(parseDeployRoutes(deployList))];
   if (all && named.length > 0) throw refusal('--all selects every deployment: give no other selector');
-  if (all) return routedDeployIds();
+  if (all) return routes.length > 0 ? routes : [DEFAULT_DEPLOY_ID];
   if (named.length === 0) throw refusal(`Name the deploy ids, or give --all for every one of ${DEPLOY_ROUTES_PATH}`);
   return assertDeployIds(named);
 };
@@ -403,6 +419,7 @@ export {
   pathPortAssignmentFactory,
   readDeployRoutes,
   registerDeployRoute,
+  unregisterDeployRoute,
   routedDeployIds,
   selectDeployIds,
 };
