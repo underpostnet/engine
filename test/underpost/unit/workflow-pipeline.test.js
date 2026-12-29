@@ -349,6 +349,38 @@ describe('workflow security', () => {
   });
 });
 
+describeInEngine('the images of Docker Hub', () => {
+  const PUBLISHED = {
+    'docker-image.ci.yml': 'underpost/underpost-engine',
+    'docker-image.static.ci.yml': 'underpost/static',
+    'docker-image.cyberia-client.ci.yml': 'underpost/cyberia-client',
+    'docker-image.cyberia-client.dev.ci.yml': 'underpost/cyberia-client-dev',
+    'docker-image.cyberia-server.ci.yml': 'underpost/cyberia-server',
+    'docker-image.cyberia-server.dev.ci.yml': 'underpost/cyberia-server-dev',
+    'docker-image.engine-cyberia.ci.yml': 'underpost/engine-cyberia',
+    'docker-image.engine-cyberia.dev.ci.yml': 'underpost/engine-cyberia-dev',
+  };
+
+  it('are the eight of the catalog: each one has one workflow, which only a dispatch starts', () => {
+    const publishers = workflows.filter(({ source }) => source.includes('docker/login-action@'));
+    expect(publishers.map(({ name }) => name).sort()).to.deep.equal(Object.keys(PUBLISHED).sort());
+    for (const entry of publishers) {
+      expect(triggers(entry), entry.name).to.deep.equal(['workflow_dispatch']);
+      const names = entry.source.match(/\bunderpost\/[a-z-]+(?=[:\s])/g);
+      expect([...new Set(names)], entry.name).to.deep.equal([PUBLISHED[entry.name]]);
+      expect(entry.document.jobs['build-and-push'].permissions, entry.name).to.deep.equal({ contents: 'read' });
+    }
+  });
+
+  it('build with the release CD, which reaches no host', () => {
+    const { document, source } = workflow('release.cd.yml');
+    expect(Object.keys(document.jobs)).to.deep.equal(['images']);
+    expect(document.jobs.images.permissions).to.deep.equal({ actions: 'write' });
+    for (const name of ['docker-image.ci.yml', 'docker-image.static.ci.yml']) expect(source).to.include(name);
+    expect(source).to.not.match(/ssh|SSH_|appleboy|sudo|secrets\./);
+  });
+});
+
 describeInEngine('the host scripts of a deployment', () => {
   /** The script that delivers a deployment: the one its product owns, else the generic one. */
   const scriptOf = (deployId, name) => {

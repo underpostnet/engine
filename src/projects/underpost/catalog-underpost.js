@@ -14,8 +14,6 @@ const TEMPLATE_RESTORE_PATHS = [
   './.gitleaks.toml',
   `./.github/workflows/pwa-microservices-template-page.cd.yml`,
   `./.github/workflows/pwa-microservices-template-test.ci.yml`,
-  `./.github/workflows/npmpkg.ci.yml`,
-  `./.github/workflows/ghpkg.ci.yml`,
   `./.github/workflows/gitlab.ci.yml`,
   `./.github/workflows/publish.ci.yml`,
   `./.github/workflows/release.cd.yml`,
