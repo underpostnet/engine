@@ -49,6 +49,7 @@ import {
 import { routeImageContext } from '../server/release/route-repositories.js';
 import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import Underpost from '../index.js';
+import { textTable } from '../server/runtime/list-output.js';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
 
 const logger = loggerFactory(import.meta);
