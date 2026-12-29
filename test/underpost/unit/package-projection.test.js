@@ -8,6 +8,7 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import {
   PACKAGE_PROJECTIONS,
+  REPOSITORY_FILES,
   exportPackageProjection,
   projectionRepository,
   releaseSetProblems,
@@ -60,7 +61,7 @@ describe('package projections', () => {
     }
   });
 
-  describe('preview export', () => {
+  describe('repository export', () => {
     let scratch, checkout, out;
     const projection = { id: 'demo', path: 'packages/demo', repository: 'underpostnet/demo' };
 
@@ -88,13 +89,24 @@ describe('package projections', () => {
 
     it('copies the workspaces of the repository at their directories, records the source and each tarball', () => {
       const result = exportPackageProjection({ root: checkout, out, projections: [projection], toolVersion: 'v0' });
-      expect(fs.readdirSync(out).sort()).to.deep.equal(['.git', 'export.json', 'package.json', 'packages']);
+      expect(fs.readdirSync(out).sort()).to.deep.equal([
+        '.git',
+        '.gitignore',
+        'README.md',
+        'export.json',
+        'package-lock.json',
+        'package.json',
+        'packages',
+      ]);
       expect(fs.readJsonSync(nodePath.join(out, 'package.json'))).to.deep.equal({
         name: 'underpostnet-demo',
         private: true,
         workspaces: ['packages/demo'],
         repository: { type: 'git', url: 'git+https://github.com/underpostnet/demo.git' },
+        scripts: { test: 'npm test --workspaces --if-present' },
       });
+      expect(fs.readJsonSync(nodePath.join(out, 'package-lock.json')).packages).to.include.keys('', 'packages/demo');
+      expect(fs.readFileSync(nodePath.join(out, 'README.md'), 'utf8')).to.include('| `demo` |');
       expect(result.export).to.deep.include({ schemaVersion: 2, preview: true });
       expect(result.export.source).to.deep.equal({
         repository: '',
@@ -113,6 +125,9 @@ describe('package projections', () => {
       expect(demo.tarball.files).to.deep.equal(['index.js', 'package.json']);
       expect(demo.lockfile.sha256).to.match(/^[0-9a-f]{64}$/);
       expect(result.export.files.map(({ path }) => path)).to.deep.equal([
+        '.gitignore',
+        'README.md',
+        'package-lock.json',
         'package.json',
         'packages/demo/index.js',
         'packages/demo/package-lock.json',
@@ -122,7 +137,21 @@ describe('package projections', () => {
       expect(git(out, 'remote')).to.equal('');
       expect(git(out, 'branch', '--show-current')).to.equal('main');
       expect(spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: out }).status).to.not.equal(0);
-      expect(git(out, 'config', 'underpost.projection')).to.match(/^preview of underpostnet\/demo at [0-9a-f]{40}$/);
+      expect(git(out, 'config', 'underpost.projection')).to.match(/^underpostnet\/demo at [0-9a-f]{40}$/);
+    });
+
+    it('names the run that publishes the tree, and is a preview without one', () => {
+      const run = { id: '7', url: 'https://github.com/underpostnet/engine/actions/runs/7' };
+      const published = exportPackageProjection({ root: checkout, out, projections: [projection], run });
+      expect(published.export).to.deep.include({ preview: false, run });
+    });
+
+    it('carries the files its repository declares, each one from the checkout', () => {
+      for (const files of Object.values(REPOSITORY_FILES))
+        for (const file of files) fs.outputFileSync(nodePath.join(checkout, file), `${file}\n`);
+      const [repository, files] = Object.entries(REPOSITORY_FILES)[0];
+      exportPackageProjection({ root: checkout, out, projections: [{ ...projection, repository }] });
+      for (const file of files) expect(fs.readFileSync(nodePath.join(out, file), 'utf8')).to.equal(`${file}\n`);
     });
 
     it('places every package of one repository at its own directory, and refuses packages of two repositories', () => {

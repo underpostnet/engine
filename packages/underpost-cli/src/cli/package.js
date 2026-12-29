@@ -257,7 +257,8 @@ class UnderpostPackage {
     },
 
     /**
-     * Writes the preview of the repository of a package projection outside the checkout: no remote, no commit.
+     * Writes the tree of the repository of a package projection outside the checkout: no remote, no commit. In a
+     * workflow run, its record names the run; anywhere else it is a preview.
      * @param {string} id - `underpost`, `underpost-runtime` or `pwa-builder`.
      * @param {{out?: string, json?: boolean}} [options]
      * @returns {object}
@@ -267,7 +268,11 @@ class UnderpostPackage {
       const out = options.out
         ? nodePath.resolve(options.out)
         : nodePath.join(storageRootsFactory().stateRoot, 'projections', `${id}-${Date.now()}`);
-      const result = exportPackageProjection({ root: process.cwd(), id, out, toolVersion: Underpost.version });
+      const { GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
+      const run = GITHUB_RUN_ID
+        ? { id: GITHUB_RUN_ID, url: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` }
+        : undefined;
+      const result = exportPackageProjection({ root: process.cwd(), id, out, toolVersion: Underpost.version, run });
       console.log(
         options.json
           ? JSON.stringify(result.export, null, 2)

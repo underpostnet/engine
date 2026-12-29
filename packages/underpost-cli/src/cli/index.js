@@ -3153,8 +3153,8 @@ program
   )
   .option(
     '--export <package>',
-    'Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git ' +
-      'repository with no remote and no commit.',
+    'Writes the tree of the repository of a package projection outside the checkout: its packages, a root manifest ' +
+      'with its lockfile, export.json and a Git repository with no remote and no commit.',
   )
   .option('--out <dir>', 'For --export: an absent or empty directory outside the checkout.')
   .option(
