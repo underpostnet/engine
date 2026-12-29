@@ -29,11 +29,15 @@ spec:
             - /bin/sh
             - -c
             - >
-              cd $(underpost root)/underpost &&
-              node bin new --default-conf --conf-workflow-id template &&
-              mkdir -p /home/dd &&
-              cd /home/dd &&
-              underpost new engine
+              cd /opt/underpost/dd-default &&
+              DEPLOY_ID=dd-default PORT=4000 npm start
+          env:
+            - name: NODE_ENV
+              value: development
+            - name: DB_HOST
+              value: mongodb://mongodb-0.mongodb-service:27017
+            - name: VALKEY_HOST
+              value: valkey-service
 ---
 apiVersion: v1
 kind: Service
@@ -110,11 +114,15 @@ spec:
             - /bin/sh
             - -c
             - >
-              cd $(underpost root)/underpost &&
-              node bin new --default-conf --conf-workflow-id template &&
-              mkdir -p /home/dd &&
-              cd /home/dd &&
-              underpost new engine
+              cd /opt/underpost/dd-default &&
+              DEPLOY_ID=dd-default PORT=4000 npm start
+          env:
+            - name: NODE_ENV
+              value: development
+            - name: DB_HOST
+              value: mongodb://mongodb-0.mongodb-service:27017
+            - name: VALKEY_HOST
+              value: valkey-service
 
 ---
 apiVersion: v1

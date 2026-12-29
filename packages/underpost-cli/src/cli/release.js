@@ -163,7 +163,8 @@ const buildVersionBumpTargets = () => [
     patterns: /(_TAG=v)\d+\.\d+\.\d+/g,
   },
 
-  // ── Runtime Dockerfiles: `ARG UNDERPOST_VERSION=X.Y.Z` build-arg defaults. ──
+  // ── Dockerfiles: `ARG UNDERPOST_VERSION=X.Y.Z` build-arg defaults. ──
+  { file: 'Dockerfile', patterns: /(ARG UNDERPOST_VERSION=)\d+\.\d+\.\d+/g },
   {
     dir: 'src/runtime',
     match: /^Dockerfile(\.\w+)?$/,

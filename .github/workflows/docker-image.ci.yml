@@ -1,6 +1,7 @@
 name: CI | Docker Image underpost-engine
-# The Express baseline of the public platform: Node.js and the published CLI. A container of it creates and serves the
-# default application of underpost.config.js (dd-default). It holds no product and no private configuration.
+# The Express baseline of the public platform: Node.js, the published CLI with the PWA Builder, and the default
+# application of underpost.config.js (dd-default), built. It holds no product and no private configuration. The packages
+# of UNDERPOST_VERSION must be on npm first.
 on:
   workflow_dispatch:
 
@@ -17,6 +18,25 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+
+      - name: Install engine dependencies
+        run: npm ci --ignore-scripts
+
+      # With the public registry as the channel, the archive holds a lockfile of the published packages.
+      - name: Build context of the default application
+        env:
+          UNDERPOST_PACKAGE_REGISTRY: https://registry.npmjs.org/
+          UNDERPOST_PACKAGE_VISIBILITY: public
+        run: |
+          node bin package --application-template "$RUNNER_TEMP/context"
+          cp Dockerfile "$RUNNER_TEMP/context/"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -30,8 +50,8 @@ jobs:
       - name: Build and push image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          file: ./Dockerfile
+          context: ${{ runner.temp }}/context
+          build-args: UNDERPOST_VERSION=${{ env.UNDERPOST_VERSION }}
           push: true
           tags: |
             underpost/underpost-engine:v${{ env.UNDERPOST_VERSION }}

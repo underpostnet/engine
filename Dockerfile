@@ -30,9 +30,19 @@ RUN dnf clean all
 RUN node --version
 RUN npm --version
 
-# Install underpost ci/cd cli
-RUN npm install -g underpost
+# The infrastructure CLI, and the Builder its client builds load
+ARG UNDERPOST_VERSION=4.5.0
+RUN npm install -g "underpost@${UNDERPOST_VERSION}" "@underpostnet/pwa-builder@${UNDERPOST_VERSION}"
 RUN underpost --version
+
+# The default application, installed and built: a container only serves it
+COPY application-template-*.tar.gz* /opt/underpost/
+RUN cd /opt/underpost && \
+    underpost new dd-default --template application-template-*.tar.gz && \
+    cd dd-default && \
+    underpost install && \
+    underpost new --deploy-id dd-default && \
+    NODE_ENV=production npm run build
 
 # Create working directory
 WORKDIR /home/dd
