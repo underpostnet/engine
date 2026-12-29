@@ -9,6 +9,7 @@
  */
 
 import crypto from 'node:crypto';
+import { resolve4 } from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
 import { load as yamlLoad } from 'js-yaml';
@@ -1315,6 +1316,35 @@ class UnderpostTls {
         .hosts({ deployIds: [deployId] })
         .map(({ host }) => host)
         .filter((host) => !placed.secrets.has(host) || (mode === 'cert-manager' && !placed.certificates.has(host)));
+    },
+
+    /**
+     * Refuses a deployment with a host that cert-manager cannot validate: its TLS is not in place, and its DNS record
+     * names no address of the hosts whose TLS is. With no TLS in place, there is no address to compare. Reads only.
+     * @param {{deployId:string, environment:string, namespace:string, options?:Object, lookup?:Function}} params -
+     *   `lookup` gives the IPv4 addresses of a host.
+     * @returns {Promise<void>}
+     * @throws {Error} Naming each host, its addresses and the address its DNS record needs.
+     * @memberof UnderpostTls
+     */
+    async assertAddresses({ deployId, environment, namespace, options = {}, lookup = resolve4 }) {
+      if (UnderpostTls.API.mode({ environment, options }) !== 'cert-manager') return;
+      const missing = await UnderpostTls.API.missing({ deployId, environment, namespace, options });
+      if (!missing.length) return;
+      const addressesOf = async (hosts) =>
+        Promise.all(hosts.map(async (host) => ({ host, addresses: await lookup(host).catch(() => []) })));
+      const placed = Underpost.ingress
+        .hosts({ deployIds: [deployId] })
+        .map(({ host }) => host)
+        .filter((host) => !missing.includes(host));
+      const served = new Set((await addressesOf(placed)).flatMap(({ addresses }) => addresses));
+      if (!served.size) return;
+      const astray = (await addressesOf(missing)).filter(({ addresses }) => !addresses.some((ip) => served.has(ip)));
+      if (astray.length)
+        throw refusal(
+          `${astray.map(({ host, addresses }) => `${host} resolves to ${addresses.join(', ') || 'no address'}`).join('; ')}: ` +
+            `cert-manager cannot issue its certificate. Point its DNS record to ${[...served].join(', ')}`,
+        );
     },
 
     /**

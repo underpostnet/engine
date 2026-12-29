@@ -2,7 +2,7 @@
 // promotion refuses any component that differs from the group pins, a writer that read an older group is refused, and
 // recovery fails closed. The lifecycle store is a temporary state root.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -22,6 +22,7 @@ import {
   planGroup,
   readGroup,
   recordGroupState,
+  releaseGroups,
   scopeOf,
   stepStatus,
 } from '../../../packages/underpost-cli/src/server/release/release-group.js';
@@ -69,6 +70,27 @@ describe('the release group', () => {
     expect(RELEASE_STEPS['content.candidate'].after).toEqual(['data.runtime-indexes']);
     expect(RELEASE_STEPS['data.runtime-indexes'].irreversible).toBe(true);
     expect(RELEASE_STEPS['client.candidate-ready'].after).toEqual(['client.configured']);
+  });
+
+  it('plans no group while a host of the deploy cannot get its certificate', async () => {
+    vi.spyOn(Underpost.namespace, 'of').mockReturnValue('underpost-workloads');
+    const addresses = vi
+      .spyOn(Underpost.tls, 'assertAddresses')
+      .mockRejectedValueOnce(new Error('new.test resolves to no address'))
+      .mockResolvedValue(undefined);
+    try {
+      await expect(Underpost.deployment.groupPlan('dd-test')).rejects.toThrow('new.test resolves to no address');
+      expect(releaseGroups('dd-test', 'production')).toEqual([]);
+      const group = await Underpost.deployment.groupPlan('dd-test');
+      expect(releaseGroups('dd-test', 'production').map(({ groupId }) => groupId)).toEqual([group.groupId]);
+      expect(addresses).toHaveBeenCalledWith({
+        deployId: 'dd-test',
+        environment: 'production',
+        namespace: 'underpost-workloads',
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('refuses a step whose dependencies are not done, a step begun twice and a second open group', () => {

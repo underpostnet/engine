@@ -1253,8 +1253,9 @@ class UnderpostDeployment {
     },
 
     /**
-     * Plans a release group of a deploy id and prints its id on the last line. Refuses while another is open. A group
-     * of a release carries the images of its manifest and the step components of its release group.
+     * Plans a release group of a deploy id and prints its id on the last line. Refuses while another is open, and while
+     * a host of the deploy cannot get its certificate. A group of a release carries the images of its manifest and the
+     * step components of its release group.
      * @param {string} deployId
      * @param {{env?: string, release?: string, engineFirst?: boolean, skipContentRelease?: boolean}} [options] -
      *   `engineFirst`: no colour serves, so the engine rolls out before its content candidate. `skipContentRelease`:
@@ -1272,6 +1273,11 @@ class UnderpostDeployment {
         ? { releaseId: options.release, digest: manifest.digest, operationId: options.operation }
         : null;
       const scope = manifest ? releaseScopeOf(Object.keys(manifest.images), await releaseGroupOf(deployId)) : undefined;
+      await Underpost.tls.assertAddresses({
+        deployId,
+        environment: env,
+        namespace: Underpost.namespace.of('workloads', { options: { env, deployId } }),
+      });
       const group = await withGroupLock({ deployId, env }, async () =>
         planGroup({
           deployId,

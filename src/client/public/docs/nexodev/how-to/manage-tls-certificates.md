@@ -135,6 +135,20 @@ A reconcile does these steps, in this order:
 A reconcile never deletes a Certificate or a TLS Secret to force an issue, and never changes a
 Deployment, Service or volume.
 
+## Add a host
+
+Before the deploy, point the DNS record of the new host to the address of the hosts that serve. The CA reads
+the HTTP-01 challenge at that address, so the certificate cannot issue without it. A wildcard record of a
+registrar can hide a missing record: the host resolves, but to another server.
+
+```bash
+dig +short new.static.test
+```
+
+`node bin deployment group-plan` makes this check first. When the TLS of a host is not in place and its DNS
+record names no address of the hosts whose TLS is, the release stops before it changes anything. The message
+names the host and the address it needs.
+
 ## Renew a certificate
 
 ```bash
