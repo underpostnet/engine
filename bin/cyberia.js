@@ -83,6 +83,7 @@ import {
 } from '../src/projects/cyberia/economy/economy-policy.js';
 import {
   RELEASE_CONTENT,
+  gameManifestRenders,
   releaseInstanceCodes,
   selectReleaseContent,
   withReleaseVariants,
@@ -7712,17 +7713,12 @@ try {
             application: name,
             dev: options.dev,
           });
-    const nodeFlags = options.nodeName ? ['--node-name', options.nodeName] : [];
     // Each manifest takes the pods the rollout profile of the catalog declares.
-    const render = (cluster, env) => [cluster, '--env', env];
-    for (const flags of options.dev
-      ? [render('--kind', 'development')]
-      : [render('--kind', 'development'), render('--kubeadm', 'production')])
+    for (const flags of gameManifestRenders(options))
       for (const { id } of instances)
         runUnderpostCommand([
           ...['run', 'instance-build-manifest', '--deploy-id', 'dd-cyberia', '--instance-id', id],
           ...flags,
-          ...nodeFlags,
         ]);
     fs.removeSync(`${dir}/deploy`);
     fs.copySync('./deploy/lib', `${dir}/deploy/lib`);
@@ -7796,6 +7792,7 @@ try {
     );
   };
 
+  const GAME_CHECKOUTS = ['cyberia-server', 'cyberia-client'];
   const GAME_BUILD_MESSAGE = 'Update build and deployment manifests';
   const CODE_GRAPH_MESSAGE = 'Update the code graph';
 
@@ -7916,7 +7913,7 @@ try {
     .option('--dev', 'Write only the development manifests of the game checkouts')
     .option(
       '--node-name <node-name>',
-      'The node the hostPath volumes of the game manifests bind to (default: the workloads node of conf.cluster.json, then this host)',
+      'The node that runs the production pods of the game manifests. A build of a game checkout takes it or --dev',
     )
     .option('--commit', 'Commit what each build writes to the game and deployment checkouts, and each code graph')
     .option('--from-n-commit <n>', 'The engine commits the deployment commit message sums up', '1')
@@ -7931,6 +7928,8 @@ try {
           for (const name of names)
             if (!RELEASE_BUILDS[name] && !graphs[name])
               throw new Error(`${releaseRepository(name).name} has nothing to build`);
+          // Refuses a game build with no node before the first write.
+          if (!names.length || names.some((name) => GAME_CHECKOUTS.includes(name))) gameManifestRenders(options);
           writeReleaseVariants();
           // Every build reads the ports that the route table assigns.
           runUnderpostCommand(['client', 'sync-data-deploy']);

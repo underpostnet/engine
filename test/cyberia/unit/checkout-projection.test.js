@@ -43,4 +43,13 @@ describe.each(PROJECTS)('the projection of the engine in %s', (project) => {
         differs.push(`${project}/${dockerfile}`);
     expect(differs).toEqual([]);
   });
+
+  carried('names no node in a development manifest: a Kind cluster has no production node', () => {
+    const manifests = `${project}/manifests/deployments`;
+    const pinned = fs
+      .readdirSync(manifests)
+      .filter((name) => name.endsWith('-development'))
+      .filter((name) => /nodeAffinity/.test(fs.readFileSync(`${manifests}/${name}/deployment.yaml`, 'utf8')));
+    expect(pinned).toEqual([]);
+  });
 });

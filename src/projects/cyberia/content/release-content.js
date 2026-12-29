@@ -213,10 +213,30 @@ function buildCyberiaMmoInstanceEnv({ instance = {}, env = {} }) {
   return { ...env };
 }
 
+/**
+ * The renders of one instance family: the `run instance-build-manifest` flags of each environment a build writes. The
+ * production one names the node that runs the pods; a Kind cluster has no such node.
+ * @param {{dev?: boolean, nodeName?: string}} [options]
+ * @returns {string[][]}
+ * @throws {Error} When a production render names no node.
+ * @memberof CyberiaReleaseContent
+ */
+const gameManifestRenders = ({ dev = false, nodeName = '' } = {}) => {
+  const development = ['--kind', '--env', 'development'];
+  if (dev) return [development];
+  if (!nodeName)
+    throw new Error(
+      'The production game manifests name the node that runs their pods: give --node-name <node>, or --dev for the ' +
+        'development manifests only',
+    );
+  return [development, ['--kubeadm', '--env', 'production', '--node-name', nodeName]];
+};
+
 export {
   RELEASE_CONTENT,
   bindingConflicts,
   buildCyberiaMmoInstanceEnv,
+  gameManifestRenders,
   releaseInstanceCode,
   releaseInstanceCodes,
   selectReleaseContent,

@@ -25,7 +25,7 @@ Steps 6 to 9 and 20 run on the control host. From step 21, root on the workstati
 
 | Before the refactor                                                                                   | Now                                                                                                                                                                                                | Step   |
 | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| `node bin/cyberia release build --commit`                                                             | No change                                                                                                                                                                                          | 13     |
+| `node bin/cyberia release build --commit`                                                             | `node bin/cyberia release build --node-name <WORKLOAD_NODE> --commit`                                                                                                                              | 13     |
 | `node bin/cyberia release lock --commit`                                                              | No change                                                                                                                                                                                          | 13     |
 | `node bin/cyberia release publish` with the retired private flag                                      | `node bin/cyberia release publish --channel private`                                                                                                                                               | 14     |
 | `node bin/build dd-cyberia` with the retired private-update flag                                      | `node bin/build dd-cyberia --conf`, then `node bin/build dd-cyberia --channel private --source-sync`                                                                                               | 15, 16 |
@@ -307,7 +307,7 @@ Do the same in `engine-private` and in each product checkout that has changes (`
 ### 13. Build and lock the products — local commit, workstation
 
 ```bash
-node bin/cyberia release build --commit
+node bin/cyberia release build --node-name <WORKLOAD_NODE> --commit
 node bin/cyberia release lock --commit
 ```
 
@@ -387,7 +387,7 @@ Then, as root on the workstation:
 
 ```bash
 node bin wireguard --nodes <CONTROL_NODE> --cmd 'private-release builders dd-cyberia'
-node bin private-release plan dd-cyberia --node <CONTROL_NODE> --branch main --build-node auto
+node bin private-release plan dd-cyberia --node <CONTROL_NODE> --branch main --build-node auto --workload-node <WORKLOAD_NODE>
 node bin private-release show <RELEASE_ID> --node <CONTROL_NODE> --deploy-id dd-cyberia
 node bin private-release approve <RELEASE_ID> --node <CONTROL_NODE> --deploy-id dd-cyberia
 ```
@@ -401,7 +401,7 @@ node bin private-release approve <RELEASE_ID> --node <CONTROL_NODE> --deploy-id 
 - `--field <path>` prints one value of the plan alone on stdout, and the progress on stderr, so a shell variable takes it. It works for `plan`, `show` and `approve` with `--node`:
 
 ```bash
-RELEASE_ID=$(node bin private-release plan dd-cyberia --node <CONTROL_NODE> --branch main --build-node auto --field releaseId)
+RELEASE_ID=$(node bin private-release plan dd-cyberia --node <CONTROL_NODE> --branch main --build-node auto --workload-node <WORKLOAD_NODE> --field releaseId)
 PLAN_DIGEST=$(node bin private-release approve "$RELEASE_ID" --node <CONTROL_NODE> --deploy-id dd-cyberia --field digest)
 ```
 

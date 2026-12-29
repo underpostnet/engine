@@ -430,7 +430,8 @@ describe('the stages of a content lifecycle', () => {
     const cycle = recorded('source-review', here);
     const reviewed = new Date(cycle.executions.find(({ stage }) => stage === 'source-review').at).getTime();
     const outcome = (operation, status, seconds) => ({ operation, status, at: new Date(reviewed + seconds * 1000) });
-    const run = (operation) => `node bin/cyberia release ${operation} --commit --cycle ${cycle.cycleId}`;
+    const flags = { build: '--commit --node-name <workload-node>', lock: '--commit' };
+    const run = (operation) => `node bin/cyberia release ${operation} ${flags[operation]} --cycle ${cycle.cycleId}`;
     const publish = `node bin/cyberia release publish --channel private --cycle ${cycle.cycleId}`;
     const verify = `node bin/cyberia content lifecycle verify source-release --cycle ${cycle.cycleId}`;
     const progress = (...operations) => {

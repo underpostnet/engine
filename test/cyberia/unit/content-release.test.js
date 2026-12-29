@@ -1577,7 +1577,7 @@ describe('deploy pipeline', () => {
   it('builds the game checkouts on the host, without code graphs, and only `release lock` writes the lock', () => {
     // The content repository builds on the host only through build_locked_content_artifact.
     expect(script).not.toMatch(/cyberia-content\.js|npm ci|merge-base|release lock/);
-    expect(script).toContain('node bin/cyberia release build cyberia-server cyberia-client --no-graphify');
+    expect(script).toContain('node bin/cyberia release build cyberia-server cyberia-client --dev --no-graphify');
     expect(cli.match(/writeSourceLockFile\(/g)).toHaveLength(1);
   });
 

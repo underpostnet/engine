@@ -226,7 +226,7 @@ stage_configuration() {
         deploy_step "Validate $DEPLOY_ID domain configuration" \
             engine_shell "cd $ENGINE_ROOT && node bin/cyberia run-workflow validate-domains --env $DEPLOY_ENV"
         deploy_step "Build the game checkouts" \
-            engine_shell "cd $ENGINE_ROOT && node bin/cyberia release build cyberia-server cyberia-client --no-graphify"
+            engine_shell "cd $ENGINE_ROOT && node bin/cyberia release build cyberia-server cyberia-client --dev --no-graphify"
     fi
 
     # Follows the game build: the client renders from the conf.ssr.json that build reads, so a

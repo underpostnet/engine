@@ -83,7 +83,7 @@ The flag wins over the catalog, and the catalog wins over the platform default:
 Each stage reads the flag again. To release without code graphs, give `--no-graphify` to every stage:
 
 ```bash
-cyberia release build --commit --no-graphify
+cyberia release build --node-name <node> --commit --no-graphify
 cyberia release lock --commit --no-graphify
 cyberia release publish --channel private --no-graphify
 ```

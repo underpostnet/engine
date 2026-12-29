@@ -263,7 +263,7 @@ reviewed change. Then, with the share still open:
 
 ```bash
 node bin/cyberia content lifecycle verify source-review --cycle <cycle-id>
-node bin/cyberia release build --commit --cycle <cycle-id>
+node bin/cyberia release build --commit --node-name <workload-node> --cycle <cycle-id>
 node bin/cyberia release lock --commit --cycle <cycle-id>
 node bin/cyberia release publish --channel private --cycle <cycle-id>
 node bin/cyberia content lifecycle verify source-release --cycle <cycle-id>

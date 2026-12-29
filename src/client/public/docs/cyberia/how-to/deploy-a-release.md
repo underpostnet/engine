@@ -160,7 +160,7 @@ On the development host:
 
 4. Review `git diff` in `cyberia-content`, run its tests, and commit. Put the `Baseline:` line the
    export prints in the commit message: it records the provenance of the change.
-5. Build, lock and publish the source release: `cyberia release build --commit`,
+5. Build, lock and publish the source release: `cyberia release build --node-name <node> --commit`,
    `cyberia release lock --commit`, `cyberia release publish --channel private`.
 6. Deploy with `DISCARD_LIVE_CHANGES=<active-release-id>` and
    `DISCARD_REASON="exported to cyberia-content <revision>"`. The live changes are now source, but the
