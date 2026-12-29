@@ -71,6 +71,17 @@ describe('application template', () => {
     expect(coreImports).to.deep.equal([]);
   });
 
+  it('declares each package its default client copies into a build', async () => {
+    const { default: conf } = await import('../../../underpost.config.js');
+    const copied = Object.values(conf.client).flatMap(({ dists = [] }) =>
+      dists.map(({ folder }) => folder.match(/node_modules\/((?:@[^/]+\/)?[^/]+)/)[1]),
+    );
+    await unpackApplicationTemplate({ archive: first.archive, destination: nodePath.join(scratch, 'dists') });
+    const { dependencies, devDependencies } = fs.readJsonSync(nodePath.join(scratch, 'dists/package.json'));
+    expect(copied).to.not.have.lengthOf(0);
+    expect({ ...dependencies, ...devDependencies }).to.include.keys(copied);
+  }, 60000);
+
   it('holds each module its runtime imports', async () => {
     const root = nodePath.join(scratch, 'closed');
     await unpackApplicationTemplate({ archive: first.archive, destination: root });

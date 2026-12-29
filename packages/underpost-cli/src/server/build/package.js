@@ -1524,6 +1524,7 @@ export {
   buildProductPackageJson,
   catalogDependencySpecsFactory,
   dependencyInventoryFactory,
+  distPackagesFactory,
   deployDependencySpecsFactory,
   deployPackageNameFactory,
   deployPackagePathFactory,

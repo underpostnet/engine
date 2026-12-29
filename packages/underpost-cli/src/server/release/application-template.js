@@ -13,7 +13,7 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import { runGit } from '@underpostnet/runtime/git';
 import { runCommandSync } from '@underpostnet/runtime/process';
-import { importMetafileFactory, importReachFactory } from '../build/package.js';
+import { distPackagesFactory, importMetafileFactory, importReachFactory } from '../build/package.js';
 import { validateTemplatePath } from '../runtime/conf.js';
 import { loadWorkspaceModule } from '../runtime/workspace-contract.js';
 import { packageChannelFactory, resolveLockfile } from './package-channel.js';
@@ -75,8 +75,8 @@ const templateFilesOf = async (root) => {
 };
 
 /**
- * The manifest of a template application: the packages its runtime loads, and the packages its client build bundles
- * as development dependencies, at the versions of the workspace.
+ * The manifest of a template application: the packages its runtime loads, and as development dependencies the packages
+ * its client build bundles or copies, at the versions of the workspace.
  * @param {object} params
  * @param {string} params.root - The workspace.
  * @param {string[]} params.files - {@link templateFilesOf}.
@@ -95,7 +95,8 @@ const templatePackageJson = async ({ root, files, version }) => {
   const js = files.filter((file) => file.endsWith('.js'));
   const browser = js.filter((file) => /^src\/client\/([^/]+\.index\.js|sw\/)/.test(file));
   const runtime = await reach(js.filter((file) => !file.startsWith('src/client/')));
-  const build = (await reach(browser)).filter((name) => !runtime.includes(name));
+  const copied = distPackagesFactory({ root, sources: ['underpost.config.js'], declared: Object.keys(versions) });
+  const build = [...(await reach(browser)), ...Object.keys(copied)].filter((name) => !runtime.includes(name));
   const pick = (names) =>
     Object.fromEntries(
       names
