@@ -203,6 +203,8 @@ describe('the restore drill of a backup', () => {
     sent = [];
     pod = { name: 'underpost-db-drill-dd-test', namespace: 'data', remove: vi.fn() };
     start = vi.spyOn(Underpost.kubectl, 'startClientPod').mockResolvedValue(pod);
+    vi.spyOn(Underpost.db, 'providerPods').mockReturnValue([{ NAME: 'mongodb-0', NODE: 'node-a' }]);
+    vi.spyOn(Underpost.namespace, 'nodeScheduling').mockImplementation((nodes, mode) => ({ nodes, mode }));
     vi.spyOn(Underpost.kubectl, 'exec').mockImplementation((request) => {
       sent.push(request);
       return JSON.stringify({ namespaces: { 'app.users': { documents: 2, indexes: 1, valid: true } } });
@@ -234,7 +236,11 @@ describe('the restore drill of a backup', () => {
   it('restores into the scratch mongod of its own pod, with no credential and no address of production', async () => {
     expect(await drill(async () => {})).toMatchObject({ ok: true, namespaces: 1, defects: [] });
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start.mock.calls[0][0]).toMatchObject({ name: pod.name, namespace: 'data' });
+    expect(start.mock.calls[0][0]).toMatchObject({
+      name: pod.name,
+      namespace: 'data',
+      scheduling: { nodes: ['node-a'], mode: 'preferred' },
+    });
     expect(start.mock.calls[0][0]).not.toHaveProperty('secretEnv');
     expect(sent.map(({ command }) => command.match(/mongod |mongorestore|mongosh/)?.[0])).toEqual([
       'mongod ',

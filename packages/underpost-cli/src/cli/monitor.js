@@ -1664,22 +1664,10 @@ EOF
      * @memberof UnderpostMonitor
      */
     sandboxFailure(pod, namespace = 'default') {
-      const raw = shellExec(
-        `kubectl get events -n ${shellArgumentFactory(namespace)} --field-selector ${shellArgumentFactory(
-          `involvedObject.name=${pod},reason=FailedCreatePodSandBox`,
-        )} -o json`,
-        { stdout: true, silent: true, disableLog: true, silentOnError: true },
-      );
-      let events = [];
-      try {
-        events = JSON.parse(raw).items ?? [];
-      } catch {
-        // No event list: kubelet has reported no sandbox failure.
-      }
-      const last = events.toSorted((a, b) => `${a.lastTimestamp}`.localeCompare(`${b.lastTimestamp}`)).at(-1);
+      const events = Underpost.kubectl.podEvents({ podName: pod, namespace, reason: 'FailedCreatePodSandBox' });
       return {
         count: events.reduce((total, event) => total + (event.count ?? event.series?.count ?? 1), 0),
-        message: last?.message ?? '',
+        message: events.at(-1)?.message ?? '',
       };
     },
 

@@ -1980,19 +1980,26 @@ class UnderpostNamespace {
           `${label} keeps its data on a host path volume of one node, and the node group ${group} names ` +
             `${nodes.join(', ')}: a member placed on another node starts on an empty directory. Give the group one member`,
         );
-      if (!nodes.length) return { nodes, group, mode };
+      return { nodes, group, mode, ...UnderpostNamespace.API.nodeScheduling(nodes, mode) };
+    },
+
+    /**
+     * The scheduling fields that place a pod on Kubernetes nodes, by the labels and the taints the cluster
+     * gives them; without the cluster, a label is the node name.
+     * @param {string[]} nodes - The names of the Kubernetes nodes.
+     * @param {'required'|'preferred'} mode
+     * @returns {{affinity?:Object, tolerations?:Object[]}} Empty without a node.
+     * @memberof UnderpostNamespace
+     */
+    nodeScheduling(nodes, mode) {
+      if (!nodes.length) return {};
       const live = liveNodeObjects();
       const objects = nodes.map((name) => live.find(({ metadata }) => metadata.name === name));
-      return {
-        nodes,
-        group,
+      return podSchedulingFactory({
+        hostnames: nodes.map((name, index) => objects[index]?.metadata.labels?.[HOSTNAME_LABEL] || name),
         mode,
-        ...podSchedulingFactory({
-          hostnames: nodes.map((name, index) => objects[index]?.metadata.labels?.[HOSTNAME_LABEL] || name),
-          mode,
-          taints: objects.flatMap((object) => object?.spec?.taints ?? []),
-        }),
-      };
+        taints: objects.flatMap((object) => object?.spec?.taints ?? []),
+      });
     },
 
     /**

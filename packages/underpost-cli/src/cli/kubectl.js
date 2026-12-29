@@ -7,9 +7,11 @@
  */
 
 import net from 'node:net';
+import os from 'node:os';
 import fs from 'fs-extra';
 import { loadAll } from 'js-yaml';
-import { schedulePodTemplate } from '../server/runtime/pod-scheduling.js';
+import { processRecord, processRecordAlive } from '../server/runtime/host-lock.js';
+import { podSchedulingYaml, schedulePodTemplate } from '../server/runtime/pod-scheduling.js';
 import { loggerFactory, redactSensitiveText } from '@underpostnet/runtime/logging';
 import { shellArgumentFactory, sleepSync } from '@underpostnet/runtime/process';
 import { shellExec, shellSpawn } from '../server/runtime/process.js';
@@ -23,6 +25,10 @@ const RETRY_BASE_DELAY_MS = 2000;
 const DEFAULT_EXEC_READY_ATTEMPTS = 5;
 const DEFAULT_CREATION_TIMEOUT_SECONDS = 120;
 const DEFAULT_READY_TIMEOUT_SECONDS = 180;
+// Includes the download of the image on a node that does not hold it.
+const CLIENT_POD_READY_TIMEOUT_SECONDS = 600;
+/** Names the process that started a client pod. */
+const CLIENT_POD_OWNER_ANNOTATION = 'underpost.net/owner';
 
 /**
  * Exponential backoff for attempt `n`: 2s, 4s, 8s, …
@@ -58,6 +64,8 @@ const clientPodManifestFactory = ({
   labels = {},
   limits,
   scratchSize = '',
+  scheduling = {},
+  owner,
   activeDeadlineSeconds,
 }) => {
   const allLabels = { 'managed-by': 'underpost', app: 'underpost-client-pod', ...labels };
@@ -86,12 +94,15 @@ metadata:
   namespace: ${namespace}
   labels:
 ${labelLines('    ')}
+  annotations:
+    ${CLIENT_POD_OWNER_ANNOTATION}: ${JSON.stringify(JSON.stringify(owner))}
 spec:
   restartPolicy: Never
   activeDeadlineSeconds: ${activeDeadlineSeconds}
-  terminationGracePeriodSeconds: 30
+  # The main process only sleeps, and it ignores SIGTERM.
+  terminationGracePeriodSeconds: 1
   automountServiceAccountToken: false
-  containers:
+${podSchedulingYaml(scheduling, 2)}  containers:
     - name: client
       image: ${JSON.stringify(image)}
       imagePullPolicy: IfNotPresent
@@ -117,6 +128,20 @@ spec:
         sizeLimit: ${JSON.stringify(scratchSize)}`
               : ''
           }`;
+};
+
+/**
+ * The process that holds a client pod, so no other run takes its name. A process of another host counts as alive: this
+ * host cannot see it.
+ * @param {object} pod - The pod as Kubernetes gives it; empty when it is gone.
+ * @returns {{host:string, pid:number}|null} Null when the pod ends, ended, outlived its deadline or names no live process.
+ * @memberof UnderpostKubectl
+ */
+const clientPodHolder = ({ metadata = {}, spec = {}, status = {} } = {}) => {
+  const expired = Date.now() - Date.parse(metadata.creationTimestamp) > spec.activeDeadlineSeconds * 1000;
+  if (metadata.deletionTimestamp || expired || ['Succeeded', 'Failed'].includes(status.phase)) return null;
+  const owner = JSON.parse(metadata.annotations?.[CLIENT_POD_OWNER_ANNOTATION] ?? 'null');
+  return owner && (owner.host !== os.hostname() || processRecordAlive(owner)) ? owner : null;
 };
 
 /**
@@ -475,7 +500,7 @@ class UnderpostKubectl {
      * Starts a dedicated client pod and waits until it accepts exec streams. The pod runs a tool
      * against a service with its own resource limits, never inside the container it reads. The
      * name is the lock: `kubectl create` refuses a second pod of that name, so two runs never
-     * overlap. A pod left by a stopped run is removed once it ended or outlived its deadline.
+     * overlap. The pod names the process that started it, so the next run removes the pod of a stopped one.
      *
      * Credentials travel in a Secret applied from stdin, never in a command line; the container
      * reads them as environment variables.
@@ -487,8 +512,9 @@ class UnderpostKubectl {
      * @param {Object<string,string>} [params.labels={}]
      * @param {{cpu:string, memory:string}} [params.limits]
      * @param {string} [params.scratchSize] - Size limit of an `emptyDir` at `/scratch`; none without it.
+     * @param {{affinity?:Object, tolerations?:Object[]}} [params.scheduling] - The scheduler decides without it.
      * @param {number} [params.activeDeadlineSeconds=21600] - The pod ends after this, whatever runs.
-     * @param {number} [params.readyTimeoutSeconds=180]
+     * @param {number} [params.readyTimeoutSeconds=600]
      * @returns {Promise<{name:string, namespace:string, remove:() => void}>}
      * @throws {Error} When another run holds the name, or the pod never becomes ready.
      * @memberof UnderpostKubectl
@@ -501,13 +527,14 @@ class UnderpostKubectl {
       labels = {},
       limits = { cpu: '1', memory: '1Gi' },
       scratchSize = '',
+      scheduling = {},
       activeDeadlineSeconds = 21600,
-      readyTimeoutSeconds = DEFAULT_READY_TIMEOUT_SECONDS,
+      readyTimeoutSeconds = CLIENT_POD_READY_TIMEOUT_SECONDS,
     }) {
       const ns = shellArgumentFactory(namespace);
-      const remove = () =>
+      const remove = ({ wait = false } = {}) =>
         shellExec(
-          `kubectl delete pod/${shellArgumentFactory(name)} secret/${shellArgumentFactory(name)} -n ${ns} --ignore-not-found --wait=false`,
+          `kubectl delete pod/${shellArgumentFactory(name)} secret/${shellArgumentFactory(name)} -n ${ns} --ignore-not-found ${wait ? '--timeout=60s' : '--wait=false'}`,
           { silent: true, silentOnError: true, disableLog: true },
         );
       const manifest = clientPodManifestFactory({
@@ -518,6 +545,8 @@ class UnderpostKubectl {
         labels,
         limits,
         scratchSize,
+        scheduling,
+        owner: { host: os.hostname(), ...processRecord() },
         activeDeadlineSeconds,
       });
       const create = async () => {
@@ -532,17 +561,19 @@ class UnderpostKubectl {
       };
       let created = await create();
       if (created.code !== 0 && /AlreadyExists/.test(`${created.stderr}`)) {
-        const phase = shellExec(
-          `kubectl get pod ${shellArgumentFactory(name)} -n ${ns} -o jsonpath='{.status.phase} {.metadata.creationTimestamp}'`,
-          { stdout: true, silent: true, silentOnError: true, disableLog: true },
-        ).trim();
-        const [state, createdAt] = phase.split(' ');
-        const expired = Date.now() - Date.parse(createdAt) > activeDeadlineSeconds * 1000;
-        if (!['Succeeded', 'Failed', ''].includes(state ?? '') && !expired)
-          throw new Error(`Client pod ${name} is ${state}: another run holds it. Wait for it, or delete the pod`);
-        logger.warn('Removing a client pod a stopped run left', { name, state });
-        remove();
-        await delay(5000);
+        const live = `${shellExec(`kubectl get pod ${shellArgumentFactory(name)} -n ${ns} --ignore-not-found -o json`, {
+          stdout: true,
+          silent: true,
+          disableLog: true,
+        })}`.trim();
+        const pod = live ? JSON.parse(live) : {};
+        const holder = clientPodHolder(pod);
+        if (holder)
+          throw new Error(
+            `Client pod ${name} works for process ${holder.pid} of ${holder.host}: wait until that run ends`,
+          );
+        logger.warn('Removing the client pod of a run that ended', { name, phase: pod.status?.phase });
+        remove({ wait: true });
         created = await create();
       }
       if (created.code !== 0)
@@ -555,10 +586,36 @@ class UnderpostKubectl {
         if (!Underpost.kubectl.ensureExecReady({ podName: name, namespace }))
           throw new Error(`Client pod ${name} does not accept exec streams`);
       } catch (error) {
+        const events = Underpost.kubectl.podEvents({ podName: name, namespace }).slice(-3);
         remove();
-        throw error;
+        const reason = events.map((event) => `${event.reason}: ${event.message}`).join('; ') || error.message;
+        throw new Error(`Client pod ${name} did not start: ${redactSensitiveText(reason)}`, { cause: error });
       }
       return { name, namespace, remove };
+    },
+
+    /**
+     * The events Kubernetes keeps of a pod, the oldest first.
+     * @param {object} params
+     * @param {string} params.podName
+     * @param {string} [params.namespace='default']
+     * @param {string} [params.reason] - Only the events with this reason.
+     * @returns {Array<{reason:string, message:string, count?:number}>} Empty when the cluster gives none.
+     * @memberof UnderpostKubectl
+     */
+    podEvents({ podName, namespace = 'default', reason = '' }) {
+      const selector = `involvedObject.name=${podName}${reason ? `,reason=${reason}` : ''}`;
+      const raw = shellExec(
+        `kubectl get events -n ${shellArgumentFactory(namespace)} --field-selector ${shellArgumentFactory(selector)} -o json`,
+        { stdout: true, silent: true, disableLog: true, silentOnError: true },
+      );
+      const timeOf = ({ lastTimestamp, eventTime, metadata }) =>
+        Date.parse(lastTimestamp ?? eventTime ?? metadata?.creationTimestamp) || 0;
+      try {
+        return (JSON.parse(raw).items ?? []).toSorted((a, b) => timeOf(a) - timeOf(b));
+      } catch {
+        return [];
+      }
     },
 
     /**

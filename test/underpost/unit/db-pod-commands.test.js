@@ -225,6 +225,7 @@ describe('database client commands', () => {
       labels: { 'underpost-deploy-id': 'dd-test' },
       limits: { cpu: '1', memory: '1Gi' },
       scratchSize: '2Gi',
+      owner: { host: 'node-a', pid: 7 },
       activeDeadlineSeconds: 3600,
     });
     const [secret, pod] = manifest.split('\n---\n');
