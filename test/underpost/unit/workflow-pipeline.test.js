@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { loadProductCatalogs } from '@underpostnet/runtime/catalog';
 import { runPublishStep } from '../../support/npm-publication.js';
 import { unslicedTree } from '../../support/tree.js';
 import {
@@ -97,6 +98,22 @@ describeInEngine('the public chain', () => {
     for (const { file, document } of workflows)
       for (const [id, job] of Object.entries(document.jobs ?? {}))
         for (const step of job.steps ?? []) expect(step['continue-on-error'], `${file}#${id}`).to.equal(undefined);
+  });
+
+  it('runs a platform command of a product repository through Core: its root binary can be the one of the product', async () => {
+    const own = (await loadProductCatalogs('.')).flatMap(({ templatePaths }) =>
+      templatePaths.filter((path) => path.startsWith('/.github/workflows/')).map((path) => path.split('/').pop()),
+    );
+    const checksOutTheEngine = ({ steps = [] }) =>
+      steps.some((step) => step.with?.repository === 'underpostnet/engine');
+    for (const name of [...own, 'pwa-microservices-template-test.ci.yml'])
+      for (const [id, job] of jobsOf(workflow(name)))
+        if (!checksOutTheEngine(job))
+          for (const { run = '' } of job.steps ?? []) expect(run, `${name}#${id}`).to.not.match(/\bnode bin [a-z]/);
+    const product = engine.build.steps.find(({ run }) => run?.includes(' new --default-conf ')).run;
+    expect(product).to.include('node packages/underpost-cli/bin new --default-conf --deploy-id "$DEPLOY_ID"');
+    const { scripts } = fs.readJsonSync('package.json');
+    for (const [name, script] of Object.entries(scripts)) expect(script, name).to.not.match(/\bnode bin [a-z]/);
   });
 
   it('skips a repository that does not exist: its creation adds it to the chain', () => {

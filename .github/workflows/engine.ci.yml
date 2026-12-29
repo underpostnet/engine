@@ -150,7 +150,7 @@ jobs:
           mv ../engine/engine-private ./engine-private
           # The assembled product has a new manifest: this install resolves its lockfile.
           npm install
-          node bin new --default-conf --deploy-id "$DEPLOY_ID"
+          node packages/underpost-cli/bin new --default-conf --deploy-id "$DEPLOY_ID"
           mv "./underpost.config.$DEPLOY_ID.js" ./underpost.config.js
           rm -rf ./engine-private
           git init

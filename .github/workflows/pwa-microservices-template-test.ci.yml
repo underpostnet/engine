@@ -40,4 +40,4 @@ jobs:
         run: npm ci
 
       - name: Run test
-        run: node bin test underpost,ecosystem
+        run: node packages/underpost-cli/bin test underpost,ecosystem
