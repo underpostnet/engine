@@ -15,7 +15,6 @@ import {
   lockDeployManifest,
   productDevDependenciesFactory,
   productPackageOptionsFactory,
-  publishedProductPackageJson,
   stagePackageArchive,
   syncDeployPackages,
 } from '../../../packages/underpost-cli/src/server/build/package.js';
@@ -97,6 +96,14 @@ describe('generated product package dependencies', () => {
       dependencies: { express: '5.2.1' },
       scripts: { test: 'node bin test' },
     });
+  });
+
+  it('is private as the template is, unless the product publishes a command of its own', () => {
+    const basePackageJson = { name: 'template', private: true };
+    expect(buildProductPackageJson({ basePackageJson, confName: 'dd-core' }).private).to.equal(true);
+    expect(
+      buildProductPackageJson({ basePackageJson, confName: 'dd-demo', customBin: { demo: 'bin/index.js' } }),
+    ).to.not.have.property('private');
   });
 
   it('preserves the base runtime manifest when no product overrides are declared', () => {
@@ -314,55 +321,6 @@ describe('product manifest overrides read the catalog', () => {
 
   it('leaves the base template manifest alone for a catalog that declares no package', () => {
     expect(productPackageOptionsFactory({ catalog: {}, engineDependencies: { express: '^5.2.1' } })).to.deep.equal({});
-  });
-});
-
-describe('the manifest a product publishes to npm', () => {
-  it('trades the engine runtime set for the published CLI and the catalog pins', () => {
-    const published = publishedProductPackageJson({
-      packageJson: {
-        name: 'cyberia',
-        version: '3.3.73',
-        dependencies: { express: '^5.2.1', nodemailer: '^10.0.0', sharp: '^0.35.3' },
-        devDependencies: { vitest: '5.0.0' },
-      },
-      catalog: { packageDependencies: { sharp: '^0.35.3', ethers: '~6.16.0' } },
-    });
-
-    expect(published.dependencies).to.deep.equal({ underpost: '^3.3.73', sharp: '^0.35.3', ethers: '~6.16.0' });
-    expect(published.devDependencies).to.deep.equal({
-      express: '^5.2.1',
-      nodemailer: '^10.0.0',
-      vitest: '5.0.0',
-    });
-    expect(published.name).to.equal('cyberia');
-  });
-
-  it('pins the engine CLI at the version it is given, tag stripped', () => {
-    expect(
-      publishedProductPackageJson({ packageJson: { version: '3.3.73' }, underpostVersion: 'v4.0.0' }).dependencies,
-    ).to.deep.equal({ underpost: '^4.0.0' });
-  });
-
-  it('lets a GitHub Packages publish pin the engine under its scoped package name', () => {
-    expect(
-      publishedProductPackageJson({
-        packageJson: { version: '3.3.73' },
-        underpostPackageName: '@underpost/underpost',
-      }).dependencies,
-    ).to.deep.equal({ '@underpost/underpost': '^3.3.73' });
-  });
-
-  it('refuses a manifest it cannot pin the engine CLI from', () => {
-    expect(() => publishedProductPackageJson()).to.throw('packageJson');
-    expect(() => publishedProductPackageJson({ packageJson: { name: 'cyberia' } })).to.throw('version');
-  });
-
-  it('leaves the repository manifest as the checkout installs from', () => {
-    const packageJson = { version: '1.0.0', dependencies: { express: '^5.2.1' } };
-    publishedProductPackageJson({ packageJson });
-
-    expect(packageJson).to.deep.equal({ version: '1.0.0', dependencies: { express: '^5.2.1' } });
   });
 });
 

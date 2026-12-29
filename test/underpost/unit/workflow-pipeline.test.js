@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { runPublishStep } from '../../support/npm-publication.js';
 import { unslicedTree } from '../../support/tree.js';
 import {
   deploymentTargetOf,
@@ -247,6 +248,111 @@ describeInEngine('the public CD', () => {
   });
 });
 
+describeInEngine('the publication of the npm packages', () => {
+  const { document } = workflow('publish.ci.yml') ?? { document: { jobs: {} } };
+  const { npm, 'github-packages': githubPackages, mirror } = document.jobs;
+  const script = (job, name) => job.steps.find((step) => step.name === name).run;
+  const directories = ['underpost-runtime', 'pwa-builder', 'underpost-cli'].map((name) => `packages/${name}`);
+
+  /** Runs a publish step as `repository` does. */
+  const publishAs = (repository, run = script(npm, 'Publish to npm'), options = {}) =>
+    runPublishStep({
+      run,
+      repository,
+      directories,
+      env: {
+        SCOPED_PACKAGES: document.env.SCOPED_PACKAGES.replaceAll(
+          '${{ github.repository_owner }}',
+          repository.split('/')[0],
+        ),
+      },
+      ...options,
+    });
+  const publication = (repository, flags) => (name, directory) =>
+    `name=${name} repository.url=git+https://github.com/${repository}.git ./packages/${directory}${flags}`;
+  const onNpm = (repository) => publication(repository, ' --provenance --access public');
+
+  it('runs in the source and its organization mirror only, on a version tag, after the suites', () => {
+    expect(npm.if).to.equal(
+      "github.repository == 'underpostnet/underpost' || github.repository == 'underpost/underpost'",
+    );
+    expect(document.on).to.deep.equal({ push: { tags: ['v*'] } });
+    expect(npm.permissions).to.deep.equal({ contents: 'read', 'id-token': 'write' });
+    expect(stepIndex(npm, /^npm test/)).to.be.lessThan(stepIndex(npm, /npm publish/));
+  });
+
+  it('publishes each name once: the scope of the owner, and `underpost` from the source', () => {
+    const source = onNpm('underpostnet/underpost');
+    expect(publishAs('underpostnet/underpost')).to.deep.equal({
+      status: 0,
+      calls: [
+        source('@underpostnet/runtime', 'underpost-runtime'),
+        source('@underpostnet/pwa-builder', 'pwa-builder'),
+        source('@underpostnet/underpost', 'underpost-cli'),
+        source('underpost', 'underpost-cli'),
+      ],
+    });
+    const copy = onNpm('underpost/underpost');
+    expect(publishAs('underpost/underpost')).to.deep.equal({
+      status: 0,
+      calls: [
+        copy('@underpost/runtime', 'underpost-runtime'),
+        copy('@underpost/pwa-builder', 'pwa-builder'),
+        copy('@underpost/underpost', 'underpost-cli'),
+      ],
+    });
+  });
+
+  it('continues a run that stopped, and publishes nothing when a version is of another commit or tag', () => {
+    const run = script(npm, 'Publish to npm');
+    const published = { '@underpost/runtime': 'sha', '@underpost/pwa-builder': 'sha' };
+    const copy = onNpm('underpost/underpost');
+    expect(publishAs('underpost/underpost', run, { registry: published })).to.deep.equal({
+      status: 0,
+      calls: [copy('@underpost/underpost', 'underpost-cli')],
+    });
+    const complete = { ...published, '@underpost/underpost': 'sha' };
+    expect(publishAs('underpost/underpost', run, { registry: complete })).to.deep.equal({ status: 0, calls: [] });
+    const refused = { status: 1, calls: [] };
+    expect(publishAs('underpostnet/underpost', run, { registry: { underpost: 'other' } })).to.deep.equal(refused);
+    expect(publishAs('underpostnet/underpost', run, { tag: 'v1.2.4' })).to.deep.equal(refused);
+  });
+
+  it('writes the scoped names to GitHub Packages after npm', () => {
+    expect(githubPackages.needs).to.equal('npm');
+    const run = script(githubPackages, 'Publish to GitHub Packages');
+    const packages = publication('underpostnet/underpost', '');
+    expect(publishAs('underpostnet/underpost', run, { registry: { '@underpostnet/runtime': 'other' } })).to.deep.equal({
+      status: 0,
+      calls: [
+        packages('@underpostnet/pwa-builder', 'pwa-builder'),
+        packages('@underpostnet/underpost', 'underpost-cli'),
+      ],
+    });
+  });
+
+  it('starts the organization mirror after the publication of the source', () => {
+    for (const [name, repository] of [
+      ['publish.ci.yml', 'underpostnet/underpost'],
+      ['publish.cyberia.ci.yml', 'underpostnet/engine-ghpkg-cyberia'],
+    ]) {
+      const job = workflow(name).document.jobs.mirror;
+      expect(job, name).to.include({ needs: 'npm', if: `github.repository == '${repository}'` });
+      expect(job.steps[0].run, name).to.include('gh workflow run mirror-to-org.yml --repo underpostnet/engine');
+    }
+    const { inputs } = workflow('mirror-to-org.yml').document.on.workflow_dispatch;
+    expect(mirror.steps[0].run).to.include('"repos=${GITHUB_REPOSITORY#*/}"');
+    expect(inputs).to.have.property('repos');
+  });
+
+  it('is the one publisher of each package: the template is private and has no publish workflow', async () => {
+    const { TEMPLATE_RESTORE_PATHS } = await import('../../../src/projects/underpost/catalog-underpost.js');
+    expect(TEMPLATE_RESTORE_PATHS.filter((path) => /publish/.test(path))).to.deep.equal([]);
+    const publishers = workflows.filter(({ source }) => /^\s*(run: )?npm publish\b/m.test(source));
+    expect(publishers.map(({ name }) => name).sort()).to.deep.equal(['publish.ci.yml', 'publish.cyberia.ci.yml']);
+  });
+});
+
 describe('workflow security', () => {
   it('declares the permissions of every job, and grants pull request events no write', () => {
     for (const entry of workflows) {
@@ -279,7 +385,8 @@ describe('workflow security', () => {
 
   it('never deploys from a publication: a deployment is its own request', () => {
     const publishers = workflows.filter(({ source }) => /\bnpm publish\b/.test(source));
-    expect(publishers.length).to.be.greaterThan(0);
+    // The template publishes no package.
+    if (unslicedTree) expect(publishers).to.not.have.lengthOf(0);
     for (const { file, source } of publishers)
       expect(source, file).to.not.match(/(github dispatch|uses:)[^\n]*\.cd\.yml/);
   });

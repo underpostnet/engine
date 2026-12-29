@@ -348,12 +348,14 @@ describe('sops encrypted secret store', () => {
       expect(sops().actionsSecretTargets({ deployId: 'template', owner: 'acme' })).to.deep.equal([
         'acme/pwa-microservices-template',
         'acme/pwa-microservices-template-ghpkg',
+        'acme/underpost',
         'acme/engine',
       ]);
       // In a list too, so one rotation covers a product and the template it was built from.
       expect(sops().actionsSecretTargets({ deployId: 'template|dd-core', owner: 'acme' })).to.deep.equal([
         'acme/pwa-microservices-template',
         'acme/pwa-microservices-template-ghpkg',
+        'acme/underpost',
         'acme/engine',
         'acme/engine-core-config-private',
         'acme/engine-core',

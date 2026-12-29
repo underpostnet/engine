@@ -70,9 +70,9 @@ const GITHUB_TARGET_TYPES = ['user', 'org'];
 const GITHUB_SECRET_LEVELS = ['repo', 'org'];
 
 // The template lineage is not a deploy, so it carries no conf id and resolves to its own
-// repositories rather than through the `engine-<conf-id>` naming.
+// repositories, with the one of the npm packages, rather than through the `engine-<conf-id>` naming.
 const TEMPLATE_ALIAS = 'template';
-const TEMPLATE_REPOS = ['pwa-microservices-template', 'pwa-microservices-template-ghpkg', 'engine'];
+const TEMPLATE_REPOS = ['pwa-microservices-template', 'pwa-microservices-template-ghpkg', 'underpost', 'engine'];
 // Plaintext staging lives on tmpfs and is created at its final mode rather than created and then
 // chmod'ed: between the `mkdir`/`open` and the `chmod` the entry exists at the process umask
 // (0755 / 0644), and that window is enough for any local user to read a credential. The mode

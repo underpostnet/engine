@@ -219,7 +219,8 @@ const buildProductPackageJson = ({
   if (!confName) throw new TypeError('buildProductPackageJson requires confName');
 
   const base = replaceTemplateReferences(basePackageJson, templateRepositoryName, repositoryName);
-  const { devDependencies: baseDevDependencies, ...baseManifest } = base;
+  // The template is private; a product with a command of its own publishes its package.
+  const { devDependencies: baseDevDependencies, private: unpublished = false, ...baseManifest } = base;
   const dependencies = customDependencies === undefined ? { ...base.dependencies } : { ...customDependencies };
   const devDependencies =
     customDependencies === undefined
@@ -239,53 +240,7 @@ const buildProductPackageJson = ({
     dependencies,
     ...(Object.keys(devDependencies).length ? { devDependencies } : {}),
     scripts: { ...base.scripts, ...customScripts },
-    ...(customBin === undefined ? {} : { bin: { ...customBin } }),
-  };
-};
-
-/**
- * The manifest a product publishes to npm, from the one its repository runs on.
- *
- * A product repository declares the engine's runtime dependencies because it runs the engine
- * source it ships. Somebody installing the product from the registry does not run that
- * checkout: they get the engine through the published `underpost` package, so the tarball
- * declares that package and the catalog's pins, and everything else stays the toolchain the
- * repository builds and tests itself with. Publishing the repository's manifest unchanged
- * would install a second copy of the engine's dependency set next to `underpost`'s own.
- *
- * The rewrite belongs to the publish step alone — never to the checkout, whose install is what
- * a node and a pod run from.
- * @param {object} params
- * @param {object} params.packageJson - The repository's manifest.
- * @param {object} [params.catalog] - That product's catalog.
- * @param {string} [params.underpostVersion] - Engine CLI version to pin; the manifest's own otherwise.
- * @param {string} [params.underpostPackageName] - The engine package the tarball depends on; `underpost` otherwise.
- * @returns {object} The manifest to publish.
- * @memberof PackageBuilder
- */
-const publishedProductPackageJson = ({
-  packageJson,
-  catalog = {},
-  underpostVersion = '',
-  underpostPackageName = 'underpost',
-} = {}) => {
-  if (!packageJson || typeof packageJson !== 'object')
-    throw new TypeError('publishedProductPackageJson requires packageJson');
-
-  const version = `${underpostVersion || packageJson.version || ''}`.replace(/^v/, '');
-  if (!version) throw new TypeError('publishedProductPackageJson requires a version to pin the engine CLI at');
-
-  const dependencies = { [underpostPackageName]: `^${version}`, ...(catalog.packageDependencies ?? {}) };
-  const devDependencies = productDevDependenciesFactory({
-    engineDependencies: packageJson.dependencies,
-    engineDevDependencies: packageJson.devDependencies,
-    productDependencies: dependencies,
-  });
-
-  return {
-    ...packageJson,
-    dependencies,
-    ...(Object.keys(devDependencies).length ? { devDependencies } : {}),
+    ...(customBin === undefined ? { ...(unpublished ? { private: true } : {}) } : { bin: { ...customBin } }),
   };
 };
 
@@ -1588,7 +1543,6 @@ export {
   imageManifestMatchesPlan,
   productImageManifestFactory,
   productPackageOptionsFactory,
-  publishedProductPackageJson,
   renamePackage,
   runtimeImportGraphFactory,
   runtimeMapFactory,

@@ -15,7 +15,6 @@ const TEMPLATE_RESTORE_PATHS = [
   `./.github/workflows/pwa-microservices-template-page.cd.yml`,
   `./.github/workflows/pwa-microservices-template-test.ci.yml`,
   `./.github/workflows/gitlab.ci.yml`,
-  `./.github/workflows/publish.ci.yml`,
   `./.github/workflows/release.cd.yml`,
   `./deploy/lib`,
   './deploy/target.sh',
