@@ -224,6 +224,7 @@ describe.skipIf(!state.uid)('the declaration of a node', () => {
     });
     expect(document(`nodes/${NODE}.json`)).toMatchObject({
       role: 'worker',
+      architecture: 'arm64',
       lifecycle: 'commissioning',
       peerId: NODE,
       provisioning: { boot: { networkMode: 'static' }, network: { managementAddress: '192.0.2.60' } },

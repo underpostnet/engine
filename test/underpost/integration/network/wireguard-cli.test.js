@@ -39,6 +39,7 @@ vi.mock('../../../../packages/underpost-cli/src/server/auth/auth-store.js', asyn
   return { ...original, readAuthPolicy: (...args) => workstationPolicy.verified ?? original.readAuthPolicy(...args) };
 });
 import { FORWARD_PROXY } from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
+import { hostArchitecture } from '../../../../packages/underpost-cli/src/server/runtime/architecture.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 import { AUTHORITY_KEY } from '../../support/provisioning-fixtures.js';
 
@@ -396,8 +397,28 @@ describe('edge host provisioning', () => {
       expect(saved).to.include({ nodeName: 'hub-node', role: 'hub', hubHost: HUB_HOST });
       expect(JSON.parse(written.get(`${NODES_PATH}/hub-node.json`))).to.deep.equal({
         role: 'hub',
+        architecture: hostArchitecture(),
         hubHost: HUB_HOST,
       });
+    });
+
+    it('reads the architecture of its own machine only, and refuses one that no image has', () => {
+      const document = (architecture) => ({
+        [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY),
+        [`${NODES_PATH}/worker-b.json`]: nodeDocument({
+          role: 'worker',
+          architecture,
+          hubHost: HUB_HOST,
+          peerId: 'worker-b',
+        }),
+      });
+      const { written } = edgeFixture({ files: document('arm64') });
+      UnderpostWireguard.API.nodeConfig({ nodeName: 'worker-b' });
+      expect(JSON.parse(written.get(`${NODES_PATH}/worker-b.json`)).architecture).to.equal('arm64');
+      edgeFixture({ files: document('x86_64') });
+      expect(() => UnderpostWireguard.API.nodeConfig({ nodeName: 'worker-b' })).to.throw(
+        "'x86_64' is no architecture: give amd64 or arm64",
+      );
     });
 
     it('records the peer id a spoke is registered under', () => {
@@ -791,6 +812,7 @@ describe('edge host provisioning', () => {
       expect(peer).to.include({ managementHost: '192.0.2.20', publicKey: '' });
       expect(JSON.parse(written.get(`${NODES_PATH}/node-c.json`))).to.deep.equal({
         role: 'worker',
+        architecture: 'amd64',
         lifecycle: 'commissioning',
         hubHost: HUB_HOST,
         peerId: 'homelab-node-c',
@@ -850,6 +872,15 @@ describe('edge host provisioning', () => {
       expect(() => UnderpostWireguard.API.peerAdd(provisioned({ provisioningMac: 'aa:bb:cc:00:00:02' }))).to.throw(
         'a MAC change is a new node',
       );
+      expect(() =>
+        UnderpostWireguard.API.peerAdd(
+          provisioned({
+            provisioningMac: undefined,
+            provisioningDiskAction: undefined,
+            provisioningWorkflow: 'rocky9-arm64-chroot-nfs-pftf-rpi4-uefi',
+          }),
+        ),
+      ).to.throw('node-c is amd64, the workflow rocky9-arm64-chroot-nfs-pftf-rpi4-uefi is arm64');
     });
 
     it('takes a corrected MAC until the machine proved its install', () => {
@@ -1515,6 +1546,7 @@ describe('edge host provisioning', () => {
       UnderpostWireguard.API.nodeConfig({ nodeRole: 'workstation', hubHost: HUB_HOST, peerId: 'ws-dev' });
       expect(JSON.parse(written.get(`${NODES_PATH}/dev-laptop.json`))).to.deep.equal({
         role: 'workstation',
+        architecture: hostArchitecture(),
         hubHost: HUB_HOST,
         peerId: 'ws-dev',
       });

@@ -158,12 +158,14 @@ describe('the signed topology plan', () => {
       },
     };
     const request = async () => ({ ok: true, json: async () => catalog });
-    expect(await resolveImage({ alias: 'rockylinux/9', request })).toEqual({
+    const imageOf = (architecture, alias = 'rockylinux/9') => resolveImage({ alias, architecture, request });
+    expect(await imageOf('amd64')).toEqual({
       alias: 'rockylinux/9',
       serial: '20261225',
       fingerprint: 'b'.repeat(64),
     });
-    await expect(resolveImage({ alias: 'rockylinux/10', request })).rejects.toThrow(/has no VM image rockylinux\/10/);
+    expect(await imageOf('arm64')).toMatchObject({ serial: '3', fingerprint: 'c'.repeat(64) });
+    await expect(imageOf('amd64', 'rockylinux/10')).rejects.toThrow(/has no VM image rockylinux\/10 for amd64/);
   });
 
   it('is refused with a changed byte, for another host and with the key of another authority', () => {

@@ -44,6 +44,7 @@ import {
   status,
   unenroll,
 } from './commissioning.js';
+import { architectureOf } from './namespace.js';
 import { giveClusterAccess, planTopology, readMachineHardware, reconcileTopology, showTopology } from './hypervisor.js';
 import { configure, reconcileInfrastructure, resolvedPlanOf, targetStorage } from './provisioning.js';
 import {
@@ -904,7 +905,7 @@ class UnderpostBaremetal {
               Underpost.baremetal.onboardNode({
                 plan,
                 deployment: before.deployment,
-                provisioning: before.nodes.find(({ nodeName }) => nodeName === plan.nodeId).provisioning,
+                node: before.nodes.find(({ nodeName }) => nodeName === plan.nodeId),
               }),
             );
       const nodeIds = onboarded.filter(({ state }) => state === 'onboarded').map(({ nodeId }) => nodeId);
@@ -1120,12 +1121,12 @@ class UnderpostBaremetal {
      * @method recordInventory
      * @description Records what MAAS holds for a node in its node document: its MAC, its MAAS system id and its
      * management address. Every other field of the document stays.
-     * @param {{nodeId: string, macAddress: string, systemId: string, address: string, provisioning?: object}} params
-     *   - `provisioning`: the section a document without one gets.
+     * @param {{nodeId: string, macAddress: string, systemId: string, address: string, architecture?: string,
+     *   provisioning?: object}} params - `architecture`, `provisioning`: what a document without them gets.
      * @returns {object} The node identity.
      * @memberof UnderpostBaremetal
      */
-    recordInventory({ nodeId, macAddress, systemId, address, provisioning }) {
+    recordInventory({ nodeId, macAddress, systemId, address, architecture, provisioning }) {
       const node = readNodeConfig(nodeId);
       const section = node.provisioning ?? provisioning;
       const { machine } = section;
@@ -1134,6 +1135,7 @@ class UnderpostBaremetal {
         throw new Error(`[baremetal] ${nodeId} has the MAC ${macAddresses[0]}, not ${macAddress}`);
       return writeNodeIdentity({
         ...node,
+        architecture: node.architecture || architecture,
         provisioning: {
           ...section,
           machine: { ...machine, macAddresses, maasSystemId: systemId },
@@ -1147,12 +1149,12 @@ class UnderpostBaremetal {
      * @description Onboards one live node after its inventory changes: it reads its MAAS machine and reservation
      * back, records them in its node document and appends an onboarding record, the audit of the onboarding. It
      * deletes, drains, reboots and boots nothing. A node onboarded with the same evidence gets no new record.
-     * @param {{plan: object, deployment: object, provisioning: object}} params - `plan`: an {@link inventoryPlanOf}
-     *   plan; `provisioning`: the section of the node.
+     * @param {{plan: object, deployment: object, node: {architecture: string, provisioning: object}}} params - `plan`:
+     *   an {@link inventoryPlanOf} plan; `node`: the {@link onboardedNodesOf} entry of the node.
      * @returns {{nodeId: string, state: string, record?: string, problems?: string[]}}
      * @memberof UnderpostBaremetal
      */
-    onboardNode({ plan, deployment, provisioning }) {
+    onboardNode({ plan, deployment, node: { architecture, provisioning } }) {
       const { nodeId, macAddress, address } = plan;
       const held = Underpost.baremetal.inventoryState({ macAddress, address });
       if (held.problems.length) return { nodeId, state: 'not-onboarded', problems: held.problems };
@@ -1161,6 +1163,7 @@ class UnderpostBaremetal {
         macAddress,
         systemId: held.machine.systemId,
         address,
+        architecture,
         provisioning,
       });
       const subject = {
@@ -1403,7 +1406,8 @@ class UnderpostBaremetal {
         .hostNetworkFacts(subnet)
         .addresses.find((held) => cidrContains(subnet, held.address));
       if (!own) throw new Error(`[baremetal] this host has no address in ${subnet}: MAAS cannot read ${name}`);
-      for (const command of vmRecordCommandsOf({ vms, machines: maas('machines read') ?? [] })) maas(command);
+      const machines = maas('machines read') ?? [];
+      for (const command of vmRecordCommandsOf({ vms, machines, architecture: architectureOf(name) })) maas(command);
       const held = read();
       // MAAS keeps the VM host also when LXD does not know its certificate yet.
       if (!held) maas(`vm-hosts create type=lxd name=${name} power_address=${address} project=${VM_PROJECT}`);
@@ -1567,11 +1571,19 @@ class UnderpostBaremetal {
       });
       const nodes = readNodeConfigs().filter(({ provisioning }) => provisioning);
       const fleet = provisioningFleetOf();
-      const shown = nodes.map(({ nodeName, provisioning }) => ({
+      const shown = nodes.map(({ nodeName, architecture, provisioning }) => ({
         nodeId: nodeName,
+        architecture,
         workflow: provisioning.workflow ?? '',
         workflowStatus: provisioning.workflowStatus ?? '',
-        problems: nodeProvisioningProblems({ nodeId: nodeName, provisioning, deployment, profiles, fleet }),
+        problems: nodeProvisioningProblems({
+          nodeId: nodeName,
+          architecture,
+          provisioning,
+          deployment,
+          profiles,
+          fleet,
+        }),
       }));
       console.table(shown.map(({ problems, ...row }) => ({ ...row, problems: problems.join('; ') || 'none' })));
       return shown;

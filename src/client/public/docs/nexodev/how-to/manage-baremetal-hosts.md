@@ -52,6 +52,9 @@ The configuration has three layers of declarative JSON. Each layer owns its fact
 deployment policy from `packages/underpost-cli/underpost.baremetal.config.example.json`; `--baremetal-config <file>`
 names another file. No layer holds a secret.
 
+The node document names the `architecture` of the machine, `amd64` or `arm64`, beside its role. The declaration of a node
+takes it from the workflow profile, and a profile of another architecture is refused.
+
 `node bin baremetal --config-set <path=value>` changes a field of the deployment policy, and `--apply` writes it. The
 path has `/` between its keys, an empty value removes the field, and a result that is not valid is refused:
 
@@ -337,9 +340,9 @@ node bin baremetal --network-normalize --onboard <node-id>=amd64 --apply
 ```
 
 The plan takes the one MAC that MAAS or this host observes at the live address: compare it with the MAC on the machine
-before `--apply`. `--apply` writes the `provisioning` section with that MAC, the MAAS system id and the address. The
-command refuses the MAAS controller, a hub and a node in commissioning. MAAS takes no hostname with a dot: rename such a
-node first.
+before `--apply`. `--apply` writes the `architecture` and the `provisioning` section, with that MAC, the MAAS system id
+and the address. The command refuses the MAAS controller, a hub and a node in commissioning. MAAS takes no hostname with
+a dot: rename such a node first.
 
 A node keeps one MAAS machine when its id changes: the normalizer finds the recorded system id and changes the hostname
 of that machine.

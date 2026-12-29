@@ -462,10 +462,10 @@ const declareNode = async (nodeId, options, { inventoryOf = targetInventoryOf, a
       provisioning: record.node.provisioning,
     },
   ];
-  const { provisioning } = record.node;
+  const { architecture, provisioning } = record.node;
   const problems = deploymentProblems(deployment, profiles);
   if (problems.length) throw refusal(`the declaration of ${nodeId} is not valid: ${problems.join('; ')}`);
-  const { warnings } = resolveNodeConfig({ nodeId, provisioning, deployment, profiles, fleet });
+  const { warnings } = resolveNodeConfig({ nodeId, architecture, provisioning, deployment, profiles, fleet });
 
   const groups = readClusterConf()?.production?.groups ?? {};
   const group = CLUSTER_GROUP_OF_ROLE[role] ?? '';
@@ -488,7 +488,12 @@ const declareNode = async (nodeId, options, { inventoryOf = targetInventoryOf, a
     ...documents.flatMap(({ id, current, next }) =>
       changeOf(`capabilities of ${id}`, [...current.capabilities].sort(), next.capabilities),
     ),
-    ...(node.role ? changeOf(`role of ${nodeId}`, node.role, role) : []),
+    ...(node.role
+      ? [
+          ...changeOf(`role of ${nodeId}`, node.role, role),
+          ...changeOf(`architecture of ${nodeId}`, node.architecture, architecture),
+        ]
+      : []),
     ...changeOf(
       `capabilities of ${nodeId}`,
       [...(node.capabilities ?? [])].sort(),

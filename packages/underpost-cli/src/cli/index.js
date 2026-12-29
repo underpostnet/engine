@@ -2140,8 +2140,8 @@ Underpost.namespace
       'resolve: the namespace, node, context and source of each placed resource; env: shell assignments for deploy ' +
       'scripts; profile list, profile show ' +
       '<profile>: the placement profiles; nodes, nodes audit: the node groups against the node records and the ' +
-      'cluster; nodes identify <record>: record the Kubernetes node of a node record; nodes assign <record>, ' +
-      'nodes unassign <record>: add a node record to the --group of the environment, or take it out; ' +
+      'cluster; nodes identify <record>: record the Kubernetes node and the architecture of a node record; ' +
+      'nodes assign <record>, nodes unassign <record>: add a node record to the --group of the environment, or take it out; ' +
       'audit: compare the cluster and the deployment endpoints with the placement (exit 3 on an error); ' +
       'capture: save a read-only, sanitized record of the live cluster; adopt: the placement a capture observes, ' +
       'written with --write-config; plan: plan the migration from a capture to --target; migrate: recreate each unit ' +

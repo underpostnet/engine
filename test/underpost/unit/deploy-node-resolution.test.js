@@ -14,9 +14,9 @@ describe('deploy node resolution', () => {
     cwd = process.cwd();
     process.chdir(fixturePath);
     for (const [name, record] of Object.entries({
-      'control-a': { role: 'control', kubernetesNodeName: 'control-node' },
-      'worker-b': { role: 'worker', kubernetesNodeName: 'worker-node' },
-      'worker-c': { role: 'worker', kubernetesNodeName: 'worker-node-2' },
+      'control-a': { role: 'control', architecture: 'amd64', kubernetesNodeName: 'control-node' },
+      'worker-b': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'worker-node' },
+      'worker-c': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'worker-node-2' },
     }))
       fs.outputJsonSync(`./engine-private/deploy/nodes/${name}.json`, {
         hubHost: '203.0.113.1',

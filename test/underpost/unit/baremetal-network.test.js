@@ -195,6 +195,10 @@ describe('the layered bare-metal configuration', () => {
     const problems = (provisioning, fleet = []) =>
       nodeProvisioningProblems({ nodeId: 'a', provisioning, deployment: DEPLOYMENT, profiles: PROFILES, fleet }).join();
     expect(problems(PROVISIONING)).toBe('');
+    const onArm = { nodeId: 'a', architecture: 'arm64', provisioning: PROVISIONING };
+    expect(nodeProvisioningProblems({ ...onArm, deployment: DEPLOYMENT, profiles: PROFILES })).toEqual([
+      "a is arm64, its workflow 'rocky9-amd64-iso-ram' is amd64",
+    ]);
     const disabled = { ...DEPLOYMENT, profiles: [NFS_ROOT_PROFILE] };
     expect(
       nodeProvisioningProblems({
@@ -888,7 +892,7 @@ describe('the MAAS inventory of the fleet', () => {
     expect(plan({ ...cp, nodeId: 'cp.localdomain' })).toMatchObject({ commands: [] });
     expect(plan({ ...cp, nodeId: 'cp.localdomain' }).problems.join()).toMatch(/no MAAS hostname: .* Rename the node/);
     expect(plan({ ...cp, architecture: '' }).problems).toEqual([
-      'cp names no architecture: give provisioning.machine.architecture or a workflow profile',
+      'cp names no architecture: its node document or its workflow profile gives it',
     ]);
     expect(plan({ ...hp, architecture: 'arm64', macAddresses: [MAC] }).problems[0]).toMatch(
       /hp is arm64, its workflow profile rocky9-amd64-iso-ram is amd64/,
@@ -1503,8 +1507,10 @@ describe('the network normalization of a fleet', () => {
         { nodeId: 'cp', state: 'unknown', changed: true, problem: 'cp does not reply to this host' },
         { nodeId: 'hp', state: 'on', changed: false },
       ]);
-      expect(JSON.parse(fs.readFileSync(file, 'utf8')).provisioning).toEqual({
-        machine: { macAddresses: ['a0:00:5e:00:53:85'], maasSystemId: 'cpx7k2', architecture: 'amd64' },
+      const { architecture, provisioning } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(architecture).toBe('amd64');
+      expect(provisioning).toEqual({
+        machine: { macAddresses: ['a0:00:5e:00:53:85'], maasSystemId: 'cpx7k2' },
         disk: {},
         network: { managementAddress: '192.0.2.85' },
       });

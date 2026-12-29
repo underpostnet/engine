@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import nodePath from 'node:path';
 import { CRI_SOCKETS, crictlArgvFactory, imageImportArgvFactory, resolveCriSocket } from '../ops/cri.js';
 import { machineCommand } from '../hypervisor/lxd-provider.js';
+import { hostArchitecture } from '../runtime/architecture.js';
 import { runCommandSync } from '../runtime/process.js';
 import { ownedDirectory, receiveParts, requireFreeSpace } from '../auth/request-body.js';
 
@@ -27,7 +28,7 @@ const IMAGE_IMPORT_FREE_RESERVE = 2 * 1024 ** 3;
 const IMAGE_TRANSFER_DEADLINE_MS = 60 * 60 * 1000;
 
 /** The OCI platform of this node. */
-const nodePlatform = () => `linux/${{ x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch}`;
+const nodePlatform = () => `linux/${hostArchitecture()}`;
 
 const refusal = (message) => Object.assign(new Error(`[image-import] ${message}`), { expected: true, code: 3 });
 

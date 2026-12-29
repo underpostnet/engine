@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import tls from 'node:tls';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   vmHostProblem,
@@ -571,6 +571,22 @@ describe('the MAAS VM host of a hypervisor', () => {
   it('gets the record of each VM before the project of the VMs, one time, and gives its certificate only', () => {
     const facts = vi.spyOn(Underpost.baremetal, 'hostNetworkFacts');
     facts.mockReturnValue({ addresses: [{ address: '10.0.0.4' }, { address: '192.0.2.2' }] });
+    // A VM has the architecture that the node document of its hypervisor names.
+    const cwd = process.cwd();
+    const deployment = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'vm-host-'));
+    onTestFinished(() => {
+      process.chdir(cwd);
+      fs.rmSync(deployment, { recursive: true, force: true });
+    });
+    const document = nodePath.join(deployment, 'engine-private/deploy/nodes/hv-0.json');
+    const declare = (fields) =>
+      fs.writeFileSync(
+        document,
+        JSON.stringify({ role: 'hypervisor', hubHost: '203.0.113.1', peerId: 'hv-0', ...fields }),
+      );
+    fs.mkdirSync(nodePath.dirname(document), { recursive: true });
+    process.chdir(deployment);
+    declare({ architecture: 'amd64' });
     const host = { name: 'hv-0', address: '192.0.2.20', subnet: '192.0.2.0/24', vms: [VM] };
     const register = () => Underpost.baremetal.registerVmHost(host);
     const create =
@@ -589,12 +605,16 @@ describe('the MAAS VM host of a hypervisor', () => {
     ran = maasOf(answers(VM_PROJECT));
     expect(register().vmHost).toEqual(shown);
     expect(ran).toEqual([]);
+    declare({});
+    expect(register).toThrow('hv-0.json names no architecture: give it "architecture" with amd64 or arm64');
+    expect(ran).toEqual([]);
     facts.mockReturnValue({ addresses: [{ address: '10.0.0.4' }] });
     expect(register).toThrow(/this host has no address in 192.0.2.0\/24/);
   });
 
   it('keeps the record of a VM that was made again, and makes a new one for a VM that MAAS commissions', () => {
-    const commandsOf = (change) => vmRecordCommandsOf({ vms: [VM], machines: [recordOf(change)] });
+    const commandsOf = (change) =>
+      vmRecordCommandsOf({ vms: [VM], machines: [recordOf(change)], architecture: 'amd64' });
     expect(commandsOf()).toEqual([]);
     expect(commandsOf({ boot_interface: { id: 41, mac_address: '00:16:3e:00:53:99' } })).toEqual([
       `interface update vm0001 41 mac_address=${VM.macAddress}`,

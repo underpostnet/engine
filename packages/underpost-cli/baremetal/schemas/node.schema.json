@@ -3,11 +3,15 @@
   "title": "Underpost node document",
   "description": "engine-private/deploy/nodes/<node-id>.json: the identity of one machine. Its provisioning section is the physical identity, the selected workflow profile, the disk authorization of an install or the NFS target and boot mode of an NFS root, and the reserved management address.",
   "type": "object",
-  "required": ["role"],
+  "required": ["role", "architecture"],
   "additionalProperties": false,
   "properties": {
     "role": {
       "enum": ["hub", "control", "worker", "hypervisor", "workstation"]
+    },
+    "architecture": {
+      "description": "The CPU architecture of the machine. A VM has the one of its hypervisor. The placement gives a node only images of its architecture.",
+      "enum": ["amd64", "arm64"]
     },
     "lifecycle": {
       "description": "commissioning: the fleet probes, repairs, syncs and places the node only when a command names it. Without it the node is in service.",
@@ -64,10 +68,6 @@
             "maasSystemId": {
               "type": "string",
               "pattern": "^[a-z0-9]{4,16}$"
-            },
-            "architecture": {
-              "description": "The CPU architecture MAAS records for a node that runs no workflow profile, such as a live control plane.",
-              "enum": ["amd64", "arm64"]
             },
             "model": {
               "description": "The hardware model of the machine. A profile with a boot adapter boots only the models it names.",

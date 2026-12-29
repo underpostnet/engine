@@ -23,7 +23,7 @@ export const namespaceItem = (name, { owned = false, phase = 'Active' } = {}) =>
 /** A node: Ready unless `ready` is false, with its hostname label, its roles and its taints. */
 export const nodeItem = (
   name,
-  { ready = true, roles = [], taints = [], unschedulable = false, hostname = name } = {},
+  { ready = true, roles = [], taints = [], unschedulable = false, hostname = name, architecture = 'amd64' } = {},
 ) => ({
   kind: 'Node',
   metadata: {
@@ -34,7 +34,7 @@ export const nodeItem = (
     },
   },
   spec: { taints, unschedulable },
-  status: { conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] },
+  status: { conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }], nodeInfo: { architecture } },
 });
 
 /** A controller object; `spec` and `status` are its own. */

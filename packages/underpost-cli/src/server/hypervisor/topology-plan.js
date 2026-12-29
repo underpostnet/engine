@@ -44,11 +44,11 @@ const topologyPlansOf = (nodeId, root = topologyRoot()) => {
 
 /**
  * The newest VM image of an alias on the LXD image server, with the digest that LXD knows it by.
- * @param {{alias: string, architecture?: string, request?: Function}} params
+ * @param {{alias: string, architecture: string, request?: Function}} params - `architecture`: the one of the hypervisor.
  * @returns {Promise<{alias: string, serial: string, fingerprint: string}>}
  * @memberof TopologyPlan
  */
-const resolveImage = async ({ alias, architecture = 'amd64', request = fetch }) => {
+const resolveImage = async ({ alias, architecture, request = fetch }) => {
   const response = await request(IMAGE_CATALOG_URL, { signal: AbortSignal.timeout(IMAGE_CATALOG_LIMIT_MS) });
   if (!response.ok) throw refusal(`the image catalog answers ${response.status}: run the command again`);
   const { products } = await response.json();

@@ -339,24 +339,25 @@ const nfsRootServiceProblems = ({ nodeId, provisioning, deployment, fleet, boot 
 /**
  * Why the provisioning section of a node document is not valid against the deployment and the fleet; empty when it
  * is. Another node with one of its MACs or its management address is a conflict.
- * @param {{nodeId: string, provisioning: object, deployment: object, profiles: Record<string, object>,
- *   fleet?: FleetEntry[]}} params - `fleet`: the node documents of the fleet.
+ * @param {{nodeId: string, architecture?: string, provisioning: object, deployment: object,
+ *   profiles: Record<string, object>, fleet?: FleetEntry[]}} params - `architecture`: the one of the node document;
+ *   `fleet`: the node documents of the fleet.
  * @returns {string[]}
  * @memberof BaremetalConfig
  */
-const nodeProvisioningProblems = ({ nodeId, provisioning, deployment, profiles, fleet = [] }) => {
+const nodeProvisioningProblems = ({ nodeId, architecture, provisioning, deployment, profiles, fleet = [] }) => {
   const problems = provisioningSchemaProblems(provisioning, `${nodeId}.provisioning`);
   if (problems.length) return problems;
   const { workflow, workflowStatus, machine, disk, rootfs, network } = provisioning;
   if (workflow) {
     const profile = profiles[workflow];
-    const { type, architecture } = profile ?? {};
+    const { type } = profile ?? {};
     if (!deployment.profiles.includes(workflow))
       problems.push(`${nodeId} names workflow '${workflow}', which conf.baremetal does not enable`);
     if (!WORKFLOW_STATUSES.includes(workflowStatus))
       problems.push(`${nodeId} names workflow '${workflow}' with no workflowStatus ${WORKFLOW_STATUSES.join(' or ')}`);
-    if (type && machine.architecture && machine.architecture !== architecture)
-      problems.push(`${nodeId} is ${machine.architecture}, its workflow '${workflow}' is ${architecture}`);
+    if (type && architecture && architecture !== profile.architecture)
+      problems.push(`${nodeId} is ${architecture}, its workflow '${workflow}' is ${profile.architecture}`);
     if (type === 'iso-ram' && workflowStatus === 'verified' && disk?.action !== 'wipe-and-install')
       problems.push(`${nodeId}: an iso-ram install needs the explicit disk.action wipe-and-install of its document`);
     if (type === 'iso-ram' && (rootfs || provisioning.boot))
@@ -409,13 +410,13 @@ const nfsRootWarnings = ({ deployment, boot, fleet }) => {
 /**
  * The effective bare-metal configuration of one node, with the layer each value comes from, its warnings, and the
  * digests of the three layers that a signed plan binds. It throws when a layer is not valid.
- * @param {{nodeId: string, provisioning: object, deployment: object, profiles: Record<string, object>,
- *   fleet?: object[]}} params
+ * @param {{nodeId: string, architecture?: string, provisioning: object, deployment: object,
+ *   profiles: Record<string, object>, fleet?: object[]}} params - Those of {@link nodeProvisioningProblems}.
  * @returns {{profileId: string, config: object, sources: Record<string, string>, warnings: string[], digests: object}}
  * @memberof BaremetalConfig
  */
-const resolveNodeConfig = ({ nodeId, provisioning, deployment, profiles, fleet = [] }) => {
-  const problems = nodeProvisioningProblems({ nodeId, provisioning, deployment, profiles, fleet });
+const resolveNodeConfig = ({ nodeId, architecture, provisioning, deployment, profiles, fleet = [] }) => {
+  const problems = nodeProvisioningProblems({ nodeId, architecture, provisioning, deployment, profiles, fleet });
   if (!problems.length && !provisioning.workflow) problems.push(`${nodeId} names no provisioning.workflow profile`);
   if (problems.length) throw new Error(`[baremetal] ${problems.join('; ')}`);
   const profileId = provisioning.workflow;

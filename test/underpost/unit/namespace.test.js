@@ -68,8 +68,8 @@ const nodeRecords = (records) => {
 
 /** The control node `control-a` on the Kubernetes node node-a, and the worker `worker-b` on node-b. */
 const RECORDS = {
-  'control-a': { role: 'control', kubernetesNodeName: 'node-a' },
-  'worker-b': { role: 'worker', kubernetesNodeName: 'node-b' },
+  'control-a': { role: 'control', architecture: 'amd64', kubernetesNodeName: 'node-a' },
+  'worker-b': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-b' },
 };
 
 /** Runs a function in the scratch directory. */
@@ -491,13 +491,51 @@ describe('the resolution of a namespace', () => {
     ]);
   });
 
+  it('gives the images it builds to the nodes of their architecture, and keeps the groups to the roles', () =>
+    inScratch(() => {
+      const ARM = { role: 'worker', architecture: 'arm64', kubernetesNodeName: 'node-arm' };
+      nodeRecords({ ...RECORDS, 'worker-arm': ARM });
+      const of = (groups, overrides = {}) => write(scheduled({ profile: 'recommended', nodes: { groups }, overrides }));
+      const mixed = of({ control: ['control-a'], workers: ['worker-b', 'worker-arm'] });
+      const schedule = (path, resource = 'workloads') => Underpost.namespace.schedule({ resource, path });
+      expect(schedule(mixed)).toMatchObject({
+        members: ['worker-b', 'worker-arm'],
+        nodes: ['node-b'],
+        architecture: 'amd64',
+        skipped: [{ node: 'node-arm', architecture: 'arm64' }],
+      });
+      const workloadNodes = (nodes) => Underpost.namespace.workloadNodes({ deployId: 'dd-lab', nodes, path: mixed });
+      expect(workloadNodes()).toEqual(['node-b']);
+      expect(() => workloadNodes(['node-arm'])).toThrow(
+        'node-arm is no workload node of dd-lab: node-b. Its images are amd64: node-arm is arm64',
+      );
+      // The images have the architecture of the control node: an ARM64 control plane builds for its ARM64 workers.
+      nodeRecords({ 'control-arm': { role: 'control', architecture: 'arm64', kubernetesNodeName: 'node-ctl' } });
+      expect(schedule(of({ control: ['control-arm'], workers: ['worker-b', 'worker-arm'] })).nodes).toEqual([
+        'node-arm',
+      ]);
+      expect(() => schedule(of({ control: ['control-a'], workers: ['worker-arm'] }))).toThrow(
+        'places workloads on the node group workers, and its images are amd64: node-arm is arm64',
+      );
+      // An upstream image is for each architecture: its resource keeps every node of its group.
+      const observability = { scheduling: { observability: { group: 'workers', mode: 'required' } } };
+      expect(
+        schedule(of({ control: ['control-a'], workers: ['worker-b', 'worker-arm'] }, observability), 'observability'),
+      ).toMatchObject({ nodes: ['node-b', 'node-arm'], architecture: '', skipped: [] });
+      // No architecture is assumed: a record without one refuses, and names its fix.
+      nodeRecords({ 'worker-arm': { role: 'worker', kubernetesNodeName: 'node-arm' } });
+      expect(() => schedule(mixed)).toThrow(
+        'worker-arm.json names no architecture: node bin namespace nodes identify worker-arm --kubernetes-node node-arm',
+      );
+    }));
+
   it('schedules each category on the nodes of its group, and leaves the rest to the scheduler or the installer', () =>
     inScratch(() => {
       nodeRecords({
         ...RECORDS,
-        'worker-c': { role: 'worker', kubernetesNodeName: 'node-c' },
-        'nas-1': { role: 'worker', kubernetesNodeName: 'nas-1' },
-        'nas-2': { role: 'worker', kubernetesNodeName: 'nas-2' },
+        'worker-c': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-c' },
+        'nas-1': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'nas-1' },
+        'nas-2': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'nas-2' },
       });
       const groups = { control: ['control-a'], workers: ['worker-b', 'worker-c'] };
       const path = write(
@@ -518,6 +556,8 @@ describe('the resolution of a namespace', () => {
         mode: 'required',
         members: ['worker-b', 'worker-c'],
         nodes: ['node-b', 'node-c'],
+        architecture: 'amd64',
+        skipped: [],
         source: 'the recommended profile: scheduling.workloads',
       });
       expect(node('mongodb')).toMatchObject({ category: 'datastores', group: 'control', nodes: ['node-a'] });
@@ -565,7 +605,7 @@ describe('the resolution of a namespace', () => {
       );
 
       // Two clusters share one profile, each with its own members.
-      nodeRecords({ 'worker-z': { role: 'worker', kubernetesNodeName: 'zone-worker' } });
+      nodeRecords({ 'worker-z': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'zone-worker' } });
       const other = write(
         scheduled({ profile: 'recommended', nodes: { groups: { ...groups, workers: ['worker-z'] } } }),
       );
@@ -585,14 +625,21 @@ describe('the resolution of a namespace', () => {
         'worker-n.json names no Kubernetes node: node bin namespace nodes identify worker-n --kubernetes-node <node>',
       );
       // A member in commissioning has no node yet: the others take the pods, and a group of such members refuses.
-      nodeRecords({ 'worker-new': { role: 'worker', lifecycle: 'commissioning', kubernetesNodeName: 'node-new' } });
+      nodeRecords({
+        'worker-new': {
+          role: 'worker',
+          architecture: 'amd64',
+          lifecycle: 'commissioning',
+          kubernetesNodeName: 'node-new',
+        },
+      });
       expect(
         Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['worker-b', 'worker-new']) }),
       ).toMatchObject({ members: ['worker-b', 'worker-new'], nodes: ['node-b'] });
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path: grouped(['worker-new']) })).toThrow(
         'whose members are all in commissioning: worker-new',
       );
-      nodeRecords({ 'worker-twin': { role: 'worker', kubernetesNodeName: 'node-b' } });
+      nodeRecords({ 'worker-twin': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-b' } });
       expect(() => Underpost.namespace.schedule({ resource: 'workloads', path })).toThrow(
         'worker-b and worker-twin name one Kubernetes node: node-b',
       );
@@ -1226,7 +1273,7 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
   });
 
   it('reports where the pods of each resource run against its node group, and tolerates the control-plane taint only', async () => {
-    nodeRecords({ ...RECORDS, 'worker-c': { role: 'worker', kubernetesNodeName: 'node-c' } });
+    nodeRecords({ ...RECORDS, 'worker-c': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-c' } });
     const section = {
       context: 'underpost-production',
       profile: 'recommended',
@@ -1373,7 +1420,12 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
   it('adds a node record to a node group and takes it out, and audits a member in commissioning', async () => {
     nodeRecords({
       ...RECORDS,
-      'worker-new': { role: 'worker', lifecycle: 'commissioning', kubernetesNodeName: 'node-new' },
+      'worker-new': {
+        role: 'worker',
+        architecture: 'amd64',
+        lifecycle: 'commissioning',
+        kubernetesNodeName: 'node-new',
+      },
     });
     const groupsOf = (control, workers) =>
       write(
@@ -1449,9 +1501,23 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
       nodes: [
         nodeItem('node-a', { roles: ['control-plane'] }),
         nodeItem('node-b', { roles: ['worker'], ready: false }),
-        nodeItem('node-d', { roles: ['worker'] }),
+        nodeItem('node-d', { roles: ['worker'], architecture: 'arm64' }),
       ],
     });
+    // The audit compares the architecture of each record with its live node.
+    const architectureFindings = async (fields) => {
+      nodeRecords({ 'worker-b': { role: 'worker', kubernetesNodeName: 'node-b', ...fields } });
+      const { findings } = await Underpost.namespace.nodes({ path });
+      return findings.filter(({ code }) => code.startsWith('architecture-')).map(({ message }) => message);
+    };
+    expect(await architectureFindings({ architecture: 'arm64' })).toEqual([
+      'node node-b is amd64, and ./engine-private/deploy/nodes/worker-b.json says arm64',
+    ]);
+    expect(await architectureFindings({})).toEqual([
+      './engine-private/deploy/nodes/worker-b.json names no architecture: ' +
+        'node bin namespace nodes identify worker-b --kubernetes-node node-b',
+    ]);
+    expect(await architectureFindings({ architecture: 'amd64' })).toEqual([]);
     const report = await Underpost.namespace.nodes({ path });
     expect(
       report.groups.map(({ group, members }) => [
@@ -1481,12 +1547,22 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
     // Recording a Kubernetes node: a preview, then a write after a backup, and refusals.
     const identify = (record, kubernetesNode, apply) =>
       Underpost.namespace.identifyNode({ path, record, kubernetesNode, apply });
-    expect(await identify('node-d', 'node-d')).toMatchObject({ from: '', to: 'node-d', checked: true, applied: false });
+    expect(await identify('node-d', 'node-d')).toMatchObject({
+      from: '',
+      to: 'node-d',
+      architecture: { from: '', to: 'arm64' },
+      checked: true,
+      applied: false,
+    });
     expect(fs.readJsonSync('engine-private/deploy/nodes/node-d.json').kubernetesNodeName).toBeUndefined();
     const written = await identify('node-d', 'node-d', true);
     expect(written.applied).toBe(true);
     expect(fs.readJsonSync(written.backup)).toEqual({ hubHost: '203.0.113.1', peerId: 'node-d', role: 'worker' });
-    expect(fs.readJsonSync('engine-private/deploy/nodes/node-d.json')).toMatchObject({ kubernetesNodeName: 'node-d' });
+    expect(fs.readJsonSync('engine-private/deploy/nodes/node-d.json')).toMatchObject({
+      architecture: 'arm64',
+      kubernetesNodeName: 'node-d',
+    });
+    expect((await identify('node-d', 'node-d', true)).applied).toBe(false);
     await expect(identify('gone', 'node-d')).rejects.toThrow('./engine-private/deploy/nodes/gone.json does not exist');
     await expect(identify('worker-c', 'Node C')).rejects.toThrow("'Node C' is not a Kubernetes node name");
     await expect(identify('worker-c', 'node-b')).rejects.toThrow(
@@ -1501,6 +1577,7 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
       hubHost: '203.0.113.1',
       peerId: 'worker-c',
       role: 'worker',
+      architecture: 'amd64',
       kubernetesNodeName: 'node-c',
     });
     fs.outputJsonSync(
@@ -1521,6 +1598,15 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
     expect(lines[0]).toContain("UNDERPOST_NODES_WORKLOADS='node-b node-c'");
 
     // One resource shows each source: profile, node group, records, Kubernetes nodes, observed and migration.
+    nodeRecords({ 'worker-arm': { role: 'worker', architecture: 'arm64', kubernetesNodeName: 'node-arm' } });
+    fs.writeJsonSync(
+      'engine-private/deploy/conf.cluster.json',
+      scheduled({
+        context: 'admin@prod',
+        profile: 'recommended',
+        nodes: { groups: { control: ['control-a'], workers: ['worker-b', 'worker-c', 'worker-arm'] } },
+      }),
+    );
     const resolved = [];
     const resolveLog = vi.spyOn(console, 'log').mockImplementation((line) => resolved.push(line));
     try {
@@ -1532,9 +1618,10 @@ describe('the observation, audit, reconciliation and repair of a cluster', () =>
     expect(detail).toMatch(/^workloads \(production\)\n  profile\s+recommended\n/);
     expect(detail).toMatch(/^  node group\s+workers, required \(the recommended profile: scheduling\.workloads\)$/m);
     expect(detail).toMatch(
-      /^  group members\s+\.\/engine-private\/deploy\/nodes\/worker-b\.json, \.\/engine-private\/deploy\/nodes\/worker-c\.json$/m,
+      /^  group members\s+\.\/engine-private\/deploy\/nodes\/worker-b\.json, \.\/engine-private\/deploy\/nodes\/worker-c\.json, \.\/engine-private\/deploy\/nodes\/worker-arm\.json$/m,
     );
     expect(detail).toMatch(/^  Kubernetes nodes\s+node-b, node-c$/m);
+    expect(detail).toMatch(/^  skipped nodes\s+node-arm is arm64: the images are amd64$/m);
     expect(detail).toMatch(/^  observed\s+no capture: node bin namespace capture$/m);
     expect(lines[0]).toMatch(/UNDERPOST_NODES_DATASTORES='?node-a'?/);
   });

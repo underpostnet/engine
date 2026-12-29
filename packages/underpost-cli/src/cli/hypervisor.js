@@ -14,7 +14,7 @@ import { loggerFactory } from '@underpostnet/runtime/logging';
 import Underpost from '../index.js';
 import { masterKeyOf, nodeConnection } from './auth.js';
 import { controllerNodeOf, requireAuthority, stageRequest, syncInventory, verifiedAuthority } from './commissioning.js';
-import { readClusterConf } from './namespace.js';
+import { architectureOf, readClusterConf } from './namespace.js';
 import {
   readNodeConfig,
   readNodeConfigs,
@@ -195,7 +195,7 @@ const signedPlanOf = async ({ nodeId, options }) => {
   if (current && newest.record.state === 'ready') return { ...newest, created: false };
   const state = await withHypervisors({ spec }, ({ host }) => host('status'));
   if (current && holdsImageOf(newest.plan, state)) return { ...newest, created: false };
-  const image = await resolveImage({ alias: spec.cluster.image });
+  const image = await resolveImage({ alias: spec.cluster.image, architecture: architectureOf(nodeId) });
   if (current && canonicalJson(newest.plan.spec.image) === canonicalJson(image)) return { ...newest, created: false };
   const problems = capacityProblems({ machines: spec.machines, state });
   if (problems.length) throw refusal(`no plan is signed for ${nodeId}: ${problems.join('; ')}`);

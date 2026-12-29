@@ -225,6 +225,12 @@ hold any number of records, and a record can be a member of more than one group.
 is its fleet role ([ADR 0008](../../underpost/adr/0008-workstation-and-management-plane-node-roles.md)):
 it never makes it a member of a group.
 
+A group is an operational role, not a kind of hardware. The `architecture` of a record, `amd64` or `arm64`, says which
+images its node runs. `workloads` and `releases` run the images that Underpost builds, which have the architecture of the
+control node of the environment. A member of another architecture stays in its group, gets no such image and no such pod,
+and `namespace resolve` names it as skipped. A group with only such members refuses its resources, and so does a record
+that names no architecture ([ADR 0078](../../underpost/adr/0078-a-node-document-names-its-architecture-and-a-group-its-role.md)).
+
 A node record with `"lifecycle": "commissioning"` stays a member of its group, and no resource is placed on it until
 its commissioning reaches `ready`. The other members take its pods. A group with only such members refuses its
 resources.
@@ -238,7 +244,8 @@ node bin namespace nodes assign lab-w2 --group workers --env production --apply 
 node bin namespace nodes unassign lab-w2 --group workers --env production --apply
 ```
 
-Record the Kubernetes node of each record once, after a check against the cluster:
+Record the Kubernetes node of each record once, after a check against the cluster. The command also records the
+architecture of the live node:
 
 ```bash
 node bin namespace nodes identify hp-envy-iso-ram-rocky9 --kubernetes-node hp-envy-iso-ram-rocky9          # preview
@@ -253,7 +260,7 @@ A command resolves the nodes of a resource in this order:
    `--ingress-node` for the Underpost ingress.
 2. The rule of its category: the overrides, else the profile.
 3. The members of its group: `environments.<env>.nodes.groups.<group>`.
-4. The `kubernetesNodeName` of each member.
+4. The `kubernetesNodeName` of each member, and its `architecture` for `workloads` and `releases`.
 
 A group without a member, a missing record, a record without a Kubernetes node, and two records with one
 node each refuse, and the message names the command that fixes it. No command takes the hostname, an

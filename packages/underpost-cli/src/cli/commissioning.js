@@ -210,7 +210,8 @@ const resolvedNodeOf = (nodeId, { baremetalConfig } = {}) => {
   const profiles = readWorkflowProfiles();
   const deployment = readDeploymentConfig({ ...(baremetalConfig ? { file: baremetalConfig } : {}), profiles });
   const fleet = provisioningFleetOf();
-  const resolved = resolveNodeConfig({ nodeId, provisioning: node.provisioning, deployment, profiles, fleet });
+  const { architecture, provisioning } = node;
+  const resolved = resolveNodeConfig({ nodeId, architecture, provisioning, deployment, profiles, fleet });
   return { node, deployment, resolved };
 };
 

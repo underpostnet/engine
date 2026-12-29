@@ -52,6 +52,6 @@ decisions 1, 4, 7 and 9.
 - There is no automatic failover. A second target needs a copy of the release and a new plan.
 - An NFS target needs a file system of its own. A worker whose root partition takes the full disk needs a second disk.
 - The operation catalog changes. Each node needs this version before a policy names the new role or action.
-- The workloads do not select an architecture. An ARM64 worker stays out of the `workers` group until each image has an
-  ARM64 variant.
+- The product images are AMD64. [ADR 0078](0078-a-node-document-names-its-architecture-and-a-group-its-role.md) gives
+  the placement of an ARM64 worker.
 - The iPXE build of `rocky9-arm64-iso-ram` needs an ARM64 cross compiler. No such medium was built yet.

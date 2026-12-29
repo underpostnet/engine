@@ -64,6 +64,7 @@ import { workingTreeChanges } from '../server/git/git.js';
 import { sourcePairBranch } from '../server/git/source-pair.js';
 import { CONTROL_PLANE_SOURCE_NAME, parseRepositoryName } from '@underpostnet/runtime/repository';
 import { loginsOf } from '../server/auth/host-accounts.js';
+import { ARCHITECTURES, hostArchitecture } from '../server/runtime/architecture.js';
 import { sshPublicKeyOf } from '../server/auth/policy.js';
 import {
   CLUSTER_GROUP_OF_ROLE,
@@ -326,7 +327,6 @@ const provisioningFactory = (source) => {
     machine: {
       macAddresses: [...machine.macAddresses],
       ...(machine.maasSystemId ? { maasSystemId: machine.maasSystemId } : {}),
-      ...(machine.architecture ? { architecture: machine.architecture } : {}),
       ...(machine.model ? { model: machine.model } : {}),
     },
     ...(disk
@@ -354,6 +354,11 @@ const nodeIdentityFactory = (identity = {}) => {
     throw new Error(
       `[wireguard] '${lifecycle}' is no lifecycle of a ${role || 'node'}: give ${COMMISSIONING_LIFECYCLE} or none`,
     );
+  const architecture = `${identity.architecture || ''}`.trim();
+  if (architecture && !Object.hasOwn(ARCHITECTURES, architecture))
+    throw new Error(
+      `[wireguard] '${architecture}' is no architecture: give ${Object.keys(ARCHITECTURES).join(' or ')}`,
+    );
   const kubernetesNodeName = `${identity.kubernetesNodeName || ''}`.trim();
   if (kubernetesNodeName && !KUBERNETES_NODE_NAME.test(kubernetesNodeName))
     throw new Error(`[wireguard] '${kubernetesNodeName}' is not a Kubernetes node name`);
@@ -370,6 +375,7 @@ const nodeIdentityFactory = (identity = {}) => {
   return {
     nodeName: nodeNameFactory(identity.nodeName),
     role,
+    architecture,
     lifecycle,
     hubHost: endpointHostFactory(identity.hubHost || identity.hub),
     peerId: role === 'hub' ? '' : `${identity.peerId || ''}`.trim(),
@@ -537,6 +543,7 @@ const writeNodeIdentity = (identity, { dryRun = false } = {}) => {
   const content = `${JSON.stringify(
     {
       role: normalized.role,
+      ...(normalized.architecture ? { architecture: normalized.architecture } : {}),
       ...(normalized.lifecycle ? { lifecycle: normalized.lifecycle } : {}),
       hubHost: normalized.hubHost,
       ...(normalized.role === 'hub' ? {} : { peerId: normalized.peerId }),
@@ -692,6 +699,11 @@ const provisionedNodeFactory = ({ options, hubHost, peer, deployment }) => {
   if (!COMMISSIONED_ROLES.includes(role))
     throw new Error(`[wireguard] --provisioning-workflow needs --node-role ${COMMISSIONED_ROLES.join(', ')}`);
   const current = readNodeConfig(nodeName);
+  const { architecture } = profiles[workflowId];
+  if (current.architecture && current.architecture !== architecture)
+    throw new Error(
+      `[wireguard] ${nodeName} is ${current.architecture}, the workflow ${workflowId} is ${architecture}`,
+    );
   const known = current.provisioning?.machine ?? { macAddresses: [] };
   const given = (csvFactory(options.provisioningMac) ?? []).map((mac) => mac.toLowerCase());
   if (!given.every((mac) => MAC_ADDRESS.test(mac)))
@@ -713,6 +725,7 @@ const provisionedNodeFactory = ({ options, hubHost, peer, deployment }) => {
   const identity = nodeIdentityFactory({
     ...current,
     role,
+    architecture,
     lifecycle: fs.existsSync(nodeConfigPathFactory(nodeName)) ? current.lifecycle : COMMISSIONING_LIFECYCLE,
     hubHost,
     peerId: peer.id,
@@ -2131,8 +2144,8 @@ class UnderpostWireguard {
 
     /**
      * @method nodeConfig
-     * @description Records the node document of this machine: its role, its hub and peer, and its SSH host keys,
-     * which every connection to it pins.
+     * @description Records the node document of this machine: its role, its architecture, its hub and peer, and its SSH
+     * host keys, which every connection to it pins.
      *
      * A document keeps its hub and peer: the hostname selects the document, so a second machine with
      * the same hostname needs its own hostname. A peer outside the fleet routes no hostname and claims
@@ -2159,6 +2172,8 @@ class UnderpostWireguard {
       const identity = nodeIdentityFactory({
         nodeName,
         role: options.nodeRole || current.role,
+        // Only this machine knows its own architecture: a document of another node keeps the one it holds.
+        architecture: nodeName === os.hostname() ? hostArchitecture() : current.architecture,
         hubHost: options.hubHost || current.hubHost,
         peerId: options.peerId || current.peerId,
         kubernetesNodeName: current.kubernetesNodeName,

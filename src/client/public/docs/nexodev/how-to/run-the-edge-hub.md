@@ -86,19 +86,24 @@ The filename is the node name, so it is not repeated in the document.
 `deploy/nodes/vultr.json`:
 
 ```json
-{ "role": "hub", "hubHost": "64.176.25.136" }
+{ "role": "hub", "architecture": "amd64", "hubHost": "64.176.25.136" }
 ```
 
 `deploy/nodes/localhost.localdomain.json`:
 
 ```json
-{ "role": "control", "hubHost": "64.176.25.136", "peerId": "homelab-a" }
+{ "role": "control", "architecture": "amd64", "hubHost": "64.176.25.136", "peerId": "homelab-a" }
 ```
 
 `deploy/nodes/hp-envy-iso-ram-rocky9.json`:
 
 ```json
-{ "role": "worker", "hubHost": "64.176.25.136", "peerId": "homelab-a-hp-envy-iso-ram-rocky9" }
+{
+  "role": "worker",
+  "architecture": "amd64",
+  "hubHost": "64.176.25.136",
+  "peerId": "homelab-a-hp-envy-iso-ram-rocky9"
+}
 ```
 
 Roles are exactly `hub`, `control`, `worker` and `workstation`; `packages/underpost-runtime/src/edge.js` gives each its capabilities. A hub has no `peerId`; every other role references one peer of its hub. A node document keeps its peer: `--node-config` refuses to move it to another peer or hub. The hostname selects the document, so a second machine with the same hostname needs its own hostname. `--wireguard-setup` refuses a document whose peer is registered at the `managementHost` of another machine.
@@ -123,7 +128,7 @@ node bin wireguard --node-config \
   --hub-host 64.176.25.136 --peer-id homelab-a-hp-envy-iso-ram-rocky9
 ```
 
-`--node-config` writes the tracked node document and nothing else. Runtime commands read `deploy/nodes/$(hostname).json` and join it with topology; a machine with no document of its own has no role, so the topology file pulled last cannot give it one.
+`--node-config` writes the tracked node document and nothing else. On the machine that the document names, it also records the `architecture` of that machine. Runtime commands read `deploy/nodes/$(hostname).json` and join it with topology; a machine with no document of its own has no role, so the topology file pulled last cannot give it one.
 
 ---
 

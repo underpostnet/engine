@@ -16,6 +16,7 @@
 import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import { nodeCapabilitiesOf } from '@underpostnet/runtime/edge';
+import { ARCHITECTURES } from '../runtime/architecture.js';
 import { canonicalJson } from '../runtime/canonical-json.js';
 import { authorityFingerprint, bindingsOf, sshPublicKeyOf } from '../auth/policy.js';
 import { bootAdapterProblems, bootMachineProblems } from './boot-adapters.js';
@@ -89,7 +90,6 @@ const INTERFACE = /^[a-z][a-z0-9]{1,14}$/;
 const GPG_FINGERPRINT = /^[0-9A-F]{40}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
-const ARCHITECTURES = Object.freeze({ amd64: 'x86_64', arm64: 'aarch64' });
 
 const isIPv4 = (value) => isIP(`${value ?? ''}`) === 4;
 const httpsUrl = (value) => /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/\S*$/.test(`${value ?? ''}`);

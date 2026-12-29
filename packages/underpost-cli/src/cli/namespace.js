@@ -60,12 +60,15 @@ import {
   EDGE_NODES_PATH,
   nodeIdentityFactory,
   nodeInService,
+  readNodeConfig,
   readNodeConfigs,
   writeNodeIdentity,
 } from './wireguard.js';
 import { ENVIRONMENTS } from '../server/runtime/environment.js';
-import { clusterGroupsOf, readTopologyConf } from '../server/hypervisor/topology.js';
+import { clusterGroupsOf, hostNodeOf, readTopologyConf } from '../server/hypervisor/topology.js';
 import { withFleetDeclaration } from '../server/provisioning/baremetal-config.js';
+import { CLUSTER_GROUP_OF_ROLE } from '../server/provisioning/node-provisioning-spec.js';
+import { ARCHITECTURES } from '../server/runtime/architecture.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -155,6 +158,7 @@ const resource = ({
   secrets = [],
   deploySecret = null,
   hostPathData = false,
+  builtImages = false,
   data = '',
   label,
 }) =>
@@ -164,6 +168,7 @@ const resource = ({
     optional,
     install,
     hostPathData,
+    builtImages,
     data,
     workloads: Object.freeze(workloads),
     services: Object.freeze(services),
@@ -197,6 +202,8 @@ const resource = ({
  *   immutable Secret ({@link UnderpostNamespace.deploySecret}).
  * - `hostPathData`: it keeps its data on a static host path volume without node affinity, so it runs on one
  *   node ({@link UnderpostNamespace.podScheduling}).
+ * - `builtImages`: its pods run images this platform builds, so only on the nodes of their architecture
+ *   ({@link UnderpostNamespace.schedule}).
  * - `data`: what `install` does with the data of the resource in another namespace ({@link DATA_LIFECYCLES}).
  *   A migration of a resource without one cannot tell, so it refuses to delete its claims.
  * @memberof UnderpostNamespace
@@ -206,6 +213,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     role: 'workload',
     workloads: ['deployment:deploy-id'],
     deploySecret: { suffix: 'env', label: 'the application environment of the deploy' },
+    builtImages: true,
     data: 'reuse',
     label: 'the application workloads',
   }),
@@ -214,6 +222,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     optional: true,
     workloads: ['job:app=underpost-release'],
     deploySecret: { suffix: 'data-release', label: 'the data-release environment of the deploy' },
+    builtImages: true,
     label: 'the release Jobs',
   }),
   platform: resource({
@@ -929,12 +938,43 @@ const sectionOf = (sections, environment, deployId = '') => {
   return section.clusters[clusterId] ?? section;
 };
 
-/** The nodes of a node group: a VM has the name of its Kubernetes node, and a node record names its own. */
+/**
+ * The nodes of a node group, each with the record that names its architecture: a VM has the name of its Kubernetes node
+ * and the record of its hypervisor, and a node record names its own Kubernetes node.
+ */
 const groupNodesOf = (section, group) => {
   const members = section.groups[group] ?? [];
-  if (section.clusterId) return { members, nodes: members };
+  if (section.clusterId) return { members, nodes: members.map((name) => ({ name, record: hostNodeOf(name) })) };
   return { members, nodes: kubernetesNodesOf(members) };
 };
+
+/** Why a node record gives no architecture, and what does. */
+const architectureProblem = (record, node = '') =>
+  `${recordFile(record)} names no architecture: ` +
+  (node ? identifyCommand(record, node) : `give it "architecture" with ${Object.keys(ARCHITECTURES).join(' or ')}`);
+
+/**
+ * The architecture that a node record names.
+ * @param {string} record - A record of `engine-private/deploy/nodes`.
+ * @returns {string}
+ * @throws {Error} On a missing record, or one that names none.
+ * @memberof UnderpostNamespace
+ */
+export const architectureOf = (record) => {
+  const { role, architecture, kubernetesNodeName } = readNodeConfig(record);
+  if (!role) throw refusal(`${recordFile(record)} does not exist`);
+  if (!architecture) throw refusal(architectureProblem(record, kubernetesNodeName));
+  return architecture;
+};
+
+/** The architecture of the images an environment builds: the one of its control node. '' for one without that group. */
+const imageArchitectureOf = ({ groups }) => {
+  const [control] = groups[CLUSTER_GROUP_OF_ROLE.control] ?? [];
+  return control ? architectureOf(control) : '';
+};
+
+/** The nodes that a schedule leaves out, each with its architecture. */
+const skippedText = (skipped) => skipped.map(({ node, architecture }) => `${node} is ${architecture}`).join(', ');
 
 /** Why a node group names no node, and what gives it one. */
 const emptyGroupProblem = ({ environment, clusterId }, group) =>
@@ -960,6 +1000,9 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
     return {
       group,
       members: members.map((member) => {
+        // The record that names the architecture of the member: its own, or the one of the hypervisor of a VM.
+        const machine = section.clusterId ? hostNodeOf(member) : member;
+        const { architecture = '' } = records.find(({ nodeName }) => nodeName === machine) ?? {};
         const record = section.clusterId
           ? { nodeName: member, kubernetesNodeName: member, peerId: member }
           : records.find(({ nodeName }) => nodeName === member);
@@ -991,7 +1034,25 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
           );
         else if (!['Ready', 'unknown', 'commissioning'].includes(state))
           findings.push(finding('warning', 'node-not-ready', `node ${node} of the group ${group} is ${state}`));
-        return { record: member, kubernetesNode: node, state, ...(record ? { peerId: record.peerId } : {}) };
+        if (node && !architecture)
+          findings.push(
+            finding('error', 'architecture-missing', architectureProblem(machine, section.clusterId ? '' : node)),
+          );
+        else if (observed?.architecture && observed.architecture !== architecture)
+          findings.push(
+            finding(
+              'error',
+              'architecture-mismatch',
+              `node ${node} is ${observed.architecture}, and ${recordFile(machine)} says ${architecture}`,
+            ),
+          );
+        return {
+          record: member,
+          kubernetesNode: node,
+          architecture,
+          state,
+          ...(record ? { peerId: record.peerId } : {}),
+        };
       }),
     };
   });
@@ -1103,28 +1164,25 @@ const identifyCommand = (record, node = '<node>') =>
   `node bin namespace nodes identify ${record} --kubernetes-node ${node}`;
 
 /**
- * The Kubernetes nodes the records of a node group name, in order. A record in commissioning names none yet.
+ * The Kubernetes nodes the records of a node group name, in order, each with its record. A record in commissioning names
+ * none yet.
  * A record that does not exist, that names no Kubernetes node, or whose node another record also names refuses.
  */
 const kubernetesNodesOf = (members) => {
   const records = readNodeConfigs();
-  return [
-    ...new Set(
-      members.flatMap((member) => {
-        const record = records.find(({ nodeName }) => nodeName === member);
-        if (!record) throw refusal(`${EDGE_NODES_PATH}/${member}.json does not exist`);
-        if (!nodeInService(record)) return [];
-        if (!record.kubernetesNodeName)
-          throw refusal(`${EDGE_NODES_PATH}/${member}.json names no Kubernetes node: ${identifyCommand(member)}`);
-        const owners = records.filter(({ kubernetesNodeName }) => kubernetesNodeName === record.kubernetesNodeName);
-        if (owners.length > 1)
-          throw refusal(
-            `${owners.map(({ nodeName }) => nodeName).join(' and ')} name one Kubernetes node: ${record.kubernetesNodeName}`,
-          );
-        return [record.kubernetesNodeName];
-      }),
-    ),
-  ];
+  return members.flatMap((member) => {
+    const record = records.find(({ nodeName }) => nodeName === member);
+    if (!record) throw refusal(`${EDGE_NODES_PATH}/${member}.json does not exist`);
+    if (!nodeInService(record)) return [];
+    if (!record.kubernetesNodeName)
+      throw refusal(`${EDGE_NODES_PATH}/${member}.json names no Kubernetes node: ${identifyCommand(member)}`);
+    const owners = records.filter(({ kubernetesNodeName }) => kubernetesNodeName === record.kubernetesNodeName);
+    if (owners.length > 1)
+      throw refusal(
+        `${owners.map(({ nodeName }) => nodeName).join(' and ')} name one Kubernetes node: ${record.kubernetesNodeName}`,
+      );
+    return [{ name: record.kubernetesNodeName, record: member }];
+  });
 };
 
 /**
@@ -1239,7 +1297,17 @@ const scheduleOf = (params) => {
     return { ...UnderpostNamespace.API.schedule(params), error: '' };
   } catch (error) {
     if (!error.expected) throw error;
-    return { resource: params.resource, group: '', mode: '', members: [], nodes: [], source: '', error: error.message };
+    return {
+      resource: params.resource,
+      group: '',
+      mode: '',
+      members: [],
+      nodes: [],
+      architecture: '',
+      skipped: [],
+      source: '',
+      error: error.message,
+    };
   }
 };
 
@@ -1360,6 +1428,7 @@ const nodeRecord = ({ metadata, spec, status }) => ({
   roles: Object.keys(metadata.labels ?? {})
     .filter((label) => label.startsWith('node-role.kubernetes.io/'))
     .map((label) => label.split('/')[1]),
+  architecture: status?.nodeInfo?.architecture ?? '',
   taints: (spec?.taints ?? []).map(({ key, value = '', effect }) => ({ key, value, effect })),
   unschedulable: spec?.unschedulable === true,
 });
@@ -1737,7 +1806,9 @@ class UnderpostNamespace {
      */
     ingressPeers(deployId, { environment = 'production', path = CLUSTER_CONF_PATH } = {}) {
       const section = sectionOf(readClusterConf(path), environment, deployId);
-      return section.clusterId ? groupNodesOf(section, section.scheduling.platform.group).nodes : null;
+      return section.clusterId
+        ? groupNodesOf(section, section.scheduling.platform.group).nodes.map(({ name }) => name)
+        : null;
     },
 
     /**
@@ -1880,9 +1951,12 @@ class UnderpostNamespace {
      * @param {string} [params.path]
      * @param {Object} [params.sections] - A target placement.
      * @returns {{resource:string, category:string, profile:string, group:string, mode:string,
-     *   members:string[], nodes:string[], source:string}} `nodes` is empty where the scheduler places the
-     *   pods; `source` names the option or the configuration key of the rule.
-     * @throws {Error} When a group has no member in service, or a member no single Kubernetes node.
+     *   members:string[], nodes:string[], architecture:string, skipped:Array<{node:string, architecture:string}>,
+     *   source:string}} `nodes` is empty where the scheduler places the pods; `architecture` is the one of the
+     *   images a resource with `builtImages` runs, and `skipped` the nodes of its group with another one; `source`
+     *   names the option or the configuration key of the rule.
+     * @throws {Error} When a group has no member in service or none of the architecture, or a member no single
+     *   Kubernetes node or no architecture.
      * @memberof UnderpostNamespace
      */
     schedule({
@@ -1898,7 +1972,8 @@ class UnderpostNamespace {
       if (!NAMESPACE_RESOURCES[id])
         throw refusal(`${id} is not a placed resource: ${Object.keys(NAMESPACE_RESOURCES).join(', ')}`);
       const env = environmentOf({ environment, options });
-      const section = sectionOf(sections ?? readClusterConf(path), env, deployId);
+      const configured = sections ?? readClusterConf(path);
+      const section = sectionOf(configured, env, deployId);
       const category = categoryOf(id);
       const answer = (fields) => ({
         resource: id,
@@ -1908,6 +1983,8 @@ class UnderpostNamespace {
         mode: SCHEDULER,
         members: [],
         nodes: [],
+        architecture: '',
+        skipped: [],
         source: '',
         ...fields,
       });
@@ -1919,13 +1996,27 @@ class UnderpostNamespace {
       if (mode === SCHEDULER) return answer({ source });
       if (!section.groups[group]?.length)
         throw refusal(`${source} places ${category} on the node group ${group}: ${emptyGroupProblem(section, group)}`);
-      const { members, nodes } = groupNodesOf(section, group);
-      if (!nodes.length)
+      const { members, nodes: placed } = groupNodesOf(section, group);
+      if (!placed.length)
         throw refusal(
           `${source} places ${category} on the node group ${group}, whose members are all in commissioning: ` +
             `${members.join(', ')}`,
         );
-      return answer({ group, mode, members, nodes, source });
+      const architecture = NAMESPACE_RESOURCES[id].builtImages
+        ? imageArchitectureOf(environmentSectionOf(configured, env))
+        : '';
+      const skipped = architecture
+        ? placed
+            .map(({ name, record }) => ({ node: name, architecture: architectureOf(record) }))
+            .filter((node) => node.architecture !== architecture)
+        : [];
+      const nodes = placed.map(({ name }) => name).filter((name) => !skipped.some(({ node }) => node === name));
+      if (!nodes.length)
+        throw refusal(
+          `${source} places ${category} on the node group ${group}, and its images are ${architecture}: ` +
+            `${skippedText(skipped)}`,
+        );
+      return answer({ group, mode, members, nodes, architecture, skipped, source });
     },
 
     /**
@@ -1939,10 +2030,18 @@ class UnderpostNamespace {
      * @memberof UnderpostNamespace
      */
     workloadNodes({ deployId, nodes: named = [], ...params }) {
-      const { nodes: placed } = UnderpostNamespace.API.schedule({ ...params, resource: 'workloads', deployId });
+      const {
+        nodes: placed,
+        architecture,
+        skipped,
+      } = UnderpostNamespace.API.schedule({ ...params, resource: 'workloads', deployId });
       const outside = placed.length ? named.filter((node) => !placed.includes(node)) : [];
+      const foreign = skipped.filter(({ node }) => outside.includes(node));
       if (outside.length)
-        throw refusal(`${outside.join(', ')} is no workload node of ${deployId}: ${placed.join(', ')}`);
+        throw refusal(
+          `${outside.join(', ')} is no workload node of ${deployId}: ${placed.join(', ')}` +
+            `${foreign.length ? `. Its images are ${architecture}: ${skippedText(foreign)}` : ''}`,
+        );
       const nodes = named.length ? named : placed;
       if (!nodes.length) throw refusal(`the placement of ${deployId} names no workload node: name one in the command`);
       return nodes;
@@ -3306,9 +3405,10 @@ class UnderpostNamespace {
     /**
      * The node groups of an environment against the node registry and the live cluster: each member with
      * its record, its Kubernetes node, the connection of its peer and the state of its node, and the
-     * findings: an empty group the scheduling uses, a missing record, a record without a Kubernetes node,
-     * two records with one node, a node the cluster lacks or that is not Ready, and a live node no record
-     * names, with the record that can name it. Reads only.
+     * findings: an empty group the scheduling uses, a missing record, a record without a Kubernetes node or an
+     * architecture, or with another architecture than its live node, two records with one node, a node the
+     * cluster lacks or that is not Ready, and a live node no record names, with the record that can name it.
+     * Reads only.
      * @param {{environment?:string, options?:Object, path?:string}} [params]
      * @returns {Promise<{environment:string, reachable:boolean, groups:Object[], findings:Object[]}>}
      * @memberof UnderpostNamespace
@@ -3347,14 +3447,15 @@ class UnderpostNamespace {
 
     /**
      * Records the Kubernetes node of a node record, after a check that the cluster of the environment has
-     * it, when the cluster answers. A dry run writes nothing; an apply backs up the record, then replaces it.
+     * it, and the architecture of the live node, when the cluster answers. A dry run writes nothing; an apply
+     * backs up the record, then replaces it.
      * @param {Object} params
      * @param {string} params.record - A record of `engine-private/deploy/nodes`.
      * @param {string} params.kubernetesNode
      * @param {boolean} [params.apply]
      * @param {Object} [params.options]
-     * @returns {Promise<{record:string, file:string, from:string, to:string, checked:boolean, applied:boolean,
-     *   backup:string}>}
+     * @returns {Promise<{record:string, file:string, from:string, to:string, architecture:{from:string, to:string},
+     *   checked:boolean, applied:boolean, backup:string}>}
      * @throws {Error} On a missing record, an invalid name, a node another record names, or a node the
      *   cluster lacks.
      * @memberof UnderpostNamespace
@@ -3378,20 +3479,24 @@ class UnderpostNamespace {
       );
       if (twin) throw refusal(`${recordFile(twin.nodeName)} already names the node ${kubernetesNode}`);
       const live = await liveNodes(params);
-      if (live && !live.some(({ name }) => name === kubernetesNode))
+      const observed = live?.find(({ name }) => name === kubernetesNode);
+      if (live && !observed)
         throw refusal(`The cluster has no node ${kubernetesNode}: it has ${live.map(({ name }) => name).join(', ')}`);
+      const architecture = { from: current.architecture, to: observed?.architecture || current.architecture };
+      const changed = current.kubernetesNodeName !== kubernetesNode || architecture.from !== architecture.to;
       const result = {
         record,
         file: recordFile(record),
         from: current.kubernetesNodeName,
         to: kubernetesNode,
+        architecture,
         checked: Boolean(live),
-        applied: apply && current.kubernetesNodeName !== kubernetesNode,
+        applied: apply && changed,
         backup: '',
       };
       if (result.applied) {
         result.backup = backupFile(result.file);
-        writeNodeIdentity(identity);
+        writeNodeIdentity({ ...identity, architecture: architecture.to });
       }
       return result;
     },
@@ -3868,6 +3973,9 @@ const resolveDetailText = ({
               ['node group', `${scheduling.group}, ${scheduling.mode} (${scheduling.source})`],
               ['group members', scheduling.members.map(recordFile).join(', ')],
               ['Kubernetes nodes', scheduling.nodes.join(', ')],
+              ...(scheduling.skipped.length
+                ? [['skipped nodes', `${skippedText(scheduling.skipped)}: the images are ${scheduling.architecture}`]]
+                : []),
             ]
           : [['nodes', nodeChain(scheduling)]]),
       [
@@ -4037,12 +4145,14 @@ const profileText = ({ id, origin, file, namespaces, scheduling }) =>
 const nodesText = ({ environment, reachable, groups }) =>
   [
     `Node groups of ${environment}${reachable ? '' : ' (the cluster was not read: node states unknown)'}`,
-    `${'GROUP'.padEnd(12)} ${'RECORD'.padEnd(28)} ${'KUBERNETES NODE'.padEnd(28)} ${'STATE'.padEnd(10)} PEER`,
+    `${'GROUP'.padEnd(12)} ${'RECORD'.padEnd(28)} ${'KUBERNETES NODE'.padEnd(28)} ${'ARCH'.padEnd(6)} ` +
+      `${'STATE'.padEnd(10)} PEER`,
     ...groups.flatMap(({ group, members }) =>
       members.length
         ? members.map(
-            ({ record, kubernetesNode, state, peer }) =>
-              `${group.padEnd(12)} ${record.padEnd(28)} ${(kubernetesNode || '-').padEnd(28)} ${state.padEnd(10)} ${peer}`,
+            ({ record, kubernetesNode, architecture, state, peer }) =>
+              `${group.padEnd(12)} ${record.padEnd(28)} ${(kubernetesNode || '-').padEnd(28)} ` +
+              `${(architecture || '-').padEnd(6)} ${state.padEnd(10)} ${peer}`,
           )
         : [`${group.padEnd(12)} -`],
     ),
@@ -4055,10 +4165,11 @@ const nodesAuditText = ({ environment, reachable, findings }) =>
     ...findingLines(findings, '  no finding'),
   ].join('\n');
 
-const identifyText = ({ file, from, to, checked, applied, backup }) =>
+const identifyText = ({ file, from, to, architecture, checked, applied, backup }) =>
   [
-    `${file}: kubernetesNodeName ${from || '-'} → ${to}${checked ? '' : ' (the cluster was not read: not checked)'}`,
-    from === to
+    `${file}: kubernetesNodeName ${from || '-'} → ${to}, architecture ${architecture.from || '-'} → ` +
+      `${architecture.to || '-'}${checked ? '' : ' (the cluster was not read: not checked)'}`,
+    from === to && architecture.from === architecture.to
       ? 'Nothing to change.'
       : applied
         ? `Written; the previous record is ${backup}.`

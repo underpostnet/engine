@@ -36,8 +36,8 @@ const onboardingOf = (value) => {
 };
 
 /**
- * The node documents with the provisioning section that puts one live node in the MAAS inventory. A node that has its
- * section keeps it.
+ * The node documents with the architecture and the provisioning section that put one live node in the MAAS inventory. A
+ * node that has its section keeps it.
  * @param {{nodes: object[], onboarding: {nodeId: string, architecture: string}, controller: string,
  *   inService: Function}} params - `controller`: the MAAS controller; `inService`: true for a node the fleet uses.
  * @returns {object[]}
@@ -52,11 +52,10 @@ const onboardedNodesOf = ({ nodes, onboarding: { nodeId, architecture }, control
   if (nodeId === controller) refuse('it is the MAAS controller, which holds no machine record');
   if (node.role === 'hub') refuse('a hub is outside the management network');
   if (!inService(node)) refuse(`it is a node to commission: use baremetal ${nodeId} --maas-reconcile`);
-  const held = node.provisioning?.machine?.architecture;
-  if (held && held !== architecture) refuse(`its node document says ${held}, not ${architecture}`);
-  if (node.provisioning) return nodes;
-  const provisioning = { machine: { macAddresses: [], architecture }, disk: {}, network: {} };
-  return nodes.map((entry) => (entry === node ? { ...entry, provisioning } : entry));
+  if (node.architecture && node.architecture !== architecture)
+    refuse(`its node document says ${node.architecture}, not ${architecture}`);
+  const provisioning = node.provisioning ?? { machine: { macAddresses: [] }, disk: {}, network: {} };
+  return nodes.map((entry) => (entry === node ? { ...entry, architecture, provisioning } : entry));
 };
 
 /** The MAC addresses of a MAAS machine. */
@@ -67,11 +66,12 @@ const machineMacsOf = (machine) =>
 
 /**
  * The MAAS command that makes the record of a machine which MAAS never installs.
- * @param {{name: string, macAddress: string, architecture?: string, mode?: 'onboard'|'commission'}} params
+ * @param {{name: string, macAddress: string, architecture: string, mode?: 'onboard'|'commission'}} params -
+ *   `architecture`: as MAAS names it.
  * @returns {string}
  * @memberof MaasInventory
  */
-const machineCreateCommandOf = ({ name, macAddress, architecture = ARCHITECTURES.amd64, mode = 'onboard' }) =>
+const machineCreateCommandOf = ({ name, macAddress, architecture, mode = 'onboard' }) =>
   `machines create architecture=${architecture} mac_addresses=${macAddress} hostname=${name} ` +
   `power_type=manual ${MACHINE_RECORDS[mode].option}`;
 
@@ -80,15 +80,16 @@ const machineCreateCommandOf = ({ name, macAddress, architecture = ARCHITECTURES
  * so the records come before MAAS reads the VMs. A VM that was made again keeps its record: a record whose MAC is gone
  * makes MAAS delete the VM of that name. A VM that MAAS commissions gets a new record: LXD refuses MAAS the deletion of
  * the VM itself.
- * @param {{vms: Array<{name: string, macAddress: string}>, machines: object[]}} params - `machines`: `machines read`.
+ * @param {{vms: Array<{name: string, macAddress: string}>, machines: object[], architecture: string}} params -
+ *   `machines`: `machines read`; `architecture`: the one of the hypervisor.
  * @returns {string[]}
  * @memberof MaasInventory
  */
-const vmRecordCommandsOf = ({ vms, machines }) =>
+const vmRecordCommandsOf = ({ vms, machines, architecture }) =>
   vms.flatMap(({ name, macAddress }) => {
     const holdsMac = (machine) => machineMacsOf(machine).includes(macOf(macAddress));
     const held = machines.find(holdsMac) ?? machines.find(({ hostname }) => hostname === name);
-    const create = machineCreateCommandOf({ name, macAddress });
+    const create = machineCreateCommandOf({ name, macAddress, architecture: ARCHITECTURES[architecture] });
     if (!held) return [create];
     if (held.pod && held.status_name !== 'Deployed') return [`machine delete ${held.system_id}`, create];
     if (holdsMac(held)) return [];
@@ -118,7 +119,7 @@ const fleetInventoryOf = ({ nodes, topology, deployment }) => {
         addressSource: declared ? 'node-document' : address ? 'wireguard-peer' : '',
         macAddresses: node.provisioning.machine?.macAddresses ?? [],
         maasSystemId: node.provisioning.machine?.maasSystemId ?? '',
-        architecture: node.provisioning.machine?.architecture ?? '',
+        architecture: node.architecture ?? '',
         workflow: node.provisioning.workflow ?? '',
         workflowStatus: node.provisioning.workflowStatus ?? '',
       };
@@ -302,9 +303,7 @@ const inventoryPlanOf = ({
     problems.push(`${entry.nodeId} is ${entry.architecture}, its workflow profile ${entry.workflow} is ${profiled}`);
   const architecture = ARCHITECTURES[profiled || entry.architecture];
   if (!architecture)
-    problems.push(
-      `${entry.nodeId} names no architecture: give provisioning.machine.architecture or a workflow profile`,
-    );
+    problems.push(`${entry.nodeId} names no architecture: its node document or its workflow profile gives it`);
   if (entry.nodeId.includes('.'))
     problems.push(
       `${entry.nodeId} is no MAAS hostname: MAAS reads the part after a dot as a domain. Rename the node first`,

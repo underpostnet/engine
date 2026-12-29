@@ -102,7 +102,7 @@ describe('the workload nodes of a deployment', () => {
   });
 
   it('refuses a deployment whose pods the scheduler places, until the command names a node', () => {
-    vi.spyOn(Underpost.namespace, 'schedule').mockReturnValue({ nodes: [] });
+    vi.spyOn(Underpost.namespace, 'schedule').mockReturnValue({ nodes: [], skipped: [] });
     const of = (nodes) => Underpost.namespace.workloadNodes({ deployId: 'dd-lab', nodes });
     expect(() => of()).toThrow('the placement of dd-lab names no workload node');
     expect(of(['n'])).toEqual(['n']);
