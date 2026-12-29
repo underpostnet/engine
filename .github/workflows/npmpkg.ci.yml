@@ -1,6 +1,6 @@
 name: CI | Publish npm repository package
-# The public chain, in one run: pwa-microservices-template, then each engine-*, its package repository and the
-# organization mirror. Each step needs the success of the one before it. A push to master publishes what a merged pull
+# The public chain, in one run: pwa-microservices-template, then the npm packages, each engine-*, its package repository
+# and the organization mirrors. Each step needs the success of the one before it. A push to master publishes what a merged pull
 # request brought; template-deploy and release --deploy dispatch it for any other update. A CD runs only for the
 # deploy_id a dispatch names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
 on:
@@ -186,6 +186,21 @@ jobs:
     uses: ./.github/workflows/ghpkg.ci.yml
     with:
       source: pwa-microservices-template
+      change_summary: ${{ needs.pwa-microservices-template.outputs.change_summary }}
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      GIT_EMAIL: ${{ secrets.GIT_EMAIL }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+
+  # The suites of the template cover the code of the packages too: its gate comes first.
+  packages:
+    needs: pwa-microservices-template
+    if: ${{ !cancelled() && needs.pwa-microservices-template.result == 'success' }}
+    name: npm packages
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packages.ci.yml
+    with:
       change_summary: ${{ needs.pwa-microservices-template.outputs.change_summary }}
     secrets:
       GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}

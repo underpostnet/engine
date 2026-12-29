@@ -1,0 +1,141 @@
+name: CI | Packages repository
+# The source of the npm packages underpost, @underpostnet/runtime and @underpostnet/pwa-builder: export them from this
+# checkout, test them alone, push underpostnet/underpost and its organization mirror. npmpkg.ci.yml calls it. A v* tag
+# on that repository publishes them. A repository that does not exist is skipped, so its creation is the opt-in.
+on:
+  workflow_call:
+    inputs:
+      change_summary:
+        type: string
+        default: ''
+    secrets:
+      GIT_AUTH_TOKEN:
+        required: true
+      GIT_EMAIL:
+        required: true
+      MIRROR_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      change_summary:
+        description: 'Change summary to commit: its JSON, or a plain message'
+        required: false
+        default: ''
+permissions: {}
+jobs:
+  configuration:
+    if: github.repository == 'underpostnet/engine'
+    name: Resolve the packages repository
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.repository.outputs.configured }}
+    steps:
+      - name: Check that the repository exists
+        id: repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          configured=true
+          if ! gh api "repos/$GITHUB_REPOSITORY_OWNER/underpost" --silent 2>/dev/null; then
+            configured=false
+            echo "::notice::$GITHUB_REPOSITORY_OWNER/underpost does not exist: its build is skipped. Create the repository to add it."
+          fi
+          echo "configured=$configured" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: configuration
+    if: needs.configuration.outputs.configured == 'true'
+    name: Build, test and push underpost
+    runs-on: ubuntu-latest
+    # Pushes run with GIT_AUTH_TOKEN; the job token only reads this repository.
+    permissions:
+      contents: read
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Resolve the change summary
+        env:
+          # Never interpolated into the script: a change summary is free text, which a shell
+          # expansion would corrupt or execute.
+          CHANGE_SUMMARY: ${{ inputs.change_summary }}
+        run: node bin release --change-summary --fallback "Update packages" --github-env
+
+      - name: Set git global credentials
+        env:
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          GITHUB_EMAIL: ${{ secrets.GIT_EMAIL }}
+        run: |
+          : "${GITHUB_EMAIL:?the GIT_EMAIL Actions secret is not set}"
+          git config --global credential.helper ""
+          git config --global user.name "$GITHUB_USERNAME"
+          git config --global user.email "$GITHUB_EMAIL"
+
+      - name: Build the packages repository
+        id: packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          node bin package --export underpost --out ../underpost
+          cd ..
+          node engine/bin clone --bare underpostnet/underpost
+          cd underpost
+          rm -rf ./.git
+          mv ../underpost.git ./.git
+          git init
+          git add .
+          # export.json names the engine commit and the run: alone it is no change of the packages.
+          if git diff --cached --quiet -- . ':(exclude)export.json'; then
+            echo "[INFO] No package changes to publish; the tests run, the push is skipped."
+          else
+            git commit -m "$CHANGE_MESSAGE"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The gate of the packages: their suites, then their tarballs in an empty project. No token here.
+      - name: Test the packages repository
+        run: |
+          set -euo pipefail
+          git clone --quiet ../underpost ../packages-gate
+          cd ../packages-gate
+          npm ci
+          npm test
+          mkdir ../packages-install
+          npm pack --workspaces --pack-destination ../packages-install
+          cd ../packages-install
+          npm install --prefix . ./*.tgz
+          ./node_modules/.bin/underpost --version
+
+      - name: Push the packages repository
+        if: steps.packages.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+        run: |
+          cd ../underpost
+          node ../engine/bin push . underpostnet/underpost
+
+  mirror:
+    needs: build
+    name: Organization mirror
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mirror-to-org.yml
+    with:
+      repos: underpost
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}

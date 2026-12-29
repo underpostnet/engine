@@ -54,10 +54,12 @@ describeInEngine('the public chain', () => {
     'merged-pull-request': gate,
     'pwa-microservices-template': template,
     'template-package': templatePackage,
+    packages: npmPackages,
     engines,
   } = jobs('npmpkg.ci.yml');
   const engine = jobs('engine.ci.yml');
   const packages = jobs('ghpkg.ci.yml');
+  const packagesRepository = jobs('packages.ci.yml');
 
   it('starts on a push to master and on dispatch, never on a pull request', () => {
     expect(triggers(npmpkg)).to.deep.equal(['push', 'workflow_dispatch']);
@@ -84,12 +86,19 @@ describeInEngine('the public chain', () => {
   });
 
   it('runs each link only after the success of the one before it', () => {
-    for (const job of [templatePackage, engines]) {
+    for (const job of [templatePackage, npmPackages, engines]) {
       expect(job.needs).to.equal('pwa-microservices-template');
       expect(job.if).to.equal("${{ !cancelled() && needs.pwa-microservices-template.result == 'success' }}");
     }
     expect(engines.uses).to.equal('./.github/workflows/engine.ci.yml');
     expect(templatePackage.uses).to.equal('./.github/workflows/ghpkg.ci.yml');
+    expect(npmPackages.uses).to.equal('./.github/workflows/packages.ci.yml');
+    expect(packagesRepository.build.needs).to.equal('configuration');
+    expect(packagesRepository.mirror).to.deep.include({
+      needs: 'build',
+      uses: './.github/workflows/mirror-to-org.yml',
+      with: { repos: 'underpost' },
+    });
     expect(engine.build.needs).to.equal('configuration');
     expect(engine.package).to.deep.include({ needs: 'build', uses: './.github/workflows/ghpkg.ci.yml' });
     expect(packages.publish.needs).to.equal('configuration');
@@ -120,6 +129,24 @@ describeInEngine('the public chain', () => {
       expect(Object.keys(test), tree).to.deep.equal(['name', 'run']);
       expect(test.run.trim().split('\n').at(-1)).to.equal('node packages/underpost-cli/bin test --no-coverage');
     }
+  });
+
+  it('pushes the packages repository only after its suites and an install of its tarballs pass', () => {
+    const { steps } = packagesRepository.build;
+    const [build, test, push] = steps.slice(-3);
+    expect([build, test, push].map(({ name }) => name)).to.deep.equal([
+      'Build the packages repository',
+      'Test the packages repository',
+      'Push the packages repository',
+    ]);
+    expect(steps.filter(({ run = '' }) => /bin push\b|git push/.test(run))).to.deep.equal([push]);
+    expect(push.if).to.equal(`steps.${build.id}.outputs.changed == 'true'`);
+    expect(build.run).to.include('node bin package --export underpost --out ../underpost');
+    expect(Object.keys(test)).to.deep.equal(['name', 'run']);
+    const commands = ['npm ci', 'npm test', 'npm pack --workspaces', 'npm install --prefix . ./*.tgz'];
+    const positions = commands.map((command) => test.run.indexOf(command));
+    expect(positions).to.deep.equal([...positions].sort((a, b) => a - b));
+    expect(positions).to.not.include(-1);
   });
 
   it('stops at the first gate command that fails, and tests a clone of the commit to push', () => {

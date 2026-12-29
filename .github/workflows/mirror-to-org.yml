@@ -1,6 +1,6 @@
 name: CI | Mirror to organization
-# Force-syncs a package repository into the organization. ghpkg.ci.yml calls it after its push, so a mirror never
-# copies a state whose build has not finished. A repository the organization does not hold is skipped.
+# Force-syncs a package repository into the organization. packages.ci.yml and ghpkg.ci.yml call it after their push, so a
+# mirror never copies a state whose build has not finished. A repository the organization does not hold is skipped.
 on:
   workflow_call:
     inputs:
@@ -31,7 +31,7 @@ jobs:
         id: plan
         env:
           REQUESTED: ${{ inputs.repos }}
-          DEFAULT_REPOS: ${{ vars.MIRROR_REPOS || 'pwa-microservices-template-ghpkg engine-ghpkg-cyberia' }}
+          DEFAULT_REPOS: ${{ vars.MIRROR_REPOS || 'underpost pwa-microservices-template-ghpkg engine-ghpkg-cyberia' }}
         run: |
           set -euo pipefail -f
           repos=()
