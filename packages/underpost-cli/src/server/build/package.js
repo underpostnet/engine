@@ -12,6 +12,7 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { runCommandSync, shellExec } from '../runtime/process.js';
+import { importProvider } from '../runtime/provider.js';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { CLI_ROOT, workspaceRootFactory } from '../runtime/environment.js';
 import { requireWorkspaceModule } from '../runtime/workspace-contract.js';
@@ -624,7 +625,11 @@ const importPackageNameFactory = (specifier = '') => {
  * @memberof PackageBuilder
  */
 const importMetafileFactory = async ({ root, entryPoints }) => {
-  const esbuild = await import('esbuild');
+  const esbuild = await importProvider({
+    feature: 'the package analysis',
+    name: 'esbuild',
+    load: () => import('esbuild'),
+  });
   const entries = entryPoints.flatMap((pattern) => fs.globSync(pattern, { cwd: root }));
   const { metafile } = await esbuild.build({
     absWorkingDir: nodePath.resolve(root),

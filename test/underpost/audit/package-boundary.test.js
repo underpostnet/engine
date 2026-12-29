@@ -19,7 +19,6 @@ const COMPUTED = {
     'packages/underpost-cli/src/cli/event.js',
     'packages/underpost-cli/src/server/build/package.js',
     'packages/underpost-cli/src/server/runtime/conf.js',
-    'packages/underpost-cli/src/server/runtime/provider.js',
     'packages/underpost-cli/src/server/runtime/workspace-contract.js',
   ],
   'pwa-builder': ['packages/pwa-builder/src/builder-host.js'],
@@ -74,6 +73,20 @@ describe('package projection boundaries', () => {
           .map((specifier) => `${file}: ${specifier}`),
       );
     expect(offenders).to.deep.equal([]);
+  });
+
+  it('loads an optional package through the provider only, which names it when it is absent', () => {
+    for (const directory of ['packages/underpost-cli', 'packages/underpost-runtime']) {
+      const { peerDependencies } = fs.readJsonSync(nodePath.join(ROOT, directory, 'package.json'));
+      const offenders = fs
+        .globSync(`${directory}/{bin,src}/**/*.js`, { cwd: ROOT })
+        .flatMap((file) =>
+          [...fs.readFileSync(nodePath.join(ROOT, file), 'utf8').matchAll(/^.*(?:await|=>) import\('([^']+)'\)/gm)]
+            .filter(([line, specifier]) => peerDependencies[specifier] && !line.includes('load: () => import('))
+            .map(([, specifier]) => `${file}: ${specifier}`),
+        );
+      expect(offenders).to.deep.equal([]);
+    }
   });
 
   // A product repository publishes its root.

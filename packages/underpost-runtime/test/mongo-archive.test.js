@@ -77,9 +77,9 @@ describe('mongo-archive', () => {
     expect(await tap.end()).to.deep.equal(INVENTORY);
   });
 
-  it.skipIf(provider)('names the data services provider when bson is absent', async () => {
+  it.skipIf(provider)('names the package to install when bson is absent', async () => {
     const error = await inspectMongoArchive(Readable.from([archive()])).catch((caught) => caught);
-    expect(error.message).to.include('npm install mongoose bson');
+    expect(error.message).to.include("npm install -g 'bson@");
     expect(error).to.include({ code: 'ERR_UNDERPOST_PROVIDER', expected: true });
   });
 });

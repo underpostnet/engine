@@ -7,7 +7,7 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { loadProductCatalogs } from '@underpostnet/runtime/catalog';
-import { satisfiesRange } from '../release/release-manifest.js';
+import { satisfiesRange } from '@underpostnet/runtime/provider';
 import { workspaceRootFactory } from '../runtime/environment.js';
 
 /** The environment key that names the product contexts of a run: deploy ids, separated by commas. */

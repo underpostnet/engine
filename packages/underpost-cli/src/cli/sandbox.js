@@ -27,6 +27,7 @@ import { shellExec } from '../server/runtime/process.js';
 import { readNodeIdentity } from './wireguard.js';
 import Underpost from '../index.js';
 import { resourceRootFactory } from '../server/runtime/environment.js';
+import { importProvider } from '../server/runtime/provider.js';
 import dotenv from 'dotenv';
 import { writeEnv } from '@underpostnet/runtime/state';
 import { RUNTIME_STATUS } from '@underpostnet/runtime/status';
@@ -117,7 +118,11 @@ const field = (text, key) => {
  */
 const PROBES = Object.freeze({
   async mongodb({ address, localPort }) {
-    const { default: mongoose } = await import('mongoose');
+    const { default: mongoose } = await importProvider({
+      feature: 'the MongoDB check of the sandbox',
+      name: 'mongoose',
+      load: () => import('mongoose'),
+    });
     const client = new mongoose.mongo.MongoClient(`mongodb://${address}:${localPort}/?directConnection=true`, {
       serverSelectionTimeoutMS: PROBE_TIMEOUT_MS,
       connectTimeoutMS: PROBE_TIMEOUT_MS,

@@ -21,9 +21,14 @@ or above the working directory. The scripts and manifest templates a command run
 | Mandatory | `@underpostnet/runtime`, `axios`, `commander`, `dotenv`, `fs-extra`, `ignore-walk`, `js-yaml`, `shelljs` |
 
 The optional providers are peer dependencies that npm does not install. Every subpath imports with no provider. A
-command that needs one loads it with its first operation. When it is absent, the command stops with a capability
-error (`ERR_UNDERPOST_PROVIDER`) that names the feature, the package, the range of this manifest and the install
-command:
+command that needs one loads it with its first operation: from the installation of the CLI, else from the global npm
+root. When it is absent or out of range, the command stops with a capability error (`ERR_UNDERPOST_PROVIDER`) and
+prints the install command. Run it, then run the first command again:
+
+```text
+[provider] the client bundle needs @underpostnet/pwa-builder ^4.5.0 (not installed). Install globally, then run the
+command again: npm install -g '@underpostnet/pwa-builder@^4.5.0'
+```
 
 | Provider                | Packages                                         | Commands                                          |
 | ----------------------- | ------------------------------------------------ | ------------------------------------------------- |

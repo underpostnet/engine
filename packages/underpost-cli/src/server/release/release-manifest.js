@@ -6,6 +6,8 @@
  * @namespace ReleaseManifest
  */
 
+import { satisfiesRange, versionParts } from '@underpostnet/runtime/provider';
+
 /** The format of a release manifest. */
 const RELEASE_MANIFEST_SCHEMA = 1;
 
@@ -27,39 +29,6 @@ const RELEASE_MANIFEST_FIELDS = Object.freeze([
   'complete',
   'missing',
 ]);
-
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
-
-const parts = (version) => {
-  const match = VERSION.exec(`${version}`);
-  return match ? match.slice(1, 4).map(Number) : null;
-};
-
-const compare = (a, b) => a.reduce((order, value, index) => order || Math.sign(value - b[index]), 0);
-
-/**
- * Whether a version satisfies a range: `x.y.z`, `=x.y.z`, `^x.y.z`, `~x.y.z` or `>=x.y.z`. Any other range fails
- * closed.
- * @param {string} version
- * @param {string} range
- * @returns {boolean}
- * @memberof ReleaseManifest
- */
-const satisfiesRange = (version, range) => {
-  const have = parts(version);
-  const match = /^(\^|~|>=|=)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(`${range}`.trim());
-  if (!have || !match) return false;
-  const want = parts(match[2]);
-  const [operator = '='] = [match[1]];
-  if (operator === '=') return compare(have, want) === 0 && `${version}` === match[2];
-  if (compare(have, want) < 0) return false;
-  if (operator === '>=') return true;
-  if (operator === '~') return have[0] === want[0] && have[1] === want[1];
-  // Caret: the first non-zero part stays.
-  if (want[0] > 0) return have[0] === want[0];
-  if (want[1] > 0) return have[0] === 0 && have[1] === want[1];
-  return have[0] === 0 && have[1] === 0 && have[2] === want[2];
-};
 
 /**
  * The compatibility checks of a package set: each dependency and peer dependency of a set member on another member,
@@ -149,7 +118,7 @@ const releaseManifestProblems = (manifest) => {
   if (problems.length > 0) return problems;
   if (manifest.schemaVersion !== RELEASE_MANIFEST_SCHEMA) problems.push(`schema ${manifest.schemaVersion} is unknown`);
   for (const [name, entry] of Object.entries(manifest.packages)) {
-    if (!parts(entry.version)) problems.push(`${name}: "${entry.version}" is not a version`);
+    if (!versionParts(entry.version)) problems.push(`${name}: "${entry.version}" is not a version`);
     if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(`${entry.integrity}`)) problems.push(`${name}: no sha512 integrity`);
   }
   for (const [deployId, image] of Object.entries(manifest.images))
@@ -171,5 +140,4 @@ export {
   compatibilityChecks,
   releaseManifestFactory,
   releaseManifestProblems,
-  satisfiesRange,
 };

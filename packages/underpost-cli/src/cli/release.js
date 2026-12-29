@@ -14,6 +14,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { shellExec } from '../server/runtime/process.js';
+import { importProvider } from '../server/runtime/provider.js';
 import { pbcopy } from '../server/ops/clipboard.js';
 import { cloneRepository, commitChanges, pullRepository, pushRepository } from '@underpostnet/runtime/git';
 import { discardChanges } from '../server/git/git.js';
@@ -726,7 +727,11 @@ class UnderpostRelease {
         logger.info(`bumpp would update ${pendingCanonicalFiles.length} canonical file(s).`);
         for (const file of pendingCanonicalFiles) console.log(`  ${file}`);
       } else {
-        const { versionBump } = await import('bumpp');
+        const { versionBump } = await importProvider({
+          feature: 'the version bump',
+          name: 'bumpp',
+          load: () => import('bumpp'),
+        });
         const bumppResult = await versionBump({
           release: newVersion,
           files: canonicalVersionFiles,

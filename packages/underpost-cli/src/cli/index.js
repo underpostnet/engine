@@ -10,10 +10,10 @@ import {
   deployEnvFactory,
   enterWorkspace,
   executionContextFactory,
-  getNpmRootPath,
   loadCliEnv,
 } from '../server/runtime/environment.js';
 import { routeLogsToStderr } from '@underpostnet/runtime/logging';
+import { npmGlobalRoot } from '@underpostnet/runtime/process';
 import { isOciRuntime } from '@underpostnet/runtime/status';
 import { COMMIT_TYPES } from '../server/release/commit-message.js';
 import { registerDomainCommand } from './domains.js';
@@ -861,7 +861,7 @@ program
   .description('Displays the root path of the npm installation.')
   .action((options, command) => {
     const context = executionContextFactory({ projectDir: command.optsWithGlobals().projectDir });
-    console.log(options.json ? JSON.stringify(context, null, 2) : getNpmRootPath());
+    console.log(options.json ? JSON.stringify(context, null, 2) : npmGlobalRoot());
   });
 
 program

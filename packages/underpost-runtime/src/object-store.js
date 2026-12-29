@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import nodePath from 'node:path';
 import fs from 'fs-extra';
+import { runtimeProvider } from './provider.js';
 import { readZipEntry } from './zip.js';
 import { downloadToFile } from './http.js';
 import { errorStatus, withRetry } from './retry.js';
@@ -88,15 +89,14 @@ let cloudinarySdk;
  */
 export async function cloudinaryClient() {
   const config = cloudinaryConfig();
-  if (!cloudinarySdk)
-    try {
-      cloudinarySdk = (await import('cloudinary')).v2;
-    } catch (error) {
-      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-      throw Object.assign(new Error('The Cloudinary object store needs its provider: npm install cloudinary jszip'), {
-        expected: true,
-      });
-    }
+  cloudinarySdk ??= (
+    await runtimeProvider.importProvider({
+      feature: 'the Cloudinary object store',
+      name: 'cloudinary',
+      needs: ['cloudinary', 'jszip'],
+      load: () => import('cloudinary'),
+    })
+  ).v2;
   cloudinarySdk.config(config);
   return cloudinarySdk;
 }
