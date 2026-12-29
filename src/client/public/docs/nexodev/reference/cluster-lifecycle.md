@@ -65,8 +65,7 @@ Three sources declare a target. No command reads a target from a workflow file.
 A CD workflow is a generated projection of that declaration. `template-deploy --cd` and `ssh-deploy` resolve
 `--deploy-id` in the configuration and the catalog (`packages/underpost-cli/src/server/release/deployment-target.js`),
 then check the workflow against the contract of the target. The resolver refuses a deployment the configuration
-does not hold, an absent workflow and a workflow that breaks the contract. Each workflow checks its inputs again
-before a job reaches the host.
+does not hold, an absent workflow and a workflow that breaks the contract.
 
 | Deploy ID      | CD workflow               | Lifecycle                                    | Image build                                        |
 | -------------- | ------------------------- | -------------------------------------------- | -------------------------------------------------- |
@@ -76,14 +75,15 @@ before a job reaches the host.
 | `dd-static`    | `engine-static.cd.yml`    | generic                                      | `project-hook` (`src/projects/static/image`)       |
 | `dd-cyberia`   | `engine-cyberia.cd.yml`   | product (`capabilities.cdWorkflow`, scripts) | `project-hook` (staged engine and content sources) |
 
-One operation runs for each request. The flags select it; `--sync` and `--init` cannot be combined. A workflow job
-runs `deploy/target.sh <deploy-id> <operation>` on the host.
+One operation runs for each deployment. The flags select it; `--sync` and `--init` cannot be combined. The host runs it
+with `deploy/target.sh <deploy-id> <operation>`. A CD workflow runs none of them: it asks for the plan of a private
+release.
 
-| Flag     | Operation         | Runner                         | Effect                                                                                                                                                                                                   |
-| -------- | ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| none     | `deploy`          | `run deploy --deployment <id>` | Reconciles the colour of one verified deployment with its descriptor. It builds nothing, pulls no source, makes no descriptor and changes no route. The dispatch names the deployment (`deployment_id`). |
-| `--sync` | `sync-and-deploy` | `run sync`                     | Makes a deployment descriptor, reconciles the host and the configuration, deploys the colour that is not routed, waits until it is ready and promotes it. It refuses a target that routes no colour.     |
-| `--init` | `init`            | `run sync --init`              | The first deployment: the same stages as a sync, with the pod count of the rollout profile. It refuses a target that routes a colour, and it resets nothing.                                             |
+| Flag     | Operation         | Runner                         | Effect                                                                                                                                                                                               |
+| -------- | ----------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none     | `deploy`          | `run deploy --deployment <id>` | Reconciles the colour of one verified deployment with its descriptor. It builds nothing, pulls no source, makes no descriptor and changes no route.                                                  |
+| `--sync` | `sync-and-deploy` | `run sync`                     | Makes a deployment descriptor, reconciles the host and the configuration, deploys the colour that is not routed, waits until it is ready and promotes it. It refuses a target that routes no colour. |
+| `--init` | `init`            | `run sync --init`              | The first deployment: the same stages as a sync, with the pod count of the rollout profile. It refuses a target that routes a colour, and it resets nothing.                                         |
 
 The operations have distinct meanings:
 
@@ -138,8 +138,8 @@ A generic target has no code and no script of its own. Its only file is its CD w
   command for a production target: the catalog and the deployment give them. `REPLICAS=<n>` passes `--replicas <n>`.
 
 `dd-core`, `dd-prototype`, `dd-test` and `dd-static` are generic targets. Only a product whose catalog declares
-`capabilities.cdWorkflow` owns lifecycle scripts (`deploy/dd-cyberia`). Its workflow runs each operation through
-`deploy/target.sh` too, and takes the same inputs.
+`capabilities.cdWorkflow` owns lifecycle scripts (`deploy/dd-cyberia`). Its workflow has the same text and the same
+inputs as a generic one.
 
 ```bash
 node bin release --generic-target dd-shop --dry-run   # the plan: create, update or unchanged
@@ -219,22 +219,18 @@ plan. They select no deployment operation.
 
 The table shows the positional paths that earlier versions took, and the command that replaces each one.
 
-| Earlier command                               | Command                                                                                         |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `template-deploy sync-engine-cyberia`         | `template-deploy --cd --deploy-id dd-cyberia --sync`                                            |
-| `template-deploy init-engine-core`            | `template-deploy --cd --deploy-id dd-core --init`                                               |
-| `template-deploy sync-engine-cyberia --build` | `template-deploy --cd --deploy-id dd-cyberia --sync --build-bundle`                             |
-| `template-deploy --deploy --plan-id <id>`     | `template-deploy --deploy-plan --plan-id <id>`                                                  |
-| `ssh-deploy engine-core`                      | `ssh-deploy --deploy-id dd-core --deployment <id>`                                              |
-| `ssh-deploy sync-engine-core`                 | `ssh-deploy --deploy-id dd-core --sync`                                                         |
-| `ssh-deploy init-engine-core`                 | `ssh-deploy --deploy-id dd-core --init`                                                         |
-| `template-deploy --plan --environment <e>`    | `template-deploy --plan --env <e>`                                                              |
-| `promote dd-core,production,2`                | `promote --deploy-id dd-core --env production --traffic <colour>`                               |
-| `promote dd,production`                       | `promote --all --env production --traffic <colour>`                                             |
-| `instance-promote dd-cyberia,mmo-server`      | `instance-promote --deploy-id dd-cyberia --instance-id mmo-server --env <e> --traffic <colour>` |
-| `instance dd-cyberia,mmo-server,3`            | `instance --deploy-id dd-cyberia --instance-id mmo-server --env <e> --replicas 3`               |
-| `sync --deploy-id dd-core --dev`              | `sync --deploy-id dd-core --env development`                                                    |
-| `sync --deploy-id dd-core --build`            | `sync --deploy-id dd-core --env <e> --render-only --replicas <n>`                               |
+| Earlier command                            | Command                                                                                         |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `template-deploy sync-engine-cyberia`      | `template-deploy --cd --deploy-id dd-cyberia`                                                   |
+| `template-deploy --deploy --plan-id <id>`  | `template-deploy --deploy-plan --plan-id <id>`                                                  |
+| `ssh-deploy sync-engine-core`              | `ssh-deploy --deploy-id dd-core`                                                                |
+| `template-deploy --plan --environment <e>` | `template-deploy --plan --env <e>`                                                              |
+| `promote dd-core,production,2`             | `promote --deploy-id dd-core --env production --traffic <colour>`                               |
+| `promote dd,production`                    | `promote --all --env production --traffic <colour>`                                             |
+| `instance-promote dd-cyberia,mmo-server`   | `instance-promote --deploy-id dd-cyberia --instance-id mmo-server --env <e> --traffic <colour>` |
+| `instance dd-cyberia,mmo-server,3`         | `instance --deploy-id dd-cyberia --instance-id mmo-server --env <e> --replicas 3`               |
+| `sync --deploy-id dd-core --dev`           | `sync --deploy-id dd-core --env development`                                                    |
+| `sync --deploy-id dd-core --build`         | `sync --deploy-id dd-core --env <e> --render-only --replicas <n>`                               |
 
 ---
 
@@ -382,8 +378,7 @@ node bin new ws chat --deploy-id dd-my-app --host www.my-app.com --paths /,/admi
 When `--deploy-id dd-my-app` is used with `--cluster`, the engine creates:
 
 - Config directory: `./engine-private/conf/dd-my-app/`
-- CI workflow: `.github/workflows/engine-my-app.ci.yml`, from `engine-test.ci.yml`, when it does not exist
-- CD workflow: `.github/workflows/engine-my-app.cd.yml`, from `engine-test.cd.yml`, when it does not exist
+- CD workflow: `.github/workflows/engine-my-app.cd.yml`, from `deploy/lib/generic/cd-workflow.yml`, when it does not exist
 - Conf manifest: `underpost.config.dd-my-app.js`, regenerated on each run
 - Appends `dd-my-app` to `./engine-private/deploy/dd.routes`
 
@@ -517,18 +512,16 @@ not use. The procedure is in [the development lifecycle](../../underpost/lab-not
 
 **Publish mode** publishes `master`. It pushes `engine-private` to its private repository and the engine,
 then dispatches `npmpkg.ci.yml`, which builds `pwa-microservices-template` and then every
-`engine-<conf-id>` CI. It requests no CD.
+`engine-<conf-id>` ([the public chain](../how-to/release-through-public-integration.md#the-public-chain)). It requests
+no CD.
 
-`--cd --deploy-id <id>` adds one CD request. After its build, the engine CI of that deployment dispatches its CD
-workflow with one [deployment operation](#deployment-targets-and-operations): `--sync` or `--init`. A deploy of a
-verified deployment publishes nothing: it is an `ssh-deploy --deployment <id>`. A build or a push that fails
-dispatches no CD.
+`--cd --deploy-id <id>` adds one CD request: after the build of its engine, the CD asks the control node for the plan of
+a private release. A build or a push that fails dispatches no CD.
 
 ```bash
 node bin run template-deploy                                      # pipeline only, no CD
-node bin run template-deploy --cd --deploy-id dd-cyberia --sync   # pipeline, then sync-and-deploy
-node bin run template-deploy --cd --deploy-id dd-core --init      # pipeline, then init
-node bin run template-deploy --cd --deploy-id dd-core --sync --dry-run   # prints each step, changes nothing
+node bin run template-deploy --cd --deploy-id dd-cyberia          # pipeline, then the CD request
+node bin run template-deploy --cd --deploy-id dd-core --dry-run   # prints each step, changes nothing
 ```
 
 It stops on any branch other than the default branch, and it refuses an `engine-private` origin that
@@ -550,19 +543,17 @@ node bin run template-deploy --pr --issue underpostnet/cyberia-server#45 --keep-
 [source release](../explanation/source-releases.md) plan. `--deploy-plan` checks a validation deployment of a
 stored plan; it is not the `deploy` operation.
 
-| Option              | Description                                                                                              |
-| ------------------- | -------------------------------------------------------------------------------------------------------- |
-| `--cd`              | Publish mode: requests a CD of `--deploy-id` after the build; takes `--deploy-id`                        |
-| `--deploy-id <id>`  | With `--cd`: the runtime deployment; with `--plan` or `--deploy-plan`: the deploy id of the plan         |
-| `--sync`            | With `--cd`: the `sync-and-deploy` operation; not with `--init`                                          |
-| `--init`            | With `--cd`: the `init` operation; not with `--sync`                                                     |
-| `--build-bundle`    | With `--cd`: builds the client bundle of `--deploy-id` on this host and publishes it before the dispatch |
-| `--from-n-commit`   | Publish mode: how many latest commits the change summary covers (default: 1)                             |
-| `--pr`              | Pull request mode; takes no CD, target, operation or stored plan option                                  |
-| `--issue <ref>`     | With `--pr`: the open Issue, `123`, `owner/repo#123` or its URL                                          |
-| `--keep-issue-open` | With `--pr`: `Refs` instead of `Closes`, for one step of a development                                   |
-| `--dry-run`         | Publish mode: prints each push and each dispatch, sends none. With `--pr`: reads GitHub, writes nothing  |
-| `--force`           | Replaces a remote branch only while it holds what the checkout last fetched (lease)                      |
+| Option              | Description                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `--cd`              | Publish mode: requests a CD of `--deploy-id` after the build; takes `--deploy-id`                       |
+| `--deploy-id <id>`  | With `--cd`: the runtime deployment; with `--plan` or `--deploy-plan`: the deploy id of the plan        |
+| `--branch <branch>` | With `--cd`: the release channel of the private sources the plan pins (default `main`)                  |
+| `--from-n-commit`   | Publish mode: how many latest commits the change summary covers (default: 1)                            |
+| `--pr`              | Pull request mode; takes no CD, target, operation or stored plan option                                 |
+| `--issue <ref>`     | With `--pr`: the open Issue, `123`, `owner/repo#123` or its URL                                         |
+| `--keep-issue-open` | With `--pr`: `Refs` instead of `Closes`, for one step of a development                                  |
+| `--dry-run`         | Publish mode: prints each push and each dispatch, sends none. With `--pr`: reads GitHub, writes nothing |
+| `--force`           | Replaces a remote branch only while it holds what the checkout last fetched (lease)                     |
 
 ---
 
@@ -635,40 +626,30 @@ so the value is held once and the flag follows the command being driven.
 
 **Command:** `node bin run ssh-deploy --deploy-id <id> [options]`
 
-The CD-only dispatch. It dispatches the CD workflow of one deployment with one
-[deployment operation](#deployment-targets-and-operations): its jobs reach the host over SSH and run the host
-script of the operation. It pushes no source and no configuration, and it builds nothing. It takes no positional
-path and no `--cd`.
+The CD-only dispatch. It dispatches the CD workflow of one deployment, which asks the control node for the plan of a
+private release and stops there. The operator approves the plan and continues with the private release. It pushes no
+source and no configuration, and it builds nothing. It takes no positional path and no `--cd`.
 
 ```bash
-node bin run ssh-deploy --deploy-id dd-cyberia --deployment <id>          # deploy: one verified deployment
-node bin run ssh-deploy --deploy-id dd-cyberia --sync                      # sync-and-deploy
-node bin run ssh-deploy --deploy-id dd-core --init                         # init
-node bin run ssh-deploy --deploy-id dd-core --sync --dry-run               # prints the dispatch, sends nothing
+node bin run ssh-deploy --deploy-id dd-cyberia                             # the plan of the channel main
+node bin run ssh-deploy --deploy-id dd-core --branch release/next          # the plan of another channel
+node bin run ssh-deploy --deploy-id dd-core --dry-run                      # prints the dispatch, sends nothing
 ```
 
 The workflow runs in the workload source repository (`engine-<conf-id>`), on the default branch that the
 repository reports. Each request starts a new run and prints its URL. A workload source repository receives its CD
 workflow from the build pipeline, so a change to that workflow needs one `template-deploy` before `ssh-deploy`
 can use it. Before the request, and also with `--dry-run`, `ssh-deploy` reads that workflow file on the default
-branch. It refuses a dispatch the file does not take: no file, no manual dispatch, a missing input (a workflow
-published before the `deployment_id` input included), or a value that a choice input does not take. The refusal
-names the repository to publish. An empty input is not sent: the workflow takes its default.
+branch. It refuses a dispatch the file does not take: no file, no manual dispatch, a missing input, or a value that a
+choice input does not take. The refusal names the repository to publish.
 
-The instance CDs `cyberia-client.cd.yml` and `cyberia-server.cd.yml` are not deployment targets: they declare no
-`deploy_id`, so `ssh-deploy` never dispatches them. Each one sends one signed `deploy-instance` request to the
-executor of the host, with the CD account of its repository. The executor runs `deploy/<project>/deploy.sh` of the
-instance family the request names, which deploys it from its deployment descriptor with `run instance --deployment`
-and promotes it with `run instance-promote --deployment`. The binding of the account names the instance family it may
-deploy (`instanceIds`) and the one executor action it may request.
+An instance family has no CD workflow of its own: the release group of its deployment delivers it.
 
-| Option              | Description                                                                                           |
-| ------------------- | ----------------------------------------------------------------------------------------------------- |
-| `--deploy-id <id>`  | The runtime deployment; required                                                                      |
-| `--deployment <id>` | The verified deployment a `deploy` reconciles; required by `deploy`, refused by the other operations  |
-| `--sync`            | The `sync-and-deploy` operation; not with `--init`                                                    |
-| `--init`            | The `init` operation; not with `--sync`                                                               |
-| `--dry-run`         | Prints the target, the operation, the repository, the workflow, the ref and the inputs; sends nothing |
+| Option              | Description                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| `--deploy-id <id>`  | The runtime deployment; required                                                       |
+| `--branch <branch>` | The release channel of the private sources the plan pins (default `main`)              |
+| `--dry-run`         | Prints the target, the repository, the workflow, the ref and the inputs; sends nothing |
 
 ---
 
@@ -1831,9 +1812,9 @@ The result:
 
 ## GitHub Actions failure propagation
 
-A CD workflow sends one signed request to the executor of the host (`packages/underpost-cli/bin/request.js`). The
-executor runs the deploy script of the request and returns its exit code in the result. The request client exits with
-that code, so the job step fails with the script.
+A CD workflow sends one signed request to the executor of the host (`packages/underpost-cli/bin/request.js`): the plan
+of a private release. The request client exits with 1 when the control node made no plan, so the job step fails. It
+prints no output of the host. A deploy script runs later, in the release of the operator.
 
 Each deploy script starts with `set -euo pipefail`. A root step uses `as_root` (`deploy/lib/config.sh`): under the
 executor it runs the command directly, and for an operator it runs it through `sudo -n`.
@@ -1863,10 +1844,8 @@ set -e in the deploy script
     ↓ (script exits non-zero)
 executor of the host
     ↓ (the result carries the exit code)
-bin/request.js
-    ↓ (exits with the code)
-GitHub Actions job
-    ↓ (workflow step fails)
+node bin private-release deploy
+    ↓ (the release records the failure)
 ```
 
 If one link drops the exit code, the chain fails silently above it. The fail-fast `shellExec` closes the bottom link;

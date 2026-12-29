@@ -93,7 +93,7 @@ Nothing is reconstructed from a commit subject.
 CHANGE_SUMMARY=$(node bin release --change-summary --fallback "Update repository")
 CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
 git commit -m "$CHANGE_MESSAGE"
-node bin github dispatch underpostnet/engine engine-core.ci.yml --input change_summary="$CHANGE_SUMMARY"
+node bin github dispatch underpostnet/engine engine.ci.yml --input engine=engine-core --input change_summary="$CHANGE_SUMMARY"
 ```
 
 Without a received summary, `--change-summary` summarizes the commits after `--since <revision>`, as
@@ -124,6 +124,9 @@ job `merged-pull-request` asks GitHub for the merged pull request of the pushed 
 message never decides the run. A direct push, such as `release --deploy` or the publish mode of
 `template-deploy`, publishes through the dispatch its sender makes. The push summary covers the commits
 after `github.event.before`, so a squash, a merge commit and a rebase each give their own entries.
+
+The same run then builds each engine, its package repository and its organization mirror: see
+[Release through public integration](../how-to/release-through-public-integration.md#the-public-chain).
 
 ## Trace records
 

@@ -139,8 +139,8 @@ A service never shares a key, an account or a session with a person or another s
 2. The authority binds it with `--privilege executor` and the grants the service needs, in one signed revision:
 
    ```bash
-   node bin auth users add service:cd --node localhost.localdomain --user underpost-cd --privilege executor \
-     --ssh-key underpost-cd.pub --grant workload-operator --scope deployIds=dd-core --scope environments=production
+   node bin auth users add service:cd-engine-core --node localhost.localdomain --user cd-engine-core \
+     --privilege executor --ssh-key cd-engine-core.pub --grant private-release-operator --scope deployIds=dd-core
    ```
 
 3. Commit and push `engine-private`, then `node bin wireguard --sync`. Reconcile makes the account when it is missing,
@@ -151,12 +151,11 @@ A service never shares a key, an account or a session with a person or another s
    (`SSH_HOST`, `SSH_PORT`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_KNOWN_HOSTS` with the pinned host key of the node):
 
    ```bash
-   node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --user underpost-cd --key key \
-     --known-hosts known_hosts --action deploy-target \
-     --args '{"deployId":"dd-core","operation":"sync-deploy","deploymentId":"","environment":"production"}'
+   node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --user cd-engine-core --key key \
+     --known-hosts known_hosts --deploy-id dd-core --branch main
    ```
 
-A login with that key runs only the executor: `ssh underpost-cd@node id` prints the refusal of the executor, and a PTY
+A login with that key runs only the executor: `ssh cd-engine-core@node id` prints the refusal of the executor, and a PTY
 or a forwarding is refused.
 
 ## Converge and confirm the fleet

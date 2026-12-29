@@ -417,8 +417,9 @@ The node must hold `private-release-build`, which its node document assigns to a
 `underpost-build` binding of the build node grants `private-release-build-agent` for that node and deploy id. Root on
 the control node holds its key. The manifest-signing key never leaves the control node. The control node imports its own image with the same checks and no connection. Each stage after `approve` runs with `--expect-plan <digest>`, which refuses a plan that is not the approved one.
 
-`node packages/underpost-cli/bin/request.js` sends one request with `ssh` and `ssh-keygen` only, so a CI runner sends
-it from a sparse checkout: `--host --port --user --key --known-hosts --action --args '<json>'`.
+`node packages/underpost-cli/bin/request.js` asks for the plan of one private release, with `ssh` and `ssh-keygen` only,
+so a CI runner sends it from a sparse checkout: `--host --port --user --key --known-hosts --deploy-id --branch`. It
+prints the result, the request id and the release id, and no word of the host.
 
 ## Fleet reconcile
 
@@ -455,14 +456,14 @@ converged only when `PermitRootLogin` is `forced-commands-only`.
 
 Each automation that runs a protected operation has its own principal, Unix account and key:
 
-| Principal                        | Account and node                             | Key lives                           | Sends                              |
-| -------------------------------- | -------------------------------------------- | ----------------------------------- | ---------------------------------- |
-| `service:fleet-sync`             | root of each fleet node                      | `/root/.ssh` of the workstation     | the fleet sync, `release-deploy`   |
-| `service:cd-<repository>`        | `cd-<repository>` on the control node        | the `SSH_PRIV_KEY` secret of the CD | `deploy-target`, `deploy-instance` |
-| `service:event-dispatcher`       | `underpost-event` on each node it repairs    | the home of `underpost-event`       | `cli`, `diagnose`, `probe`         |
-| `service:backup`                 | `underpost-backup` on the control node       | the Secret of the backup CronJob    | `cli` (`db … --export`)            |
-| `service:egress-guard`           | `underpost-egress` on the hub                | the Secret of the vultr CronJob     | `egress` only                      |
-| `service:private-release-runner` | `private-release-runner` on the control node | `/root/.ssh` of the workstation     | `private-release`                  |
+| Principal                        | Account and node                             | Key lives                           | Sends                            |
+| -------------------------------- | -------------------------------------------- | ----------------------------------- | -------------------------------- |
+| `service:fleet-sync`             | root of each fleet node                      | `/root/.ssh` of the workstation     | the fleet sync, `release-deploy` |
+| `service:cd-<repository>`        | `cd-<repository>` on the control node        | the `SSH_PRIV_KEY` secret of the CD | `private-release`, stage `plan`  |
+| `service:event-dispatcher`       | `underpost-event` on each node it repairs    | the home of `underpost-event`       | `cli`, `diagnose`, `probe`       |
+| `service:backup`                 | `underpost-backup` on the control node       | the Secret of the backup CronJob    | `cli` (`db … --export`)          |
+| `service:egress-guard`           | `underpost-egress` on the hub                | the Secret of the vultr CronJob     | `egress` only                    |
+| `service:private-release-runner` | `private-release-runner` on the control node | `/root/.ssh` of the workstation     | `private-release`                |
 
 Only the control node holds a GitHub credential: the release read credential in
 `/etc/underpost/secrets/github/release-read` (root, mode 600), a fine-grained token that reads the private
@@ -478,7 +479,8 @@ private workload and product repositories only. `bin/build --conf`, `bin/build -
 The event dispatcher runs as `underpost-event`, never root; its token reaches it in a root-only `EnvironmentFile`. A
 CronJob that sends requests mounts only the Secret of its own job (`underpost-cron-<job>-ssh-key`), sourced from the
 host configuration of root (`UNDERPOST_CRON_<JOB>_SSH_KEY`), and mounts no ServiceAccount token. A CD workflow sends
-one `deploy-target` or `deploy-instance` request with `bin/request.js`; its job token only reads its repository. Each
+one `private-release` request for the stage `plan` with `bin/request.js`; its job token only reads its repository. A
+plan changes nothing: `approve` needs a `user:` principal, and each later stage needs the approved digest. Each
 GitHub repository has its own CD principal. `node bin release --deployment-inventory` derives each one from
 `dd.routes` and the deploy configuration: its repository, workflow, executor action, node, operations and least grants.
 It exits with an error when a route, an instance or a host-secret workflow has no complete entry, or when a CD job

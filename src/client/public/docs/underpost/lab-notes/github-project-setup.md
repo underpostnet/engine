@@ -209,13 +209,13 @@ rewrites only that block on a repeated run.
 Secrets: **Settings** → **Secrets and variables** → **Actions**. Distribute them with
 `underpost secret rotate` ([Rotating GitHub Actions secrets](../../nexodev/how-to/manage-secrets-with-sops.md#rotating-github-actions-secrets)).
 
-| Secret                                                                    | Used by                                   | Needs                                                                                         |
-| ------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `GIT_AUTH_TOKEN`                                                          | `npmpkg`, `ghpkg`, `engine-*` CI, publish | Contents write on the template, `engine-*` and ghpkg repositories; Actions write on `engine`. |
-| `GIT_EMAIL`                                                               | CI commits                                | The commit email.                                                                             |
-| `NPM_TOKEN`                                                               | `publish.ci.yml`                          | Publish rights on the packages.                                                               |
-| `SSH_HOST`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_PORT`, `SSH_KNOWN_HOSTS` | `engine-*.cd.yml`, `cyberia-*.cd.yml`     | The executor of the deploy host: the CD account of the repository, its key and the host key.  |
-| `DOCKER_HUB_USERNAME`, `DOCKER_HUB_ACCESS_TOKEN`                          | `docker-image*.ci.yml`                    | Push rights on the images.                                                                    |
+| Secret                                                                    | Used by                                          | Needs                                                                                                        |
+| ------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `GIT_AUTH_TOKEN`                                                          | `npmpkg`, `packages`, `engine`, `ghpkg`, publish | Contents write on the template, `underpost`, `engine-*` and ghpkg repositories; Actions write on `engine-*`. |
+| `GIT_EMAIL`                                                               | CI commits                                       | The commit email.                                                                                            |
+| `NPM_TOKEN`                                                               | `publish.ci.yml`, `publish.cyberia.ci.yml`       | Publish rights on the packages without a trusted publisher.                                                  |
+| `SSH_HOST`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_PORT`, `SSH_KNOWN_HOSTS` | `engine-*.cd.yml`                                | The executor of the deploy host: the CD account of the repository, its key and the host key.                 |
+| `DOCKER_HUB_USERNAME`, `DOCKER_HUB_ACCESS_TOKEN`                          | `docker-image*.ci.yml`                           | Push rights on the images.                                                                                   |
 
 The pull request workflows (`pull-request.ci.yml`, `coverall.ci.yml`) read no secret. They run with
 a read-only job token, so the code of a pull request reaches no credential.

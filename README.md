@@ -204,13 +204,13 @@ Operations should be inspectable before they mutate infrastructure. Commands tha
 
 Underpost separates the operator CLI from application building and runtime responsibilities.
 
-| Package / product        | Responsibility                                          |
-| ------------------------ | ------------------------------------------------------- |
-| `underpost`              | Infrastructure Core and operator CLI                    |
-| `@underpost/runtime`     | Shared runtime foundation                               |
-| `@underpost/pwa-builder` | Optional application and PWA build tooling              |
-| Product runtimes         | Independently owned application runtime implementations |
-| Application template     | Versioned project starter archive                       |
+| Package / product           | Responsibility                                          |
+| --------------------------- | ------------------------------------------------------- |
+| `underpost`                 | Infrastructure Core and operator CLI                    |
+| `@underpostnet/runtime`     | Shared runtime foundation                               |
+| `@underpostnet/pwa-builder` | Optional application and PWA build tooling              |
+| Product runtimes            | Independently owned application runtime implementations |
+| Application template        | Versioned project starter archive                       |
 
 Core orchestrates infrastructure and workloads through explicit interfaces. It does not need to import every product runtime or application build dependency.
 
