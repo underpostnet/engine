@@ -30,18 +30,6 @@ const CD_TOKEN_SCOPES = Object.freeze(['{}', '{"contents":"read"}']);
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
 
 /**
- * The deployment operation the operation flags select: `deploy` without a flag.
- * @param {{sync?: boolean, init?: boolean}} [flags]
- * @returns {string} The operation.
- * @throws {Error} When both flags are set.
- * @memberof DeploymentTarget
- */
-const deployOperationFactory = ({ sync = false, init = false } = {}) => {
-  if (sync && init) throw refusal('--sync and --init each select one operation: give one of them');
-  return sync ? 'sync-and-deploy' : init ? 'init' : 'deploy';
-};
-
-/**
  * The deployments the configuration of a checkout holds: each one has a `conf.server.json`.
  * @param {string} [root='.'] - The checkout.
  * @returns {string[]} Sorted deploy ids; empty when the checkout has no private configuration.
@@ -254,7 +242,6 @@ const assertWorkflowTakes = ({ target, repository, ref, source }) => {
 };
 
 export {
-  deployOperationFactory,
   CD_SECRETS,
   DEFAULT_RELEASE_BRANCH,
   TARGET_INPUTS,

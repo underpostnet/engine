@@ -778,7 +778,7 @@ class UnderpostRelease {
     },
 
     /**
-     * Runs the local equivalent of an engine-*.ci.yml GitHub Actions workflow.
+     * Runs the local equivalent of the build job of engine.ci.yml.
      *
      * Mirrors the CI pipeline locally:
      * 1. Loads production environment (for GITHUB_TOKEN / GITHUB_USERNAME).

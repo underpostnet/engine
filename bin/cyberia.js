@@ -7488,16 +7488,6 @@ try {
       }
     });
 
-  runner.command('deploy [id]').action((id) => {
-    if (!STACK_IMAGE_IDS.includes(id)) {
-      logger.error(`Invalid deploy id: ${id}. Must be one of: ${STACK_IMAGE_IDS.join(', ')}`);
-      process.exit(1);
-    }
-    runCommandSync('gh', ['workflow', 'run', `${id}.cd.yml`, '-R', `underpostnet/${id}`, '-f', 'job=deploy'], {
-      inherit: true,
-    });
-  });
-
   /** Runs one end-to-end suite of Cyberia against the running stack its environment names. */
   const runLiveSuite = (name, env) =>
     runUnderpostCommand(
@@ -7713,7 +7703,7 @@ try {
     fs.copyFileSync(`./src/client/public/docs/cyberia/explanation/${docs[name]}`, `${dir}/README.md`);
     for (const dockerfile of ['Dockerfile', 'Dockerfile.dev'])
       fs.copyFileSync(`./src/runtime/${name}/${dockerfile}`, `${dir}/${dockerfile}`);
-    for (const workflow of [`${name}.cd.yml`, `docker-image.${name}.ci.yml`, `docker-image.${name}.dev.ci.yml`])
+    for (const workflow of [`docker-image.${name}.ci.yml`, `docker-image.${name}.dev.ci.yml`])
       fs.copyFileSync(`./.github/workflows/${workflow}`, `${dir}/.github/workflows/${workflow}`);
   };
 

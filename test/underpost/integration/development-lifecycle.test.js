@@ -544,7 +544,6 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
       const result = await template({ pr: true, issue: '7' });
       expect(result.pullRequest.action).to.equal('created');
       expect(harness.ran('npm run security:secrets')).to.equal(true);
-      expect(harness.ran('pwa bundle push')).to.equal(false);
       expect(harness.ran('permissions share')).to.equal(false);
       expect(dispatches()).to.deep.equal([]);
       expect(hasRemoteBranch('master') && remoteHead('master')).to.equal(git(work, 'rev-parse', 'origin/master'));
@@ -559,7 +558,7 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
           '',
           'template-deploy --pr takes no --cd, --deploy-id',
         ],
-        [{ pr: true, issue: '7', sync: true }, '', 'template-deploy --pr takes no --sync'],
+        [{ pr: true, issue: '7', sync: true }, '', 'template-deploy takes no --sync'],
         [{ pr: true, issue: '7', deployPlan: true }, '', 'template-deploy --deploy-plan takes no --pr, --issue'],
         [{ issue: '7' }, '', 'take --pr'],
       ])
@@ -594,10 +593,10 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
         [{}, 'sync-engine-core', 'template-deploy takes no positional path ("sync-engine-core")'],
         [{ cd: true }, '', '--cd takes --deploy-id <id>'],
         [{ deployId: 'dd-core' }, '', '--deploy-id takes --cd'],
-        [{ cd: true, deployId: 'dd-core', sync: true, init: true }, '', '--sync and --init'],
-        [{ cd: true, deployId: 'engine-core', init: true }, '', 'Unknown deployment "engine-core"'],
-        [{ cd: true, deployId: 'dd-core' }, '', '--cd publishes the source, then releases it: give --sync or --init'],
-        [{ cd: true, deployId: 'dd-cyberia', sync: true }, '', 'Unknown deployment "dd-cyberia"'],
+        [{ branch: 'main' }, '', '--branch names the release channel of a CD: it takes --cd'],
+        [{ cd: true, deployId: 'dd-core', sync: true }, '', 'template-deploy takes no --sync'],
+        [{ cd: true, deployId: 'engine-core' }, '', 'Unknown deployment "engine-core"'],
+        [{ cd: true, deployId: 'dd-cyberia' }, '', 'Unknown deployment "dd-cyberia"'],
         [{ replicas: 2 }, '', 'template-deploy takes no --replicas'],
         [{ deploy: true, planId: 'p' }, '', 'template-deploy takes no --deploy'],
       ])
@@ -612,7 +611,6 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
       const result = await template({});
       expect(harness.ran('npm run security:secrets')).to.equal(true);
       expect(harness.ran('permissions share')).to.equal(true);
-      expect(harness.ran('pwa bundle push')).to.equal(false);
       expect(remoteHead('master')).to.equal(git(work, 'rev-parse', 'HEAD'));
       expect(privateHead()).to.equal(git(privateCheckout, 'rev-parse', 'HEAD'));
       const [dispatch, ...others] = dispatches();
@@ -624,54 +622,28 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
       expect(result.run.url).to.equal(`https://github.com/${REPOSITORY}/actions/runs/1`);
     });
 
-    it('sends the target and the operation of --cd to the build pipeline, and dispatches no CD itself', async () => {
+    it('sends the target of --cd to the build pipeline, and dispatches no CD itself', async () => {
       publishable();
-      await expect(template({ cd: true, deployId: 'dd-core' })).rejects.toThrow(
-        '--cd publishes the source, then releases it: give --sync or --init',
-      );
-      for (const [flags, operation] of [
-        [{ sync: true }, 'sync-and-deploy'],
-        [{ init: true }, 'init'],
-      ]) {
-        const { target } = await template({ cd: true, deployId: 'dd-core', ...flags });
-        expect(target).to.include({ deployId: 'dd-core', deployConfId: 'engine-core', operation });
-        const dispatch = dispatches().at(-1);
-        expect(dispatch.url).to.equal(`/repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`);
-        expect(dispatch.body.inputs).to.deep.include({
-          deploy_id: 'dd-core',
-          deploy_conf_id: 'engine-core',
-          deploy_operation: operation,
-        });
-      }
-      expect(dispatches()).to.have.length(2);
-      expect(dispatches().some(({ url }) => url.includes('.cd.yml'))).to.equal(false);
-    });
-
-    it('publishes the client bundle of the target before the dispatch with --build-bundle', async () => {
-      publishable();
-      await template({ cd: true, deployId: 'dd-core', sync: true, buildBundle: true });
-      expect(harness.count('pwa bundle push --deploy-id dd-core')).to.equal(1);
-      await expect(template({ buildBundle: true })).rejects.toThrow('--build-bundle takes --cd --deploy-id <id>');
+      const { target } = await template({ cd: true, deployId: 'dd-core', branch: 'release/next' });
+      expect(target).to.include({ deployId: 'dd-core', deployConfId: 'engine-core', branch: 'release/next' });
+      const [dispatch, ...others] = dispatches();
+      expect(others).to.deep.equal([]);
+      expect(dispatch.url).to.equal(`/repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`);
+      expect(dispatch.body.inputs).to.deep.include({ deploy_id: 'dd-core', release_branch: 'release/next' });
     });
 
     it('prints a dry run of the publication and changes nothing', async () => {
       const published = publishable();
-      const result = await template({ cd: true, deployId: 'dd-core', sync: true, buildBundle: true, dryRun: true });
+      const result = await template({ cd: true, deployId: 'dd-core', dryRun: true });
       expect(result).to.deep.include({ mode: 'publish', dryRun: true, repository: REPOSITORY, branch: 'master' });
-      expect(result.target.inputs).to.deep.equal({
-        deploy_id: 'dd-core',
-        deploy_conf_id: 'engine-core',
-        deploy_operation: 'sync-and-deploy',
-        deployment_id: '',
-      });
+      expect(result.target.inputs).to.deep.equal({ deploy_id: 'dd-core', release_branch: 'main' });
       const printed = vi.mocked(console.log).mock.calls.flat().join('\n');
       for (const line of [
         'publish master of underpostnet/engine',
         'underpostnet/engine-private, underpostnet/engine',
-        'pwa bundle push --deploy-id dd-core',
         'npmpkg.ci.yml of underpostnet/engine on master',
-        'deploy_id=dd-core deploy_conf_id=engine-core deploy_operation=sync-and-deploy',
-        'dd-core sync-and-deploy: engine-core.ci.yml dispatches engine-core.cd.yml after its build',
+        'deploy_id=dd-core release_branch=main',
+        'the private release plan of dd-core: the build of engine-core dispatches engine-core.cd.yml',
         'Dry run: nothing was scanned, pushed or dispatched.',
       ])
         expect(printed).to.include(line);
@@ -685,15 +657,15 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
       const dispatchRoute = `POST /repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`;
       github.state.failures[dispatchRoute] = {
         status: 422,
-        body: { message: 'Unexpected inputs provided: ["deploy_id", "deploy_operation"]' },
+        body: { message: 'Unexpected inputs provided: ["deploy_id", "release_branch"]' },
       };
-      const message = await refusalOf(() => template({ cd: true, deployId: 'dd-core', sync: true }));
+      const message = await refusalOf(() => template({ cd: true, deployId: 'dd-core' }));
       expect(message).to.include('The publication is complete');
       expect(message).to.include('The dispatch of npmpkg.ci.yml failed');
       const published = { engine: remoteHead('master'), private: privateHead() };
       expect(published.engine).to.equal(git(work, 'rev-parse', 'HEAD'));
       delete github.state.failures[dispatchRoute];
-      const { run } = await template({ cd: true, deployId: 'dd-core', sync: true });
+      const { run } = await template({ cd: true, deployId: 'dd-core' });
       expect(run.runId).to.be.a('number');
       expect({ engine: remoteHead('master'), private: privateHead() }).to.deep.equal(published);
     });
@@ -727,30 +699,23 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
 
     it('dispatches the CD workflow of the target alone, on the default branch of its repository', async () => {
       const published = remoteHead('master');
-      const deployment = 'dep-20261207T000000000Z-abcdef';
-      for (const [flags, operation, more] of [
-        [{ deployment }, 'deploy', { deployment_id: deployment }],
-        [{ sync: true }, 'sync-and-deploy', {}],
-        [{ init: true }, 'init', {}],
-      ]) {
-        const result = await sshDeploy({ deployId: 'dd-core', ...flags });
-        expect(result).to.deep.include({ dryRun: false, repository: CD_REPOSITORY, ref: 'main' });
-        const dispatch = dispatches().at(-1);
-        expect(dispatch.url).to.equal(`/repos/${CD_REPOSITORY}/actions/workflows/engine-core.cd.yml/dispatches`);
-        expect(dispatch.body).to.deep.equal({
-          ref: 'main',
-          inputs: { deploy_id: 'dd-core', deploy_conf_id: 'engine-core', deploy_operation: operation, ...more },
-          return_run_details: true,
-        });
-      }
-      expect(github.writes()).to.have.length(3);
+      const result = await sshDeploy({ deployId: 'dd-core', branch: 'release/next' });
+      expect(result).to.deep.include({ dryRun: false, repository: CD_REPOSITORY, ref: 'main' });
+      const [dispatch] = dispatches();
+      expect(dispatch.url).to.equal(`/repos/${CD_REPOSITORY}/actions/workflows/engine-core.cd.yml/dispatches`);
+      expect(dispatch.body).to.deep.equal({
+        ref: 'main',
+        inputs: { deploy_id: 'dd-core', release_branch: 'release/next' },
+        return_run_details: true,
+      });
+      expect(github.writes()).to.have.length(1);
       expect(harness.calls).to.deep.equal([]);
       expect(remoteHead('master')).to.equal(published);
       expect(git(work, 'rev-parse', 'HEAD')).to.not.equal(published);
     });
 
     it('reads the workflow of the repository on its default branch before each request', async () => {
-      await sshDeploy({ deployId: 'dd-core', sync: true });
+      await sshDeploy({ deployId: 'dd-core' });
       const reads = github.requests.filter(({ method }) => method === 'GET').map(({ url }) => url);
       expect(reads).to.deep.equal([
         `/repos/${CD_REPOSITORY}`,
@@ -766,25 +731,25 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
           earlier,
           'engine-core.cd.yml of underpostnet/engine-core on main does not take this dispatch: it has no input deploy_id',
         ],
-        [cdWorkflow({ operations: ['deploy'] }), 'deploy_operation takes deploy, not sync-and-deploy'],
+        [cdWorkflow({ deployIds: ['dd-test'] }), 'deploy_id takes dd-test, not dd-core'],
         [undefined, 'underpostnet/engine-core has no engine-core.cd.yml on main. Publish engine-core'],
       ]) {
         if (source === undefined) delete github.state.files[`${CD_REPOSITORY}:${CD_WORKFLOW}`];
         else github.state.files[`${CD_REPOSITORY}:${CD_WORKFLOW}`] = source;
         for (const dryRun of [false, true])
-          await expect(sshDeploy({ deployId: 'dd-core', sync: true, dryRun }), message).rejects.toThrow(message);
+          await expect(sshDeploy({ deployId: 'dd-core', dryRun }), message).rejects.toThrow(message);
       }
       expect(github.writes()).to.deep.equal([]);
     });
 
     it('prints a dry run of the dispatch and sends nothing', async () => {
-      const result = await sshDeploy({ deployId: 'dd-core', init: true, dryRun: true });
+      const result = await sshDeploy({ deployId: 'dd-core', dryRun: true });
       expect(result).to.deep.include({ dryRun: true, repository: CD_REPOSITORY, ref: 'main' });
       const printed = vi.mocked(console.log).mock.calls.flat().join('\n');
       for (const line of [
-        'dd-core init',
+        'the private release plan of dd-core from main',
         'engine-core.cd.yml of underpostnet/engine-core on main',
-        'deploy_id=dd-core deploy_conf_id=engine-core deploy_operation=init',
+        'deploy_id=dd-core release_branch=main',
         'Dry run: nothing was dispatched.',
       ])
         expect(printed).to.include(line);
@@ -796,9 +761,8 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
         [{}, '', 'ssh-deploy takes --deploy-id <id>'],
         [{}, 'sync-engine-core', 'ssh-deploy takes no positional path ("sync-engine-core")'],
         [{ deployId: 'dd-core', cd: true }, '', 'ssh-deploy dispatches the CD only: it takes no --cd'],
-        [{ deployId: 'dd-core', sync: true, init: true }, '', '--sync and --init'],
-        [{ deployId: 'engine-core', sync: true }, '', 'Unknown deployment "engine-core"'],
-        [{ deployId: 'dd-core' }, '', 'ssh-deploy of a deploy reconciles one verified deployment'],
+        [{ deployId: 'dd-core', sync: true }, '', 'ssh-deploy takes no --sync'],
+        [{ deployId: 'engine-core' }, '', 'Unknown deployment "engine-core"'],
         [{ deployId: 'dd-core', force: true }, '', 'ssh-deploy takes no --force'],
       ])
         await expect(sshDeploy(options, target), message).rejects.toThrow(message);

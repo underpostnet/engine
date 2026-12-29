@@ -9,7 +9,6 @@ import {
   deployStateFactory,
   observeDeployState,
 } from '../../../packages/underpost-cli/src/server/rollout/deploy-state.js';
-import { DEPLOY_OPERATIONS } from '../../../packages/underpost-cli/src/server/release/deployment-target.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
@@ -31,7 +30,7 @@ describe('deploy state: what an observation names', () => {
   it('names the five states, and one start state for each operation', () => {
     expect(DEPLOY_STATES).toEqual(['uninitialized', 'initialized', 'transitioning', 'inconsistent', 'unknown']);
     expect(Object.keys(OBSERVED)).toEqual(DEPLOY_STATES);
-    for (const operation of Object.keys(DEPLOY_OPERATIONS)) expect(OPERATION_STATES).toHaveProperty(operation);
+    expect(Object.keys(OPERATION_STATES)).toEqual(expect.arrayContaining(['deploy', 'sync-and-deploy', 'init']));
     expect(OPERATION_STATES.init).toBe('uninitialized');
     for (const [operation, state] of Object.entries(OPERATION_STATES))
       if (operation !== 'init') expect(state, operation).toBe('initialized');

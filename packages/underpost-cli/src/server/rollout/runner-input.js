@@ -8,7 +8,6 @@
  * @namespace RunnerInput
  */
 
-import { deployOperationFactory } from '../release/deployment-target.js';
 import { ENVIRONMENTS } from '../runtime/environment.js';
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
@@ -48,7 +47,7 @@ const NO_DEV = 'name the environment with --env development, not --dev';
  */
 const RUNNER_INPUTS = Object.freeze({
   'template-deploy': {
-    usage: 'request a CD with --cd --deploy-id <id> [--sync|--init]',
+    usage: 'request a CD with --cd --deploy-id <id> [--branch <release channel>]',
     options: {
       dryRun: 'boolean',
       force: 'boolean',
@@ -58,9 +57,7 @@ const RUNNER_INPUTS = Object.freeze({
       keepIssueOpen: 'boolean',
       cd: 'boolean',
       deployId: 'string',
-      sync: 'boolean',
-      init: 'boolean',
-      buildBundle: 'boolean',
+      branch: 'string',
       fromNCommit: 'count',
       plan: 'boolean',
       execute: 'boolean',
@@ -76,14 +73,8 @@ const RUNNER_INPUTS = Object.freeze({
     },
   },
   'ssh-deploy': {
-    usage: 'name the target with --deploy-id <id> [--sync|--init], or --deploy-id <id> --deployment <id>',
-    options: {
-      deployId: 'string',
-      deployment: 'deployment',
-      sync: 'boolean',
-      init: 'boolean',
-      dryRun: 'boolean',
-    },
+    usage: 'name the target with --deploy-id <id> [--branch <release channel>]',
+    options: { deployId: 'string', branch: 'string', dryRun: 'boolean' },
     refuses: {
       cd: 'ssh-deploy dispatches the CD only: it takes no --cd',
     },
@@ -362,7 +353,7 @@ const TEMPLATE_DEPLOY_MODES = Object.freeze({
     options: ['deployPlan', 'planId', 'deployId', 'env', 'rollback', 'apply', 'json'],
   },
   'pull-request': { flag: '--pr', options: ['pr', 'issue', 'keepIssueOpen', 'force', 'dryRun'] },
-  publish: { flag: '', options: ['force', 'dryRun', 'fromNCommit', 'cd', 'deployId', 'sync', 'init', 'buildBundle'] },
+  publish: { flag: '', options: ['force', 'dryRun', 'fromNCommit', 'cd', 'deployId', 'branch'] },
 });
 
 /** The options that take a stored plan mode. */
@@ -497,24 +488,17 @@ const givenOptions = (runner, { path, options } = {}) => {
 };
 
 /**
- * The input of `ssh-deploy`: one deployment target and one operation. A `deploy` names the verified deployment it
- * reconciles.
+ * The input of `ssh-deploy`: one deployment target, and the branch channel its release plan pins.
  * @param {{path?: string, options?: object}} params
- * @returns {Readonly<{deployId: string, deployment: string, operation: string, dryRun: boolean}>}
+ * @returns {Readonly<{deployId: string, branch?: string, dryRun: boolean}>}
  * @memberof RunnerInput
  */
 const sshDeployInputFactory = (params) => {
   const given = givenOptions('ssh-deploy', params);
-  const operation = deployOperationFactory(given);
   if (!given.deployId) throw refusal('ssh-deploy takes --deploy-id <id>');
-  if (operation === 'deploy' && !given.deployment)
-    throw refusal('ssh-deploy of a deploy reconciles one verified deployment: give --deployment <id>');
-  if (operation !== 'deploy' && given.deployment)
-    throw refusal(`--deployment names the deployment a deploy reconciles: ${operation} makes its own`);
   return Object.freeze({
     deployId: given.deployId,
-    deployment: given.deployment ?? '',
-    operation,
+    ...(given.branch ? { branch: given.branch } : {}),
     dryRun: given.dryRun === true,
   });
 };
@@ -579,6 +563,12 @@ const scopeOptions = (runner, options = {}) =>
 const refuseWith = (given, names, reason) => {
   const refused = names.filter((name) => Object.hasOwn(given, name));
   if (refused.length) throw refusal(`${refused.map((name) => flagOf(name)).join(', ')}: ${reason}`);
+};
+
+/** The operation `deploy-state` checks a target for: `deploy` without a flag. */
+const deployOperationFactory = ({ sync = false, init = false } = {}) => {
+  if (sync && init) throw refusal('--sync and --init each select one operation: give one of them');
+  return sync ? 'sync-and-deploy' : init ? 'init' : 'deploy';
 };
 
 /**
@@ -819,7 +809,7 @@ const instanceInputFactory = (params) => {
  * The input of `template-deploy`: its mode, and the options of that mode. `publish` runs the build pipeline, with a
  * CD of one deployment after it only when `cd` is set.
  * @param {{path?: string, options?: object}} params
- * @returns {Readonly<object>} `mode` is a key of {@link TEMPLATE_DEPLOY_MODES}; `operation` is set with `cd`.
+ * @returns {Readonly<object>} `mode` is a key of {@link TEMPLATE_DEPLOY_MODES}.
  * @memberof RunnerInput
  */
 const templateDeployInputFactory = (params) => {
@@ -828,30 +818,19 @@ const templateDeployInputFactory = (params) => {
   const lifecycle = Object.keys(LIFECYCLE_FLAGS).filter(has);
   if (lifecycle.length > 1) throw refusal(`${lifecycle.map(flagOf).join(' and ')}: give one lifecycle mode`);
   const mode = lifecycle.length ? LIFECYCLE_FLAGS[lifecycle[0]] : given.pr ? 'pull-request' : 'publish';
-  const operation = deployOperationFactory(given);
 
   if (mode === 'publish') {
     if (has('issue') || has('keepIssueOpen')) throw refusal('--issue and --keep-issue-open take --pr');
     if (LIFECYCLE_OPTIONS.some(has))
       throw refusal(`${LIFECYCLE_OPTIONS.map(flagOf).join(', ')} take --plan, --execute or --deploy-plan`);
     if (given.cd && !has('deployId')) throw refusal('--cd takes --deploy-id <id>');
-    if (given.cd && operation === 'deploy')
-      throw refusal(
-        '--cd publishes the source, then releases it: give --sync or --init. A deploy of a verified deployment ' +
-          'publishes nothing: ssh-deploy --deploy-id <id> --deployment <id>',
-      );
     if (!given.cd && has('deployId')) throw refusal('--deploy-id takes --cd: template-deploy runs no CD without it');
-    for (const name of ['sync', 'init', 'buildBundle'])
-      if (has(name) && !given.cd) throw refusal(`${flagOf(name)} takes --cd --deploy-id <id>`);
+    if (!given.cd && has('branch')) throw refusal('--branch names the release channel of a CD: it takes --cd');
   }
   const { flag, options: accepted } = TEMPLATE_DEPLOY_MODES[mode];
   const refused = Object.keys(given).filter((name) => !accepted.includes(name));
   if (refused.length) throw refusal(`template-deploy ${flag} takes no ${refused.map(flagOf).join(', ')}`);
-  return Object.freeze({
-    ...given,
-    mode,
-    ...(mode === 'publish' && given.cd ? { operation } : {}),
-  });
+  return Object.freeze({ ...given, mode });
 };
 
 /**
