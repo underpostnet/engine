@@ -126,18 +126,16 @@ token cannot write a package that another repository created. `GIT_AUTH_TOKEN` n
 
 ## Secrets
 
-`underpost secret rotate --args secret=` distributes any Actions secret to the repositories of a
-deploy, under either account; see
+`underpost secret rotate --args secret=` writes an Actions secret to the repositories `repos=` names, or to
+the ones of a deploy, under either account; see
 [SOPS Age Secret Management](manage-secrets-with-sops.md#rotating-github-actions-secrets).
 
-| Secret                 | Repositories                          | Use                                                             |
-| ---------------------- | ------------------------------------- | --------------------------------------------------------------- |
-| `GIT_AUTH_TOKEN`       | the engine and the package publishers | pushes of the chain, the CD request, GitHub Packages            |
-| `GIT_EMAIL`            | the engine                            | commit email of the chain                                       |
-| `NPM_TOKEN`            | the package publishers                | npm publish                                                     |
-| `MIRROR_TOKEN`         | the engine                            | pushes to the organization, when `GIT_AUTH_TOKEN` has no access |
-| `SOCKET_CLI_API_TOKEN` | the package publishers                | `underpost socketsecurity --ci`                                 |
-| `SOCKET_CLI_ORG_SLUG`  | the package publishers                | `underpost socketsecurity --ci`                                 |
+| Secret           | Repositories of `underpostnet`                        | Repositories of `underpost`         | Use                                                             |
+| ---------------- | ----------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------- |
+| `GIT_AUTH_TOKEN` | `engine`, `underpost`, `engine-ghpkg-cyberia`         | `underpost`, `engine-ghpkg-cyberia` | pushes of the chain, start of the mirror, GitHub Packages       |
+| `GIT_EMAIL`      | `engine`                                              | None                                | commit email of the chain                                       |
+| `NPM_TOKEN`      | `underpost`, `engine-cyberia`, `engine-ghpkg-cyberia` | `underpost`, `engine-ghpkg-cyberia` | npm publish, for a package with no trusted publisher            |
+| `MIRROR_TOKEN`   | `engine`                                              | None                                | pushes to the organization, when `GIT_AUTH_TOKEN` has no access |
 
 Declare the values once, in the host configuration, and sync them from there:
 
@@ -147,21 +145,19 @@ GITHUB_TARGET_TYPE=user            # or org
 GITHUB_USERNAME=underpostnet
 GITHUB_ORG_NAME=underpost
 GITHUB_SECRET_TOKEN=github_pat_... # repo (+ admin:org for level=org)
-SOCKET_CLI_API_TOKEN=sktsec_...
-SOCKET_CLI_ORG_SLUG=<socket-org-slug>
 # engine-private/deploy/scopes/publishing.env.production
 NPM_TOKEN=npm_...
 ```
 
 ```bash
-# Every repository of the template, the npm packages and the cyberia lineage.
-node bin secret rotate --args "secret=NPM_TOKEN|SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG,source=host,deploy-id=template|dd-cyberia" --dry-run
+# The npm token goes to the five package publishers only.
+node bin secret rotate --args "secret=NPM_TOKEN,source=host,repos=underpostnet/underpost|underpostnet/engine-cyberia|underpostnet/engine-ghpkg-cyberia|underpost/underpost|underpost/engine-ghpkg-cyberia" --dry-run
 
 # GIT_AUTH_TOKEN has no place in the host configuration: pipe it.
-printf %s "$GIT_AUTH_TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template|dd-cyberia"
+printf %s "$GIT_AUTH_TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,repos=underpostnet/engine|underpostnet/underpost|underpostnet/engine-ghpkg-cyberia|underpost/underpost|underpost/engine-ghpkg-cyberia"
 
 # GitHub reserves the GITHUB_ prefix, so CI reads GITHUB_EMAIL from the GIT_EMAIL secret.
-node bin host get GITHUB_EMAIL --plain | node bin secret rotate --args "secret=GIT_EMAIL,deploy-id=template|dd-cyberia"
+node bin host get GITHUB_EMAIL --plain | node bin secret rotate --args "secret=GIT_EMAIL,repos=underpostnet/engine"
 
 # The mirror credential lives where the mirror workflow runs.
 printf %s "$MIRROR_TOKEN" | node bin secret rotate --args "secret=MIRROR_TOKEN,repos=underpostnet/engine"

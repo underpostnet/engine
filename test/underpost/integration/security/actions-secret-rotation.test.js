@@ -167,7 +167,7 @@ describe('Actions secret rotation', () => {
     const report = rotate({ keys: 'PROBE_SECRET', repos: 'acme/one|acme/two|acme/gone' });
     expect(report.written).to.deep.equal({ PROBE_SECRET: ['acme/one', 'acme/two'] });
     expect(report.failed).to.deep.equal({ PROBE_SECRET: [] });
-    expect(report.unreachable).to.include('acme/gone');
+    expect(report.unreachable).to.deep.equal(['acme/gone']);
     expect(report.sources).to.deep.equal({ PROBE_SECRET: '--args value' });
     expect(report.store).to.equal(false);
     expect(commands.some((command) => command.startsWith('shred -u'))).to.equal(true);
@@ -179,7 +179,7 @@ describe('Actions secret rotation', () => {
     const commands = ghFactory({ visible: ['acme/one'], authenticated: false });
     const report = rotate({ keys: 'PROBE_SECRET', repos: 'acme/one|acme/gone', dryRun: true });
     expect(report.written).to.deep.equal({});
-    expect(report.unreachable).to.include('acme/gone');
+    expect(report.unreachable).to.deep.equal(['acme/gone']);
     expect(writes(commands)).to.deep.equal([]);
   });
 
@@ -216,7 +216,7 @@ describe('Actions secret rotation', () => {
     vi.spyOn(secret(), 'hasBinary').mockReturnValue(true);
     ghFactory();
     expect(() => rotate({ keys: 'PROBE_SECRET', repos: 'acme/one' })).to.throw(
-      /None of the \d+ target\(s\) is reachable/,
+      /None of the 1 target\(s\) is reachable/,
     );
 
     vi.restoreAllMocks();

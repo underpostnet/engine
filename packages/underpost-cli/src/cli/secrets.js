@@ -2304,26 +2304,30 @@ class UnderpostSecret {
      *
      * `all` covers every deploy of `engine-private/deploy/dd.routes`. `template` is a name of its own,
      * usable alone or in a list: the template lineage carries no conf id, so it resolves to
-     * `pwa-microservices-template`, its `-ghpkg` mirror, and `engine`. The union is deduplicated: deploys share repositories, and one listed twice would
-     * be written twice.
+     * the repositories of `TEMPLATE_REPOS`. The union is deduplicated: deploys share repositories, and one listed
+     * twice would be written twice.
+     *
+     * `repos` alone names the exact targets: nothing is derived beside it. With a deploy id or `all`, it adds to them.
      * @param {object} [options={}] - Resolution options.
      * @param {string} [options.deployId] - Deploy id, any repository reference naming it, a list
      *   separated by `|`, `;` or whitespace, or `template` for the template lineage. Falls back to
-     *   `ENGINE_SRC_REPO`, then the monorepo pair.
+     *   `ENGINE_SRC_REPO`, then the monorepo pair, when `repos` names no target.
      * @param {boolean} [options.all] - Every deploy of `engine-private/deploy/dd.routes`.
      * @param {string} [options.owner] - GitHub owner; see {@link githubTargetFactory}.
      * @param {string} [options.target] - Account type; see {@link githubTargetFactory}.
-     * @param {string} [options.repos] - Extra targets separated by `|`, `;` or whitespace —
-     *   `--args` itself splits on commas, so a list there cannot use one. Taken as written.
+     * @param {string} [options.repos] - Targets separated by `|`, `;` or whitespace — `--args` itself splits on
+     *   commas, so a list there cannot use one. Taken as written.
      * @returns {Array<string>} Deduplicated `owner/repo` slugs, private configuration first.
      * @throws {Error} On an unknown deploy, or `all` with a deploy id.
      * @memberof UnderpostSecret
      */
     actionsSecretTargets(options = {}) {
       const { type, owner } = Underpost.secret.githubTargetFactory(options);
-      const envSource = `${process.env.ENGINE_SRC_REPO ?? ''}`.trim();
+      const listed = `${options.repos ?? ''}`.split(/[,|;\s]+/).filter(Boolean);
       // `|`, `;` or whitespace separate a list, because `--args` has already claimed the comma.
       const named = `${options.deployId ?? ''}`.split(/[,|;\s]+/).filter(Boolean);
+      const exact = listed.length > 0 && named.length === 0 && !options.all;
+      const envSource = exact ? '' : `${process.env.ENGINE_SRC_REPO ?? ''}`.trim();
       const references = options.all
         ? selectDeployIds({ deployList: named.join(','), all: true })
         : named.length > 0
@@ -2346,7 +2350,7 @@ class UnderpostSecret {
       // Unioned and deduplicated: deploys share repositories (every one of them pairs with the
       // same engine-private when ENGINE_SRC_PRIVATE_REPO names it), and a repository listed twice
       // would be written twice.
-      for (const reference of references.length > 0 ? references : ['']) {
+      for (const reference of references.length > 0 || exact ? references : ['']) {
         if (reference === TEMPLATE_ALIAS) {
           candidates.push(...TEMPLATE_REPOS.map((repo) => `${owner}/${repo}`));
           continue;
@@ -2367,9 +2371,9 @@ class UnderpostSecret {
         );
       }
       candidates.push(
-        reowned(`${process.env.ENGINE_SRC_PRIVATE_REPO ?? ''}`.trim()),
+        exact ? '' : reowned(`${process.env.ENGINE_SRC_PRIVATE_REPO ?? ''}`.trim()),
         reowned(envSource),
-        ...`${options.repos ?? ''}`.split(/[,|;\s]+/),
+        ...listed,
       );
       const targets = [];
       for (const candidate of candidates.filter(Boolean)) {
@@ -2618,7 +2622,8 @@ class UnderpostSecret {
      * @param {string} [options.target] - `user` or `org`; see {@link githubTargetFactory}.
      * @param {string} [options.owner] - GitHub owner for the resolved repository names.
      * @param {string} [options.level] - `repo` or `org`; see {@link githubTargetFactory}.
-     * @param {string} [options.repos] - Extra `owner/repo` targets, separated by `|`, `;` or space.
+     * @param {string} [options.repos] - `owner/repo` targets, separated by `|`, `;` or space: the exact targets when no
+     *   deploy is named, else added to them.
      * @param {boolean} [options.store=false] - Mirror `GIT_AUTH_TOKEN` into the external scope of the store
      *   even when no mirror exists yet. An existing mirror is always updated; it is never applied to a cluster.
      * @param {boolean} [options.dryRun=false] - Report the plan without contacting GitHub,
