@@ -206,6 +206,45 @@ describeInEngine('the public CD', () => {
         entry.file,
       ).to.deep.equal([]);
   });
+
+  it('asks for the plan of a private release, and holds no other way to the host', () => {
+    for (const { name, source, document } of cds) {
+      expect(Object.keys(document.jobs), name).to.deep.equal(['plan']);
+      const run = document.jobs.plan.steps.at(-1).run;
+      expect(run, name).to.include('node packages/underpost-cli/bin/request.js');
+      expect(source, name).to.not.match(/appleboy|\bssh -|sudo|--action|continue-on-error/);
+    }
+  });
+
+  it('masks the connection before any other step, and prints no output of the host', () => {
+    for (const { name, source, document } of cds) {
+      const [mask, ...steps] = document.jobs.plan.steps;
+      expect(Object.keys(mask.env).sort(), name).to.deep.equal(['SSH_HOST', 'SSH_KNOWN_HOSTS', 'SSH_USERNAME']);
+      const { stdout, status } = spawnSync('bash', ['-c', mask.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          SSH_HOST: '192.0.2.10',
+          SSH_USERNAME: 'deployer',
+          SSH_KNOWN_HOSTS: '[192.0.2.10]:2222 ssh-ed25519 AAAAfixture\nhub.example.test ssh-ed25519 AAAA%fixture',
+        },
+      });
+      expect(status, name).to.equal(0);
+      expect(stdout.trim().split('\n'), name).to.deep.equal([
+        '::add-mask::192.0.2.10',
+        '::add-mask::deployer',
+        '::add-mask::[192.0.2.10]:2222',
+        '::add-mask::ssh-ed25519',
+        '::add-mask::AAAAfixture',
+        '::add-mask::hub.example.test',
+        '::add-mask::ssh-ed25519',
+        '::add-mask::AAAA%25fixture',
+      ]);
+      const run = steps.at(-1).run;
+      expect(run, name).to.include('trap \'rm -f "$RUNNER_TEMP/key" "$RUNNER_TEMP/known_hosts"\' EXIT');
+      expect(source, name).to.not.match(/RUN_QUIET_DEBUG|set -x|ACTIONS_STEP_DEBUG/);
+    }
+  });
 });
 
 describe('workflow security', () => {

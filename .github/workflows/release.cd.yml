@@ -14,11 +14,13 @@ jobs:
     if: github.repository == 'underpostnet/engine'
     name: Build the engine images
     runs-on: ubuntu-latest
-    # The job token starts one workflow of this repository and reads nothing.
+    # The job token starts workflows of this repository and reads nothing.
     permissions:
       actions: write
     steps:
-      - name: Dispatch the image build of the engine
+      - name: Dispatch the image builds of the engine
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run docker-image.ci.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+        run: |
+          gh workflow run docker-image.ci.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          gh workflow run docker-image.static.ci.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

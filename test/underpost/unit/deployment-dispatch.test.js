@@ -49,8 +49,7 @@ const github = () => {
   );
 };
 const sent = () => requests.filter(({ route }) => route.startsWith('POST '));
-const dispatch = (params = {}) =>
-  dispatchDeployment({ deployId: 'dd-core', operation: 'deploy', owner: 'acme', root, ...params });
+const dispatch = (params = {}) => dispatchDeployment({ deployId: 'dd-core', owner: 'acme', root, ...params });
 
 beforeEach(() => {
   root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-dispatch-'));
@@ -73,17 +72,12 @@ describe('the dispatch of a deployment', () => {
   it('plans from the checkout, then reads the default branch and the workflow of the source repository', async () => {
     const { target, repository, ref } = await dispatchPlan({
       deployId: 'dd-core',
-      operation: 'init',
+      branch: 'release/next',
       owner: 'acme',
       root,
     });
     expect({ repository, ref }).toEqual({ repository: 'acme/engine-core', ref: 'main' });
-    expect(target.inputs).toEqual({
-      deploy_id: 'dd-core',
-      deploy_conf_id: 'engine-core',
-      deploy_operation: 'init',
-      deployment_id: '',
-    });
+    expect(target.inputs).toEqual({ deploy_id: 'dd-core', release_branch: 'release/next' });
     expect(requests.map(({ route }) => route)).toEqual([
       'GET /repos/acme/engine-core',
       `GET /repos/acme/engine-core/contents/${WORKFLOW}?ref=main`,
@@ -91,21 +85,20 @@ describe('the dispatch of a deployment', () => {
   });
 
   it('sends nothing on a dry run', async () => {
-    const result = await dispatch({ dryRun: true, operation: 'sync-and-deploy' });
+    const result = await dispatch({ dryRun: true });
     expect(result).toMatchObject({ dryRun: true, repository: 'acme/engine-core', ref: 'main' });
     expect(result.run).toBe(undefined);
     expect(sent()).toEqual([]);
   });
 
-  it('sends one request with the three inputs of the target, on the default branch', async () => {
-    const result = await dispatch({ operation: 'sync-and-deploy' });
+  it('sends one request with the inputs of the target, on the default branch', async () => {
+    const result = await dispatch();
     expect(sent()).toEqual([
       {
         route: DISPATCH,
         body: {
           ref: 'main',
-          // An empty input is not sent: the workflow takes its default.
-          inputs: { deploy_id: 'dd-core', deploy_conf_id: 'engine-core', deploy_operation: 'sync-and-deploy' },
+          inputs: { deploy_id: 'dd-core', release_branch: 'main' },
           return_run_details: true,
         },
       },
@@ -113,19 +106,11 @@ describe('the dispatch of a deployment', () => {
     expect(result).toMatchObject({ dryRun: false, ref: 'main', run: { runId: 7, workflow: 'engine-core.cd.yml' } });
   });
 
-  it('sends the verified deployment a deploy reconciles', async () => {
-    const deployment = 'dep-20261207T000000000Z-abcdef';
-    const result = await dispatch({ deployment });
-    expect(sent()[0].body.inputs).toMatchObject({ deploy_operation: 'deploy', deployment_id: deployment });
-    expect(dispatchReport(result)[2]).toContain(`deploy_operation=deploy deployment_id=${deployment}`);
-  });
-
   it('refuses a deployment the checkout does not configure before any request', async () => {
     await expect(dispatch({ deployId: 'dd-ghost' })).rejects.toMatchObject({
       expected: true,
       message: expect.stringContaining('Unknown deployment "dd-ghost"'),
     });
-    await expect(dispatch({ operation: 'reset' })).rejects.toThrow('Unknown deployment operation "reset"');
     await expect(dispatch({ owner: '' })).rejects.toThrow('GITHUB_USERNAME');
     expect(requests).toEqual([]);
   });
@@ -136,11 +121,11 @@ describe('the dispatch of a deployment', () => {
     expect(requests).toEqual([]);
   });
 
-  it('sends nothing when the repository has no such workflow, or one that does not take the operation', async () => {
+  it('sends nothing when the repository has no such workflow, or one of another deployment', async () => {
     published['acme/engine-core'] = null;
     await expect(dispatch()).rejects.toThrow('acme/engine-core has no engine-core.cd.yml on main');
-    published['acme/engine-core'] = cdWorkflow({ operations: ['deploy'] });
-    await expect(dispatch({ operation: 'init' })).rejects.toThrow('deploy_operation takes deploy, not init');
+    published['acme/engine-core'] = cdWorkflow({ deployIds: ['dd-test'] });
+    await expect(dispatch()).rejects.toThrow('deploy_id takes dd-test, not dd-core');
     expect(sent()).toEqual([]);
   });
 
@@ -153,12 +138,12 @@ describe('the dispatch of a deployment', () => {
 
 describe('the report of a dispatch', () => {
   it('names the target, the workflow, the repository, the branch, the inputs and the run', async () => {
-    const lines = dispatchReport(await dispatch({ operation: 'init' }));
+    const lines = dispatchReport(await dispatch({ branch: 'release/next' }));
     expect(lines).toEqual([
-      'CD            dd-core init',
+      'CD            the private release plan of dd-core from release/next',
       'Dispatch      engine-core.cd.yml of acme/engine-core on main  https://github.com/acme/engine-core/actions/runs/7',
-      'Inputs        deploy_id=dd-core deploy_conf_id=engine-core deploy_operation=init',
-      'The request starts a new run. It pushes no source and no configuration.',
+      'Inputs        deploy_id=dd-core release_branch=release/next',
+      'The plan waits for the approval of the operator. Nothing builds or deploys before it.',
     ]);
   });
 

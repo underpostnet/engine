@@ -42,14 +42,16 @@ describe('the deployment and CD inventory', () => {
       expect(entry, deployId).toMatchObject({
         routeId: deployId,
         routeStatus: 'active',
-        executorAction: 'deploy-target',
-        grantScopes: { deployIds: [deployId], environments: ['production'] },
+        executorAction: 'private-release',
+        operationIds: ['private-release.plan'],
+        grantScopes: { deployIds: [deployId] },
+        grants: [{ role: 'private-release-operator', scope: { deployIds: [deployId] } }],
       });
       expect(entry.workflowIdentity.principalId, deployId).toBe(`service:cd-${entry.githubRepository.split('/')[1]}`);
     }
   });
 
-  withConfiguration('deploys each Cyberia instance family with its own identity and instance scope', async () => {
+  withConfiguration('deploys each Cyberia instance family in the release group of its deployment', async () => {
     const { entries } = await deploymentInventory();
     for (const [runtime, instanceId] of [
       ['cyberia-client', 'mmo-client'],
@@ -57,9 +59,8 @@ describe('the deployment and CD inventory', () => {
     ])
       expect(entries.find((entry) => entry.instanceId === instanceId)).toMatchObject({
         deployId: 'dd-cyberia',
-        githubRepository: `underpostnet/${runtime}`,
-        workflowFile: `.github/workflows/${runtime}.cd.yml`,
-        workflowIdentity: { principalId: `service:cd-${runtime}`, unixUsername: `cd-${runtime}` },
+        workflowFile: 'not-applicable: the release group of dd-cyberia deploys it',
+        workflowIdentity: 'not-applicable: no CD workflow',
         executorAction: 'deploy-instance',
         executorScript: `deploy/${runtime}/deploy.sh`,
         operationIds: ['run.instance', 'run.instance-promote'],
@@ -74,21 +75,16 @@ describe('the deployment and CD inventory', () => {
       });
   });
 
-  withConfiguration(
-    'grants each CD identity the roles its request and its scripts need, and no host role',
-    async () => {
-      const { entries } = await deploymentInventory();
-      for (const entry of entries.filter(({ grants }) => Array.isArray(grants))) {
-        const label = `${entry.deployId}/${entry.instanceId}`;
-        const roles = entry.grants.map(({ role }) => role);
-        expect(roles, label).toContain('workload-operator');
-        expect(roles, label).not.toContain('host-operator');
-        expect(entry.scriptOperationIds, label).not.toContain('run.pull');
-        for (const { scope } of entry.grants)
-          expect(scope.deployIds ?? [entry.deployId], label).toEqual([entry.deployId]);
-      }
-    },
-  );
+  withConfiguration('grants no CD identity a role that changes a host or a workload', async () => {
+    const { entries } = await deploymentInventory();
+    const granted = entries.filter(({ workflowIdentity }) => workflowIdentity.principalId);
+    expect(granted.length).toBeGreaterThan(0);
+    for (const { deployId, grants } of granted)
+      expect(
+        grants.map(({ role }) => role),
+        deployId,
+      ).toEqual(['private-release-operator']);
+  });
 
   withConfiguration('resolves each product CLI call of every deploy script to an operation', async () => {
     const owners = new Map();
@@ -152,7 +148,7 @@ describe('the completeness check', () => {
     ]);
   });
 
-  it('refuses an instance family with no deploy script or no CD workflow', () => {
+  it('refuses an instance family with no deploy script', () => {
     const instance = entry({
       instanceId: 'web',
       executorScript: 'not-applicable: none',
@@ -161,7 +157,6 @@ describe('the completeness check', () => {
     });
     expect(inventoryDefects({ entries: [instance], workflows: [] })).toEqual([
       'dd-a/web: no deploy script declares the instance',
-      'dd-a/web: no CD workflow sends its deploy-instance request',
     ]);
   });
 
