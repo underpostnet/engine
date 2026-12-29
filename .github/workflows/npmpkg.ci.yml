@@ -70,7 +70,7 @@ jobs:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
-          dnf install -y sudo tar gzip bzip2 git
+          dnf install -y sudo tar gzip bzip2 git diffutils acl unzip
           dnf install -y curl --allowerasing
 
       # The whole history, without file contents: a push summary reads the commits after its `before`.
@@ -127,7 +127,8 @@ jobs:
           git config --global user.name "$GITHUB_USERNAME"
           git config --global user.email "$GITHUB_EMAIL"
 
-      - name: Build and push the template
+      - name: Build the template
+        id: template
         env:
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
@@ -140,11 +141,35 @@ jobs:
           cd ../pwa-microservices-template
           git add .
           if git diff --cached --quiet; then
-            echo "[INFO] No template changes to publish; skipping commit and push."
+            echo "[INFO] No template changes to publish; its tests run, the push is skipped."
           else
             node ../engine/bin cmt . ci package-pwa-microservices-template-ghpkg "$CHANGE_MESSAGE"
-            node ../engine/bin push . underpostnet/pwa-microservices-template
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # The database suites start a throwaway mongod (test/support/mongod.js). Without one they skip.
+      - name: Install the MongoDB server
+        run: |
+          curl -fsSL https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-rhel93-8.0.14.tgz | tar -xz -C /opt
+          echo "UNDERPOST_MONGOD_BIN=/opt/mongodb-linux-x86_64-rhel93-8.0.14/bin/mongod" >> "$GITHUB_ENV"
+
+      # The gate of the chain: every suite the template carries, in a clone of the commit to push. No token here.
+      - name: Test the template
+        run: |
+          set -euo pipefail
+          git clone --quiet ../pwa-microservices-template ../template-gate
+          cd ../template-gate
+          npm ci
+          node packages/underpost-cli/bin test --no-coverage
+
+      - name: Push the template
+        if: steps.template.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+        run: |
+          cd ../pwa-microservices-template
+          node ../engine/bin push . underpostnet/pwa-microservices-template
 
       - name: Hand the engines and the change summary to the next jobs
         id: engines

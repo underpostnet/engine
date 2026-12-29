@@ -73,7 +73,7 @@ jobs:
   build:
     needs: configuration
     if: needs.configuration.outputs.configured == 'true'
-    name: Build and push ${{ inputs.engine }}
+    name: Build, test and push ${{ inputs.engine }}
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
@@ -131,7 +131,8 @@ jobs:
             sed -nE '/^NODE_ENV=/d; s/^[A-Za-z_][A-Za-z0-9_]*=//; s/^["'"'"']|["'"'"']$//g; /^.{6,}$/p' |
             sort -u | sed 's/%/%25/g; s/^/::add-mask::/'
 
-      - name: Build and push the engine repository
+      - name: Build the engine repository
+        id: engine
         env:
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
@@ -156,11 +157,36 @@ jobs:
           git init
           git add .
           if git diff --cached --quiet; then
-            echo "[INFO] No changes to publish; skipping commit and push."
+            echo "[INFO] No changes to publish; the tests run, the push is skipped."
           else
             git commit -m "$CHANGE_MESSAGE"
-            node ../engine/bin push . "underpostnet/$ENGINE"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # The database suites start a throwaway mongod (test/support/mongod.js). Without one they skip.
+      - name: Install the MongoDB server
+        run: |
+          curl -fsSL https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-rhel93-8.0.14.tgz | tar -xz -C /opt
+          echo "UNDERPOST_MONGOD_BIN=/opt/mongodb-linux-x86_64-rhel93-8.0.14/bin/mongod" >> "$GITHUB_ENV"
+
+      # The gate of this engine: the suites of the template and its own, in a clone of the commit to push. No token here.
+      - name: Test the engine repository
+        run: |
+          set -euo pipefail
+          git clone --quiet ../pwa-microservices-template ../engine-gate
+          cd ../engine-gate
+          npm ci
+          node packages/underpost-cli/bin test --no-coverage
+
+      - name: Push the engine repository
+        if: steps.engine.outputs.changed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          ENGINE: engine-${{ needs.configuration.outputs.id }}
+        run: |
+          cd ../pwa-microservices-template
+          node ../engine/bin push . "underpostnet/$ENGINE"
 
   package:
     needs: build

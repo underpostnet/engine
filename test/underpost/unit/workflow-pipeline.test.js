@@ -100,6 +100,72 @@ describeInEngine('the public chain', () => {
         for (const step of job.steps ?? []) expect(step['continue-on-error'], `${file}#${id}`).to.equal(undefined);
   });
 
+  it('pushes a public tree only after every suite of that tree passes', () => {
+    for (const [job, tree] of [
+      [template, 'template'],
+      [engine.build, 'engine repository'],
+    ]) {
+      const names = job.steps.map(({ name }) => name);
+      const gated = [`Build the ${tree}`, 'Install the MongoDB server', `Test the ${tree}`, `Push the ${tree}`];
+      const first = names.indexOf(gated[0]);
+      expect(names.slice(first, first + gated.length)).to.deep.equal(gated);
+      const [build, , test, push] = job.steps.slice(first, first + gated.length);
+      expect(
+        job.steps.filter(({ run = '' }) => /bin push\b|git push/.test(run)),
+        tree,
+      ).to.deep.equal([push]);
+      expect(push.if).to.equal(`steps.${build.id}.outputs.changed == 'true'`);
+      expect(build.run).to.match(/(git commit|bin cmt) [^\n]+\n\s+echo "changed=true" >> "\$GITHUB_OUTPUT"/);
+      // The gate runs with no token and no condition, and names no suite: the runner takes the ones the tree carries.
+      expect(Object.keys(test), tree).to.deep.equal(['name', 'run']);
+      expect(test.run.trim().split('\n').at(-1)).to.equal('node packages/underpost-cli/bin test --no-coverage');
+    }
+  });
+
+  it('stops at the first gate command that fails, and tests a clone of the commit to push', () => {
+    const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-gate-'));
+    try {
+      const tree = nodePath.join(scratch, 'pwa-microservices-template');
+      const git = (...args) => spawnSync('git', args, { cwd: tree, encoding: 'utf8' }).status;
+      for (const directory of [tree, nodePath.join(scratch, 'engine'), nodePath.join(scratch, 'bin')])
+        fs.mkdirSync(directory);
+      fs.writeFileSync(nodePath.join(tree, 'committed'), '');
+      const identity = ['-c', 'user.name=gate', '-c', 'user.email=gate@example.test', '-c', 'commit.gpgsign=false'];
+      expect([git('init', '-q'), git('add', '.'), git(...identity, 'commit', '-qm', 'gate')]).to.deep.equal([0, 0, 0]);
+      fs.writeFileSync(nodePath.join(tree, 'untracked'), '');
+      for (const command of ['npm', 'node'])
+        fs.writeFileSync(
+          nodePath.join(scratch, 'bin', command),
+          `#!/bin/sh\necho "${command} $* $(echo *)" >> "$CALLS"\n[ "$FAILING" != ${command} ]\n`,
+          { mode: 0o755 },
+        );
+      const run = (script, failing) => {
+        const calls = nodePath.join(scratch, 'calls');
+        for (const path of [calls, ...['template-gate', 'engine-gate'].map((name) => nodePath.join(scratch, name))])
+          fs.removeSync(path);
+        const { status } = spawnSync('bash', ['-c', script], {
+          cwd: nodePath.join(scratch, 'engine'),
+          // Bash reads ~/.bashrc when stdin is a socket, and it can reorder PATH.
+          stdio: 'ignore',
+          env: { PATH: `${nodePath.join(scratch, 'bin')}:${process.env.PATH}`, CALLS: calls, FAILING: failing },
+        });
+        return { status, calls: fs.readFileSync(calls, 'utf8').trim().split('\n') };
+      };
+      const install = 'npm ci committed';
+      const suites = 'node packages/underpost-cli/bin test --no-coverage committed';
+      for (const { run: script } of [
+        template.steps.find(({ name }) => name === 'Test the template'),
+        engine.build.steps.find(({ name }) => name === 'Test the engine repository'),
+      ]) {
+        expect(run(script, '')).to.deep.equal({ status: 0, calls: [install, suites] });
+        expect(run(script, 'npm')).to.deep.equal({ status: 1, calls: [install] });
+        expect(run(script, 'node')).to.deep.equal({ status: 1, calls: [install, suites] });
+      }
+    } finally {
+      fs.removeSync(scratch);
+    }
+  });
+
   it('runs a platform command of a product repository through Core: its root binary can be the one of the product', async () => {
     const own = (await loadProductCatalogs('.')).flatMap(({ templatePaths }) =>
       templatePaths.filter((path) => path.startsWith('/.github/workflows/')).map((path) => path.split('/').pop()),

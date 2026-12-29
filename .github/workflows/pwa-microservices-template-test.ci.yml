@@ -39,5 +39,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The selection of the gate that let this commit through: every suite the tree carries.
       - name: Run test
-        run: node packages/underpost-cli/bin test underpost,ecosystem
+        run: node packages/underpost-cli/bin test --no-coverage

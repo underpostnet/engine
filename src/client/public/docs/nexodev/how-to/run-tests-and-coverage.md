@@ -728,7 +728,8 @@ path above covers dynamic triggering without it.
 | ---------------------------------------- | ---------------------------------------------------------------------- | ------------------------------- |
 | `coverall.ci.yml`                        | `underpost,ecosystem`                                                  | `--changed` from the merge base |
 | `coverall.cyberia.ci.yml`                | `underpost,ecosystem,object-layer,item-ledger:unit,cryptokoyn,cyberia` | `--changed` from the merge base |
-| `pwa-microservices-template-test.ci.yml` | `underpost,ecosystem`                                                  | —                               |
+| `pwa-microservices-template-test.ci.yml` | no selector: every suite the repository carries                        | —                               |
+| `npmpkg.ci.yml`, `engine.ci.yml`         | no selector, on the assembled tree, before its push                    | —                               |
 
 The workflows run the default `safe` footprint. A workflow on a large runner can
 pass `--footprint ci`: one process for the whole selection.
