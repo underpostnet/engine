@@ -1133,6 +1133,7 @@ resolves to its own repositories rather than through `engine-<conf-id>` naming:
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template" --dry-run
 #   pwa-microservices-template
 #   pwa-microservices-template-ghpkg
+#   underpost
 #   engine
 ```
 
@@ -1148,7 +1149,6 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template" --dry-r
 | `level=`      | `repo` (default) or `org`.                                                                                    |
 | `repos=`      | `owner/repo` targets, separated by `\|`, `;` or whitespace: the exact targets, or more for a named deploy.    |
 | `store=true`  | `GIT_AUTH_TOKEN`: mirror into the encrypted store even when no manifest exists yet.                           |
-| `apply=true`  | `GIT_AUTH_TOKEN`: project the updated manifest into the cluster.                                              |
 
 Requires the GitHub CLI, authenticated as an account holding **admin** on the targets — writing
 an Actions secret needs it:
