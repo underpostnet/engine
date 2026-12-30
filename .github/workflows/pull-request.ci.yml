@@ -65,6 +65,3 @@ jobs:
       - name: Load the native packages
         run: |
           node --input-type=module -e "const { default: sharp } = await import('sharp'); console.log(process.version, sharp.versions)"
-
-      - name: Unit tests and the LAMP product
-        run: node bin test underpost:unit && node bin test lampp

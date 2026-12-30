@@ -1,15 +1,9 @@
 name: CI | LAMP product image
 
 # Builds the dd-lampp image from its catalog build context and runs it once. It pushes and deploys nothing.
+# On request only: the build downloads its artifacts, and coverall.ci.yml runs the lampp suites.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'src/projects/lampp/**'
-      - 'src/server/build/package.js'
-      - 'src/server/runtime/**'
-      - 'src/server/git/**'
-      - '.github/workflows/lampp-image.ci.yml'
 
 permissions: {}
 
@@ -31,9 +25,6 @@ jobs:
 
       - name: Install from the lockfile
         run: npm ci
-
-      - name: LAMP tests
-        run: node bin test lampp
 
       - name: Build context from the catalog
         run: node bin package dd-lampp --image-context "$RUNNER_TEMP/context"

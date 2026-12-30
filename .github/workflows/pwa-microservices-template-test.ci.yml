@@ -8,6 +8,8 @@ permissions:
 jobs:
   test:
     name: Template Test
+    # In the engine, coverall.ci.yml runs these suites.
+    if: github.event.repository.name != 'engine'
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9

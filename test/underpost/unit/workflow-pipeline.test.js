@@ -197,7 +197,7 @@ describe('workflow security', () => {
     expect(runs).to.not.match(/\b(push|dispatch|publish|deploy)\b/);
   });
 
-  it('runs a Node 26 lane with a read-only token, native packages first', () => {
+  it('installs and loads the native packages on Node 26 with a read-only token', () => {
     const lane = workflow('pull-request.ci.yml').document.jobs['node-26'];
     expect(lane.permissions).to.deep.equal({ contents: 'read' });
     expect(lane.steps.find(({ uses }) => uses?.startsWith('actions/setup-node@')).with['node-version']).to.equal(
@@ -208,9 +208,21 @@ describe('workflow security', () => {
     );
     const runs = lane.steps.map(({ run }) => run ?? '');
     expect(runs).to.include('npm ci');
-    expect(runs.findIndex((run) => run.includes("import('sharp')"))).to.be.lessThan(
-      runs.findIndex((run) => run.includes('node bin test')),
-    );
+    expect(runs.join('\n')).to.include("import('sharp')");
     expect(runs.join('\n')).to.not.match(/\b(push|dispatch|publish|deploy)\b|secrets\./);
+  });
+
+  inEngine('runs the suites of an engine pull request in one job', () => {
+    // A push to the branch of a pull request starts each workflow whose push names no branch and no tag.
+    const startsOnTheBranch = ({ document: { on } }) =>
+      Array.isArray(on)
+        ? on.includes('push')
+        : 'pull_request' in on || ('push' in on && !on.push?.branches && !on.push?.tags);
+    const runsInTheEngine = ({ if: guard = '' }) => !guard || guard.includes("'underpostnet/engine'");
+    const suites = workflows
+      .filter(startsOnTheBranch)
+      .flatMap((entry) => jobsOf(entry).map(([id, job]) => ({ id: `${entry.name}#${id}`, job })))
+      .filter(({ job }) => runsInTheEngine(job) && stepIndex(job, /\bbin test\b/) >= 0);
+    expect(suites.map(({ id }) => id)).to.deep.equal(['coverall.ci.yml#test']);
   });
 });
