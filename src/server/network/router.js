@@ -19,6 +19,7 @@
 import fs from 'fs-extra';
 import { newInstance, orderArrayFromAttrInt, range } from '../../client/components/core/CommonJs.js';
 import { loggerFactory } from '../ops/logger.js';
+import { hostPortsFactory } from '../runtime/listen.js';
 import { API_BASE_PATH } from '../domain/api-contract.js';
 import {
   Config,
@@ -108,28 +109,6 @@ const resolveDeployList = (deployId) => {
   if (deployId !== 'dd') return parseDeployRoutes(deployId);
   const routes = readDeployRoutes();
   return routes.length > 0 ? routes : parseDeployRoutes(DEFAULT_DEPLOY_ID);
-};
-
-/**
- * @method hostPortsFactory
- * @description The local port each host path listens on, in the order the runtime assigns
- * them: one per host path, one more for its peer server. Single-replica paths take none.
- * @param {object} confServer - Server conf, host → path → entry.
- * @param {number} [firstPort=PORT + 1] - Port of the first host path.
- * @returns {Object<string,number>} `${host}${path}` → port; a peer server is `${host}${peerPath}`.
- * @memberof ServerRouter
- */
-const hostPortsFactory = (confServer, firstPort = parseInt(process.env.PORT) + 1) => {
-  const ports = {};
-  let currentPort = firstPort;
-  for (const host of Object.keys(confServer)) {
-    for (const path of Object.keys(confServer[host])) {
-      if (confServer[host][path].singleReplica) continue;
-      ports[`${host}${path}`] = currentPort++;
-      if (confServer[host][path].peer) ports[`${host}${path === '/' ? '/peer' : `${path}/peer`}`] = currentPort++;
-    }
-  }
-  return ports;
 };
 
 /**
@@ -451,7 +430,6 @@ export {
   buildProxyRouter,
   developmentOrigins,
   deployHostPortsFactory,
-  hostPortsFactory,
   instanceOriginsFactory,
   localHostAddress,
   deployRangePortFactory,

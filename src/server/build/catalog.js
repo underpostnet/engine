@@ -15,7 +15,7 @@
  */
 
 import fs from 'fs-extra';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as path from 'node:path';
 
 /**
@@ -24,8 +24,23 @@ import * as path from 'node:path';
  * The `package*` fields are the deploy's package manifest contract, read by
  * {@link module:src/server/build/package.js}: a deploy id with no catalog gets the engine
  * manifest under its own identity, and one with a catalog adds exactly what it declares here.
+ * The dependency plan fields (schema 1) describe a product target: its runtime, the modules its image starts
+ * (`entryPoints`), the packages it loads by computed import (`dynamicImports`), its system tools, its build targets
+ * and its Node line. `runtimes` maps each runtime id the product owns to its module in the product directory;
+ * `computedImports` names each module with a computed `import()` whose targets the plan resolves, and why;
+ * `artifacts` holds the pinned downloads of its image build, written to `artifacts.json` of the build context.
  */
 const EMPTY_CATALOG = {
+  schemaVersion: 1,
+  runtime: '',
+  entryPoints: ['src/server.js'],
+  dynamicImports: [],
+  systemTools: [],
+  artifacts: {},
+  buildTargets: [],
+  nodeVersion: '',
+  runtimes: {},
+  computedImports: {},
   sourcePaths: [],
   privateConfPaths: [],
   templatePaths: [],
@@ -61,22 +76,28 @@ const loadDeployCatalog = async (deployId) => {
   return EMPTY_CATALOG;
 };
 
+/** The package root of this module. */
+const PACKAGE_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+
 /**
- * Loads every product catalog present alongside this module (`catalog-*.js`,
- * excluding the base `catalog-underpost` and this resolver). The base template drops the
- * `templatePaths` of every product through it, without naming any product.
+ * Loads every product catalog of a package root (`src/projects/<id>/catalog-<id>.js`, excluding the base
+ * `underpost` directory). The base template drops the `templatePaths` of every product through it, without naming
+ * any product.
  *
  * @method loadProductCatalogs
+ * @param {string} [root] - Package root; default: the root of this module.
  * @returns {Promise<object[]>} Loaded product catalogs (uniform shape), each with the `deployId` it loads for.
  * @memberof Catalog
  */
-const loadProductCatalogs = async () => {
+const loadProductCatalogs = async (root = PACKAGE_ROOT) => {
   const catalogs = [];
-  if (!fs.existsSync('./src/projects')) return catalogs;
-  for (const file of await fs.readdir('./src/projects')) {
-    if (file === 'underpost') continue;
-    // A URL, so the import resolves from this module when a bundler inlines it (the Vitest config).
-    const mod = await import(new URL(`../../projects/${file}/catalog-${file}.js`, import.meta.url).href);
+  const projects = path.join(root, 'src/projects');
+  if (!fs.existsSync(projects)) return catalogs;
+  for (const file of (await fs.readdir(projects)).sort()) {
+    const catalog = path.join(projects, file, `catalog-${file}.js`);
+    if (file === 'underpost' || !fs.existsSync(catalog)) continue;
+    // A file URL, so the import resolves the same way when a bundler inlines this module (the Vitest config).
+    const mod = await import(pathToFileURL(catalog).href);
     if (mod.default) catalogs.push({ ...EMPTY_CATALOG, ...mod.default, deployId: `dd-${file}` });
   }
   return catalogs;

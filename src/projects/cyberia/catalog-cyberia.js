@@ -38,6 +38,11 @@ const dockerScript = (action, flags = '') =>
   `node bin docker-compose --${action}${flags} --deploy-id ${DEPLOY_ID} --docker-compose-id ${DOCKER_COMPOSE_ID}`;
 
 export default {
+  runtime: 'nodejs',
+  // `bin/index.js`: pods link this checkout as the `underpost` command until the image starts its own runtime.
+  entryPoints: ['src/server.js', 'bin/index.js', 'bin/cyberia.js'],
+  buildTargets: ['runtime-image'],
+  nodeVersion: '24.x',
   packageName: 'cyberia',
   // Pod bootstraps link this product checkout over the image CLI before continuing.
   packageBin: { cyberia: 'bin/index.js', underpost: 'bin/index.js' },

@@ -5,17 +5,17 @@
  */
 
 import { fileURLToPath } from 'url';
-import { getNpmRootPath } from '../server/runtime/environment.js';
+import { resourceRootFactory } from '../server/runtime/environment.js';
 import {
   chownHostPath,
   installHostFile,
   makeHostDirectory,
-  pbcopy,
   removeHostPath,
   shellArgumentFactory,
   shellExec,
   writeHostFile,
 } from '../server/runtime/process.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 import { loggerFactory, loggerMiddleware } from '../server/ops/logger.js';
 import { downloadDirectory } from '../server/github/github-client.js';
 import {
@@ -29,10 +29,8 @@ import path from 'path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import Downloader from '../server/storage/downloader.js';
-import { extractZipTo } from '../server/storage/zip.js';
 import { newInstance, range, s4, timer } from '../client/components/core/CommonJs.js';
 import Underpost from '../index.js';
-import express from 'express';
 import { MaasDatabaseProvider } from './maas-database.js';
 import { assertRoleCapability } from '../server/network/node-capability.js';
 
@@ -261,14 +259,13 @@ class UnderpostBaremetal {
       let { ipAddress, hostname, ipFileServer, ipConfig, netmask, dnsServer } = options;
 
       // Determine the root path for npm and underpost.
-      const npmRoot = getNpmRootPath();
-      const underpostRoot = options?.dev === true ? '.' : `${npmRoot}/underpost`;
+      const underpostRoot = resourceRootFactory(options?.dev);
 
       // Set default values if not provided.
       workflowId = workflowId ? workflowId : 'rpi4mbarm64-iso-ram';
       hostname = hostname ? hostname : workflowId;
       ipAddress = ipAddress ? ipAddress : '192.168.1.191';
-      ipFileServer = ipFileServer ? ipFileServer : Underpost.dns.getLocalIPv4Address();
+      ipFileServer = ipFileServer ? ipFileServer : Underpost.ip.getLocalIPv4Address();
       netmask = netmask ? netmask : '255.255.255.0';
       dnsServer = dnsServer ? dnsServer : '8.8.8.8';
 
@@ -320,7 +317,7 @@ class UnderpostBaremetal {
       const callbackMetaData = {
         args: { workflowId, ipAddress, hostname, ipFileServer, ipConfig, netmask, dnsServer },
         options,
-        runnerHost: { architecture: Underpost.baremetal.getHostArch().alias, ip: Underpost.dns.getLocalIPv4Address() },
+        runnerHost: { architecture: Underpost.baremetal.getHostArch().alias, ip: Underpost.ip.getLocalIPv4Address() },
         nfsHostPath,
         tftpRootPath,
         bootstrapHttpServerPath,
@@ -1145,7 +1142,7 @@ class UnderpostBaremetal {
 
       // Start HTTP bootstrap server if commissioning or if ISO URL is used (for ISO-based workflows).
       if (options.bootstrapHttpServerRun || options.commission) {
-        Underpost.baremetal.httpBootstrapServerRunnerFactory({
+        await Underpost.baremetal.httpBootstrapServerRunnerFactory({
           hostname,
           bootstrapHttpServerPath,
           bootstrapHttpServerPort: Underpost.baremetal.bootstrapHttpServerPortFactory({
@@ -1206,6 +1203,7 @@ class UnderpostBaremetal {
             const firmwareDir = path.resolve('..', name);
             if (!fs.existsSync(firmwareDir)) {
               await Downloader.downloadFile(url, `${firmwareDir}.zip`);
+              const { extractZipTo } = await import('../server/storage/zip.js');
               await extractZipTo(`${firmwareDir}.zip`, firmwareDir);
             }
             fs.cpSync(firmwareDir, tftpRootPath, { recursive: true });
@@ -2963,9 +2961,9 @@ fi
      * @param {string} options.bootstrapHttpServerPath - The path to serve files from (default: './public/localhost').
      * @param {number} options.bootstrapHttpServerPort - The port on which to start the HTTP server (default: 8888).
      * @memberof UnderpostBaremetal
-     * @returns {void}
+     * @returns {Promise<void>}
      */
-    httpBootstrapServerRunnerFactory(
+    async httpBootstrapServerRunnerFactory(
       options = { hostname: 'localhost', bootstrapHttpServerPath: './public/localhost', bootstrapHttpServerPort: 8888 },
     ) {
       const port = options.bootstrapHttpServerPort || 8888;
@@ -2974,6 +2972,7 @@ fi
 
       shellExec(`node bin run kill ${port}`, { silent: true });
 
+      const { default: express } = await import('express');
       const app = express();
 
       app.use(loggerMiddleware(import.meta, 'debug', () => false));

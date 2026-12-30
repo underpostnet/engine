@@ -104,6 +104,7 @@ const TEST_DOMAINS = Object.freeze({
   'item-ledger': 'On-chain Object Layer registry: registration, indexing, ownership and provenance.',
   cyberia: 'Cyberia runtime, Game Studio, engine and CLI: content, instances, releases and atlases.',
   cryptokoyn: 'CKY finance hub: wallet surface, account record and signature identity.',
+  lampp: 'LAMP and WordPress workload: the Apache, PHP and MariaDB runtime, site provisioning and its credentials.',
   ecosystem: 'Cross-domain contracts and the integration boundaries between domains.',
 });
 
@@ -305,6 +306,14 @@ const TEST_PROJECTS = [
     description: 'Wallet identity: provider choice, the embedded vault, signatures and the account record.',
   },
   {
+    name: 'lampp:unit',
+    directory: 'test/lampp/unit',
+    groupOrder: 2,
+    parallel: true,
+    sources: ['src/projects/lampp/catalog-lampp.js', 'src/projects/lampp/runtime/*.js'],
+    description: 'The LAMP runtime in memory: the XAMPP script edits, the pinned artifacts and the plugin policy.',
+  },
+  {
     name: 'ecosystem:contract',
     directory: 'test/ecosystem/contract',
     groupOrder: 3,
@@ -331,7 +340,13 @@ const TEST_PROJECTS = [
     name: 'underpost:integration:network',
     directory: 'test/underpost/integration/network',
     groupOrder: 5,
-    sources: ['src/cli/wireguard.js', 'src/server/network/dns.js', 'src/server/network/forward-proxy.js'],
+    sources: [
+      'src/cli/wireguard.js',
+      'src/server/network/dns.js',
+      'src/server/network/firewall.js',
+      'src/server/network/ip.js',
+      'src/server/network/forward-proxy.js',
+    ],
     description: 'WireGuard edge connectivity the cluster is reachable over.',
   },
   {
@@ -403,6 +418,20 @@ const TEST_PROJECTS = [
     groupOrder: 9,
     sources: ['src/client-builder/client-build-docs.js', 'src/server/build/docs.js'],
     description: 'Composition across domains: what one domain publishes and another serves.',
+  },
+  {
+    name: 'lampp:contract',
+    directory: 'test/lampp/contract',
+    groupOrder: 9,
+    sources: ['src/projects/lampp/**/*.js'],
+    description: 'The LAMP product boundary: its runtime graph imports no Core CLI, Builder or other product.',
+  },
+  {
+    name: 'lampp:integration',
+    directory: 'test/lampp/integration',
+    groupOrder: 9,
+    sources: ['src/projects/lampp/runtime/*.js'],
+    description: 'WordPress provisioning against stub programs: no credential in a process argument.',
   },
   {
     name: 'cyberia:integration',
@@ -1423,6 +1452,7 @@ const TEST_IMPACT = [
     ],
     domains: ['cyberia'],
   },
+  { match: ['src/projects/lampp/', 'src/runtime/lampp/', 'src/runtime/wp/'], domains: ['lampp'] },
   {
     match: [
       'src/api/wallet-account/',

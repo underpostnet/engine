@@ -9,6 +9,7 @@ import express from 'express';
 import fileUpload from 'express-fileupload';
 import swaggerUi from 'swagger-ui-express';
 import compression from 'compression';
+import * as promClient from 'prom-client';
 import { createServer } from 'http';
 
 import { loggerFactory, loggerMiddleware } from '../../server/ops/logger.js';
@@ -33,7 +34,7 @@ import { publicRouteRenderersFactory } from '../../server/network/public-route-r
 import { apiPathOf } from '../../server/domain/api-contract.js';
 import { TLS } from '../../server/network/tls.js';
 import { pathRouteForwarderFactory } from '../../server/network/proxy.js';
-import { pathRouteSummary } from '../../server/network/path-routes.js';
+import { pathRoutePlan, pathRouteSummary, routingHostsOf } from '../../server/network/path-routes.js';
 import {
   apiAnnotationsOf,
   apiDocumentFactory,
@@ -47,6 +48,20 @@ import { latchRuntimeError } from '../../server/runtime/runtime-status.js';
 import Underpost from '../../index.js';
 
 const logger = loggerFactory(import.meta);
+
+let requestCounter = null;
+
+/** The request counter of this process, shared by every host path; the default metrics start with it. */
+const requestCounterOf = () => {
+  if (requestCounter) return requestCounter;
+  promClient.collectDefaultMetrics();
+  requestCounter = new promClient.Counter({
+    name: `${`${process.env.DEPLOY_ID}`.replaceAll('-', '_')}_http_requests_total`,
+    help: 'Total number of HTTP requests',
+    labelNames: ['instance', 'method', 'status_code'],
+  });
+  return requestCounter;
+};
 
 /**
  * @class ExpressService
@@ -82,12 +97,11 @@ class ExpressService {
    * @param {string} config.redirectTarget - The full target URL for redirection (used if `redirect` is true).
    * @param {string} config.rootHostPath - The root path for public host assets (e.g., `/public/hostname`).
    * @param {object} config.confSSR - The SSR configuration object, used to look up Mailer templates.
-   * @param {Array<object>} [config.pathRoutes] - The route plan of the host path (`pathRoutePlan`), forwarded here.
-   * @param {string[]} [config.publicHosts] - The hosts whose path routes reach the host path.
+   * @param {object} config.confServer - The server configuration of the deploy: the route plan of the host path.
+   * @param {object} config.confClient - The client configuration of the deploy.
+   * @param {Object<string,number>} config.ports - The local port of each host path.
    * @param {object} [config.metadata] - The client's `metadata` block (site name, description, social image): the site-level values of an entry's rendered head.
    * @param {object} [config.docs] - The client's `docs` block: the host publishes its API document and view.
-   * @param {import('prom-client').Counter<string>} config.promRequestCounter - Prometheus request counter instance.
-   * @param {import('prom-client').Registry} config.promRegister - Prometheus register instance for metrics.
    * @returns {Promise<{portsUsed: number}>} An object indicating how many additional ports were used (e.g., for PeerServer).
    */
   async createApp({
@@ -114,14 +128,15 @@ class ExpressService {
     redirectTarget,
     rootHostPath,
     confSSR,
-    pathRoutes = [],
-    publicHosts = [],
+    confServer,
+    confClient,
+    ports,
     metadata,
     docs,
-    promRequestCounter,
-    promRegister,
   }) {
     let portsUsed = 0;
+    const pathRoutes = pathRoutePlan({ confServer, confClient, confSSR, host, path, ports });
+    const publicHosts = routingHostsOf({ confServer, confClient, confSSR, host, path });
     const consumed = consumedApisOf({ apis, consumes });
     const runningData = {
       host,
@@ -140,6 +155,7 @@ class ExpressService {
     if (origins && process.env.NODE_ENV === 'development') origins = developmentOrigins(Config.default.server, origins);
     app.set('trust proxy', 1);
 
+    const promRequestCounter = requestCounterOf();
     app.use((req, res, next) => {
       res.on('finish', () => {
         promRequestCounter.inc({
@@ -154,8 +170,8 @@ class ExpressService {
     // Metrics endpoint. The route is shared with the Prometheus scrape config
     // so a target can never point at a path this server does not serve.
     app.get(metricsPathFactory(path), async (req, res) => {
-      res.set('Content-Type', promRegister.contentType);
-      return res.end(await promRegister.metrics());
+      res.set('Content-Type', promClient.register.contentType);
+      return res.end(await promClient.register.metrics());
     });
 
     // Logging, Compression, and Body Parsers

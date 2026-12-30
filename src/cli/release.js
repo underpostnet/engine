@@ -12,10 +12,12 @@
 import fs from 'fs-extra';
 import path from 'path';
 import dotenv from 'dotenv';
-import { pbcopy, shellArgumentFactory, shellCd, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 import { cloneRepository, commitChanges, discardChanges, pullRepository, pushRepository } from '../server/git/git.js';
 import { commitMessageFactory } from '../server/release/commit-message.js';
 import { dispatchWorkflow } from '../server/github/github-client.js';
+import { appendGithubEnv } from '../server/github/workflow-env.js';
 import { rootRepository } from '../server/github/development-lifecycle.js';
 import {
   changeMarkdown,
@@ -25,7 +27,7 @@ import {
   serializeChangeSummary,
   writeChangelog,
 } from '../server/release/change-summary.js';
-import { Dns } from '../server/network/dns.js';
+import { Ip } from '../server/network/ip.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import { timer } from '../client/components/core/CommonJs.js';
 import Underpost from '../index.js';
@@ -318,8 +320,7 @@ const printBumpReport = (report, { dryRun }) => {
 };
 
 /**
- * Kills any Node.js dev-server or nodemon processes that may hold file locks
- * (e.g. overwriting package.json). Skips VSCode internals and the current process.
+ * Kills default dev-server port usages
  */
 function killDevServers() {
   for (const port of [4001, 4002, 4003, 3000]) shellExec(`node bin run kill ${port}`);
@@ -375,7 +376,7 @@ async function buildAndTestTemplate(opts = {}) {
     return `${content.trimEnd()}\n${key}=${value}\n`;
   };
 
-  const dhcpHostIp = Dns.getLocalIPv4Address();
+  const dhcpHostIp = Ip.getLocalIPv4Address();
   logger.info(`DHCP host IP for template test: ${dhcpHostIp}`);
   let envContent = fs.readFileSync(`${TEMPLATE_PATH}/.env.example`, 'utf8');
   if (dhcpHostIp) envContent = envContent.replace(/127\.0\.0\.1/g, dhcpHostIp);
@@ -402,7 +403,6 @@ async function buildAndTestTemplate(opts = {}) {
   const runnerResult = fs.existsSync(templateLogPath) ? fs.readFileSync(templateLogPath, 'utf8') : '';
   logger.info('Test template runner result');
   killDevServers();
-  shellCd(`/home/dd/engine`);
   discardEnginePair();
   if (!runnerResult || runnerResult.toLowerCase().match('error')) {
     logger.error('Test template runner result failed');
@@ -598,7 +598,6 @@ class UnderpostRelease {
     async build(newVersion, options = {}) {
       const dryRun = !!options.dryRun;
       dotenv.config({ path: `./engine-private/conf/dd-cron/.env.production`, override: true });
-      shellCd(`/home/dd/engine`);
 
       // ── Resolve from/to versions up front. Used by every bump step + downstream commands. ──
       const originPackageJson = JSON.parse(fs.readFileSync(`package.json`, 'utf8'));
@@ -711,16 +710,15 @@ class UnderpostRelease {
         bare: true,
         replace: true,
       });
-      shellCd('/home/dd/engine');
       // `--coverage` runs the suites the deploy's `docs.coverage` names so the published
       // source carries the reports; without it the pod serves the unavailable page.
       shellExec(`node bin/build ${shellArgumentFactory(buildTarget)} --coverage`);
-      shellCd('/home/dd/pwa-microservices-template');
-      fs.removeSync('./.git');
-      fs.moveSync(`../${repoName}.git`, './.git');
-      shellExec(`git config --local core.bare false`);
-      shellExec(`git reset`);
-      Underpost.repo.initLocalRepo({ path: '/home/dd/pwa-microservices-template' });
+      const templateRoot = '/home/dd/pwa-microservices-template';
+      fs.removeSync(`${templateRoot}/.git`);
+      fs.moveSync(`/home/dd/${repoName}.git`, `${templateRoot}/.git`);
+      shellExec(`git config --local core.bare false`, { cwd: templateRoot });
+      shellExec(`git reset`, { cwd: templateRoot });
+      Underpost.repo.initLocalRepo({ path: templateRoot });
       return {
         triggerCmd: `cd /home/dd/pwa-microservices-template && git add . && git commit -m ${shellArgumentFactory(commitMsg)} && node ../engine/bin push . ${shellArgumentFactory(`${githubOrg}/${repoName}`)}`,
       };
@@ -749,11 +747,9 @@ class UnderpostRelease {
         destination: '/home/dd/pwa-microservices-template',
         replace: true,
       });
-      shellCd('/home/dd/engine');
       shellExec(`npm run build:template`);
       shellExec(`cd ../pwa-microservices-template && npm install && npm run build`);
-      shellCd('/home/dd/pwa-microservices-template');
-      shellExec(`git add .`);
+      shellExec(`git add .`, { cwd: '/home/dd/pwa-microservices-template' });
       return {
         triggerCmd: `node bin push . ${shellArgumentFactory(`${githubOrg}/engine`)} && cd /home/dd/pwa-microservices-template && git commit -m ${shellArgumentFactory(commitMsg)} && node ../engine/bin push . ${shellArgumentFactory(`${githubOrg}/pwa-microservices-template`)}`,
       };
@@ -813,9 +809,10 @@ class UnderpostRelease {
      * Prints a change summary: the one `CHANGE_SUMMARY` carries, else the one of the commits after
      * `since` or of the latest commits of the working directory, else the `fallback` message as the
      * only entry. Nothing else reaches stdout, so a workflow captures it whole; a summary without
-     * entries prints an empty line.
+     * entries prints an empty line. `githubEnv` also hands the JSON and the message to the next steps.
      * @method changeSummary
-     * @param {object} [options] - `fromNCommit`, `since`, `fallback`, `format` (`json`, `message` or `markdown`).
+     * @param {object} [options] - `fromNCommit`, `since`, `fallback`, `format` (`json`, `message` or `markdown`),
+     *   `githubEnv`.
      * @memberof UnderpostRelease
      */
     changeSummary(options = {}) {
@@ -827,7 +824,13 @@ class UnderpostRelease {
         resolveChangeSummary(process.env.CHANGE_SUMMARY) ??
         changeSummaryFactory({ count: options.fromNCommit, since: options.since });
       if (!summary.entries.length && options.fallback) summary = resolveChangeSummary(options.fallback);
-      console.log(summary.entries.length ? render(summary) : '');
+      const entries = summary.entries.length > 0;
+      if (options.githubEnv)
+        appendGithubEnv({
+          CHANGE_SUMMARY: entries ? serializeChangeSummary(summary) : '',
+          CHANGE_MESSAGE: entries ? changeMessage(summary) : '',
+        });
+      console.log(entries ? render(summary) : '');
     },
 
     /**

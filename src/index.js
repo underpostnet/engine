@@ -6,7 +6,6 @@
 
 import UnderpostBaremetal from './cli/baremetal.js';
 import UnderpostApp from './cli/app.js';
-import UnderpostClient from './cli/client.js';
 import UnderpostHost from './cli/host.js';
 import UnderpostCloudInit from './cli/cloud-init.js';
 import UnderpostKickStart from './cli/kickstart.js';
@@ -34,7 +33,6 @@ import UnderpostSite from './cli/site.js';
 import UnderpostSocketSecurity from './cli/socketsecurity.js';
 import UnderpostSSH from './cli/ssh.js';
 import UnderpostState from './cli/state.js';
-import UnderpostStatic from './cli/static.js';
 import UnderpostTest from './cli/test.js';
 import UnderpostTls from './cli/tls.js';
 import UnderpostRelease from './cli/release.js';
@@ -44,9 +42,21 @@ import UnderpostVultr from './cli/vultr.js';
 import UnderpostWireguard from './cli/wireguard.js';
 
 import UnderpostDns from './server/network/dns.js';
+import UnderpostFirewall from './server/network/firewall.js';
+import UnderpostIp from './server/network/ip.js';
 import UnderpostBackup from './server/storage/backup.js';
 import UnderpostCron from './server/ops/cron.js';
 import UnderpostStartUp from './server/runtime/start.js';
+
+/** The client build domain: its module loads on the first call. */
+const clientBuildDomain = {
+  callback: async (...args) => (await import('./cli/client.js')).default.API.callback(...args),
+};
+
+/** The static site domain: its module loads on the first call. */
+const staticSiteDomain = {
+  callback: async (...args) => (await import('./cli/static.js')).default.API.callback(...args),
+};
 
 /**
  * Underpost main module methods
@@ -89,22 +99,23 @@ class Underpost {
     return UnderpostGithub.API;
   }
   /**
-   * Client build cli API
+   * Client build cli API. It loads on its first call, so a command that builds no client never loads
+   * the client build or its dependencies.
    * @static
-   * @type {UnderpostClient.API}
+   * @type {{callback: Function}}
    * @memberof Underpost
    */
   static get client() {
-    return UnderpostClient.API;
+    return clientBuildDomain;
   }
   /**
-   * Static cli API
+   * Static site cli API. It loads on its first call, as {@link Underpost.client} does.
    * @static
-   * @type {UnderpostStatic.API}
+   * @type {{callback: Function}}
    * @memberof Underpost
    */
   static get static() {
-    return UnderpostStatic.API;
+    return staticSiteDomain;
   }
 
   /**
@@ -350,13 +361,33 @@ class Underpost {
   }
 
   /**
-   * Dns server API
+   * Dynamic DNS API
    * @static
    * @type {UnderpostDns.API}
    * @memberof Underpost
    */
   static get dns() {
     return UnderpostDns.API;
+  }
+
+  /**
+   * IP address and IPv4 binding API
+   * @static
+   * @type {UnderpostIp.API}
+   * @memberof Underpost
+   */
+  static get ip() {
+    return UnderpostIp.API;
+  }
+
+  /**
+   * Host firewall API
+   * @static
+   * @type {UnderpostFirewall.API}
+   * @memberof Underpost
+   */
+  static get firewall() {
+    return UnderpostFirewall.API;
   }
 
   /**
@@ -496,7 +527,6 @@ export {
   UnderpostGraphify,
   UnderpostImage,
   UnderpostIngress,
-  UnderpostStatic,
   UnderpostTest,
   UnderpostLxd,
   UnderpostKickStart,
@@ -504,7 +534,6 @@ export {
   UnderpostMonitor,
   UnderpostPackage,
   UnderpostApp,
-  UnderpostClient,
   UnderpostHost,
   UnderpostRepository,
   UnderpostRun,
@@ -513,6 +542,8 @@ export {
   UnderpostSSH,
   UnderpostState,
   UnderpostDns,
+  UnderpostFirewall,
+  UnderpostIp,
   UnderpostBackup,
   UnderpostCron,
   UnderpostStartUp,

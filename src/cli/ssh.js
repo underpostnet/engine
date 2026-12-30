@@ -544,7 +544,7 @@ class UnderpostSSH {
             `[ssh] user '${options.user}' is registered for several hosts ` +
               `(${registeredHosts.map((entry) => entry.host).join(', ')}); pass --host to select one`,
           );
-        options.host = registeredHosts[0]?.host || (await Underpost.dns.getPublicIp());
+        options.host = registeredHosts[0]?.host || (await Underpost.ip.getPublicIp());
       }
       if (!options.port)
         options.port =

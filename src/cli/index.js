@@ -1,7 +1,17 @@
 import fs from 'fs-extra';
+import nodePath from 'node:path';
 
 import { Command } from 'commander';
-import { deployEnvFactory, getNpmRootPath, isOciRuntime, loadCliEnv } from '../server/runtime/environment.js';
+import {
+  CONFIG_DIR_ENV_KEY,
+  WORKSPACE_ENV_KEY,
+  deployEnvFactory,
+  enterWorkspace,
+  executionContextFactory,
+  getNpmRootPath,
+  isOciRuntime,
+  loadCliEnv,
+} from '../server/runtime/environment.js';
 import { COMMIT_TYPES } from '../server/release/commit-message.js';
 import { registerDomainCommand } from './domains.js';
 import { TEST_FOOTPRINTS, TEST_PROJECTS, testDomainNames } from '../server/build/testing.js';
@@ -11,13 +21,50 @@ import { runtimeOf } from './namespace.js';
 import { ENGINE_GRAPH } from '../projects/underpost/catalog-underpost.js';
 
 import Underpost from '../index.js';
+import UnderpostPermissions from './permissions.js';
 
+/** The value of one option, read before the options are parsed: `--name value` or `--name=value`. */
+const earlyOptionValue = (argv, name) => {
+  const index = argv.findIndex((argument) => argument === name || argument.startsWith(`${name}=`));
+  if (index < 0) return '';
+  return argv[index] === name ? `${argv[index + 1] ?? ''}` : argv[index].slice(name.length + 1);
+};
+
+// The host configuration loads before the options are parsed, so its root is read first.
+const configDir = earlyOptionValue(process.argv, '--config-dir');
+if (configDir) process.env[CONFIG_DIR_ENV_KEY] = nodePath.resolve(configDir);
 loadCliEnv();
 
 const program = new Command();
 
 /** The commands whose `--dev` uses the development sandbox: they reach its cluster and data services. */
 const SANDBOX_COMMANDS = new Set(['db', 'metadata']);
+
+/** The commands that act on the caller's directory, by command path: they never enter the workspace. */
+const CALLER_COMMANDS = new Set([
+  'new',
+  'clone',
+  'fetch',
+  'pull',
+  'push',
+  'sync',
+  'discard',
+  'init',
+  'status',
+  'cmt',
+  'merge-dependabot',
+  'github dispatch',
+  'github repo',
+  'github pr-check',
+  'root',
+]);
+
+/** The command path of a command: its names below the program, joined by spaces. */
+const commandPathOf = (command) => {
+  const names = [];
+  for (let entry = command; entry && entry !== program; entry = entry.parent) names.unshift(entry.name());
+  return names.join(' ');
+};
 
 /** The help of `--dev` on those commands. */
 const SANDBOX_DEV_HELP =
@@ -37,6 +84,22 @@ program.option(
       .join('\n'),
 );
 
+// The host configuration of every command, and of every command it starts.
+program.option(
+  '--config-dir <path>',
+  `The host configuration root: the directory of the host configuration store (.env). Default: ` +
+    `${CONFIG_DIR_ENV_KEY}, else the global installation of underpost, else the user configuration root.`,
+);
+
+// The workspace of every project command: one resolution before its action runs.
+program.option(
+  '--project-dir <path>',
+  'The workspace root of this command. Default: UNDERPOST_PROJECT_DIR of the shell, then the nearest workspace at ' +
+    `or above the working directory, then ${WORKSPACE_ENV_KEY} of the host configuration (underpost host set). ` +
+    'A project command runs from the workspace root, so its relative paths resolve from there. The repository ' +
+    `commands (${[...CALLER_COMMANDS].join(', ')}) act on the working directory.`,
+);
+
 // The cluster target of every command: one resolution (Underpost.namespace.target) for each command
 // that reaches Kubernetes.
 program
@@ -51,8 +114,8 @@ program
       'change verifies the cluster against environments.<env>.cluster and prints it.',
   );
 
-// Resolved before any action runs: the execution profile (the root flag, the subcommand's own
-// options, or a legacy bypass flag) and the cluster target of the environment of the command (its
+// Resolved before any action runs: the workspace a project command runs from, the execution profile
+// (the root flag, the subcommand's own options, or a legacy bypass flag) and the cluster target of the environment of the command (its
 // `[env]` argument, then its options). Both live in the environment, which carries them into nested
 // `underpost` invocations. `new` writes configuration and reaches no cluster: it resolves no target, so it
 // runs on any conf.cluster.json. `image` loads one archive into each node runtime it names: its runtime
@@ -66,6 +129,8 @@ program.hook('preAction', (command, actionCommand) => {
   let entry = actionCommand;
   while (entry.parent && entry.parent !== program) entry = entry.parent;
   try {
+    if (!CALLER_COMMANDS.has(commandPathOf(actionCommand)))
+      enterWorkspace(executionContextFactory({ projectDir: options.projectDir }));
     // `--dev` of a command that reaches the data plane uses the development sandbox of this host.
     if (options.dev && SANDBOX_COMMANDS.has(entry.name()) && !options.context && !isOciRuntime())
       options.context = Underpost.sandbox.live().descriptor.kubeContext;
@@ -491,10 +556,52 @@ program
   .description(`Manages static build of page, bundles, and documentation with comprehensive customization options.`)
   .action(Underpost.static.callback);
 
+const permissionsCommand = program
+  .command('permissions')
+  .description(
+    'Audits and repairs the permissions of the private trees of a workspace: engine-private, .underpost and the ' +
+      '.env files of its root. A file is classified by its content; a repair only removes permissions.',
+  );
+
+for (const [name, description] of [
+  ['audit', 'Reports each entry whose mode or ACL allows more than its class needs. Reads only; exits 3 on a finding.'],
+  [
+    'repair',
+    'Prints the repair plan. With --apply: one transaction under the state root (lock, backup, record, ' +
+      'checkpoints), removes the permissions the plan names, audits again and prints the rollback command.',
+  ],
+]) {
+  const operation = permissionsCommand
+    .command(name)
+    .argument('[paths...]', 'Files or directories; the private trees of the workspace by default.')
+    .option('--json', 'Prints JSON.')
+    .option(
+      '--shared <paths>',
+      'Comma-separated directories approved as group collaboration roots: they keep group write, the ' +
+        'set-group-ID bit and default ACL entries. A secret in them stays owner-only. Default: none.',
+    );
+  if (name === 'repair') operation.option('--apply', 'Applies the plan after the backup. Changes host files.');
+  operation.description(description).action((paths, options) => UnderpostPermissions.API[name](paths, options));
+}
+permissionsCommand
+  .command('rollback')
+  .argument('<backup-directory>', 'The directory a repair printed.')
+  .option('--json', 'Prints JSON.')
+  .description('Restores the owners, modes, flags and ACLs of a repair from its backup, then compares them with it.')
+  .action((backupDirectory, options) => UnderpostPermissions.API.rollback(backupDirectory, options));
+
 program
   .command('root')
+  .option(
+    '--json',
+    'Prints JSON: the execution context (the package root, the workspace root and its source, the host ' +
+      'configuration root, the storage roots and the working directory).',
+  )
   .description('Displays the root path of the npm installation.')
-  .action(() => console.log(getNpmRootPath()));
+  .action((options, command) => {
+    const context = executionContextFactory({ projectDir: command.optsWithGlobals().projectDir });
+    console.log(options.json ? JSON.stringify(context, null, 2) : getNpmRootPath());
+  });
 
 program
   .command('ip')
@@ -528,7 +635,7 @@ program
   )
   .option('--dry-run', 'With --static-ipv4, prints the commands without applying them.')
   .description('Displays the current public machine IP addresses.')
-  .action(Underpost.dns.ipDispatcher);
+  .action(Underpost.ip.callback);
 
 Underpost.namespace
   .options(program.command('cluster'))
@@ -1640,6 +1747,21 @@ Underpost.namespace
     'Sets the maximum number of status check attempts (default: 600).',
   )
   .option('--dry-run', 'Preview operations without executing them.')
+  .option('--json', 'For get-traffic: prints the report as one JSON document on stdout; progress goes to stderr.')
+  .option('--no-probe', 'For get-traffic: prints the cluster inventory and probes no public URL.')
+  .option(
+    '--probe-concurrency <n>',
+    'For get-traffic: public URLs probed at once (default: 8). Each URL is probed once per run.',
+  )
+  .option('--probe-timeout <seconds>', 'For get-traffic: limit of each public probe, redirects included (default: 12).')
+  .option(
+    '--probe-budget <seconds>',
+    'For get-traffic: limit of the whole probe phase; the probes it stops show as over-budget (default: 0, none).',
+  )
+  .option(
+    '--max-probes <n>',
+    'For get-traffic: probes at most this many URLs and reports the rest as skipped (default: 0, every URL).',
+  )
   .option(
     '--from-n-commit <n>',
     'Number of commits back to use for message propagation in template-deploy (default: 1, last commit only).',
@@ -1679,6 +1801,20 @@ Underpost.namespace
     '--keep-issue-open',
     'For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes).',
   )
+  .option(
+    '--plan',
+    'For template-deploy: reads every input and stores only the lifecycle plan record; pushes, publishes and deploys nothing.',
+  )
+  .option('--execute', 'For template-deploy: runs the local stages of a stored plan (--plan-id) into a run directory.')
+  .option(
+    '--deploy',
+    'For template-deploy: checks a validation deployment of one deploy id of a plan; applies nothing.',
+  )
+  .option('--plan-id <plan-id>', 'For template-deploy --execute and --deploy: the plan id.')
+  .option('--channel <channel>', 'For template-deploy --plan: the source channel, public or private.')
+  .option('--environment <environment>', 'For template-deploy: validation, development or production.')
+  .option('--all-configs', 'For template-deploy --plan: every deploy id of the private configuration.')
+  .option('--build-images', 'For template-deploy --execute: builds the product images in local container storage.')
   .description('Runs specified scripts using various runners.')
   .action(Underpost.run.callback);
 
@@ -2004,6 +2140,39 @@ program
   .option('--rename <name>', "Renames this checkout's package, in its manifest and its lockfile.")
   .option('--set-repo <owner/repo>', "Points this checkout's package at a repository.")
   .option('--dry-run', 'For --sync: resolves the manifests without writing them.')
+  .option(
+    '--dependency-inventory',
+    'Prints the ownership evidence of every dependency: the import groups that reach it (cli-startup, ' +
+      'cli-command, client-build, app-runtime, browser, service-worker, product), its importers, the client ' +
+      'configurations that copy it, and how the CLI loads it at startup. Reads only.',
+  )
+  .option(
+    '--plan',
+    'Prints the exact dependency plan of one deploy id: what its entry points and configuration load, what its ' +
+      'client configuration copies, its system tools, and the difference from its generated manifest. Reads only.',
+  )
+  .option(
+    '--lock',
+    'With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its ' +
+      'complete plan. npm resolves the lockfile without install scripts; nothing else changes.',
+  )
+  .option(
+    '--image-context <dir>',
+    'With --plan: writes the build context of the product image into an empty directory: the modules of the plan, ' +
+      'the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan.',
+  )
+  .option(
+    '--boundary <package>',
+    'Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move ' +
+      'with it, become a dependency or load through a workspace contract before the sources move. Reads only.',
+  )
+  .option(
+    '--export <package>',
+    'Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git ' +
+      'repository with no remote and no commit.',
+  )
+  .option('--out <dir>', 'For --export: an absent or empty directory outside the checkout.')
+  .option('--json', 'With --dependency-inventory, --plan, --boundary or --export: prints JSON.')
   .description(
     "Generates the package manifests a deploy id owns, from the engine manifest and the deploy's " +
       'product catalog, and installs the dependencies that catalog pins.',
@@ -2023,7 +2192,9 @@ program
   .option('--fail-on <severity>', `Severity --ci fails at. One of: ${SEVERITIES.join(', ')}. Defaults to high.`)
   .option(
     '--fix',
-    'Runs the remediation pass before the audit: npm audit fix, every available free Socket patch, socket patch apply.',
+    'Runs the remediation pass before the audit: npm audit fix, every available free Socket patch, socket patch ' +
+      'apply. Refused over uncommitted changes to package.json, package-lock.json or .socket/manifest.json. The ' +
+      'pass stays only when the audit after it passes --fail-on; else those files are restored.',
   )
   .option('--patch-scan', 'Lists the free Socket patches available for the installed packages.')
   .option(
@@ -2115,6 +2286,10 @@ program
     '--format <format>',
     'For --change-summary: json (to forward), message (to commit: one line per entry, then the trailer) or markdown.',
     'json',
+  )
+  .option(
+    '--github-env',
+    'For --change-summary: also append CHANGE_SUMMARY (json) and CHANGE_MESSAGE (message) to the file GITHUB_ENV names.',
   )
   .description('Release orchestrator for building new versions and deploying releases of the Underpost CLI.')
   .action(async (version, options) => {

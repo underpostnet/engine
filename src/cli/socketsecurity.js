@@ -32,8 +32,54 @@ import SocketSecurityService, {
   writeSecurityReports,
 } from '../server/security/socketsecurity.js';
 import Underpost from '../index.js';
+import { workingTreeChanges } from '../server/git/git.js';
 
 const logger = loggerFactory(import.meta);
+
+/**
+ * Runs the remediation pass as one change. It refuses to start over uncommitted changes to the files it
+ * rewrites, and it restores those files when the audit after it does not pass the gate. `node_modules`
+ * keeps the remediated packages until `npm ci` installs the restored lockfile again.
+ * @param {object} params
+ * @param {string} params.root - Checkout root.
+ * @param {Function} params.remediate - `() => Promise<object>`: the remediation pass.
+ * @param {Function} params.audit - `(remediation) => Promise<object>`: the audit after it.
+ * @param {Function} params.passes - `(report) => boolean`: the gate.
+ * @returns {Promise<{report: object, kept: boolean, restored: string[]}>}
+ * @memberof UnderpostSocketSecurity
+ */
+const remediationTransaction = async ({ root, remediate, audit, passes }) => {
+  // The files the remediation pass rewrites.
+  const files = ['package.json', 'package-lock.json', SocketSecurityService.MANIFEST_PATH];
+  let dirty = [];
+  try {
+    dirty = files.flatMap((file) => workingTreeChanges(root, { scope: file }).map(({ path }) => path));
+  } catch {
+    // Not a repository: nothing tells an operator edit from a remediation, and the snapshot still restores.
+  }
+  if (dirty.length > 0)
+    throw Object.assign(
+      new Error(
+        `[socketsecurity] --fix rewrites ${dirty.join(', ')}, which hold uncommitted changes: commit or stash them`,
+      ),
+      { expected: true },
+    );
+  const snapshot = files.map((file) => {
+    const path = nodePath.join(root, file);
+    return [path, file, fs.existsSync(path) ? fs.readFileSync(path) : null];
+  });
+  const report = await audit(await remediate());
+  if (passes(report)) return { report, kept: true, restored: [] };
+  const restored = [];
+  for (const [path, file, content] of snapshot) {
+    const current = fs.existsSync(path) ? fs.readFileSync(path) : null;
+    if (content === null ? current === null : current?.equals(content)) continue;
+    if (content === null) fs.removeSync(path);
+    else fs.writeFileSync(path, content);
+    restored.push(file);
+  }
+  return { report, kept: false, restored };
+};
 
 /**
  * @class UnderpostSocketSecurity
@@ -219,16 +265,34 @@ class UnderpostSocketSecurity {
         return result;
       }
 
-      const remediation = options.fix ? await Underpost.socketSecurity.remediate({ root }) : {};
-      const report = await Underpost.socketSecurity.audit({ root, out, remediation });
-      if (options.ci && reportViolates(report, options.failOn))
-        throw new Error(
+      const gateFailure = () =>
+        new Error(
           `[socketsecurity] policy gate failed (fail-on ${options.failOn || 'high'}); ` +
             `see ${nodePath.join(out, SocketSecurityService.REPORT_FILES.markdown)}`,
         );
+      if (options.fix) {
+        const { report, kept, restored } = await remediationTransaction({
+          root,
+          remediate: () => Underpost.socketSecurity.remediate({ root }),
+          audit: (remediation) => Underpost.socketSecurity.audit({ root, out, remediation }),
+          passes: (audited) => !reportViolates(audited, options.failOn),
+        });
+        if (!kept)
+          logger.warn('Remediation rolled back: the audit after it fails the gate', {
+            failOn: options.failOn || 'high',
+            restored,
+            next: 'npm ci installs the restored lockfile into node_modules',
+          });
+        if (options.ci && !kept) throw gateFailure();
+        return report;
+      }
+      const report = await Underpost.socketSecurity.audit({ root, out });
+      if (options.ci && reportViolates(report, options.failOn)) throw gateFailure();
       return report;
     },
   };
 }
 
 export default UnderpostSocketSecurity;
+
+export { remediationTransaction };

@@ -221,7 +221,7 @@ describe('the workflow chain', () => {
   it('commits a received summary only as the CLI resolves it', () => {
     const offences = workflows
       .filter(({ source }) => source.includes('CHANGE_MESSAGE'))
-      .filter(({ source }) => !source.includes('release --change-summary --format message'))
+      .filter(({ source }) => !/release --change-summary .*(--format message|--github-env)/.test(source))
       .map(({ file }) => file);
     expect(offences).to.deep.equal([]);
   });

@@ -1,4 +1,3 @@
-import nodemailer from 'nodemailer';
 import { loggerFactory } from '../server/ops/logger.js';
 import { EmailRender } from './email-render.js';
 import { apiPathOf } from '../server/domain/api-contract.js';
@@ -120,6 +119,7 @@ class MailerProviderService {
     try {
       const { id } = options;
 
+      const { default: nodemailer } = await import('nodemailer');
       const transporter = nodemailer.createTransport(options.transport);
 
       this.#instance[id] = {

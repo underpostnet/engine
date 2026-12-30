@@ -5,17 +5,18 @@
  * @namespace PackageBuilder
  */
 
+import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import { builtinModules } from 'node:module';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { loggerFactory } from '../ops/logger.js';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { runCommandSync, shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { CLI_ROOT } from '../runtime/environment.js';
 import { loadDeployCatalog, loadProductCatalogs } from './catalog.js';
+import { runtimeRegistryFactory } from '../runtime/runtime-module.js';
 
 const logger = loggerFactory(import.meta);
-const ENGINE_PACKAGE_PATH = fileURLToPath(new URL('../../../', import.meta.url));
 const STAGED_CLI_PACKAGE = 'underpost-cli.tgz';
 const DEPLOY_CONF_ROOT = './engine-private/conf';
 const DEPLOY_MANIFEST_INDENT = 4;
@@ -98,7 +99,7 @@ const stageCliPackage = (outputPath = '.') =>
   stagePackageArchive({
     stagedFileName: STAGED_CLI_PACKAGE,
     outputPath,
-    packagePath: ENGINE_PACKAGE_PATH,
+    packagePath: CLI_ROOT,
   });
 
 const replaceTemplateReferences = (value, templateRepositoryName, repositoryName) => {
@@ -311,6 +312,9 @@ const deployStartScriptFactory = (deployId, catalog = {}, currentPackageJson = {
  * @param {object} [params.catalog] - That deploy's product catalog.
  * @param {object} [params.currentPackageJson] - The manifest being regenerated, when one exists.
  * @param {boolean} [params.productIdentity] - Use the catalog's bin map instead of the engine's.
+ * @param {Record<string, string>} [params.dependencies] - The exact dependencies of a complete product plan; the
+ *   engine dependencies with the catalog additions otherwise. With them, a product with its own runtime starts its
+ *   catalog entry point.
  * @returns {object} The generated manifest.
  * @memberof PackageBuilder
  */
@@ -320,6 +324,7 @@ const buildDeployPackageJson = ({
   catalog = {},
   currentPackageJson = {},
   productIdentity = false,
+  dependencies,
 } = {}) => {
   if (!deployId) throw new TypeError('buildDeployPackageJson requires deployId');
   if (!enginePackageJson || typeof enginePackageJson !== 'object')
@@ -336,9 +341,13 @@ const buildDeployPackageJson = ({
     scripts: {
       ...enginePackageJson.scripts,
       ...catalog.packageScripts,
-      start: deployStartScriptFactory(deployId, catalog, currentPackageJson),
+      // A catalog-exact manifest starts the entry point of its product runtime, as its image does.
+      start:
+        dependencies && catalog.runtime && catalog.runtime !== 'nodejs' && catalog.entryPoints?.[0]
+          ? `node ${catalog.entryPoints[0]}`
+          : deployStartScriptFactory(deployId, catalog, currentPackageJson),
     },
-    dependencies: { ...enginePackageJson.dependencies, ...catalog.packageDependencies },
+    dependencies: dependencies ?? { ...enginePackageJson.dependencies, ...catalog.packageDependencies },
     ...(bin === undefined ? {} : { bin: { ...bin } }),
   };
 };
@@ -537,23 +546,22 @@ const importPackageNameFactory = (specifier = '') => {
 };
 
 /**
- * Walks the import graph from the runtime entry points and collects the packages it reaches.
- * esbuild parses every module, so an import-shaped line inside a string or a comment is not an
- * import. A dynamic `import('name')` is recorded as lazy: it loads on one code path only, so it
- * does not bind a production install the way a static import does. Non-code assets stay out of
- * the graph, and a non-literal dynamic import is not expanded: esbuild fails on a glob with no
- * match, and the modules such imports load are entry points already.
- * @param {object} [params]
- * @param {string} [params.root] - Package root.
- * @param {string[]} [params.entryPoints] - Entry point paths or glob patterns, relative to root.
- * @returns {Promise<{files: string[], packages: Record<string, string[]>, lazyPackages: Record<string, string[]>}>} Importers by package, relative to root.
+ * The esbuild metafile of the import graph of a set of entry points. esbuild parses every module, so
+ * an import-shaped line inside a string or a comment is not an import. Non-code assets stay out of the
+ * graph, and a non-literal dynamic import is not expanded: esbuild fails on a glob with no match, and
+ * the modules such imports load are entry points already.
+ * @param {object} params
+ * @param {string} params.root - Package root.
+ * @param {string[]} params.entryPoints - Entry point paths or glob patterns, relative to root.
+ * @returns {Promise<{inputs: Record<string, {imports: Array<{path: string, kind: string, external?: boolean}>}>, entries: string[]}>}
  * @memberof PackageBuilder
  */
-const runtimeImportGraphFactory = async ({ root = ENGINE_PACKAGE_PATH, entryPoints = RUNTIME_ENTRY_POINTS } = {}) => {
+const importMetafileFactory = async ({ root, entryPoints }) => {
   const esbuild = await import('esbuild');
+  const entries = entryPoints.flatMap((pattern) => fs.globSync(pattern, { cwd: root }));
   const { metafile } = await esbuild.build({
     absWorkingDir: nodePath.resolve(root),
-    entryPoints: entryPoints.flatMap((pattern) => fs.globSync(pattern, { cwd: root })),
+    entryPoints: entries,
     bundle: true,
     // Shared chunks keep the output to one copy of the graph, not one copy for each entry point.
     splitting: true,
@@ -584,9 +592,32 @@ const runtimeImportGraphFactory = async ({ root = ENGINE_PACKAGE_PATH, entryPoin
       },
     ],
   });
+  return { inputs: metafile.inputs, entries };
+};
+
+/** Importers by package, sorted by package and importer. */
+const sortedRegistry = (registry) =>
+  Object.fromEntries(
+    Object.entries(registry)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, importers]) => [name, importers.sort()]),
+  );
+
+/**
+ * Walks the import graph from the runtime entry points and collects the packages it reaches.
+ * A dynamic `import('name')` is recorded as lazy: it loads on one code path only, so it does not
+ * bind a production install the way a static import does.
+ * @param {object} [params]
+ * @param {string} [params.root] - Package root.
+ * @param {string[]} [params.entryPoints] - Entry point paths or glob patterns, relative to root.
+ * @returns {Promise<{files: string[], packages: Record<string, string[]>, lazyPackages: Record<string, string[]>}>} Importers by package, relative to root.
+ * @memberof PackageBuilder
+ */
+const runtimeImportGraphFactory = async ({ root = CLI_ROOT, entryPoints = RUNTIME_ENTRY_POINTS } = {}) => {
+  const { inputs } = await importMetafileFactory({ root, entryPoints });
   const packages = {};
   const lazyPackages = {};
-  for (const [file, input] of Object.entries(metafile.inputs))
+  for (const [file, input] of Object.entries(inputs))
     for (const { path, kind, external } of input.imports) {
       const name = external ? importPackageNameFactory(path) : '';
       if (!name) continue;
@@ -595,16 +626,528 @@ const runtimeImportGraphFactory = async ({ root = ENGINE_PACKAGE_PATH, entryPoin
     }
 
   for (const name of Object.keys(lazyPackages)) if (packages[name]) delete lazyPackages[name];
-  const sorted = (registry) =>
-    Object.fromEntries(
-      Object.entries(registry)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, importers]) => [name, importers.sort()]),
-    );
   return {
-    files: Object.keys(metafile.inputs).sort(),
-    packages: sorted(packages),
-    lazyPackages: sorted(lazyPackages),
+    files: Object.keys(inputs).sort(),
+    packages: sortedRegistry(packages),
+    lazyPackages: sortedRegistry(lazyPackages),
+  };
+};
+
+/**
+ * Walks an import metafile from its entry files. Without `dynamic`, a dynamic import ends the walk: the
+ * result is what the entry files load before any dynamic import runs.
+ * @param {Record<string, {imports: Array<{path: string, kind: string, external?: boolean}>}>} inputs - Metafile inputs.
+ * @param {string[]} entries - Entry files, relative to the package root.
+ * @param {object} [options]
+ * @param {boolean} [options.dynamic=false] - Whether dynamic imports are followed.
+ * @param {Set<string>} [options.stop] - Modules the walk does not enter.
+ * @returns {{files: Set<string>, packages: Record<string, string[]>, parents: Map<string, string>}} The modules,
+ *   the importers of each package, and the module that first reached each module.
+ * @memberof PackageBuilder
+ */
+const importReachFactory = (inputs, entries, { dynamic = false, stop = new Set() } = {}) => {
+  const files = new Set();
+  const packages = {};
+  const parents = new Map(entries.map((entry) => [entry, '']));
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const file = pending.shift();
+    if (files.has(file) || !inputs[file] || stop.has(file)) continue;
+    files.add(file);
+    for (const { path, kind, external } of inputs[file].imports) {
+      if (kind === 'dynamic-import' && !dynamic) continue;
+      if (!external) {
+        if (!parents.has(path)) parents.set(path, file);
+        pending.push(path);
+        continue;
+      }
+      const name = importPackageNameFactory(path);
+      if (name && !(packages[name] ??= []).includes(file)) packages[name].push(file);
+    }
+  }
+  return { files, packages, parents };
+};
+
+/**
+ * The modules and packages a set of entry points loads before any dynamic import runs: what a
+ * command costs before its action loads anything of its own.
+ * @param {object} params
+ * @param {string} [params.root] - Package root.
+ * @param {string[]} params.entryPoints - Entry point paths or glob patterns, relative to root.
+ * @returns {Promise<{files: string[], packages: Record<string, string[]>}>} Modules, and importers by package.
+ * @memberof PackageBuilder
+ */
+const startupImportGraphFactory = async ({ root = CLI_ROOT, entryPoints }) => {
+  const { inputs, entries } = await importMetafileFactory({ root, entryPoints });
+  const { files, packages } = importReachFactory(inputs, entries);
+  return { files: [...files].sort(), packages: sortedRegistry(packages) };
+};
+
+/**
+ * The groups of the engine import graph, by what loads their modules. A `startup` group follows static
+ * imports only: what its entry points load before any dynamic import runs.
+ * @constant {Array<{name: string, entryPoints: string[], startup?: boolean}>}
+ * @memberof PackageBuilder
+ */
+const IMPORT_GROUPS = Object.freeze([
+  { name: 'cli-startup', entryPoints: ['bin/index.js'], startup: true },
+  { name: 'cli-command', entryPoints: ['bin/index.js'] },
+  { name: 'client-build', entryPoints: ['src/client.build.js', 'src/client-builder/*.js'] },
+  {
+    name: 'app-runtime',
+    entryPoints: ['src/server.js', 'src/api.js', 'src/proxy.js', 'src/api/*/*.js', 'src/ws/*/*.js', 'src/grpc/*/*.js'],
+  },
+  { name: 'browser', entryPoints: ['src/client/*.index.js'] },
+  { name: 'service-worker', entryPoints: ['src/client/sw/*.js'] },
+  { name: 'product', entryPoints: ['src/projects/*/*.js'] },
+]);
+
+/** A package, or a whole scope, a client configuration copies out of `node_modules` into the served tree. */
+const DIST_PACKAGE = /node_modules\/((?:@[^/'"\s]+\/)?[^/'"\s]+)/g;
+
+/** An npm package name. */
+const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+/**
+ * The packages that client configurations copy into a build (`node_modules/<name>` paths), with the sources that
+ * name each. A scope copied whole (`node_modules/@scope`) copies every declared package of the scope.
+ * @param {object} params
+ * @param {string} params.root - Package root.
+ * @param {string[]} params.sources - Configuration files, relative to root.
+ * @param {string[]} params.declared - The declared package names.
+ * @returns {Record<string, string[]>}
+ * @memberof PackageBuilder
+ */
+const distPackagesFactory = ({ root, sources, declared }) => {
+  const dists = {};
+  for (const source of sources.filter((file) => fs.existsSync(nodePath.join(root, file))))
+    for (const [, reference] of fs.readFileSync(nodePath.join(root, source), 'utf8').matchAll(DIST_PACKAGE))
+      for (const name of reference.startsWith('@') && !reference.includes('/')
+        ? declared.filter((entry) => entry.startsWith(`${reference}/`))
+        : PACKAGE_NAME.test(reference)
+          ? [reference]
+          : [])
+        if (!(dists[name] ??= []).includes(source)) dists[name].push(source);
+  return dists;
+};
+
+/**
+ * The modules a deploy configuration loads by name: its runtimes, APIs, WebSocket servers and gRPC modules.
+ * @param {object} confServer - The `conf.server.json` of a deploy.
+ * @param {object} params
+ * @param {string} params.root - Package root.
+ * @param {Map<string, {module: string}>} params.registry - {@link RuntimeModule.runtimeRegistryFactory} output.
+ * @returns {{entries: string[], unresolved: string[]}} Module paths relative to the package root, and the runtimes
+ *   no catalog declares.
+ * @memberof PackageBuilder
+ */
+const confEntryPointsFactory = (confServer, { root, registry }) => {
+  const entries = new Set();
+  const unresolved = new Set();
+  for (const paths of Object.values(confServer))
+    for (const conf of Object.values(paths ?? {})) {
+      if (conf.runtime && registry.has(conf.runtime))
+        entries.add(nodePath.relative(root, registry.get(conf.runtime).module));
+      else if (conf.runtime) unresolved.add(conf.runtime);
+      for (const api of conf.apis ?? []) entries.add(`src/api/${api}/${api}.router.js`);
+      if (conf.ws) entries.add(`src/ws/${conf.ws}/${conf.ws}.ws.server.js`);
+      if (conf.grpc?.module) entries.add(`src/grpc/${conf.grpc.module}/grpc-server.js`);
+    }
+  return { entries: [...entries].sort(), unresolved: [...unresolved].sort() };
+};
+
+/** The SHA-256 of a file, or an empty string when it does not exist. */
+const fileDigest = (path) =>
+  fs.existsSync(path) ? crypto.createHash('sha256').update(fs.readFileSync(path)).digest('hex') : '';
+
+/**
+ * The plan roles, in report order. A package can have more than one.
+ * @constant {string[]}
+ * @memberof PackageBuilder
+ */
+const PLAN_ROLES = Object.freeze(['runtime', 'lazy', 'client-build', 'client-dist', 'declared-dynamic']);
+
+/** Whether an installed package builds or downloads a native binary. */
+const nativePackage = (root, name) => {
+  const path = nodePath.join(root, 'node_modules', name, 'package.json');
+  if (!fs.existsSync(path)) return false;
+  const manifest = readManifest(path);
+  return Boolean(
+    manifest.gypfile ||
+    manifest.binary ||
+    manifest.scripts?.install ||
+    Object.keys(manifest.optionalDependencies ?? {}).some((entry) => /(linux|darwin|win32|musl)/.test(entry)),
+  );
+};
+
+/**
+ * The exact dependency plan of a product target, read-only. It walks the catalog entry points, then the modules the
+ * deploy configuration loads by name. Static reach is `runtime`, dynamic-only reach is `lazy`; a target with clients
+ * adds the packages its browser and service worker sources bundle (`client-build`) and its client configuration
+ * copies (`client-dist`); the catalog adds its `dynamicImports` (`declared-dynamic`). Versions come from the engine
+ * manifest, then the catalog pins. The plan is complete when every package has a version, every configured runtime
+ * resolves, and the catalog declares each reached module with a computed import.
+ * @param {object} params
+ * @param {string} params.deployId - The deploy id.
+ * @param {object} params.catalog - Its product catalog.
+ * @param {string} [params.root] - Package root.
+ * @param {object} [params.packageJson] - The engine manifest.
+ * @param {string} [params.confRoot] - The private configuration tree.
+ * @param {string} [params.catalogPath] - The catalog module, for its hash; default: `src/projects/<id>/catalog-<id>.js`.
+ * @returns {Promise<object>} Schema 2: counts of unique packages apart from role memberships, the packages, the
+ *   exclusions with a reason, the unresolved analysis and the source hashes.
+ * @memberof PackageBuilder
+ */
+const productDependencyPlanFactory = async ({
+  deployId,
+  catalog,
+  root = CLI_ROOT,
+  packageJson = readManifest(nodePath.join(root, 'package.json')),
+  confRoot = DEPLOY_CONF_ROOT,
+  catalogPath = `src/projects/${deployId.slice('dd-'.length)}/catalog-${deployId.slice('dd-'.length)}.js`,
+}) => {
+  const confPath = (type) => nodePath.join(root, confRoot, deployId, `conf.${type}.json`);
+  const confServer = fs.existsSync(confPath('server')) ? readManifest(confPath('server')) : {};
+  const registry = await runtimeRegistryFactory(root);
+  const configured = confEntryPointsFactory(confServer, { root, registry });
+  // The image of a product holds every runtime its catalog declares; the configuration selects among them.
+  const ownRuntimes = [...registry.values()]
+    .filter(({ owner }) => owner === deployId)
+    .map(({ module }) => nodePath.relative(root, module));
+  const entryPoints = [...new Set([...catalog.entryPoints, ...ownRuntimes, ...configured.entries])].filter((entry) =>
+    fs.existsSync(nodePath.join(root, entry)),
+  );
+  const confClient = fs.existsSync(confPath('client')) ? readManifest(confPath('client')) : {};
+  // The client build bundles the browser and service worker sources: their packages are client build dependencies.
+  const buildEntryPoints =
+    Object.keys(confClient).length > 0
+      ? IMPORT_GROUPS.filter(({ name }) => ['browser', 'service-worker'].includes(name)).flatMap(
+          ({ entryPoints }) => entryPoints,
+        )
+      : [];
+  // The runtime loads its catalog by a computed import: the catalog is walked with the entry points.
+  const loaded = [...entryPoints, ...(fs.existsSync(nodePath.join(root, catalogPath)) ? [catalogPath] : [])];
+  const { inputs } = await importMetafileFactory({ root, entryPoints: [...loaded, ...buildEntryPoints] });
+  const glob = (patterns) => patterns.flatMap((pattern) => fs.globSync(pattern, { cwd: root }));
+  const eager = importReachFactory(inputs, glob(loaded)).packages;
+  const runtimeReach = importReachFactory(inputs, glob(loaded), { dynamic: true });
+  const built = importReachFactory(inputs, glob(buildEntryPoints), { dynamic: true }).packages;
+  const versions = { ...packageJson.dependencies, ...catalog.packageDependencies };
+  const dists = distPackagesFactory({
+    root,
+    sources: [nodePath.relative(root, confPath('client'))],
+    declared: Object.keys(versions),
+  });
+  const roles = {};
+  const importers = {};
+  const add = (name, role, from = []) => {
+    if (!(roles[name] ??= []).includes(role)) roles[name].push(role);
+    importers[name] = [...new Set([...(importers[name] ?? []), ...from])].sort();
+  };
+  for (const [name, from] of Object.entries(runtimeReach.packages)) add(name, eager[name] ? 'runtime' : 'lazy', from);
+  for (const [name, from] of Object.entries(built)) add(name, 'client-build', from);
+  for (const [name, from] of Object.entries(dists)) add(name, 'client-dist', from);
+  for (const name of catalog.dynamicImports) add(name, 'declared-dynamic');
+  const names = Object.keys(roles).sort();
+  const undeclared = names.filter((name) => !versions[name]);
+  const computed = new RegExp(NON_LITERAL_IMPORT.source);
+  const computedImports = [...runtimeReach.files]
+    .filter((file) => computed.test(fs.readFileSync(nodePath.join(root, file), 'utf8')))
+    .sort()
+    .map((module) => ({ module, declared: catalog.computedImports?.[module] ?? '' }));
+  const unresolved = {
+    runtimes: configured.unresolved,
+    computedImports: computedImports.filter(({ declared }) => !declared).map(({ module }) => module),
+  };
+  const dependencies = Object.fromEntries(names.filter((name) => versions[name]).map((name) => [name, versions[name]]));
+  const excluded = Object.keys(packageJson.dependencies ?? {})
+    .filter((name) => !roles[name])
+    .sort()
+    .map((name) => ({ name, reason: `no entry point of ${deployId} reaches it` }));
+  return {
+    schemaVersion: 2,
+    deployId,
+    buildTargets: catalog.buildTargets,
+    nodeVersion: catalog.nodeVersion,
+    entryPoints,
+    complete: undeclared.length === 0 && unresolved.runtimes.length === 0 && unresolved.computedImports.length === 0,
+    counts: {
+      packages: names.length,
+      direct: Object.keys(dependencies).length,
+      roles: Object.fromEntries(
+        PLAN_ROLES.map((role) => [role, names.filter((name) => roles[name].includes(role)).length]),
+      ),
+      native: names.filter((name) => nativePackage(root, name)).length,
+      excluded: excluded.length,
+      undeclared: undeclared.length,
+      modules: runtimeReach.files.size,
+    },
+    modules: [...runtimeReach.files].sort(),
+    dependencies,
+    packages: names.map((name) => ({
+      name,
+      version: versions[name] ?? '',
+      roles: roles[name],
+      native: nativePackage(root, name),
+      importers: importers[name],
+    })),
+    excluded,
+    undeclared,
+    unresolved,
+    computedImports,
+    systemTools: catalog.systemTools,
+    artifacts: catalog.artifacts ?? {},
+    sources: {
+      catalog: { path: catalogPath, sha256: fileDigest(nodePath.join(root, catalogPath)) },
+      engineManifest: { path: 'package.json', sha256: fileDigest(nodePath.join(root, 'package.json')) },
+      confServer: { path: nodePath.relative(root, confPath('server')), sha256: fileDigest(confPath('server')) },
+      confClient: { path: nodePath.relative(root, confPath('client')), sha256: fileDigest(confPath('client')) },
+    },
+  };
+};
+
+/**
+ * The directory of the image of a product, relative to the package root: its Dockerfile, manifest and lockfile.
+ * @param {string} deployId - A product deploy id.
+ * @returns {string}
+ * @memberof PackageBuilder
+ */
+const productImageDirectory = (deployId) => `src/projects/${deployId.slice('dd-'.length)}/image`;
+
+/**
+ * The manifest of a product image: the exact direct dependencies of its plan and the root overrides its tree needs.
+ * It never names the engine version: the image manifest records the source.
+ * @param {{plan: object, overrides?: object}} params
+ * @returns {object}
+ * @memberof PackageBuilder
+ */
+const productImageManifestFactory = ({ plan, overrides = {} }) => ({
+  name: `${plan.deployId}-image`,
+  version: '0.0.0',
+  private: true,
+  type: 'module',
+  ...(plan.nodeVersion ? { engines: { node: plan.nodeVersion } } : {}),
+  dependencies: plan.dependencies,
+  ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+});
+
+/** The package names of a lockfile tree. */
+const lockfileNames = (lock) =>
+  new Set(
+    Object.keys(lock.packages ?? {})
+      .filter(Boolean)
+      .map((path) => path.split('node_modules/').pop()),
+  );
+
+/**
+ * Writes the manifest and the lockfile of a product image from its plan. npm resolves the lockfile in a scratch
+ * directory with no install script; a root override joins only when its package is in the resolved tree. Only the two
+ * files of the image directory change.
+ * @param {object} params
+ * @param {object} params.plan - A complete {@link productDependencyPlanFactory} output.
+ * @param {string} [params.root] - Package root.
+ * @param {object} [params.packageJson] - The engine manifest, for its overrides.
+ * @returns {{manifest: string, lockfile: string, sha256: string, resolved: number, overrides: string[]}}
+ * @memberof PackageBuilder
+ */
+const lockProductImage = ({
+  plan,
+  root = CLI_ROOT,
+  packageJson = readManifest(nodePath.join(root, 'package.json')),
+}) => {
+  if (!plan.complete)
+    throw Object.assign(new Error(`[package] the plan of ${plan.deployId} is not complete: read --plan`), {
+      expected: true,
+    });
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-lock-'));
+  try {
+    const resolve = (overrides) => {
+      fs.writeFileSync(
+        nodePath.join(scratch, 'package.json'),
+        `${JSON.stringify(productImageManifestFactory({ plan, overrides }), null, 2)}\n`,
+      );
+      fs.removeSync(nodePath.join(scratch, 'package-lock.json'));
+      runCommandSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
+        cwd: scratch,
+      });
+      return readManifest(nodePath.join(scratch, 'package-lock.json'));
+    };
+    const first = resolve({});
+    const tree = lockfileNames(first);
+    const overrides = Object.fromEntries(
+      Object.entries(packageJson.overrides ?? {}).filter(([name]) => tree.has(name)),
+    );
+    const lock = Object.keys(overrides).length > 0 ? resolve(overrides) : first;
+    const directory = nodePath.join(root, productImageDirectory(plan.deployId));
+    fs.mkdirpSync(directory);
+    fs.copySync(nodePath.join(scratch, 'package.json'), nodePath.join(directory, 'package.json'));
+    fs.copySync(nodePath.join(scratch, 'package-lock.json'), nodePath.join(directory, 'package-lock.json'));
+    return {
+      manifest: nodePath.relative(root, nodePath.join(directory, 'package.json')),
+      lockfile: nodePath.relative(root, nodePath.join(directory, 'package-lock.json')),
+      sha256: fileDigest(nodePath.join(directory, 'package-lock.json')),
+      resolved: lockfileNames(lock).size,
+      overrides: Object.keys(overrides),
+    };
+  } finally {
+    fs.removeSync(scratch);
+  }
+};
+
+/**
+ * Writes the build context of a product image: the modules of its plan, every file of its image directory (the
+ * Dockerfile, the locked manifest and their helpers), `artifacts.json` from the catalog pins, and
+ * `image-manifest.json` with the source, the plan hashes and each file hash. It refuses a manifest or a lockfile that
+ * does not match the plan: the image installs with `npm ci` and never resolves a new version.
+ * @param {object} params
+ * @param {object} params.plan - A complete {@link productDependencyPlanFactory} output.
+ * @param {string} params.out - An absent or empty directory.
+ * @param {object} params.source - The source of the build: an evidence stamp.
+ * @param {string} [params.root] - Package root.
+ * @returns {{out: string, files: number, lockfile: string}}
+ * @memberof PackageBuilder
+ */
+const productImageContextFactory = ({ plan, out, source, root = CLI_ROOT }) => {
+  const stop = (message) => Object.assign(new Error(`[package] ${message}`), { expected: true });
+  if (!plan.complete) throw stop(`the plan of ${plan.deployId} is not complete: read --plan`);
+  const directory = nodePath.join(root, productImageDirectory(plan.deployId));
+  for (const name of ['Dockerfile', 'package.json', 'package-lock.json'])
+    if (!fs.existsSync(nodePath.join(directory, name))) throw stop(`${directory}/${name} does not exist: run --lock`);
+  if (fs.existsSync(nodePath.join(directory, 'artifacts.json')))
+    throw stop(`${directory}/artifacts.json exists: the catalog is its only source`);
+  const manifest = readManifest(nodePath.join(directory, 'package.json'));
+  const lock = readManifest(nodePath.join(directory, 'package-lock.json'));
+  if (JSON.stringify(manifest.dependencies) !== JSON.stringify(plan.dependencies))
+    throw stop(`${directory}/package.json does not match the plan of ${plan.deployId}: run --lock`);
+  if (JSON.stringify(lock.packages?.['']?.dependencies) !== JSON.stringify(manifest.dependencies))
+    throw stop(`${directory}/package-lock.json does not match its manifest: run --lock`);
+  if (fs.existsSync(out) && fs.readdirSync(out).length > 0) throw stop(`${out} is not empty`);
+  const record = [];
+  for (const file of plan.modules) {
+    fs.copySync(nodePath.join(root, file), nodePath.join(out, file));
+    record.push({ path: file, sha256: fileDigest(nodePath.join(root, file)) });
+  }
+  for (const name of fs.readdirSync(directory).sort()) {
+    fs.copySync(nodePath.join(directory, name), nodePath.join(out, name));
+    record.push({ path: name, sha256: fileDigest(nodePath.join(directory, name)) });
+  }
+  if (Object.keys(plan.artifacts ?? {}).length > 0) {
+    fs.writeFileSync(nodePath.join(out, 'artifacts.json'), `${JSON.stringify(plan.artifacts, null, 2)}\n`);
+    record.push({ path: 'artifacts.json', sha256: fileDigest(nodePath.join(out, 'artifacts.json')) });
+  }
+  fs.writeFileSync(
+    nodePath.join(out, 'image-manifest.json'),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        deployId: plan.deployId,
+        source,
+        plan: { schemaVersion: plan.schemaVersion, counts: plan.counts, sources: plan.sources },
+        lockfile: {
+          sha256: fileDigest(nodePath.join(directory, 'package-lock.json')),
+          resolved: lockfileNames(lock).size,
+        },
+        files: record,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return { out, files: record.length, lockfile: fileDigest(nodePath.join(directory, 'package-lock.json')) };
+};
+
+/**
+ * The evidence of the package ownership of every dependency: the import groups that reach it, the CLI command
+ * domains that load it, the modules that import it, the client configurations that copy it, and the shortest
+ * chain by which the CLI loads it at startup. A domain is a `src/cli/<domain>.js` module, walked without the
+ * aggregate `src/index.js` that imports every domain. It reads the graph only; ownership is a decision on top
+ * of this evidence.
+ * @param {object} [params]
+ * @param {string} [params.root] - Package root.
+ * @param {object} [params.packageJson] - Manifest; read from root otherwise.
+ * @param {object[]} [params.catalogs] - Product catalogs; every one in the tree otherwise.
+ * @param {string[]} [params.distSources] - Client configurations, relative to root; the conf manifest and
+ *   every `conf.client.json` of the private configuration otherwise.
+ * @returns {Promise<{groups: Record<string, number>, packages: Array<object>}>} Module count by group, and one
+ *   record per package, sorted by name.
+ * @memberof PackageBuilder
+ */
+const dependencyInventoryFactory = async ({
+  root = CLI_ROOT,
+  packageJson = readManifest(nodePath.join(root, 'package.json')),
+  catalogs,
+  distSources = ['underpost.config.js', ...fs.globSync('engine-private/conf/*/conf.client.json', { cwd: root })],
+} = {}) => {
+  const { inputs } = await importMetafileFactory({
+    root,
+    entryPoints: [...new Set(IMPORT_GROUPS.flatMap(({ entryPoints }) => entryPoints))],
+  });
+  const reaches = Object.fromEntries(
+    IMPORT_GROUPS.map(({ name, entryPoints, startup }) => [
+      name,
+      importReachFactory(
+        inputs,
+        entryPoints.flatMap((pattern) => fs.globSync(pattern, { cwd: root })),
+        { dynamic: !startup },
+      ),
+    ]),
+  );
+  const catalogPins = Object.assign(
+    {},
+    ...(catalogs ?? (await loadProductCatalogs())).map((catalog) => catalog.packageDependencies ?? {}),
+  );
+  const declared = {
+    ...Object.fromEntries(Object.entries(catalogPins).map(([name, version]) => [name, { version, type: 'catalog' }])),
+    ...Object.fromEntries(
+      Object.entries(packageJson.devDependencies ?? {}).map(([name, version]) => [
+        name,
+        { version, type: 'devDependencies' },
+      ]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(packageJson.dependencies ?? {}).map(([name, version]) => [
+        name,
+        { version, type: 'dependencies' },
+      ]),
+    ),
+  };
+  const dists = distPackagesFactory({ root, sources: distSources, declared: Object.keys(declared) });
+
+  const names = new Set([
+    ...Object.keys(declared),
+    ...Object.keys(dists),
+    ...Object.values(reaches).flatMap(({ packages }) => Object.keys(packages)),
+  ]);
+  const aggregates = new Set(['src/index.js', 'src/cli/index.js']);
+  const domainReaches = fs
+    .globSync('src/cli/*.js', { cwd: root })
+    .filter((file) => !aggregates.has(file))
+    .sort()
+    .map((file) => [
+      nodePath.basename(file, '.js'),
+      importReachFactory(inputs, [file], { dynamic: true, stop: aggregates }).packages,
+    ]);
+  const startup = reaches['cli-startup'];
+  const chainOf = (file) => {
+    const chain = [];
+    for (let current = file; current; current = startup.parents.get(current)) chain.unshift(current);
+    return chain;
+  };
+  return {
+    groups: Object.fromEntries(Object.entries(reaches).map(([name, { files }]) => [name, files.size])),
+    packages: [...names].sort().map((name) => {
+      const importers = [...new Set(Object.values(reaches).flatMap(({ packages }) => packages[name] ?? []))].sort();
+      return {
+        name,
+        version: declared[name]?.version ?? '',
+        declared: declared[name]?.type ?? 'none',
+        groups: Object.keys(reaches).filter((group) => reaches[group].packages[name]),
+        domains: domainReaches.filter(([, packages]) => packages[name]).map(([domain]) => domain),
+        importers,
+        dists: (dists[name] ?? []).sort(),
+        startupChain: (startup.packages[name] ?? []).map(chainOf).sort((a, b) => a.length - b.length)[0] ?? [],
+      };
+    }),
   };
 };
 
@@ -621,7 +1164,7 @@ const runtimeImportGraphFactory = async ({ root = ENGINE_PACKAGE_PATH, entryPoin
  * @memberof PackageBuilder
  */
 const auditRuntimeDependencies = async ({
-  root = ENGINE_PACKAGE_PATH,
+  root = CLI_ROOT,
   packageJson = readManifest(nodePath.join(root, 'package.json')),
   catalogs,
 } = {}) => {
@@ -655,25 +1198,36 @@ const auditRuntimeDependencies = async ({
 export {
   DEPLOY_CONF_ROOT,
   DEPLOY_MANIFEST_INDENT,
+  IMPORT_GROUPS,
+  PLAN_ROLES,
   RUNTIME_ENTRY_POINTS,
   STAGED_CLI_PACKAGE,
   auditRuntimeDependencies,
   buildDeployPackageJson,
   buildProductPackageJson,
+  dependencyInventoryFactory,
   deployDependencySpecsFactory,
   deployPackageNameFactory,
   deployPackagePathFactory,
   deployStartScriptFactory,
+  importMetafileFactory,
   importPackageNameFactory,
+  importReachFactory,
   installDeployDependencies,
+  lockProductImage,
   packageRepositoryFactory,
   productDevDependenciesFactory,
+  productDependencyPlanFactory,
+  productImageContextFactory,
+  productImageDirectory,
+  productImageManifestFactory,
   productPackageOptionsFactory,
   publishedProductPackageJson,
   renamePackage,
   runtimeImportGraphFactory,
   setPackageRepository,
   stageCliPackage,
+  startupImportGraphFactory,
   stagePackageArchive,
   syncDeployPackages,
 };

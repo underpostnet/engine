@@ -11,6 +11,7 @@ import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loggerFactory } from '../ops/logger.js';
 import { shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { ensureStorageDirectory, ownByScope, storageRootsFactory } from '../runtime/storage-roots.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -19,8 +20,6 @@ const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '::1'];
 const DEFAULT_HOST = 'localhost';
 /** Stored certificates, shared through the private repository. */
 const SSL_ROOT = './engine-private/ssl';
-/** Certificates this machine issues for itself; never shared, because only this machine trusts their CA. */
-const LOCAL_SSL_ROOT = './.underpost/ssl';
 /** A certificate that expires within this window is renewed. */
 const SSL_RENEW_MS = 7 * 24 * 60 * 60 * 1000;
 const SSL_BASE = (host = DEFAULT_HOST, root = SSL_ROOT) => path.resolve(root, host);
@@ -148,10 +147,23 @@ class TLS {
    * @memberof UnderpostTlsServer
    */
   static ensureLocalCertificate(host, { renew = false } = {}) {
-    if (!renew && TLS.certificateValidFor(host, LOCAL_SSL_ROOT)) return false;
-    fs.removeSync(SSL_BASE(host, LOCAL_SSL_ROOT));
-    TLS.issueCertificate(host, LOCAL_SSL_ROOT);
+    if (!renew && TLS.certificateValidFor(host, TLS.localSslRoot())) return false;
+    const root = ensureStorageDirectory(TLS.localSslRoot());
+    fs.removeSync(SSL_BASE(host, root));
+    TLS.issueCertificate(host, root);
+    const base = SSL_BASE(host, root);
+    if (fs.existsSync(base)) for (const name of ['', ...fs.readdirSync(base)]) ownByScope(path.join(base, name));
     return true;
+  }
+
+  /**
+   * The root of the certificates this machine issues for itself: the development TLS root. They are never shared:
+   * only this machine trusts their CA.
+   * @returns {string} Absolute directory.
+   * @memberof UnderpostTlsServer
+   */
+  static localSslRoot() {
+    return storageRootsFactory().tlsRoot;
   }
 
   /**
@@ -295,4 +307,4 @@ class TLS {
   }
 }
 
-export { LOCAL_SSL_ROOT, SSL_BASE, SSL_RENEW_MS, TLS };
+export { SSL_BASE, SSL_RENEW_MS, TLS };

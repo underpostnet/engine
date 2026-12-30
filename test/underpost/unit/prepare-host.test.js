@@ -120,6 +120,22 @@ describe('a node prepares itself from the source its host configuration names', 
     }
   });
 
+  it('reads the store UNDERPOST_CONFIG_DIR names before the one of the global installation', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-host-config-'));
+    try {
+      fs.outputFileSync(path.join(root, 'underpost/.env'), 'ENGINE_SRC_REPO=owner/from-npm-root\n');
+      fs.outputFileSync(path.join(root, 'etc/.env'), 'ENGINE_SRC_REPO=owner/from-config-dir\n');
+      const value = execFileSync(
+        'bash',
+        ['-c', `npm() { printf '%s\\n' "${root}"; }; source "${hostLib}"; host_config ENGINE_SRC_REPO`],
+        { encoding: 'utf8', env: { ...process.env, UNDERPOST_CONFIG_DIR: path.join(root, 'etc') } },
+      );
+      expect(value).to.equal('owner/from-config-dir');
+    } finally {
+      fs.removeSync(root);
+    }
+  });
+
   it('names no repository of its own, leaving the pairing to the pull that resolves it', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-host-config-'));
     try {

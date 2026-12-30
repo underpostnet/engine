@@ -12,7 +12,7 @@ import { loggerFactory, loggerMiddleware } from '../ops/logger.js';
 import { etcHostFactory, getTlsHosts, isDevProxyContext, isTlsDevProxy } from '../runtime/conf.js';
 import { buildPortProxyRouter, buildProxyRouter } from './router.js';
 import { matchPathRoute } from './path-routes.js';
-import { LOCAL_SSL_ROOT, TLS } from './tls.js';
+import { TLS } from './tls.js';
 import Underpost from '../../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -239,7 +239,7 @@ class ProxyService {
             TLS.ensureLocalCertificate(tlsHost);
             tlsHosts[tlsHost] = {};
           }
-          ({ ServerSSL: server } = await TLS.createSslServer(app, tlsHosts, { root: LOCAL_SSL_ROOT }));
+          ({ ServerSSL: server } = await TLS.createSslServer(app, tlsHosts, { root: TLS.localSslRoot() }));
         } else ({ ServerSSL: server } = await TLS.createSslServer(app, hosts));
       }
       await Underpost.start.listenPortController(server, port, runningData);

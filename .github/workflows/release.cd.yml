@@ -1,6 +1,6 @@
 name: CD | Release deployment | remote ssh
 
-# Started only on request: publish.ci.yml dispatches it after the npm publish. No push deploys.
+# Started only by an explicit request: no push and no publication deploys.
 on:
   workflow_call:
 

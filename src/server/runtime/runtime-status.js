@@ -33,7 +33,8 @@ import http from 'node:http';
 import os from 'node:os';
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
-import Underpost from '../../index.js';
+import { containerStateStore } from './container-state.js';
+import { isOciRuntime } from './environment.js';
 import { EXECUTION_PROFILES, activeExecutionProfile } from '../build/execution.js';
 import { loggerFactory } from '../ops/logger.js';
 
@@ -135,7 +136,7 @@ const normalizeContainerStatus = (raw) => {
  * @returns {string|undefined}
  */
 const getRuntimeStatus = () =>
-  normalizeContainerStatus(Underpost.state.get(CONTAINER_STATUS_KEY, undefined, { disableLog: true }));
+  normalizeContainerStatus(containerStateStore.get(CONTAINER_STATUS_KEY, undefined, { disableLog: true }));
 
 /**
  * Reads the start-container-status key — an insulated marker the start pipeline writes once
@@ -146,7 +147,7 @@ const getRuntimeStatus = () =>
  * @returns {string|undefined}
  */
 const getStartContainerStatus = () => {
-  const raw = Underpost.state.get(START_CONTAINER_STATUS_KEY, undefined, { disableLog: true });
+  const raw = containerStateStore.get(START_CONTAINER_STATUS_KEY, undefined, { disableLog: true });
   return raw && typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 };
 
@@ -157,7 +158,7 @@ const getStartContainerStatus = () => {
  * @returns {void}
  */
 const latchAwaitDeploy = () => {
-  Underpost.state.set(AWAIT_DEPLOY_KEY, new Date().toISOString());
+  containerStateStore.set(AWAIT_DEPLOY_KEY, new Date().toISOString());
 };
 
 /**
@@ -165,7 +166,7 @@ const latchAwaitDeploy = () => {
  * @memberof RuntimeStatus
  * @returns {boolean}
  */
-const isAwaitingDeploy = () => Boolean(Underpost.state.get(AWAIT_DEPLOY_KEY, undefined, { disableLog: true }));
+const isAwaitingDeploy = () => Boolean(containerStateStore.get(AWAIT_DEPLOY_KEY, undefined, { disableLog: true }));
 
 /**
  * Releases the boot latch. Called by the runtime once every configured host and path is bound.
@@ -173,7 +174,7 @@ const isAwaitingDeploy = () => Boolean(Underpost.state.get(AWAIT_DEPLOY_KEY, und
  * @returns {void}
  */
 const clearAwaitDeploy = () => {
-  Underpost.state.delete(AWAIT_DEPLOY_KEY);
+  containerStateStore.delete(AWAIT_DEPLOY_KEY);
 };
 
 /**
@@ -210,7 +211,7 @@ const runtimeTelemetryPayload = () => {
       // a lifecycle hook has moved container-status after the start pipeline signed off.
       ready: Boolean(getStartContainerStatus()),
       awaitingDeploy: isAwaitingDeploy(),
-      inContainer: Underpost.state.isInsideContainer(),
+      inContainer: isOciRuntime(),
     },
     metrics: {
       uptimeSeconds: Math.round(process.uptime()),
@@ -247,7 +248,7 @@ const emitRuntimeEvent = ({ deployId, env, phase }) => {
  * @param {string} phase - One of {@link RUNTIME_STATUS}.
  */
 const setRuntimeStatus = (deployId, env, phase) => {
-  Underpost.state.set(CONTAINER_STATUS_KEY, containerStatusValue(deployId, env, phase));
+  containerStateStore.set(CONTAINER_STATUS_KEY, containerStatusValue(deployId, env, phase));
   emitRuntimeEvent({ deployId, env, phase });
 };
 
@@ -271,9 +272,7 @@ const isTestRuntime = () =>
  * @returns {boolean} True when this process speaks for a live container.
  */
 const runtimeStatusWritable = () =>
-  Underpost.state.isInsideContainer() &&
-  !isTestRuntime() &&
-  activeExecutionProfile().name === EXECUTION_PROFILES.LIVE_CLUSTER.name;
+  isOciRuntime() && !isTestRuntime() && activeExecutionProfile().name === EXECUTION_PROFILES.LIVE_CLUSTER.name;
 
 /**
  * Latches the container as failed, for a failure detected outside the lifecycle phases — a shell
@@ -283,7 +282,7 @@ const runtimeStatusWritable = () =>
  * @returns {void}
  */
 const latchRuntimeError = () => {
-  if (runtimeStatusWritable()) Underpost.state.set(CONTAINER_STATUS_KEY, RUNTIME_STATUS.ERROR);
+  if (runtimeStatusWritable()) containerStateStore.set(CONTAINER_STATUS_KEY, RUNTIME_STATUS.ERROR);
 };
 
 /** Consecutive failures a connection may have before it latches the container as failed. */
@@ -325,7 +324,7 @@ const recordConnectionSuccess = (key) => {
  * @returns {void}
  */
 const setStartContainerStatus = (deployId, env) => {
-  Underpost.state.set(START_CONTAINER_STATUS_KEY, containerStatusValue(deployId, env, RUNTIME_STATUS.RUNNING));
+  containerStateStore.set(START_CONTAINER_STATUS_KEY, containerStatusValue(deployId, env, RUNTIME_STATUS.RUNNING));
 };
 
 let internalServer;

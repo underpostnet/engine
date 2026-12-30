@@ -7,7 +7,6 @@
 'use strict';
 
 import winston from 'winston';
-import morgan from 'morgan';
 import { colorize, color } from 'json-colorizer';
 import colors from 'colors';
 import v8 from 'v8';
@@ -324,12 +323,13 @@ const loggerFactory = (
 };
 
 /**
- * The `loggerMiddleware` function is an Express middleware that uses the Morgan library to log HTTP requests.
+ * An HTTP request log middleware for Express and `node:http`: one line per finished request at the `http` level,
+ * `<remote address> <method> <host><url> <status> <content length> - <response time> ms`.
  * @param {Object} meta - An object containing metadata, such as the URL, to be used in the logger.
  * @param {string} logLevel - The logging level to be used for the logger (e.g., 'error', 'warn', 'info', 'debug').
- * @param {Function} skip - A function to determine whether to skip logging for a particular request.
- * @param {boolean} enableFileLogs - Whether to write logs to files. Defaults to false.
- * @returns {Function} A middleware function that can be used in an Express application to log HTTP requests.
+ * @param {Function} skip - `(req, res) => boolean`, read when the response finishes: true logs nothing.
+ * @param {boolean} enableFileLogs - Whether to write logs to files.
+ * @returns {Function} `(req, res, next)`.
  * @memberof Logger
  */
 const loggerMiddleware = (
@@ -338,20 +338,19 @@ const loggerMiddleware = (
   skip = (req, res) => process.env.NODE_ENV === 'production',
   enableFileLogs = process.env.ENABLE_FILE_LOGS === 'true' || process.env.ENABLE_FILE_LOGS === true,
 ) => {
-  const stream = {
-    // Use the http severity
-    write: (message) => loggerFactory(meta, logLevel, enableFileLogs).http(message),
+  const logger = loggerFactory(meta, logLevel, enableFileLogs);
+  return (req, res, next) => {
+    const started = process.hrtime.bigint();
+    res.once('finish', () => {
+      if (skip(req, res)) return;
+      const milliseconds = (Number(process.hrtime.bigint() - started) / 1e6).toFixed(3);
+      logger.http(
+        `${req.ip ?? req.socket?.remoteAddress ?? '-'} ${req.method} ${req.headers.host ?? '-'}` +
+          `${req.originalUrl ?? req.url} ${res.statusCode} ${res.getHeader('content-length') ?? '-'} - ${milliseconds} ms`,
+      );
+    });
+    next();
   };
-
-  morgan.token('host', function (req, res) {
-    return req.headers['host'];
-  });
-
-  return morgan(
-    // Define message format string
-    `:remote-addr :method :host:url :status :res[content-length] - :response-time ms`,
-    { stream, skip },
-  );
 };
 
 /**

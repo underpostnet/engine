@@ -24,8 +24,8 @@ import {
 } from '../server/runtime/config-scope.js';
 import { cronDeployIdResolve } from '../server/ops/cron.js';
 import { domainContextFactory } from './domains.js';
-import { dotenvStoreFactory } from './dotenv-store.js';
-import { getUnderpostRootPath, writeEnv } from '../server/runtime/environment.js';
+import { dotenvStoreFactory } from '../server/runtime/dotenv-store.js';
+import { hostConfigRootPath, writeEnv } from '../server/runtime/environment.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import { shellExec } from '../server/runtime/process.js';
 import Underpost from '../index.js';
@@ -119,7 +119,7 @@ class UnderpostHost {
      * @memberof UnderpostHost
      */
     store: dotenvStoreFactory({
-      path: () => `${getUnderpostRootPath()}/.env`,
+      path: () => `${hostConfigRootPath()}/.env`,
       label: 'host configuration',
     }),
 

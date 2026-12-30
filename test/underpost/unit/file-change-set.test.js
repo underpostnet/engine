@@ -5,6 +5,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { withExecutionProfile } from '../../../src/server/build/execution.js';
+import { storageRootsFactory } from '../../../src/server/runtime/storage-roots.js';
 import {
   applyChangeSet,
   fileChange,
@@ -82,7 +83,7 @@ describe('file change set', () => {
     fs.outputFileSync('conf/a.json', 'half written');
     fs.outputFileSync('conf/c.txt', 'created');
     fs.outputFileSync(`conf/d.txt.stage-${id}`, 'staged');
-    fs.outputJsonSync(`.underpost/change-sets/${id}.json`, [
+    fs.outputJsonSync(path.join(storageRootsFactory().stateRoot, `change-sets/${id}.json`), [
       { path: 'conf/a.json', stage: `conf/a.json.stage-${id}`, backup: `conf/a.json.backup-${id}`, created: false },
       { path: 'conf/c.txt', stage: `conf/c.txt.stage-${id}`, backup: `conf/c.txt.backup-${id}`, created: true },
       { path: 'conf/d.txt', stage: `conf/d.txt.stage-${id}`, backup: `conf/d.txt.backup-${id}`, created: true },
@@ -90,5 +91,37 @@ describe('file change set', () => {
     expect(recoverChangeSets()).to.deep.equal(['conf/a.json', 'conf/c.txt', 'conf/d.txt']);
     expect(tree()).to.deep.equal(['conf/a.json']);
     expect(fs.readFileSync('conf/a.json', 'utf8')).to.equal('{"a":1}');
+  });
+
+  it('keeps the journal of a running writer, and reads no journal outside the state root', () => {
+    const journals = path.join(storageRootsFactory().stateRoot, 'change-sets');
+    fs.outputJsonSync(path.join(journals, `${process.ppid}-1.json`), [
+      { path: 'conf/a.json', stage: 'conf/a.json.stage-1', backup: 'conf/a.json.backup-1', created: false },
+    ]);
+    expect(recoverChangeSets()).to.deep.equal([]);
+    expect(fs.existsSync(path.join(journals, `${process.ppid}-1.json`))).to.equal(true);
+    fs.removeSync(journals);
+
+    fs.outputJsonSync('.underpost/change-sets/old.json', [
+      { path: 'conf/a.json', stage: 'conf/a.json.stage-2', backup: 'conf/a.json.backup-2', created: true },
+    ]);
+    expect(recoverChangeSets()).to.deep.equal([]);
+    expect(tree()).to.deep.equal(['.underpost/change-sets/old.json', 'conf/a.json']);
+  });
+
+  it('journals absolute paths in the state root, with an owner-only mode', () => {
+    const journals = path.join(storageRootsFactory().stateRoot, 'change-sets');
+    const seen = [];
+    const write = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to.startsWith(journals)) seen.push({ entries: fs.readJsonSync(from), mode: fs.statSync(from).mode & 0o777 });
+      return write(from, to);
+    });
+    applyChangeSet([fileChange('conf/b.txt', 'b')]);
+    expect(seen).to.have.length(1);
+    expect(seen[0].mode).to.equal(0o600);
+    expect(seen[0].entries[0].path).to.equal(path.join(fs.realpathSync(root), 'conf/b.txt'));
+    expect(fs.statSync(journals).mode & 0o777).to.equal(0o700);
+    expect(fs.readdirSync(journals)).to.deep.equal([]);
   });
 });

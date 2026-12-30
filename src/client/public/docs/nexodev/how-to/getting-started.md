@@ -57,6 +57,26 @@ underpost new app-name
 
 The server starts at `http://localhost:4001` after bootstrap.
 
+#### Run a command from any directory
+
+A project command runs from its workspace: the directory with `package.json` and `engine-private/`
+or `underpost.config.js`. The CLI takes the first workspace it finds:
+
+1. `--project-dir <path>`.
+2. `UNDERPOST_PROJECT_DIR` of the shell.
+3. The nearest workspace at or above the working directory.
+4. `UNDERPOST_PROJECT_DIR` of the host configuration.
+
+Set the default of a host once, then run project commands from any directory:
+
+```bash
+underpost host set UNDERPOST_PROJECT_DIR /home/dd/engine
+underpost root --json        # prints the workspace and storage roots each command uses, and why
+```
+
+The repository commands (`clone`, `pull`, `push`, `status`, `cmt` and the other Git verbs) act on
+the working directory, not on the workspace.
+
 ### 6. Install VS Code
 
 Download from `https://code.visualstudio.com/download` (Windows / Linux).

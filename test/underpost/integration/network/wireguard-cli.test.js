@@ -3,6 +3,7 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
+import path from 'node:path';
 import UnderpostWireguard, {
   EDGE_TOPOLOGY_PATH,
   UNDERPOST_EDGE,
@@ -1145,12 +1146,12 @@ describe('edge host provisioning', () => {
         {
           nodeName: 'control-node',
           via: 'admin@198.51.100.2:2222',
-          uri: 'ssh admin@198.51.100.2 -i ./engine-private/deploy/users/admin/id_rsa -p 2222',
+          uri: `ssh admin@198.51.100.2 -i ${path.resolve('engine-private/deploy/users/admin/id_rsa')} -p 2222`,
         },
       ]);
       expect(UnderpostWireguard.API.connectUri({}).map(({ uri }) => uri)).to.deep.equal([
-        'ssh root@203.0.113.10 -i ./engine-private/deploy/id_rsa -p 22',
-        'ssh admin@198.51.100.2 -i ./engine-private/deploy/users/admin/id_rsa -p 2222',
+        `ssh root@203.0.113.10 -i ${path.resolve('engine-private/deploy/id_rsa')} -p 22`,
+        `ssh admin@198.51.100.2 -i ${path.resolve('engine-private/deploy/users/admin/id_rsa')} -p 2222`,
       ]);
     });
 

@@ -11,7 +11,6 @@ import {
   instancePortFactory,
   resolveEnvScoped,
   sortInstancesByPath,
-  splitFileFactory,
 } from '../../../src/server/runtime/conf.js';
 
 describe('instance helpers', () => {
@@ -90,12 +89,5 @@ describe('host files and split files', () => {
     expect(hosts.startsWith('10.0.0.1 router\n# underpost hosts dd-a:begin\n')).to.equal(true);
     expect(hosts).to.include('e.test').and.not.include('d.test');
     expect(() => etcHostFactory(['x.test'], { path: hostsPath, blockId: 'bad id' })).to.throw(/Invalid \/etc\/hosts/);
-  });
-
-  it('leaves a file under the split size whole', async () => {
-    const file = path.join(root, 'small.bin');
-    fs.writeFileSync(file, 'small');
-    expect(await splitFileFactory('small', file)).to.equal(false);
-    expect(fs.existsSync(file)).to.equal(true);
   });
 });

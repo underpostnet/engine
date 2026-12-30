@@ -5,8 +5,9 @@
  *
  */
 
-import { getNpmRootPath } from '../server/runtime/environment.js';
-import { pbcopy, runCommand, shellArgumentFactory, shellExec, sleepSync } from '../server/runtime/process.js';
+import { resourceRootFactory } from '../server/runtime/environment.js';
+import { runCommand, shellArgumentFactory, shellExec, sleepSync } from '../server/runtime/process.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 import { controlHostService, ensureIptablesRule } from '../server/ops/host-tooling.js';
 import walk from 'ignore-walk';
 import fs from 'fs-extra';
@@ -242,8 +243,7 @@ class UnderpostLxd {
         moveToProject: false,
       },
     ) {
-      const npmRoot = getNpmRootPath();
-      const underpostRoot = options?.dev === true ? '.' : `${npmRoot}/underpost`;
+      const underpostRoot = resourceRootFactory(options?.dev);
       const currentVmId = vmId ? lxdName(vmId, 'instance') : '';
       const vmCreate = options.vmCreate === true;
       const vmDelete = options.vmDelete === true;
@@ -305,7 +305,7 @@ class UnderpostLxd {
         } else {
           const input = fs
             .readFileSync(`${underpostRoot}/manifests/lxd/lxd-preseed.yaml`, 'utf8')
-            .replaceAll(`127.0.0.1`, Underpost.dns.getLocalIPv4Address());
+            .replaceAll(`127.0.0.1`, Underpost.ip.getLocalIPv4Address());
           await runCommand('lxd', ['init', '--preseed'], { input }).catch((error) => {
             throw UnderpostLxd._accessError(error);
           });
@@ -617,7 +617,7 @@ class UnderpostLxd {
         const [exposedVm, ports = ''] = options.expose.split(':');
         const vmName = lxdName(exposedVm, 'instance');
         const protocols = ['tcp'];
-        const hostIp = Underpost.dns.getLocalIPv4Address();
+        const hostIp = Underpost.ip.getLocalIPv4Address();
         const exposedHostPorts = ports
           .split(',')
           .filter((port) => port.trim().length > 0)

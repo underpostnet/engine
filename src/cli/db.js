@@ -27,7 +27,7 @@ import {
   MONGODB_SERVICE_NAME,
   MONGODB_STATEFULSET_NAME,
   resolveMongoReplicaHosts,
-} from '../db/mongo/mongoose-db.js';
+} from '../db/mongo/mongo-topology.js';
 import {
   BACKUP_RETENTION,
   backupKeyMaterial,

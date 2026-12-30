@@ -1,5 +1,3 @@
-import { ssrFactory } from '../client-builder/ssr.js';
-
 /**
  * Module for handling the rendering and styling of HTML emails using SSR components.
  * @module src/mailer/email-render.js
@@ -97,7 +95,7 @@ class EmailRenderService {
     const templates = {};
     for (const templateKey of Object.keys(options.templates)) {
       const ssrEmailComponent = options.templates[templateKey];
-      // Note: ssrFactory is assumed to load and return a functional component/function
+      const { ssrFactory } = await import('../client-builder/ssr.js');
       const SSRComponent = await ssrFactory(`./src/client/ssr/mailer/${ssrEmailComponent}.js`);
       templates[templateKey] = SSRComponent(this, options);
     }

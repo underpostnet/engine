@@ -116,12 +116,13 @@ in the deploy's `.env.development` moves both ports, so the proxy does not colli
 ingress on the same machine. With `DEV_PROXY_PORT_OFFSET=200`, open `https://www.nexodev.org:643`.
 The client configuration and the API CORS origins use the same port.
 
-The dev proxy serves a certificate this machine issues for itself, from `.underpost/ssl/<host>/`. It
+The dev proxy serves a certificate this machine issues for itself, from `<tlsRoot>/<host>/`. It
 never reads or changes the stored certificates of the domain in `engine-private/ssl/`. When no
 certificate covers the host, or the certificate expires within 7 days, the proxy issues a new one with
 `scripts/ssl.sh`. The script uses mkcert `v1.4.4`, verifies the download against its pinned SHA-256,
 and installs the mkcert root CA in the system trust store of this machine, which `curl` and the RHEL
-browsers read. A browser on another machine must import `.underpost/ssl/<host>/rootCA.pem`.
+browsers read. A browser on another machine must import `<tlsRoot>/<host>/rootCA.pem`. `underpost root --json`
+prints `tlsRoot`.
 
 The proxy and the sandbox session write their host names to `/etc/hosts`, each in its own marked
 block (`# underpost hosts dev-proxy-643:begin`). A new run replaces its block and keeps all other lines.

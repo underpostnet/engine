@@ -30,15 +30,15 @@ jobs:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
-          dnf install -y sudo tar gzip bzip2 git bash
+          dnf install -y sudo tar gzip bzip2 git bash diffutils acl
           dnf install -y curl --allowerasing
 
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -53,7 +53,7 @@ jobs:
           echo "UNDERPOST_MONGOD_BIN=/opt/mongodb-linux-x86_64-rhel93-8.0.14/bin/mongod" >> "$GITHUB_ENV"
 
       - name: Install project dependencies
-        run: npm install
+        run: npm ci
 
       # A pull request runs what its change can break, and a push to the release
       # branch runs the whole platform: the selector comes from the canonical impact

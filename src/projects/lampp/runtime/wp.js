@@ -4,10 +4,10 @@
  *
  * Two provisioning modes:
  *   - **clone**  — `conf.repository` is set: clones that GitHub repo as the wp root.
- *   - **fresh**  — no `conf.repository`: downloads wordpress.org/latest.zip, creates
+ *   - **fresh**  — no `conf.repository`: unpacks the pinned WordPress archive, creates
  *                  the database if it does not exist, and writes wp-config.php.
  *
- * @module src/runtime/wp/wp.js
+ * @module src/projects/lampp/runtime/wp.js
  * @namespace WpService
  */
 
@@ -20,22 +20,25 @@ import {
   installHostFile,
   moveHostPath,
   removeHostPath,
-  shellArgumentFactory,
+  runCommandSync,
   shellExec,
   writeHostFile,
-} from '../../server/runtime/process.js';
-import { loggerFactory } from '../../server/ops/logger.js';
-import { Lampp } from '../lampp/lampp.js';
-import Underpost from '../../index.js';
+} from '../../../server/runtime/process.js';
+import { loggerFactory } from '../../../server/ops/logger.js';
+import { ARTIFACTS, WORDPRESS_PLUGINS, pluginArtifact, systemToolPath, withVerifiedArtifact } from './artifacts.js';
+import { Lampp } from './lampp.js';
+import { withClientOptionFile } from './mysql-option-file.js';
+import { initLocalRepo, persistSiteRoot, provisionSiteRoot } from '../../../server/git/site-root.js';
 
 const logger = loggerFactory(import.meta);
 
-const WP_DOWNLOAD_URL = 'https://wordpress.org/latest.zip';
-const WP_ZIP_PATH = '/tmp/wordpress-latest.zip';
 const WP_BASE_DIR = '/opt/lampp/htdocs/wp';
 // XAMPP ships its own PHP binary under /opt/lampp/bin which is not on the default
 // PATH for non-login shells spawned by shellExec. Prepend it to every wp-cli call.
 const LAMPP_BIN = '/opt/lampp/bin';
+/** The owner and mode of wp-config.php: root writes it, the Apache group of XAMPP reads it. */
+const WP_CONFIG_OWNER = 'root:daemon';
+const WP_CONFIG_MODE = 0o640;
 
 /**
  * @class WpService
@@ -62,28 +65,17 @@ class WpService {
   }
 
   /**
-   * Ensures WP-CLI (`wp`) is available on PATH, downloading and installing it
-   * to `/usr/local/bin/wp` if it is not already present.
+   * Ensures WP-CLI is at the path of the catalog: installs the pinned release there when it is not.
    */
   static ensureWpCli() {
-    const existing = shellExec(`PATH="${LAMPP_BIN}:$PATH" which wp`, {
-      stdout: true,
-      silent: true,
-      disableLog: true,
-      silentOnError: true,
-    });
-    if (existing && existing.trim()) return;
-    logger.info('WP-CLI not found — installing to /usr/local/bin/wp');
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-wp-cli-'));
+    const target = systemToolPath('wp-cli');
     try {
-      const phar = path.join(scratch, 'wp-cli.phar');
-      shellExec(
-        `curl -fsSL -o ${shellArgumentFactory(phar)} https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar`,
-      );
-      installHostFile({ source: phar, target: '/usr/local/bin/wp', mode: '0755' });
-    } finally {
-      fs.removeSync(scratch);
+      fs.accessSync(target, fs.constants.X_OK);
+      return;
+    } catch {
+      logger.info(`WP-CLI not found: installing ${ARTIFACTS['wp-cli'].version} to ${target}`);
     }
+    withVerifiedArtifact(ARTIFACTS['wp-cli'], (phar) => installHostFile({ source: phar, target, mode: '0755' }));
   }
 
   /**
@@ -116,7 +108,7 @@ class WpService {
    * @param {object} opts
    * @param {number}      opts.port            - Apache VirtualHost listen port.
    * @param {string}      opts.host            - Server name / virtual host.
-   * @param {string}      opts.pathRoute       - URL path (e.g. '/wp' or '/').
+   * @param {string}      opts.path            - URL path (e.g. '/wp' or '/').
    * @param {string|null} [opts.repository]    - GitHub HTTPS clone URL. When set the
    *                                             site root is cloned instead of downloading WordPress.
    * @param {object|null} [opts.db]            - MariaDB connection config:
@@ -131,7 +123,7 @@ class WpService {
    * @param {boolean}     [opts.resetRouter]   - Clear LAMPP router before appending.
    * @returns {{ disabled: boolean }}
    */
-  static createApp({ port, host, pathRoute, repository, db, wp, redirect, redirectTarget, resetRouter }) {
+  static createApp({ port, host, path: pathRoute, repository, db, wp, redirect, redirectTarget, resetRouter }) {
     if (!Lampp.enabled()) {
       logger.warn(`LAMPP not installed — skipping ${host}`);
       return { disabled: true };
@@ -154,7 +146,7 @@ class WpService {
       ({ freshInstall } = WpService.provisionFresh({ host, siteRoot: wpDir, db, wp, subDir }));
     }
 
-    if (repository) Underpost.repo.initLocalRepo({ path: wpDir, origin: repository });
+    if (repository) initLocalRepo({ path: wpDir, origin: repository });
 
     // Write a root .htaccess that rewrites / → /subDir/ when running in subdirectory mode
     if (subDir) {
@@ -171,6 +163,7 @@ class WpService {
       modes: { directory: '0755', file: '0644' },
       reason: 'gives the site to the Apache user of XAMPP',
     });
+    WpService.protectWpConfig({ siteRoot: wpDir });
 
     // Wire up Apache VirtualHost via Lampp — DocumentRoot is always vhostDir;
     // Lampp.createApp uses `directory` directly as the DocumentRoot.
@@ -205,7 +198,7 @@ class WpService {
    * @param {object|null} [opts.db]       - MariaDB config used as fallback for fresh install.
    */
   static provisionClone({ host, siteRoot, repository, db, wp, subDir = '' }) {
-    const { accessible } = Underpost.repo.provisionSiteRoot({ host, siteRoot, repository });
+    const { accessible } = provisionSiteRoot({ host, siteRoot, repository });
     if (!accessible) return WpService.provisionFresh({ host, siteRoot, db, wp, subDir });
 
     // A checkout without wp-config.php is not a WordPress site: discard it and install fresh.
@@ -220,7 +213,7 @@ class WpService {
   }
 
   /**
-   * Fresh-install mode — downloads wordpress.org/latest.zip, extracts it,
+   * Fresh-install mode — unpacks the pinned WordPress archive,
    * creates the MariaDB database, and writes wp-config.php.
    * @param {object}      opts
    * @param {string}      opts.host     - Virtual-host name (for logging).
@@ -236,28 +229,22 @@ class WpService {
 
     logger.info(`${host}: fresh install → ${siteRoot}`);
 
-    // Download WordPress zip if not already cached
-    if (!fs.existsSync(WP_ZIP_PATH)) {
-      shellExec(`curl -Lo "${WP_ZIP_PATH}" "${WP_DOWNLOAD_URL}"`);
+    const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-wp-'));
+    try {
+      withVerifiedArtifact(ARTIFACTS.wordpress, (zip) => runCommandSync('unzip', ['-q', zip, '-d', extractDir]));
+      // The archive holds one directory: wordpress/.
+      const extracted = path.join(extractDir, 'wordpress');
+      const reason = 'installs WordPress into the site root';
+      removeHostPath(siteRoot, { reason });
+      fs.mkdirSync(path.dirname(siteRoot), { recursive: true });
+      moveHostPath(extracted, siteRoot, { reason });
+    } finally {
+      fs.removeSync(extractDir);
     }
-
-    // Extract to /tmp/wordpress then move to siteRoot
-    const extractDir = '/tmp/wp-extract';
-    removeHostPath(extractDir, { reason: 'removes the previous WordPress extraction' });
-    fs.mkdirSync(extractDir, { recursive: true });
-    shellExec(`unzip -q "${WP_ZIP_PATH}" -d "${extractDir}"`);
-    // The zip always extracts to /tmp/wp-extract/wordpress/
-    const extracted = path.join(extractDir, 'wordpress');
-    const reason = 'installs WordPress into the site root';
-    removeHostPath(siteRoot, { reason });
-    // Ensure parent directory exists (e.g. /opt/lampp/htdocs/wp/<host>/)
-    const parentDir = path.dirname(siteRoot);
-    if (!fs.existsSync(parentDir)) fs.mkdirSync(parentDir, { recursive: true });
-    moveHostPath(extracted, siteRoot, { reason });
     chownHostPath(siteRoot, {
       owner: hostOwner('daemon:daemon'),
       modes: { directory: '0755', file: '0755' },
-      reason,
+      reason: 'gives the WordPress files to the Apache user of XAMPP',
     });
 
     if (db) {
@@ -273,7 +260,7 @@ class WpService {
 
   /**
    * Runs WP-CLI to complete the WordPress installation non-interactively,
-   * then installs and activates the Wordfence security plugin.
+   * then installs the pinned plugins of the catalog.
    * Safe to call on an already-installed site — wp-cli will detect it and skip.
    * @param {object} opts
    * @param {string} opts.siteRoot - Absolute path to the WordPress installation.
@@ -294,46 +281,70 @@ class WpService {
       'ChangeMe_' + Math.random().toString(36).slice(2, 10);
     const adminEmail = (wp && wp.adminEmail) || process.env.WP_ADMIN_EMAIL || `admin@${host}`;
     const siteTitle = (wp && wp.title) || process.env.WP_SITE_TITLE || host;
-    // Prepend XAMPP's bin dir so WP-CLI can find the bundled PHP binary.
-    const wpCli = (cmd) =>
-      shellExec(`PATH="${LAMPP_BIN}:$PATH" wp --allow-root --path="${siteRoot}" ${cmd}`, {
-        stdout: true,
-        silent: false,
-      });
-
     // Step 1 — install WordPress core (skipped automatically by WP-CLI if already installed)
     logger.info(`${host}: running wp core install`);
-    wpCli(
-      `core install` +
-        ` --url="${siteUrl}"` +
-        ` --title="${siteTitle}"` +
-        ` --admin_user="${adminUser}"` +
-        ` --admin_password="${adminPassword}"` +
-        ` --admin_email="${adminEmail}"` +
-        ` --skip-email`,
-    );
+    WpService.coreInstall({ siteRoot, siteUrl, siteTitle, adminUser, adminPassword, adminEmail });
 
-    // Step 2 — install and activate Wordfence Security
-    logger.info(`${host}: installing Wordfence security plugin`);
-    wpCli(`plugin install wordfence --activate`);
-    wpCli(`plugin install all-in-one-wp-security-and-firewall --activate`);
-    wpCli(`plugin install sucuri-scanner --activate`);
-    wpCli(`plugin install cleantalk-spam-protect --activate`);
-
-    // Step 3 — enable auto-updates for the plugin
-    wpCli(`plugin auto-updates enable wordfence`);
-    wpCli(`plugin auto-updates enable all-in-one-wp-security-and-firewall`);
-    wpCli(`plugin auto-updates enable sucuri-scanner`);
-    wpCli(`plugin auto-updates enable cleantalk-spam-protect`);
-
-    // Step 4 — install and activate WP Mail SMTP when configured
-    if (wp && wp.wpMailSmtp) {
-      logger.info(`${host}: installing WP Mail SMTP plugin`);
-      wpCli(`plugin install wp-mail-smtp --activate`);
-      wpCli(`plugin auto-updates enable wp-mail-smtp`);
-    }
+    // Step 2 — the pinned plugins: the required ones, and each optional one its setting enables.
+    for (const plugin of WORDPRESS_PLUGINS.filter(({ when }) => !when || (wp && wp[when])))
+      WpService.installPlugin({ siteRoot, host, plugin });
 
     logger.info(`${host}: WP-CLI provisioning complete`, { siteUrl, adminUser, adminEmail });
+  }
+
+  /**
+   * Installs a pinned plugin from its verified archive, activates it and turns on its auto-updates. A required plugin
+   * that does not end active at its pinned version stops the install; an optional one logs a warning.
+   * @param {{siteRoot: string, host: string, plugin: {slug: string, version: string, sha256: string,
+   *   required: boolean}}} params
+   * @param {string} [wp] - The WP-CLI program.
+   * @param {object} [artifactOptions] - {@link withVerifiedArtifact} options.
+   * @returns {boolean} Whether the plugin is active at its pinned version.
+   */
+  static installPlugin({ siteRoot, host, plugin }, wp = 'wp', artifactOptions = {}) {
+    const run = (args) =>
+      runCommandSync(wp, ['--allow-root', `--path=${siteRoot}`, ...args], {
+        env: { ...process.env, PATH: `${LAMPP_BIN}:${process.env.PATH}` },
+        silentOnError: true,
+        disableLog: true,
+      });
+    const label = `${host}: the ${plugin.slug} ${plugin.version} plugin`;
+    let problem = '';
+    try {
+      logger.info(`${label}: installing`);
+      const installed = withVerifiedArtifact(
+        pluginArtifact(plugin),
+        (zip) => run(['plugin', 'install', zip, '--activate', '--force']),
+        artifactOptions,
+      );
+      if (installed.code !== 0) problem = 'did not install';
+      else if (run(['plugin', 'get', plugin.slug, '--field=version']).stdout.trim() !== plugin.version)
+        problem = 'is not at its pinned version';
+      else if (run(['plugin', 'is-active', plugin.slug]).code !== 0) problem = 'is not active';
+    } catch (error) {
+      problem = error.message;
+    }
+    if (problem) {
+      if (plugin.required) throw new Error(`[wp] ${label} ${problem}: the site stays down`);
+      logger.warn(`${label} ${problem}: skipped`);
+      return false;
+    }
+    run(['plugin', 'auto-updates', 'enable', plugin.slug]);
+    return true;
+  }
+
+  /**
+   * Gives wp-config.php to root with the Apache group of XAMPP as reader, at mode 0640.
+   * @param {{siteRoot: string}} params
+   * @returns {boolean} Whether the file exists.
+   */
+  static protectWpConfig({ siteRoot }) {
+    const target = path.join(siteRoot, 'wp-config.php');
+    if (!fs.existsSync(target)) return false;
+    const { uid, gid } = hostOwner(WP_CONFIG_OWNER);
+    fs.chownSync(target, uid, gid);
+    fs.chmodSync(target, WP_CONFIG_MODE);
+    return true;
   }
 
   /**
@@ -497,28 +508,59 @@ Thumbs.db
 
     WpService.ensureGitignore({ dir: siteRoot });
 
-    const githubOrg = process.env.GITHUB_USERNAME || 'underpostnet';
-    const repoName = repository.split('/').pop().split('.')[0];
-
     logger.info(`${host}: persisting site to repository`);
-    shellExec(`cd "${siteRoot}" && git add -A && git commit -m "wp provision ${host} $(date -u +%Y-%m-%dT%H:%M:%SZ)"`, {
-      silentOnError: true,
+    const { revision } = persistSiteRoot({
+      siteRoot,
+      repository: WpService.siteRepository(repository),
+      message: `wp provision ${host} ${new Date().toISOString()}`,
+      force: true,
     });
-    shellExec(`cd "${siteRoot}" && underpost push . ${githubOrg}/${repoName} -f`);
-    logger.info(`${host}: initial commit pushed to ${githubOrg}/${repoName}`);
+    logger.info(`${host}: initial commit pushed`, { revision });
   }
 
   /**
-   * Drops and recreates a MariaDB database to ensure a clean state for fresh installs.
-   * @param {{ host: string, name: string, user: string, password: string }} db
+   * Runs `wp core install`. WP-CLI reads the admin password from its standard input (`--prompt`), so no process
+   * argument holds it.
+   * @param {{ siteRoot: string, siteUrl: string, siteTitle: string, adminUser: string, adminPassword: string,
+   *   adminEmail: string }} params
+   * @param {string} [wp] - The WP-CLI program.
    */
-  static createDatabase({ host, name, user, password }) {
+  static coreInstall({ siteRoot, siteUrl, siteTitle, adminUser, adminPassword, adminEmail }, wp = 'wp') {
+    const result = runCommandSync(
+      wp,
+      [
+        '--allow-root',
+        `--path=${siteRoot}`,
+        'core',
+        'install',
+        `--url=${siteUrl}`,
+        `--title=${siteTitle}`,
+        `--admin_user=${adminUser}`,
+        `--admin_email=${adminEmail}`,
+        '--skip-email',
+        '--prompt=admin_password',
+      ],
+      { env: { ...process.env, PATH: `${LAMPP_BIN}:${process.env.PATH}` }, input: `${adminPassword}\n` },
+    );
+    if (result.stdout) logger.info(result.stdout.trim());
+  }
+
+  /**
+   * Drops and recreates a MariaDB database to ensure a clean state for fresh installs. The client reads the
+   * credentials from an option file; its arguments hold only the file path and the SQL.
+   * @param {{ host: string, name: string, user: string, password: string }} db
+   * @param {string} [client] - The MySQL client program.
+   */
+  static createDatabase({ host, name, user, password }, client = `${LAMPP_BIN}/mysql`) {
     logger.info(`Dropping and recreating database "${name}" on ${host}`);
-    const mysql = `/opt/lampp/bin/mysql`;
-    const q = (s) => s.replace(/'/g, "\\'");
-    const exec = (sql) => shellExec(`${mysql} -h '${host}' -u '${q(user)}' -p'${q(password)}' -e "${sql}"`);
-    exec(`DROP DATABASE IF EXISTS \\\`${q(name)}\\\``);
-    exec(`CREATE DATABASE \\\`${q(name)}\\\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+    const database = `\`${`${name}`.replaceAll('`', '``')}\``;
+    withClientOptionFile({ host, user, password }, (file) => {
+      for (const sql of [
+        `DROP DATABASE IF EXISTS ${database}`,
+        `CREATE DATABASE ${database} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+      ])
+        runCommandSync(client, [`--defaults-extra-file=${file}`, '-e', sql]);
+    });
   }
 
   /**
@@ -586,8 +628,19 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROT
       logger.info(`${host}: WP Mail SMTP constants injected into wp-config.php`);
     }
 
-    fs.writeFileSync(target, cfg, 'utf8');
+    fs.writeFileSync(target, cfg, { encoding: 'utf8', mode: WP_CONFIG_MODE });
+    WpService.protectWpConfig({ siteRoot });
     logger.info(`wp-config.php written for ${db.name}`);
+  }
+
+  /**
+   * The `owner/repo` a site pushes to: the repository name, up to its first dot, under `GITHUB_USERNAME`.
+   * @param {string} repository - A clone URL or `owner/repo`.
+   * @returns {string}
+   */
+  static siteRepository(repository) {
+    const name = `${repository}`.split('/').pop().split('.')[0];
+    return `${process.env.GITHUB_USERNAME || 'underpostnet'}/${name}`;
   }
 
   /**
@@ -601,7 +654,6 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROT
    */
   static backup({ host, repository }) {
     const siteRoot = WpService.siteDir(host);
-    const githubOrg = process.env.GITHUB_USERNAME || 'underpostnet';
     if (!fs.existsSync(siteRoot)) {
       logger.warn(`backup: site root does not exist — ${siteRoot}`);
       return;
@@ -610,15 +662,16 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROT
 
     // Ensure git is initialized when a repository is configured
     if (repository && !fs.existsSync(path.join(siteRoot, '.git'))) {
-      Underpost.repo.initLocalRepo({ path: siteRoot, origin: repository });
+      initLocalRepo({ path: siteRoot, origin: repository });
     }
 
     // MariaDB export is handled by the shared db.js backup flow — no duplicate dump here.
-    if (fs.existsSync(path.join(siteRoot, '.git'))) {
-      shellExec(`cd "${siteRoot}" && git add -A && git commit -m "wp backup $(date -u +%Y-%m-%dT%H:%M:%SZ)"`, {
-        silentOnError: true,
+    if (fs.existsSync(path.join(siteRoot, '.git')) && repository) {
+      persistSiteRoot({
+        siteRoot,
+        repository: WpService.siteRepository(repository),
+        message: `wp backup ${new Date().toISOString()}`,
       });
-      shellExec(`cd "${siteRoot}" && underpost push . ${githubOrg}/${repository.split('/').pop().split('.')[0]}`);
       logger.info(`backup: git push done for ${siteRoot}`);
     } else {
       logger.warn(`backup: no .git and no repository configured for ${host} — skipping git push`);
@@ -626,4 +679,8 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROT
   }
 }
 
+/** The Apache service of the WordPress sites: the LAMP service. */
+WpService.service = Lampp;
+
 export { WpService };
+export default WpService;

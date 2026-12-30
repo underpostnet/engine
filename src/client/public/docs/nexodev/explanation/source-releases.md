@@ -86,15 +86,54 @@ model, and repositories released together never share a version number.
 
 ## Release profiles
 
-| Profile               | Means                                                             | Credentials               | Artifact            |
-| --------------------- | ----------------------------------------------------------------- | ------------------------- | ------------------- |
-| `application-release` | Source sync, configuration, image rollout and readiness           | The deploy's own          | Runtime image       |
-| `data-release`        | Content built in a Release Job, ingested, validated and activated | The `data-release` Secret | Content in MongoDB  |
-| `container-release`   | An OCI image, pulled from CI or built on the host                 | Registry, where required  | OCI image digest    |
-| `source-sync`         | The exact revision checked out on the node                        | Git, on the host only     | Filesystem snapshot |
+| Profile               | Means                                                             | Credentials                 | Artifact            |
+| --------------------- | ----------------------------------------------------------------- | --------------------------- | ------------------- |
+| `application-release` | Source sync, configuration, image rollout and readiness           | The deploy's own            | Runtime image       |
+| `data-release`        | Content built in a Release Job, ingested, validated and activated | The `data-release` Secret   | Content in MongoDB  |
+| `container-release`   | An OCI image, pulled from CI or built on the host                 | Registry, where required    | OCI image digest    |
+| `source-sync`         | The exact revision checked out on the node                        | Git, on the host only       | Filesystem snapshot |
+| `package-release`     | A Core or Builder package: built, tested, packed and verified     | Publication, where approved | Package tarball     |
 
 A product catalog names the profile of each repository in `releaseRepositories`. The build of a
 repository stays in its own package scripts, Makefile and Dockerfile.
+
+A `package-release` never deploys an application, and a publication never starts a deployment.
+
+## Package projections
+
+The Core and Builder packages are npm workspaces of the engine. A repository of their own distributes each one, and the
+channel resolver names it like any product repository:
+
+| Package                  | Workspace                | Public repository          | Private repository                 |
+| ------------------------ | ------------------------ | -------------------------- | ---------------------------------- |
+| `underpost`              | `packages/underpost-cli` | `underpostnet/underpost`   | `underpostnet/underpost-private`   |
+| `@underpost/pwa-builder` | `packages/pwa-builder`   | `underpostnet/pwa-builder` | `underpostnet/pwa-builder-private` |
+
+A release records the engine commit it projects from and the revision of the projection, apart. The engine-source
+pair of a deploy id (`engine-test-<id>`) is not the mapping of a package. `src/server/release/package-projection.js`
+holds the table.
+
+## The release lifecycle
+
+`underpost run template-deploy` is the one lifecycle orchestrator. Besides its pull request and deploy modes, it has
+three modes that take the channel and the environment as two separate inputs:
+
+```bash
+underpost run template-deploy --plan --channel private --environment validation --all-configs
+underpost run template-deploy --execute --plan-id <plan-id> [--build-images]
+underpost run template-deploy --deploy --plan-id <plan-id> --deploy-id <deploy-id> --environment validation
+```
+
+| Mode        | Does                                                                                                                                                          | Writes                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `--plan`    | Resolves every source to its revision through the channel, plans each deploy from its catalog, lists every stage and what it writes                           | The plan record in the state root         |
+| `--execute` | Refuses a stale plan, then runs the local stages: deploy manifests and their diff, image build contexts, local images, package dry runs, the release manifest | A run directory of the plan; local images |
+| `--deploy`  | Checks a validation deployment: a plan for validation from a clean commit, a run that built the image, a validation target                                    | Nothing                                   |
+
+The plan id is the digest of its inputs; a commit, a working-tree change, a lockfile or a catalog change makes a new
+plan. A blocked plan (an incomplete dependency plan, a stale image lockfile) does not execute. The private channel
+applies to `validation` only here: a release from the private channel is a production release, and a production
+release is a separate request. Publication and production deployment are never stages of this lifecycle.
 
 ## The release workspace
 

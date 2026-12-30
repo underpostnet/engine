@@ -58,12 +58,14 @@ describe('MongoDB replica restore', () => {
 
   it('keeps claims, volumes and member data on a Kind restore', async () => {
     await restore({ reset: false });
+    // A module reaches the mocked process boundary or the shell harness by its import order: both are the commands.
+    const all = [...commands, ...harness.calls];
     expect(commands.filter((command) => WIPE.test(command))).to.deep.equal([]);
-    expect(harness.calls).to.include("kubectl kustomize './manifests/mongodb'");
-    expect(harness.calls.some((call) => call.startsWith("kubectl apply -n 'default' -f - <<'EOF'"))).to.equal(true);
+    expect(all).to.include("kubectl kustomize './manifests/mongodb'");
+    expect(all.some((call) => call.startsWith("kubectl apply -n 'default' -f - <<'EOF'"))).to.equal(true);
     // The volume guard reads each replica volume, finds its own claim, and changes nothing.
-    expect(harness.calls.filter((call) => call.startsWith("kubectl get pv 'mongodb-pv-"))).to.have.length(3);
-    expect(harness.calls.some((call) => call.includes(' patch pv '))).to.equal(false);
+    expect(all.filter((call) => call.startsWith("kubectl get pv 'mongodb-pv-"))).to.have.length(3);
+    expect(all.some((call) => call.includes(' patch pv '))).to.equal(false);
     expect(commands.some((command) => command.includes('mongosh'))).to.equal(true);
   });
 

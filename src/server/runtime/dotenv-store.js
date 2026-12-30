@@ -4,7 +4,7 @@
  * Two stores exist and must not share a file: the host configuration store, holding this node's
  * configuration, and the container state store, holding one workload's runtime status. They are
  * the same shape, so the operations live here once.
- * @module src/cli/dotenv-store.js
+ * @module src/server/runtime/dotenv-store.js
  * @namespace UnderpostDotenvStore
  */
 
@@ -12,9 +12,8 @@ import dotenv from 'dotenv';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 
-import { loggerFactory } from '../server/ops/logger.js';
-import { pbcopy } from '../server/runtime/process.js';
-import { writeEnv } from '../server/runtime/environment.js';
+import { loggerFactory } from '../ops/logger.js';
+import { renderEnv, writeEnv } from './environment.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -36,17 +35,27 @@ const guardStorePath = (storePath) => {
  * @param {Function} options.path - Resolves the store file path at call time, so a store whose
  *   location depends on the installation root is never captured at import.
  * @param {string} options.label - Name used in log lines.
+ * @param {Function} [options.writeFile] - Writes the rendered store and returns true; a false result keeps the
+ *   default write, which keeps the file mode the path already has.
+ * @param {Function} [options.read] - Reads the values; the file at `path` otherwise.
+ * @param {Function} [options.remove] - Removes the store; the file at `path` otherwise.
  * @returns {{get: Function, set: Function, delete: Function, list: Function, clean: Function, path: Function}} Store API.
  * @memberof UnderpostDotenvStore
  */
-const dotenvStoreFactory = ({ path, label }) => {
-  const read = () => {
+const dotenvStoreFactory = ({
+  path,
+  label,
+  writeFile = () => false,
+  read = () => {
     const storePath = path();
     if (!fs.existsSync(storePath) || !fs.statSync(storePath).isFile()) return {};
     return dotenv.parse(fs.readFileSync(storePath, 'utf8'));
-  };
+  },
+  remove = () => fs.removeSync(path()),
+}) => {
   const write = (values) => {
     const storePath = path();
+    if (writeFile(storePath, renderEnv(values))) return;
     fs.ensureDirSync(nodePath.dirname(storePath));
     guardStorePath(storePath);
     writeEnv(storePath, values);
@@ -62,7 +71,6 @@ const dotenvStoreFactory = ({ path, label }) => {
      * @param {object} [options] - Options.
      * @param {boolean} [options.plain] - Print the bare value on stdout.
      * @param {boolean} [options.disableLog] - Suppress logging.
-     * @param {boolean} [options.copy] - Copy the value to the clipboard.
      * @returns {string|undefined} Stored value.
      * @memberof UnderpostDotenvStore
      */
@@ -76,7 +84,6 @@ const dotenvStoreFactory = ({ path, label }) => {
       // so a caller testing for empty output is not handed a value that looks set.
       if (!options.disableLog)
         options.plain === true ? console.log(stored ?? '') : logger.info(`${key}(${typeof stored})`, stored);
-      if (options.copy === true) pbcopy(stored);
       return stored;
     },
 
@@ -134,7 +141,7 @@ const dotenvStoreFactory = ({ path, label }) => {
      */
     clean(options = {}) {
       const keepKeys = options.keepKeys ?? [];
-      if (keepKeys.length === 0) return fs.removeSync(path());
+      if (keepKeys.length === 0) return remove();
       write(Object.fromEntries(Object.entries(read()).filter(([key]) => keepKeys.includes(key))));
     },
   };

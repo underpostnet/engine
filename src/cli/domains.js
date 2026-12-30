@@ -14,6 +14,7 @@
  */
 
 import UnderpostNamespace from './namespace.js';
+import { pbcopy } from '../server/ops/clipboard.js';
 
 /**
  * The canonical action set. Every domain implements all of these with the same meaning:
@@ -188,7 +189,9 @@ const registerDomainCommand = (program, { name, description, api, store = false 
     if (operators.includes(action)) {
       if (action !== 'list' && !key) throw new Error(`${name} ${action} requires a key`);
       if (action === 'set' && value === undefined) throw new Error(`${name} set requires a value`);
-      return api()[action](key, value, options);
+      const result = api()[action](key, value, options);
+      if (action === 'get' && options.copy === true) pbcopy(result);
+      return result;
     }
     if (!actions.includes(action))
       throw new Error(`Unknown ${name} action: ${action} (expected ${[...actions, ...operators].join(', ')})`);

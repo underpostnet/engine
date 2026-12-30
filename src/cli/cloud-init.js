@@ -8,7 +8,7 @@
 import { removeHostPath, shellExec } from '../server/runtime/process.js';
 import fs from 'fs-extra';
 import { loggerFactory } from '../server/ops/logger.js';
-import { getNpmRootPath } from '../server/runtime/environment.js';
+import { resourceRootFactory } from '../server/runtime/environment.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -46,8 +46,7 @@ class UnderpostCloudInit {
       const nfsHostToolsPath = `${nfsHostPath}/underpost`;
 
       // Determine the root path for npm and underpost based on development mode.
-      const npmRoot = getNpmRootPath();
-      const underpostRoot = dev === true ? '.' : `${npmRoot}/underpost`;
+      const underpostRoot = resourceRootFactory(dev);
       const systemProvisioning = 'ubuntu';
       // Use a switch statement to handle different system provisioning types.
       switch (systemProvisioning) {

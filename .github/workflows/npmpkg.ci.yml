@@ -94,9 +94,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -104,29 +104,19 @@ jobs:
           dnf install nodejs -y
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       # Placed after the install because it resolves the summary through the CLI, which needs the
-      # dependencies. The dispatch input wins; a push summarizes the commits after its `before`, so a
-      # squash, a merge commit and a rebase each give the entries of what they brought.
+      # dependencies. `release --change-summary` reads the CHANGE_SUMMARY it inherits first, so a
+      # dispatch input wins. Else a push summarizes the commits after its `before`; an empty, all-zero
+      # or unreachable `before` gives the pushed commit only.
       - name: Resolve the change summary
         env:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
           CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
           PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          CHANGE_SUMMARY=$(node bin release --change-summary --since "$PUSH_BEFORE" --fallback "Update repository")
-          CHANGE_MESSAGE=$(CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
-          # A delimiter no message can hold: a line equal to it would end the value and inject variables.
-          DELIMITER="CHANGE_MESSAGE_$(node -p 'crypto.randomUUID()')"
-          {
-            echo "CHANGE_SUMMARY=$CHANGE_SUMMARY"
-            echo "CHANGE_MESSAGE<<$DELIMITER"
-            echo "$CHANGE_MESSAGE"
-            echo "$DELIMITER"
-          } >> "$GITHUB_ENV"
-          echo "[INFO] Change summary: $CHANGE_SUMMARY"
+        run: node bin release --change-summary --since "$PUSH_BEFORE" --fallback "Update repository" --github-env
 
       - name: Set git global credentials
         env:

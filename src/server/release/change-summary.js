@@ -18,7 +18,7 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { commitHistory, githubSlug, headRevision, isAncestor, remoteUrl } from '../git/git.js';
+import { commitHistory, firstParentRevision, githubSlug, headRevision, isAncestor, remoteUrl } from '../git/git.js';
 import { COMMIT_TYPES, conventionalSubject } from './commit-message.js';
 
 /** @memberof ChangeSummary */
@@ -80,23 +80,25 @@ const changeSummary = (value) => {
 
 /**
  * The change summary of the latest commits of a checkout: the commits after `since` when HEAD holds
- * it, as a push names what it brought, else the `count` latest commits.
+ * it, as a push names what it brought, else what the `count` latest first-parent commits brought, so a
+ * merge commit gives the commits it merged.
  * @param {object} [params]
  * @param {string} [params.path='.']
- * @param {number} [params.count=1] - How many commits, from HEAD.
+ * @param {number} [params.count=1] - How many first-parent commits, from HEAD.
  * @param {string} [params.since] - The revision before a push; a rewritten history falls back to `count`.
  * @returns {ReturnType<typeof changeSummary>}
  * @memberof ChangeSummary
  */
 const changeSummaryFactory = ({ path = '.', count = 1, since = '' } = {}) => {
   const url = remoteUrl(path);
-  const after = REVISION.test(`${since ?? ''}`.trim()) && isAncestor(path, since.trim()) ? since.trim() : '';
+  const after =
+    REVISION.test(`${since ?? ''}`.trim()) && isAncestor(path, since.trim())
+      ? since.trim()
+      : firstParentRevision(path, count);
   return changeSummary({
     schema: CHANGE_SUMMARY_SCHEMA,
     source: { repository: githubSlug(url), revision: headRevision(path) },
-    entries: commitHistory(
-      after ? { path, since: after } : { path, count: Math.max(1, Number.parseInt(count, 10) || 1) },
-    )
+    entries: commitHistory(after ? { path, since: after } : { path })
       .map(({ subject, revision }) => {
         const entry = subjectEntry(subject);
         return entry && { ...entry, revision };

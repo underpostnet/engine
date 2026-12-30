@@ -44,7 +44,7 @@ import {
   updatePrivateTemplateRepo,
   waitForPort,
 } from '../../../src/server/runtime/conf.js';
-import UnderpostState from '../../../src/cli/state.js';
+import { containerStateStore } from '../../../src/server/runtime/container-state.js';
 import { cloneRepository } from '../../../src/server/git/git.js';
 
 // The Git runtime records what the conf flows ask of it; no repository is touched.
@@ -376,21 +376,21 @@ describe('deploy monitor wait', () => {
   // container-scoped, so the whole wait resolves against the state store and never touches the
   // host configuration store a host-domain action is free to clear underneath it.
   it('returns false as soon as a container reports an error', async () => {
-    vi.spyOn(UnderpostState.API, 'get').mockImplementation((key) => (key === 'container-status' ? 'error' : ''));
-    vi.spyOn(UnderpostState.API, 'set').mockImplementation(() => undefined);
+    vi.spyOn(containerStateStore, 'get').mockImplementation((key) => (key === 'container-status' ? 'error' : ''));
+    vi.spyOn(containerStateStore, 'set').mockImplementation(() => undefined);
     expect(await awaitDeployMonitor(true, 1)).to.equal(false);
   });
 
   it('returns true once nothing is awaiting a deploy', async () => {
-    vi.spyOn(UnderpostState.API, 'set').mockImplementation(() => undefined);
-    vi.spyOn(UnderpostState.API, 'get').mockReturnValue('');
+    vi.spyOn(containerStateStore, 'set').mockImplementation(() => undefined);
+    vi.spyOn(containerStateStore, 'get').mockReturnValue('');
     expect(await awaitDeployMonitor(false, 1)).to.equal(true);
   });
 
   it('keeps polling while a deploy is still marked awaiting', async () => {
-    vi.spyOn(UnderpostState.API, 'set').mockImplementation(() => undefined);
+    vi.spyOn(containerStateStore, 'set').mockImplementation(() => undefined);
     let remaining = 2;
-    vi.spyOn(UnderpostState.API, 'get').mockImplementation((key) => {
+    vi.spyOn(containerStateStore, 'get').mockImplementation((key) => {
       if (key === 'container-status') return '';
       return remaining-- > 0 ? '2026-01-01T00:00:00.000Z' : '';
     });
@@ -403,7 +403,7 @@ describe('deploy monitor wait', () => {
     // both while a deployment may be mid-boot. A latch held there is one a host operation can
     // silently drop.
     const source = readFileSync(new URL('../../../src/server/runtime/conf.js', import.meta.url), 'utf8');
-    const body = source.slice(source.indexOf('const awaitDeployMonitor ='), source.indexOf('const mergeFile ='));
+    const body = source.slice(source.indexOf('const awaitDeployMonitor ='), source.indexOf('const getPathsSSR ='));
     expect(body).to.not.include('Underpost.host');
     expect(body).to.include('latchAwaitDeploy()');
     expect(body).to.include('isAwaitingDeploy()');

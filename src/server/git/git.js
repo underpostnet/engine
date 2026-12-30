@@ -226,6 +226,13 @@ const currentBranch = (dir = '.') => gitOutput(['branch', '--show-current'], { c
 const headRevision = (dir = '.') =>
   gitOutput(['rev-parse', '--verify', '-q', 'HEAD'], { cwd: dir, allowFailure: true });
 
+/** The commit `count` first-parent steps before HEAD, or '' when the history is shorter. */
+const firstParentRevision = (dir = '.', count = 1) =>
+  gitOutput(['rev-parse', '--verify', '-q', `HEAD~${Math.max(1, Number.parseInt(count, 10) || 1)}^{commit}`], {
+    cwd: dir,
+    allowFailure: true,
+  });
+
 const configValue = (dir, key) => gitOutput(['config', '--get', key], { cwd: dir, allowFailure: true });
 
 /**
@@ -1031,6 +1038,7 @@ export {
   defaultBranch,
   discardChanges,
   fetchRepository,
+  firstParentRevision,
   gitAuth,
   gitOutput,
   githubSlug,

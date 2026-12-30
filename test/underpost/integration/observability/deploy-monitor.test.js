@@ -38,6 +38,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import Underpost from '../../../../src/index.js';
 import { shellExec } from '../../../../src/server/runtime/process.js';
+import { containerStateLocation } from '../../../../src/server/runtime/container-state.js';
 import { startInternalStatusServer, stopInternalStatusServer } from '../../../../src/server/runtime/runtime-status.js';
 
 const node = process.execPath;
@@ -68,8 +69,7 @@ describe('Deploy monitor — two-phase state machine (e2e, real HTTP transport)'
 
     Underpost.state.set('container-status', 'init');
     Underpost.state.set('start-container-status', '');
-    const npmRoot = shellExec('npm root -g', { stdout: true, silent: true, disableLog: true }).trim();
-    stateFile = path.join(npmRoot, 'underpost', '.state');
+    stateFile = containerStateLocation().path;
 
     process.env.UNDERPOST_INTERNAL_PORT = String(INTERNAL_PORT);
     startInternalStatusServer(INTERNAL_PORT);

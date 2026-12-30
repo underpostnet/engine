@@ -8,6 +8,7 @@ import {
   assertReleaseId,
   assertSourceChannel,
   assertSourceRevision,
+  channelRepository,
 } from '../../../src/server/release/source-release.js';
 import { releaseJobManifestFactory, releaseJobName } from '../../../src/server/release/release-job.js';
 import { podSchedulingFactory } from '../../../src/server/runtime/pod-scheduling.js';
@@ -23,9 +24,16 @@ describe('source channels', () => {
     );
   });
 
+  it('resolve the Core and Builder package projections to their own private repositories', () => {
+    expect(channelRepository('underpostnet/underpost', 'private')).toBe('underpostnet/underpost-private');
+    expect(channelRepository('underpostnet/pwa-builder', 'private')).toBe('underpostnet/pwa-builder-private');
+    expect(channelRepository('underpostnet/pwa-builder')).toBe('underpostnet/pwa-builder');
+    expect(() => channelRepository('pwa-builder', 'private')).toThrow(/owner\/name/);
+  });
+
   it('refuse an unknown channel and a private mirror given as the public repository', () => {
     expect(() => Underpost.repo.sourceRepoFactory('underpostnet/cyberia-content', 'staging')).toThrow(
-      /unknown source channel/,
+      /Invalid source channel/,
     );
     expect(() => Underpost.repo.sourceRepoFactory('underpostnet/cyberia-content-private', 'private')).toThrow(
       /private mirror/,
@@ -68,6 +76,7 @@ describe('release identity', () => {
       'data-release',
       'container-release',
       'source-sync',
+      'package-release',
     ]);
   });
 });

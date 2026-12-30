@@ -11,7 +11,7 @@ describe('control plane address binding', () => {
 
   beforeEach(() => {
     vi.spyOn(Underpost.cluster, 'detectClusterRuntime').mockReturnValue({ type: null, ready: false });
-    ensure = vi.spyOn(Underpost.dns, 'ensureStaticIpv4').mockResolvedValue({ supported: true, changed: false });
+    ensure = vi.spyOn(Underpost.ip, 'ensureStaticIpv4').mockResolvedValue({ supported: true, changed: false });
     for (const step of ['config', 'configMinimalK3s'])
       vi.spyOn(Underpost.cluster, step).mockImplementation(() => {
         throw STOP;

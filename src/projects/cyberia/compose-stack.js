@@ -8,7 +8,8 @@
 
 import Underpost from '../../index.js';
 import { getConfFolder, loadConfServerJson, normalizeInstanceTopology } from '../../server/runtime/conf.js';
-import { deployHostPortsFactory, hostPortsFactory } from '../../server/network/router.js';
+import { deployHostPortsFactory } from '../../server/network/router.js';
+import { hostPortsFactory } from '../../server/runtime/listen.js';
 import { RELEASE_CONTENT, buildCyberiaMmoInstanceEnv } from './content/release-content.js';
 
 /** The API whose host is the Cyberia data plane: the WASM client's `/api/` and the game servers' engine. */

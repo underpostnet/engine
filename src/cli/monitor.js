@@ -306,7 +306,7 @@ class UnderpostMonitor {
         const envMsTimeout = Underpost.host.store.get(`${deployId}-${env}-monitor-ms`);
         setTimeout(
           async () => {
-            const isOnline = await Underpost.dns.isInternetConnection();
+            const isOnline = await Underpost.ip.isInternetConnection();
             if (!isOnline) {
               logger.warn('No internet connection');
               monitorCallBack(resolve, reject);

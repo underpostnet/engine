@@ -172,6 +172,15 @@ patch per package version, and `socket patch apply`. The audit that follows writ
 post-remediation report. Dependency findings that no non-breaking action resolves, and that the
 policy does not accept, are listed under **Deferred risks** with the reason.
 
+The pass is one change:
+
+- It does not start when `package.json`, `package-lock.json` or `.socket/manifest.json` hold
+  uncommitted changes. Commit or stash them first. Other changes of the work tree stay as they are.
+- It stays only when the audit after it passes the gate, `--fail-on` (default `high`). Else those
+  three files are restored, and with `--ci` the command fails. `node_modules` keeps the remediated
+  packages until `npm ci` installs the restored lockfile.
+- `--fail-on low` is the strict gate: no finding of any severity the policy does not accept.
+
 Source code risk has no automatic pass: each refactoring task is a code change, reviewed like any
 other.
 

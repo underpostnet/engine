@@ -29,12 +29,10 @@ updates:
           - 'compression'
           - 'cookie-parser'
           - 'helmet'
-          - 'morgan'
           - 'httpxy'
       database-clients:
         patterns:
           - 'mongoose'
-          - 'mariadb'
           - 'iovalkey'
       grpc:
         patterns:
@@ -94,7 +92,6 @@ updates:
           - 'escape-string-regexp'
           - 'ignore-walk'
           - 'read'
-          - 'split-file'
           - 'clipboardy'
     commit-message:
       prefix: 'deps(engine)'

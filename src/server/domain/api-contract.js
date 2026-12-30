@@ -26,3 +26,11 @@ export const API_BASE_PATH = `api/${DOMAIN_API_VERSION}`;
  * @memberof ApiContract
  */
 export const apiPathOf = (path = '/') => `${path === '/' ? '' : path}/${API_BASE_PATH}`;
+
+/**
+ * The path a host path serves its Socket.IO transport under.
+ * @param {string} [path='/'] - Host path.
+ * @returns {string} `/socket.io/`, or `/<path>/socket.io/`.
+ * @memberof ApiContract
+ */
+export const socketPathOf = (path = '/') => (path !== '/' ? `${path}/socket.io/` : '/socket.io/');

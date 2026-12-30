@@ -33,11 +33,7 @@ import { podSchedulingYaml } from '../server/runtime/pod-scheduling.js';
 import { activeExecutionProfile } from '../server/build/execution.js';
 import { ensureContainerStorage, ensureContainerStorageSubtree } from '../server/security/container-storage.js';
 import { INTERNAL_READY_PATH, INTERNAL_HEALTH_PATH } from '../server/runtime/runtime-status.js';
-import {
-  staticContextRoutesFactory,
-  statusPageRoutesFactory,
-  viewShipsBundle,
-} from '../client-builder/client-build.js';
+import { staticContextRoutesFactory, statusPageRoutesFactory, viewShipsBundle } from '../server/network/view-routes.js';
 import {
   UNDERPOST_GATEWAY,
   assertStaticAssets,
@@ -1192,10 +1188,13 @@ ${grpcPortsList}
      * neither kind exists the host has no route and the caller proceeds with the Nginx block alone.
      * @param {string} host - Hostname whose routing is read.
      * @param {object} [options] - Options carrying the environment, namespace and gateway root.
+     * @param {Function} [routeObjectOf] - `(kind) => string`: the YAML of the route object of the host in the
+     *   workloads namespace, empty when absent. A kubectl read by default; a report that listed the routes passes
+     *   its own.
      * @returns {string} Route object YAML and Nginx block, concatenated; empty when neither exists.
      * @memberof UnderpostDeploy
      */
-    readHostRoutingInfo({ host, options = {} }) {
+    readHostRoutingInfo({ host, options = {}, routeObjectOf }) {
       const namespace = Underpost.namespace.of('workloads', { options });
       // A missing route object is the canonical "no traffic colour set yet"
       // state for blue/green rollouts. silentOnError swallows kubectl's NotFound
@@ -1204,11 +1203,13 @@ ${grpcPortsList}
       // failing — an empty answer has to mean "absent", or the fallback below
       // would never run.
       const readRouteObject = (kind) => {
-        const out = shellExec(`kubectl get ${kind}/${host} -n ${namespace} -o yaml`, {
-          silent: true,
-          stdout: true,
-          silentOnError: true,
-        });
+        const out = routeObjectOf
+          ? routeObjectOf(kind)
+          : shellExec(`kubectl get ${kind}/${host} -n ${namespace} -o yaml`, {
+              silent: true,
+              stdout: true,
+              silentOnError: true,
+            });
         return `${out || ''}`.includes(`kind: ${kind}`) ? `${out}` : '';
       };
 

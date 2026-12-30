@@ -57,7 +57,6 @@ const CRON_CREDENTIALS = {
 const UNCONSUMED_BY_CRON = {
   DEFAULT_SSH_KEY_PATH: '/home/dd/engine/engine-private/deploy/id_rsa',
   VULTR_SSH_KEY_PATH: '/home/dd/engine/engine-private/deploy/id_rsa',
-  GITHUB_BACKUP_REPO: 'owner/backups',
 };
 
 describe('configuration scope ownership', () => {
@@ -215,7 +214,7 @@ describe('scope entitlement is explicit, not inferred from naming', () => {
   it('projects nothing a workload does not consume', () => {
     // Regression: projecting a key path made the SSH resolver prefer a host path that does not
     // exist in a pod over the Secret volume that holds the actual key.
-    for (const key of ['DEFAULT_SSH_KEY_PATH', 'VULTR_SSH_KEY_PATH', 'GITHUB_BACKUP_REPO', 'GITHUB_DNS_REPO'])
+    for (const key of ['DEFAULT_SSH_KEY_PATH', 'VULTR_SSH_KEY_PATH'])
       expect(scopeReceivesKey(key, 'cron'), key).to.equal(false);
   });
 

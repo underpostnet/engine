@@ -8,7 +8,6 @@ import path from 'path';
 import express from 'express';
 import { ssrFactory } from '../client-builder/ssr.js';
 import { shellExec } from '../server/runtime/process.js';
-import Underpost from '../index.js';
 import { buildManifestFactory, buildManifestHead, writeBuildManifest } from '../client-builder/build-manifest.js';
 import { JSONweb } from '../client-builder/client-formatted.js';
 import { loggerFactory, loggerMiddleware } from '../server/ops/logger.js';
@@ -370,7 +369,7 @@ class UnderpostStatic {
       // Handle config template generation
       if (options.generateConfig) {
         const configPath = typeof options.generateConfig === 'string' ? options.generateConfig : './static-config.json';
-        return Underpost.static.generateConfigTemplate(configPath);
+        return UnderpostStatic.API.generateConfigTemplate(configPath);
       }
       // Parse comma-separated options
       if (options.keywords) {

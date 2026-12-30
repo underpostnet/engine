@@ -51,10 +51,17 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
 
-      - name: Dispatch release CD
-        env:
-          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
-        run: node bin github dispatch "$GITHUB_REPOSITORY" release.cd.yml --ref master
+      # A publication releases an artifact; deploying it is a separate, explicit request.
+      - name: Report the published artifact
+        run: |
+          NAME=$(node -p 'require("./package.json").name')
+          VERSION=$(node -p 'require("./package.json").version')
+          {
+            echo "### $NAME@$VERSION"
+            echo "Source: $GITHUB_REPOSITORY@$GITHUB_SHA ($GITHUB_REF_NAME)"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Deployment available: dispatch release.cd.yml with an explicit request."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build-and-publish-ghpkg:
     # The scoped package takes the repository owner as its scope, so the personal account and the

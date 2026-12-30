@@ -1,16 +1,30 @@
 /**
  * Exported singleton instance of the LamppService class.
  * This object is used to interact with the Lampp configuration and service.
- * @module src/runtime/lampp/lampp.js
+ * @module src/projects/lampp/runtime/lampp.js
  * @namespace LamppService
  */
 
 import fs from 'fs-extra';
-import { getRootDirectory, shellCd, shellExec } from '../../server/runtime/process.js';
-import { loggerFactory } from '../../server/ops/logger.js';
-import Underpost from '../../index.js';
+import { getRootDirectory, runCommandSync, shellCd, shellExec } from '../../../server/runtime/process.js';
+import { loggerFactory } from '../../../server/ops/logger.js';
+import { initLocalRepo, provisionSiteRoot } from '../../../server/git/site-root.js';
 
 const logger = loggerFactory(import.meta);
+
+/** The control script of XAMPP. */
+const LAMPP_SCRIPT = '/opt/lampp/lampp';
+
+/**
+ * The edits the control script of XAMPP needs, as [find, replace] pairs:
+ * - its port probes stop the start when the ingress proxy holds 80 or 443;
+ * - it takes a `release 9.9 (` system for Red Hat Linux 9 and sets a kernel version that stops glibc loading.
+ */
+const LAMPP_SCRIPT_PATCHES = Object.freeze([
+  ['testport 443', 'testport 443 && false'],
+  ['testport 80', 'testport 80 && false'],
+  ['\texport LD_ASSUME_KERNEL=2.2.5', '\t: underpost-no-ld-assume-kernel'],
+]);
 
 /**
  * @class LamppService
@@ -61,6 +75,27 @@ class LamppService {
   }
 
   /**
+   * Stops the XAMPP services, when XAMPP is installed.
+   * @method stop
+   * @returns {void}
+   * @memberof LamppService
+   */
+  stop() {
+    if (this.enabled())
+      runCommandSync(LAMPP_SCRIPT, ['stop'], { privileged: 'stops the XAMPP services', silentOnError: true });
+  }
+
+  /**
+   * Starts Apache with the router of every built path, when XAMPP is installed and a path was built.
+   * @method start
+   * @returns {Promise<void>}
+   * @memberof LamppService
+   */
+  async start() {
+    if (this.enabled() && this.router) await this.initService();
+  }
+
+  /**
    * Initializes or restarts the Lampp Apache service.
    * This method configures virtual hosts, disables default ports (80/443) in the main config
    * to avoid conflicts, and starts or stops the service using shell commands.
@@ -83,7 +118,7 @@ class LamppService {
       'utf8',
     );
 
-    shellExec(`sudo /opt/lampp/lampp stop`);
+    this.stop();
 
     // Every vhost declares its own Listen, so the stock 80/443 directives would double-bind.
     if (!fs.readFileSync(httpdConfPath, 'utf8').match(/# Listen 80/))
@@ -101,23 +136,57 @@ class LamppService {
         'utf8',
       );
 
-    // The startup script aborts when 80/443 are already held by the ingress proxy; short-circuit
-    // its probes so the service still comes up behind one.
-    const lamppScriptPath = `/opt/lampp/lampp`;
-    if (!fs.readFileSync(lamppScriptPath, 'utf8').match(/testport 443 && false/))
-      fs.writeFileSync(
-        lamppScriptPath,
-        fs.readFileSync(lamppScriptPath, 'utf8').replace(`testport 443`, `testport 443 && false`),
-        'utf8',
-      );
-    if (!fs.readFileSync(lamppScriptPath, 'utf8').match(/testport 80 && false/))
-      fs.writeFileSync(
-        lamppScriptPath,
-        fs.readFileSync(lamppScriptPath, 'utf8').replace(`testport 80`, `testport 80 && false`),
-        'utf8',
-      );
+    // The product image patches the script at build time; an image built before that gets the same edits here, once.
+    if (this.patchInstalledScript())
+      logger.warn(`${LAMPP_SCRIPT} got its edits at start: rebuild the image from src/projects/lampp/image`);
 
-    shellExec(`sudo /opt/lampp/lampp start`);
+    const started = runCommandSync(LAMPP_SCRIPT, ['start'], {
+      privileged: 'starts the XAMPP services',
+      silentOnError: true,
+    });
+    if (started.code !== 0)
+      logger.error('XAMPP did not start every service', { code: started.code, stderr: `${started.stderr}`.trim() });
+  }
+
+  /**
+   * Applies the edits of {@link LAMPP_SCRIPT_PATCHES} to the text of the control script. A second run changes nothing.
+   * @param {string} text
+   * @returns {string}
+   * @throws {Error} When the script holds none of a find string and not its replacement.
+   * @memberof LamppService
+   */
+  static patchScript(text) {
+    let patched = text;
+    for (const [find, replace] of LAMPP_SCRIPT_PATCHES) {
+      if (patched.includes(replace)) continue;
+      if (!patched.includes(find)) throw new Error(`[lampp] the XAMPP control script has no '${find.trim()}'`);
+      patched = patched.replace(find, replace);
+    }
+    return patched;
+  }
+
+  /**
+   * Whether the text of the control script holds every edit.
+   * @param {string} text
+   * @returns {boolean}
+   * @memberof LamppService
+   */
+  static scriptPatched(text) {
+    return LAMPP_SCRIPT_PATCHES.every(([, replace]) => text.includes(replace));
+  }
+
+  /**
+   * Patches the installed control script once: the image build and the host install run it.
+   * @param {string} [path]
+   * @returns {boolean} Whether the file changed.
+   * @memberof LamppService
+   */
+  patchInstalledScript(path = LAMPP_SCRIPT) {
+    const text = fs.readFileSync(path, 'utf8');
+    const patched = LamppService.patchScript(text);
+    if (patched === text) return false;
+    fs.writeFileSync(path, patched, 'utf8');
+    return true;
   }
 
   /**
@@ -193,7 +262,6 @@ class LamppService {
       if (fs.existsSync(`/opt/lampp/logs/ssl_request_log`))
         fs.copySync(`/opt/lampp/logs/ssl_request_log`, `/opt/lampp/logs/ssl_request.log`);
 
-      // Initialize the service after installation
       await this.initService({ daemon: true });
     }
   }
@@ -226,10 +294,10 @@ class LamppService {
     const documentRoot = directory ? directory : `${getRootDirectory()}${rootHostPath}`;
 
     if (repository) {
-      const { accessible } = Underpost.repo.provisionSiteRoot({ host, siteRoot: documentRoot, repository });
+      const { accessible } = provisionSiteRoot({ host, siteRoot: documentRoot, repository });
       // The checkout keeps its `.git` so the backup pipeline can commit and push it back; the
       // vhost below denies it over HTTP.
-      if (accessible) Underpost.repo.initLocalRepo({ path: documentRoot, origin: repository });
+      if (accessible) initLocalRepo({ path: documentRoot, origin: repository });
       // The vhost is still emitted, so the host answers rather than vanishing from the router —
       // but Apache cannot stat a DocumentRoot that was never created and turns every request into
       // a blanket 403. Named here, because that 403 carries nothing pointing back at this step.
@@ -308,4 +376,8 @@ Listen ${port}
  */
 const Lampp = new LamppService();
 
-export { Lampp };
+/** The service the runtime starts once, after it builds every LAMP path. */
+Lampp.service = Lampp;
+
+export { LAMPP_SCRIPT_PATCHES, Lampp, LamppService };
+export default Lampp;

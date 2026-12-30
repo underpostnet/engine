@@ -13,7 +13,8 @@ import { loadConfServerJson } from '../server/runtime/conf.js';
 import { loadCronDeployEnv } from '../server/ops/cron.js';
 import { loggerFactory } from '../server/ops/logger.js';
 import { isOciRuntime } from '../server/runtime/environment.js';
-import { MONGODB_DATABASE_NAME, MongooseDB } from '../db/mongo/mongoose-db.js';
+import { MongooseDB } from '../db/mongo/mongoose-db.js';
+import { MONGODB_DATABASE_NAME } from '../db/mongo/mongo-topology.js';
 import { dataOperationsProvider } from '../db/data-operations.js';
 import Underpost from '../index.js';
 

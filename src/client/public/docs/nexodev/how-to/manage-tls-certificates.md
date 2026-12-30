@@ -48,7 +48,7 @@ with `contour`.
 The policy decides the HTTPS listener of each host when `node bin deploy --build-manifest` renders the
 routes. No deploy flag changes it.
 
-A self-signed certificate is trusted where its store is: the store `.underpost/ssl` of the machine that
+A self-signed certificate is trusted where its store is: the development TLS root of the machine that
 issued it. Each other device and node needs that certificate in its own trust store. `tls renew --host
 <host>` issues a new one before it expires and replaces the Secret in one apply. The private key of the
 local CA never leaves that machine: no node and no workload receives it. A self-signed certificate is
@@ -125,7 +125,7 @@ A reconcile does these steps, in this order:
    does not name the host or the issuer is corrected. A Certificate of another deployment is never
    changed.
 4. In the self-signed mode, each missing or expiring Secret is issued on this machine and applied in one
-   apply. The key stays in `.underpost/ssl`, outside Git.
+   apply. The key stays in the development TLS root (`tlsRoot` of `underpost root --json`), outside Git.
 5. A pending ACME Challenge whose route does not name the serving Gateway is removed: cert-manager
    creates it again from the issuer.
 6. The reconcile waits until each Certificate it created is Ready, for at most 3 minutes. Then it

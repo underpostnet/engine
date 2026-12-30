@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// A live container: the status contract is writable, and each write is recorded.
+// A live container: the status contract is writable, and each write to the container state store is recorded.
 const writes = vi.hoisted(() => []);
-vi.mock('../../../src/index.js', () => ({
-  default: { state: { isInsideContainer: () => true, set: (key, value) => writes.push([key, value]) } },
+vi.mock('../../../src/server/runtime/container-state.js', () => ({
+  containerStateStore: { get: () => undefined, set: (key, value) => writes.push([key, value]), delete: () => {} },
 }));
 
 const { CONNECTION_FAILURE_TOLERANCE, recordConnectionFailure, recordConnectionSuccess } =
@@ -15,6 +15,7 @@ describe('connection failure tolerance', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('VITEST', '');
     vi.stubEnv('VITEST_WORKER_ID', '');
+    vi.stubEnv('KUBERNETES_SERVICE_HOST', '10.0.0.1');
     return () => vi.unstubAllEnvs();
   });
 

@@ -8,6 +8,8 @@ permissions:
 jobs:
   test:
     name: Template Test
+    # In the engine, coverall.ci.yml runs these suites.
+    if: github.event.repository.name != 'engine'
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
@@ -16,15 +18,15 @@ jobs:
       # Install git first. Checkout without git downloads an archive that has no .git.
       - name: Install required packages
         run: |
-          dnf install -y sudo tar gzip bzip2 git
+          dnf install -y sudo tar gzip bzip2 git diffutils acl
           dnf install -y curl --allowerasing
 
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The checkout belongs to another user than the container root. Git refuses it without this.
+      # The checkout belongs to another user than the container root. Git trusts that path only.
       - name: Trust the checkout in git
-        run: git config --global --add safe.directory '*'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install Node.js
         run: |
@@ -35,7 +37,7 @@ jobs:
         run: npm root -g
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Run test
         run: node bin test underpost,ecosystem

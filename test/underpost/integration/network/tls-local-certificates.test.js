@@ -5,7 +5,8 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { LOCAL_SSL_ROOT, SSL_BASE, TLS } from '../../../../src/server/network/tls.js';
+import { SSL_BASE, TLS } from '../../../../src/server/network/tls.js';
+import { storageRootsFactory } from '../../../../src/server/runtime/storage-roots.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const opensslPresent = (() => {
@@ -73,33 +74,49 @@ describe.skipIf(!opensslPresent)('local TLS certificates', () => {
 
   describe('ensureLocalCertificate', () => {
     const host = `fixture-${process.pid}.test`;
+    const script = path.resolve('scripts/ssl.sh');
+    const cwd = process.cwd();
     let harness;
+    let local;
 
     beforeEach(() => {
       harness = shellHarness();
+      process.chdir(root);
+      local = storageRootsFactory().tlsRoot;
     });
 
     afterEach(() => {
       harness.restore();
-      fs.removeSync(SSL_BASE(host, LOCAL_SSL_ROOT));
+      process.chdir(cwd);
+      fs.removeSync(local);
     });
 
     it('keeps a valid local certificate and issues nothing', () => {
-      issue(SSL_BASE(host, LOCAL_SSL_ROOT), { host, days: 30 });
+      issue(SSL_BASE(host, local), { host, days: 30 });
+      expect(TLS.localSslRoot()).to.equal(local);
       expect(TLS.ensureLocalCertificate(host)).to.equal(false);
       expect(harness.calls).to.deep.equal([]);
     });
 
     // Its copies (key.key, crt.crt, ca_bundle.crt) would otherwise be served after the renewal.
-    it('replaces a stale local certificate whole, and only in the local root', () => {
-      issue(SSL_BASE(host, LOCAL_SSL_ROOT), { host, days: 3 });
-      fs.writeFileSync(path.join(SSL_BASE(host, LOCAL_SSL_ROOT), 'crt.crt'), 'stale');
+    it('replaces a stale local certificate whole, and only in the development TLS root', () => {
+      issue(SSL_BASE(host, local), { host, days: 3 });
+      fs.writeFileSync(path.join(SSL_BASE(host, local), 'crt.crt'), 'stale');
       expect(TLS.ensureLocalCertificate(host)).to.equal(true);
-      expect(fs.existsSync(SSL_BASE(host, LOCAL_SSL_ROOT))).to.equal(false);
+      expect(fs.existsSync(SSL_BASE(host, local))).to.equal(false);
       expect(harness.calls).to.deep.equal([
-        `bash '${path.resolve('scripts/ssl.sh')}' '${SSL_BASE(host, LOCAL_SSL_ROOT)}' 'localhost 127.0.0.1 ::1 ${host}'`,
+        `bash '${script}' '${SSL_BASE(host, local)}' 'localhost 127.0.0.1 ::1 ${host}'`,
       ]);
-      expect(SSL_BASE(host)).to.not.equal(SSL_BASE(host, LOCAL_SSL_ROOT));
+      expect(SSL_BASE(host)).to.not.equal(SSL_BASE(host, local));
+    });
+
+    it('reads and issues only in the development TLS root, never in the .underpost directory', () => {
+      issue(SSL_BASE(host, path.join(root, '.underpost/ssl')), { host, days: 3 });
+      expect(TLS.localSslRoot()).to.equal(local);
+      expect(TLS.ensureLocalCertificate(host)).to.equal(true);
+      expect(harness.calls).to.deep.equal([
+        `bash '${script}' '${SSL_BASE(host, local)}' 'localhost 127.0.0.1 ::1 ${host}'`,
+      ]);
     });
   });
 });
