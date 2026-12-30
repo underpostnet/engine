@@ -1188,56 +1188,62 @@ const lockfileNames = (lock) =>
   );
 
 /**
- * Writes the manifest and the lockfile of a product image from its plan. npm resolves the lockfile in a scratch
+ * Writes the manifest and the lockfile of each product image from its plan. npm resolves the lockfiles in one scratch
  * directory with no install script; a root override joins only when its package is in the resolved tree; a workspace
- * package resolves from its packed tarball. Only the two files of the image directory change.
+ * package resolves from its tarball, packed one time for every image. Only the two files of each image directory
+ * change, after every image resolves.
  * @param {object} params
- * @param {object} params.plan - A complete {@link productDependencyPlanFactory} output.
+ * @param {object[]} params.plans - Complete {@link productDependencyPlanFactory} outputs.
  * @param {string} [params.root] - Package root.
  * @param {object} [params.packageJson] - The engine manifest, for its overrides.
- * @returns {{manifest: string, lockfile: string, sha256: string, resolved: number, overrides: string[]}}
+ * @param {Function} [params.run] - Runs npm.
+ * @returns {Array<{deployId: string, manifest: string, lockfile: string, sha256: string, resolved: number,
+ *   overrides: string[]}>}
  * @memberof PackageBuilder
  */
-const lockProductImage = ({
-  plan,
+const lockProductImages = ({
+  plans,
   root = workspaceRootFactory(),
   packageJson = readManifest(nodePath.join(root, 'package.json')),
+  run = runCommandSync,
 }) => {
-  if (!plan.complete)
-    throw Object.assign(new Error(`[package] the plan of ${plan.deployId} is not complete: read --plan`), {
+  const incomplete = plans.filter(({ complete }) => !complete).map(({ deployId }) => deployId);
+  if (incomplete.length > 0)
+    throw Object.assign(new Error(`[package] the plan of ${incomplete.join(', ')} is not complete: read --plan`), {
       expected: true,
     });
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-lock-'));
+  const manifestPath = nodePath.join(scratch, 'package.json');
+  const lockfilePath = nodePath.join(scratch, 'package-lock.json');
+  const resolve = (manifest) => {
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    fs.removeSync(lockfilePath);
+    run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: scratch });
+    return lockfileNames(readManifest(lockfilePath));
+  };
   try {
-    const vendored = packWorkspaceDependencies({ plan, root, packageJson, out: scratch });
-    const resolve = (overrides) => {
-      fs.writeFileSync(
-        nodePath.join(scratch, 'package.json'),
-        `${JSON.stringify(productImageManifestFactory({ plan, overrides, vendored }), null, 2)}\n`,
+    const images = plans.map((plan) => {
+      const vendored = packWorkspaceDependencies({ plan, root, packageJson, out: scratch });
+      let tree = resolve(productImageManifestFactory({ plan, vendored }));
+      const overrides = Object.fromEntries(
+        Object.entries(packageJson.overrides ?? {}).filter(([name]) => tree.has(name)),
       );
-      fs.removeSync(nodePath.join(scratch, 'package-lock.json'));
-      runCommandSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
-        cwd: scratch,
-      });
-      return readManifest(nodePath.join(scratch, 'package-lock.json'));
-    };
-    const first = resolve({});
-    const tree = lockfileNames(first);
-    const overrides = Object.fromEntries(
-      Object.entries(packageJson.overrides ?? {}).filter(([name]) => tree.has(name)),
-    );
-    const lock = Object.keys(overrides).length > 0 ? resolve(overrides) : first;
-    const directory = nodePath.join(root, plan.image.directory);
-    fs.mkdirpSync(directory);
-    fs.copySync(nodePath.join(scratch, 'package.json'), nodePath.join(directory, 'package.json'));
-    fs.copySync(nodePath.join(scratch, 'package-lock.json'), nodePath.join(directory, 'package-lock.json'));
-    return {
-      manifest: nodePath.relative(root, nodePath.join(directory, 'package.json')),
-      lockfile: nodePath.relative(root, nodePath.join(directory, 'package-lock.json')),
-      sha256: fileDigest(nodePath.join(directory, 'package-lock.json')),
-      resolved: lockfileNames(lock).size,
-      overrides: Object.keys(overrides),
-    };
+      if (Object.keys(overrides).length > 0) tree = resolve(productImageManifestFactory({ plan, overrides, vendored }));
+      return {
+        plan,
+        files: [manifestPath, lockfilePath].map((path) => fs.readFileSync(path)),
+        resolved: tree.size,
+        overrides: Object.keys(overrides),
+      };
+    });
+    return images.map(({ plan, files, resolved, overrides }) => {
+      const manifest = nodePath.join(plan.image.directory, 'package.json');
+      const lockfile = nodePath.join(plan.image.directory, 'package-lock.json');
+      for (const [index, path] of [manifest, lockfile].entries())
+        fs.outputFileSync(nodePath.join(root, path), files[index]);
+      const sha256 = fileDigest(nodePath.join(root, lockfile));
+      return { deployId: plan.deployId, manifest, lockfile, sha256, resolved, overrides };
+    });
   } finally {
     fs.removeSync(scratch);
   }
@@ -1536,7 +1542,7 @@ export {
   installDeployDependencies,
   imageTargetFactory,
   lockDeployManifest,
-  lockProductImage,
+  lockProductImages,
   packageRepositoryFactory,
   productDevDependenciesFactory,
   productDependencyPlanFactory,

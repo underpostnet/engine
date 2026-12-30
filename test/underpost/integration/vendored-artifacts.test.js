@@ -5,6 +5,7 @@ import nodePath from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'vitest';
 import { expect } from 'chai';
 import {
+  lockProductImages,
   productImageContextFactory,
   vendoredArtifactsFactory,
 } from '../../../packages/underpost-cli/src/server/build/package.js';
@@ -106,6 +107,41 @@ describe('vendored workspace tarballs', () => {
     expect(verify('missing')[0]).to.include({ status: 'missing', expected: null });
     writeLock({ version: '1.0.0', resolved: `file:${TARBALL}`, integrity: 'sha1-AAAA' });
     expect(verify('sha1')[0].status).to.equal('unverified');
+  });
+
+  it('locks each image on one tarball per package, and writes no image when one does not resolve', () => {
+    const plans = ['one', 'two'].map((id) => ({ ...PLAN, deployId: `dd-${id}`, image: { directory: `images/${id}` } }));
+    const packs = [];
+    const npm = (command, args, { cwd }) => {
+      packs.push(fs.statSync(nodePath.join(cwd, TARBALL)).ino);
+      const { name, dependencies } = fs.readJsonSync(nodePath.join(cwd, 'package.json'));
+      if (npm.refuses === name) throw new Error(`no resolution for ${name}`);
+      const entry = { version: '1.0.0', integrity: integrityOf(nodePath.join(cwd, TARBALL)) };
+      fs.writeJsonSync(nodePath.join(cwd, 'package-lock.json'), {
+        name,
+        packages: { '': { dependencies }, [`node_modules/${NAME}`]: entry },
+      });
+    };
+    npm.refuses = 'dd-two-image';
+    expect(() => lockProductImages({ plans, root, run: npm })).to.throw('no resolution for dd-two-image');
+    expect(fs.existsSync(nodePath.join(root, 'images'))).to.equal(false);
+
+    npm.refuses = '';
+    packs.length = 0;
+    const images = lockProductImages({ plans, root, run: npm });
+    expect(new Set(packs).size).to.equal(1);
+    expect(images.map(({ deployId, lockfile, resolved }) => [deployId, lockfile, resolved])).to.deep.equal([
+      ['dd-one', 'images/one/package-lock.json', 1],
+      ['dd-two', 'images/two/package-lock.json', 1],
+    ]);
+    for (const { deployId, lockfile } of images) {
+      const lock = fs.readJsonSync(nodePath.join(root, lockfile));
+      expect(lock.name).to.equal(`${deployId}-image`);
+      expect(lock.packages[`node_modules/${NAME}`].integrity).to.equal(packed);
+    }
+    expect(() => lockProductImages({ plans: [{ ...plans[0], complete: false }], root, run: npm })).to.throw(
+      'the plan of dd-one is not complete',
+    );
   });
 
   it('writes the image context of a current tarball', () => {

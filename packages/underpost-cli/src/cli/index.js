@@ -3132,8 +3132,9 @@ program
   )
   .option(
     '--lock',
-    'With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its ' +
-      'complete plan. npm resolves the lockfile without install scripts; nothing else changes.',
+    'With --plan: writes the image manifest and lockfile of each named product (src/projects/<id>/image/) from its ' +
+      'complete plan; with no deploy id, of every product whose image has a lockfile. npm resolves the lockfiles ' +
+      'without install scripts; nothing else changes.',
   )
   .option(
     '--image-context <dir>',
