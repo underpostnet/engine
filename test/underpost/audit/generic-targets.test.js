@@ -46,9 +46,9 @@ describe('generic deployment targets', () => {
   });
 
   inEngine(
-    'keeps no directory of a generic target: dd-test, dd-core, dd-prototype and dd-lampp run the shared scripts',
+    'keeps no directory of a generic target: dd-test, dd-core, dd-prototype and dd-static run the shared scripts',
     () => {
-      for (const deployId of ['dd-test', 'dd-core', 'dd-prototype', 'dd-lampp'])
+      for (const deployId of ['dd-test', 'dd-core', 'dd-prototype', 'dd-static'])
         expect(fs.existsSync(`deploy/${deployId}`), deployId).toBe(false);
       for (const operation of GENERIC_OPERATIONS)
         expect(fs.existsSync(`deploy/lib/generic/${operation}.sh`), operation).toBe(true);

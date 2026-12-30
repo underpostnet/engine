@@ -1,4 +1,4 @@
-name: CD | Engine lampp | remote ssh
+name: CD | Engine static | remote ssh
 on:
   workflow_dispatch:
     inputs:
@@ -7,13 +7,13 @@ on:
         required: true
         type: choice
         options:
-          - dd-lampp
+          - dd-static
       deploy_conf_id:
         description: 'Engine configuration that builds the deployment'
         required: true
         type: choice
         options:
-          - engine-lampp
+          - engine-static
       deploy_operation:
         description: 'deploy: reconcile one verified deployment. sync-and-deploy: pin, reconcile, deploy. init: first deployment'
         required: true
@@ -43,8 +43,8 @@ jobs:
           DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
           DEPLOYMENT_ID: ${{ github.event.inputs.deployment_id }}
         run: |
-          if [ "$DEPLOY_ID" != "dd-lampp" ] || [ "$DEPLOY_CONF_ID" != "engine-lampp" ]; then
-            echo "::error::This workflow deploys dd-lampp of engine-lampp, not '$DEPLOY_ID' of '$DEPLOY_CONF_ID'."
+          if [ "$DEPLOY_ID" != "dd-static" ] || [ "$DEPLOY_CONF_ID" != "engine-static" ]; then
+            echo "::error::This workflow deploys dd-static of engine-static, not '$DEPLOY_ID' of '$DEPLOY_CONF_ID'."
             exit 1
           fi
           case "$DEPLOY_OPERATION" in
@@ -91,7 +91,7 @@ jobs:
             set -e
             set -o pipefail
             export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-lampp deploy
+            bash /home/dd/engine/deploy/target.sh dd-static deploy
   sync-and-deploy:
     needs: target
     if: github.event.inputs.deploy_operation == 'sync-and-deploy'
@@ -118,7 +118,7 @@ jobs:
             set -e
             set -o pipefail
             export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-lampp sync-deploy
+            bash /home/dd/engine/deploy/target.sh dd-static sync-deploy
   init:
     needs: target
     if: github.event.inputs.deploy_operation == 'init'
@@ -145,4 +145,4 @@ jobs:
             set -e
             set -o pipefail
             export RUN_QUIET_CI=github
-            bash /home/dd/engine/deploy/target.sh dd-lampp init
+            bash /home/dd/engine/deploy/target.sh dd-static init

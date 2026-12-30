@@ -1,4 +1,4 @@
-name: CI | Engine lampp | github repository
+name: CI | Engine static | github repository
 on:
   workflow_dispatch:
     inputs:
@@ -37,8 +37,8 @@ jobs:
           DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
           DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
         run: |
-          if [ -n "$DEPLOY_ID" ] && [ "$DEPLOY_ID" != "dd-lampp" ]; then
-            echo "::error::engine-lampp builds dd-lampp: it deploys no '$DEPLOY_ID'."
+          if [ -n "$DEPLOY_ID" ] && [ "$DEPLOY_ID" != "dd-static" ]; then
+            echo "::error::engine-static builds dd-static: it deploys no '$DEPLOY_ID'."
             exit 1
           fi
           case "$DEPLOY_OPERATION" in
@@ -87,22 +87,22 @@ jobs:
           DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
         run: |
           cd .. && node engine/bin clone underpostnet/pwa-microservices-template
-          CHANGE_SUMMARY=$(cd engine && node bin release --change-summary --fallback "Update engine lampp repository")
+          CHANGE_SUMMARY=$(cd engine && node bin release --change-summary --fallback "Update engine static repository")
           CHANGE_MESSAGE=$(cd engine && CHANGE_SUMMARY="$CHANGE_SUMMARY" node bin release --change-summary --format message)
           echo "[INFO] Change summary: $CHANGE_SUMMARY"
           echo "[INFO] CD request: ${DEPLOY_ID:-none} $DEPLOY_OPERATION"
-          node engine/bin clone --bare underpostnet/engine-lampp
+          node engine/bin clone --bare underpostnet/engine-static
           cd engine
-          node bin clone underpostnet/engine-private ./engine-private --depth 1 --sparse conf/dd-lampp
-          node bin/build dd-lampp development --coverage
+          node bin clone underpostnet/engine-private ./engine-private --depth 1 --sparse conf/dd-static
+          node bin/build dd-static development --coverage
           cd ../pwa-microservices-template
           rm -rf ./.git
-          mv ../engine-lampp.git ./.git
+          mv ../engine-static.git ./.git
           mv ../engine/engine-private ./engine-private
           # The assembled product has a new manifest: this install resolves its lockfile.
           npm install
-          node bin new --default-conf --deploy-id dd-lampp
-          mv ./underpost.config.dd-lampp.js ./underpost.config.js
+          node bin new --default-conf --deploy-id dd-static
+          mv ./underpost.config.dd-static.js ./underpost.config.js
           rm -rf ./engine-private
           git init
           git add .
@@ -110,15 +110,15 @@ jobs:
             echo "[INFO] No changes to publish; skipping commit and push."
           else
             git commit -m "$CHANGE_MESSAGE"
-            node ../engine/bin push . underpostnet/engine-lampp
+            node ../engine/bin push . underpostnet/engine-static
           fi
           # The CD starts only here: a build or a push that failed ended the step before it.
           if [ -n "$DEPLOY_ID" ]; then
-            echo "[INFO] Dispatching engine-lampp CD: $DEPLOY_ID $DEPLOY_OPERATION"
-            if ! node ../engine/bin github dispatch underpostnet/engine engine-lampp.cd.yml --ref master \
-              --input deploy_id="$DEPLOY_ID" --input deploy_conf_id=engine-lampp \
+            echo "[INFO] Dispatching engine-static CD: $DEPLOY_ID $DEPLOY_OPERATION"
+            if ! node ../engine/bin github dispatch underpostnet/engine engine-static.cd.yml --ref master \
+              --input deploy_id="$DEPLOY_ID" --input deploy_conf_id=engine-static \
               --input deploy_operation="$DEPLOY_OPERATION"; then
-              echo "::error::The build of engine-lampp is published. Its CD request failed: send $DEPLOY_OPERATION of $DEPLOY_ID again with ssh-deploy."
+              echo "::error::The build of engine-static is published. Its CD request failed: send $DEPLOY_OPERATION of $DEPLOY_ID again with ssh-deploy."
               exit 1
             fi
           else

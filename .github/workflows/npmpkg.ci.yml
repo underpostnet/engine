@@ -81,7 +81,7 @@ jobs:
           DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
         run: |
           case "$DEPLOY_ID:$DEPLOY_CONF_ID" in
-            ':' | dd-core:engine-core | dd-cyberia:engine-cyberia | dd-lampp:engine-lampp | dd-prototype:engine-prototype | dd-test:engine-test) ;;
+            ':' | dd-core:engine-core | dd-cyberia:engine-cyberia | dd-prototype:engine-prototype | dd-static:engine-static | dd-test:engine-test) ;;
             *) echo "::error::deploy_id '$DEPLOY_ID' is not a deployment of deploy_conf_id '$DEPLOY_CONF_ID'."; exit 1 ;;
           esac
           case "$DEPLOY_OPERATION" in
@@ -162,7 +162,7 @@ jobs:
           DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
         run: |
-          for ENGINE in engine-core engine-prototype engine-cyberia engine-lampp engine-test; do
+          for ENGINE in engine-core engine-prototype engine-cyberia engine-static engine-test; do
             # Only the engine CI of deploy_conf_id receives the CD request, unchanged.
             TARGET=""
             if [ "$ENGINE" = "$DEPLOY_CONF_ID" ]; then
