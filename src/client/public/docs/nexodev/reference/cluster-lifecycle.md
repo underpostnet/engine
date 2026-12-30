@@ -31,12 +31,12 @@ Minimalist reference for Underpost engine cluster lifecycle commands.
 
 The project uses two correlated naming patterns for identifying deployments and their associated repositories:
 
-| Pattern       | Format             | Example                                         | Usage                                                                           |
-| ------------- | ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------- |
-| **Deploy ID** | `dd-<conf-id>`     | `dd-core`, `dd-cyberia`, `dd-lampp`             | Configuration directories, `dd.routes`, deploy/sync/promote commands, env files |
-| **Repo Name** | `engine-<conf-id>` | `engine-core`, `engine-cyberia`, `engine-lampp` | GitHub repositories, CI/CD workflow files, the `deploy_conf_id` workflow input  |
+| Pattern       | Format             | Example                                          | Usage                                                                           |
+| ------------- | ------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------- |
+| **Deploy ID** | `dd-<conf-id>`     | `dd-core`, `dd-cyberia`, `dd-static`             | Configuration directories, `dd.routes`, deploy/sync/promote commands, env files |
+| **Repo Name** | `engine-<conf-id>` | `engine-core`, `engine-cyberia`, `engine-static` | GitHub repositories, CI/CD workflow files, the `deploy_conf_id` workflow input  |
 
-The `<conf-id>` suffix (e.g. `core`, `cyberia`, `lampp`, `test`) is the shared identifier that links both patterns:
+The `<conf-id>` suffix (e.g. `core`, `cyberia`, `static`, `test`) is the shared identifier that links both patterns:
 
 - **Deploy ID** `dd-<conf-id>` → config stored at `./engine-private/conf/dd-<conf-id>/`
 - **Repo Name** `engine-<conf-id>` → public repo, derived as `engine-${deployId.split('dd-')[1]}`
@@ -73,7 +73,7 @@ before a job reaches the host.
 | `dd-core`      | `engine-core.cd.yml`      | generic                                      | `framework-default`                                |
 | `dd-prototype` | `engine-prototype.cd.yml` | generic                                      | `framework-default`                                |
 | `dd-test`      | `engine-test.cd.yml`      | generic                                      | `framework-default`                                |
-| `dd-lampp`     | `engine-lampp.cd.yml`     | generic                                      | `project-hook` (`src/projects/lampp/image`)        |
+| `dd-static`    | `engine-static.cd.yml`    | generic                                      | `project-hook` (`src/projects/static/image`)       |
 | `dd-cyberia`   | `engine-cyberia.cd.yml`   | product (`capabilities.cdWorkflow`, scripts) | `project-hook` (staged engine and content sources) |
 
 One operation runs for each request. The flags select it; `--sync` and `--init` cannot be combined. A workflow job
@@ -137,7 +137,7 @@ A generic target has no code and no script of its own. Its only file is its CD w
 - `rollout_flags` of `deploy/lib/host.sh` gives `run sync` its flags. It gives no pod count, no image and no pod
   command for a production target: the catalog and the deployment give them. `REPLICAS=<n>` passes `--replicas <n>`.
 
-`dd-core`, `dd-prototype`, `dd-test` and `dd-lampp` are generic targets. Only a product whose catalog declares
+`dd-core`, `dd-prototype`, `dd-test` and `dd-static` are generic targets. Only a product whose catalog declares
 `capabilities.cdWorkflow` owns lifecycle scripts (`deploy/dd-cyberia`). Its workflow runs each operation through
 `deploy/target.sh` too, and takes the same inputs.
 
@@ -253,29 +253,37 @@ Configuration files in `./engine-private/conf/dd-<conf-id>/` use `env:` referenc
 
 Actual secret values are stored in per-deploy `.env.*` files (`./engine-private/conf/dd-<conf-id>/.env.production`, `.env.development`, `.env.test`). At runtime, the engine's `resolveConfSecrets()` function replaces `"env:VAR_NAME"` with the corresponding `process.env.VAR_NAME` value. Generated `underpost.config.dd-*.js` manifests emit `process.env.VAR || ''` expressions — no plaintext secret is ever written to source-controlled JS files.
 
-LAMPP deploy (`dd-lampp`) clients are `null` in the public project configuration, so no client bundle is built for it.
+### Static sites
 
-### Repository-backed document roots
-
-A `conf.server.json` route whose runtime serves files from a checkout declares the source repository alongside its document root, so provisioning is part of the runtime rather than an out-of-band script:
+`dd-static` serves static files with Caddy. Each route of its `conf.server.json` names one repository or one redirect:
 
 ```json
 {
   "www.example.com": {
     "/": {
-      "runtime": "lampp",
-      "directory": "/home/dd/netlify_example",
-      "repository": "env:LAMPP_REPOSITORY_EXAMPLE"
+      "client": null,
+      "runtime": "static",
+      "repository": { "repo": "underpostnet/example-site", "ref": "main", "path": "dist", "fallback": "index.html" }
     }
-  }
+  },
+  "example.com": { "/": { "client": null, "runtime": "static", "redirect": "https://www.example.com" } }
 }
 ```
 
-The `env:` pointer resolves from the deploy's `.env.<env>`, keeping repository URLs and their tokens out of source control. One deploy id can back as many repositories as it has routes — each route provisions its own document root independently.
+| Field      | Value                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------- |
+| `repo`     | The private GitHub repository, `owner/name`                                                 |
+| `ref`      | A branch, or a full commit to pin; the default branch when absent                           |
+| `path`     | The directory of the repository to serve; its root when absent                              |
+| `fallback` | The file that answers a path with no file, for a single-page application; `404` when absent |
 
-`lampp` clones the repository straight into `directory`; `wp` resolves its own site root under `/opt/lampp/htdocs/wp/<host>` and falls back to a fresh WordPress install when the remote is unreachable or the checkout has no `wp-config.php`. Both go through `UnderpostRepository.provisionSiteRoot`, which clones only when the directory is absent, so a restart never re-clones a provisioned host. The checkout keeps its `.git`, which is what lets `node bin db --backup` commit and push a site back to its repository; the generated vhost denies `.git` over HTTP.
+To add or remove a site, change this file only. No environment key, ownership rule or catalog names a repository.
 
-A fresh install unpacks the WordPress archive that `catalog-lampp.js` pins (`artifacts`), never `latest.zip`. Then it installs each pinned plugin from its verified archive and activates it. The security plugins are required: when one does not end active at its pinned version, the install stops and the site stays down. An optional plugin (WP Mail SMTP) logs a warning. WordPress updates the plugins afterwards. `wp-config.php` belongs to root, with the XAMPP Apache group as its reader, at mode 0640. The product image (`src/projects/lampp/image`) holds the verified archives; a host without them downloads each one and checks it against its pin.
+The image holds the content: a pod clones nothing and reads no configuration. A new commit of a site needs a new
+image. The image serves no hidden file except `.well-known`.
+
+Caddy listens on the internal ports of the platform and requests no certificate: TLS ends at the Gateway. The port
+that answers the probes also serves `/metrics`, and no Service publishes it.
 
 ### OCI runtime overlay
 
@@ -553,17 +561,17 @@ Brings a node's engine checkout and its private configuration to the tip of thei
 
 ```bash
 node bin run pull
-node bin run pull underpostnet/engine-lampp
-node bin run pull underpostnet/engine-lampp-private
+node bin run pull underpostnet/engine-static
+node bin run pull underpostnet/engine-static-private
 ```
 
 Only the source repository is named. The private configuration repository is derived from the conf id the two share, so the pair can never drift apart:
 
-| `source-repo`                       | Engine checkout                     | Private configuration                      |
-| ----------------------------------- | ----------------------------------- | ------------------------------------------ |
-| _(omitted)_                         | `<owner>/engine`                    | `<owner>/engine-private`                   |
-| `underpostnet/engine-lampp`         | `underpostnet/engine-lampp`         | `underpostnet/engine-lampp-config-private` |
-| `underpostnet/engine-lampp-private` | `underpostnet/engine-lampp-private` | `underpostnet/engine-lampp-config-private` |
+| `source-repo`                        | Engine checkout                      | Private configuration                       |
+| ------------------------------------ | ------------------------------------ | ------------------------------------------- |
+| _(omitted)_                          | `<owner>/engine`                     | `<owner>/engine-private`                    |
+| `underpostnet/engine-static`         | `underpostnet/engine-static`         | `underpostnet/engine-static-config-private` |
+| `underpostnet/engine-static-private` | `underpostnet/engine-static-private` | `underpostnet/engine-static-config-private` |
 
 The owner is taken from the reference, which may be an `owner/repo` slug or a full clone URL.
 
@@ -576,7 +584,7 @@ Both checkouts are **replaced**, not merged — the same git steps `underpost sy
 `--repo-engine-private` is for a conf repository the pairing cannot name — one whose name does not follow `engine-<conf-id>-config-private`, or one that lives under a different owner:
 
 ```bash
-node bin run pull underpostnet/engine-lampp-private --repo-engine-private underpostnet/engine-core-config-private
+node bin run pull underpostnet/engine-static-private --repo-engine-private underpostnet/engine-core-config-private
 ```
 
 `underpost edge --sync` takes the same two flags, `--repo-engine` and `--repo-engine-private`, and resolves the pair identically.
@@ -586,12 +594,12 @@ node bin run pull underpostnet/engine-lampp-private --repo-engine-private underp
 `deploy/lib/host.sh` exposes `ENGINE_SRC_REPO` and `ENGINE_SRC_PRIVATE_REPO` for this. Set them before calling `prepare_host`, or pass them as its second and third arguments:
 
 ```bash
-ENGINE_SRC_REPO=underpostnet/engine-lampp-private
+ENGINE_SRC_REPO=underpostnet/engine-static-private
 ENGINE_SRC_PRIVATE_REPO=underpostnet/engine-core-config-private
 prepare_host "$ENGINE_ROOT"
 
 # or, per call
-prepare_host "$ENGINE_ROOT" underpostnet/engine-lampp-private underpostnet/engine-core-config-private
+prepare_host "$ENGINE_ROOT" underpostnet/engine-static-private underpostnet/engine-core-config-private
 ```
 
 Both are resolved in one order, most specific first:
@@ -701,7 +709,7 @@ node bin run cluster --env production --resume <operation-id>
 `--replicas`: each deployment starts with the pods its rollout profile declares.
 
 **The catalog selects the datastores.** MongoDB and Valkey always start. A product catalog adds a datastore with
-`capabilities.datastores` (`dd-lampp` declares `mariadb`) and an IPFS node with `capabilities.ipfs`. The runner takes
+`capabilities.datastores` (`mariadb`) and an IPFS node with `capabilities.ipfs`. The runner takes
 no `--runtime-image`.
 
 **Stages.** The run is one operation under a host lock (`cluster-bootstrap-<environment>`). Each stage is recorded
@@ -1048,7 +1056,7 @@ Manages Docker images: pull base images, build custom images, save/load into clu
 
 ```bash
 node bin image --pull-base
-node bin image --pull-base --path /home/dd/engine/src/runtime/lampp
+node bin image --pull-base --path /home/dd/engine/src/runtime/express
 node bin image --pull-base --kind --dev
 node bin image --pull-base --kubeadm
 node bin image --build --path ./src/runtime/express --image-name my-app:latest --podman-save --kubeadm
@@ -1320,7 +1328,7 @@ node bin run sync --deploy-id dd-test --env production --kubeadm                
 node bin run sync --deploy-id dd-core --env production --deployment <deployment-id> --kubeadm
 node bin run sync --deploy-id dd-my-app --env development --kind --deploy-id-cron-jobs dd-cron
 node bin run sync --deploy-id dd-my-app --env test --k3s --namespace apps
-node bin run sync --deploy-id dd-lampp --env development --replicas 2 --image underpost/wp:v4.5.0 --kubeadm
+node bin run sync --deploy-id dd-static --env development --image localhost/dd-static:dev --kubeadm
 node bin run sync --deploy-id dd-core --env development --dry-run --json            # the plan; changes nothing
 node bin run sync --deploy-id dd-core --env development --render-only --replicas 1  # the manifests; reaches no cluster
 ```
@@ -1337,7 +1345,7 @@ has a default count: a target with no source is refused before any change.
 | 4     | A re-deployment: the pods of the colour that serves                  | `serving-colour`   |
 
 The stages run in this order: `image`, `timezone`, `cron`, `host-config`, `app-config`, `ssr`, `manifest-render`,
-`gateway`, `fallback`, `backup`, `candidate-apply`, `readiness`, `promotion`, `tls`, `post-verify`. A stage that
+`gateway`, `fallback`, `candidate-apply`, `readiness`, `promotion`, `tls`, `post-verify`. A stage that
 the target does not need is recorded as skipped, with its reason. `--dry-run` prints the stages.
 
 When **no colour serves** (a `--recover` run on a target whose routed colour serves nothing), before `sync` applies the target colour's `deployment.yaml`, it enforces the same no-backend checkpoint as `run cluster`: it builds (or reuses, with `--skip-full-build`) configured SSR assets, syncs them into `underpost-gateway`, applies only the target-colour Gateway/HTTPRoute configuration, and requests every `maintenanceDefault` fallback. Each response must preserve a 502/503/504 status and exactly match the configured document. Only then does sync execute its existing `--disable-update-proxy` workload apply, readiness monitor and final traffic reconciliation.

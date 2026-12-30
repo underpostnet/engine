@@ -62,7 +62,7 @@ Every operation takes one selector pattern:
 node bin tls <operation> --env <env> [--deploy-id <ids>] [--host <hosts>] [--all] [--apply]
 ```
 
-- `--deploy-id dd-lampp` selects each host the deployment declares: the hosts of its `conf.server.json`,
+- `--deploy-id dd-static` selects each host the deployment declares: the hosts of its `conf.server.json`,
   its `www` and redirect hosts included, and the hosts of its `conf.instances.json`.
 - `--host ayleenbertini.com` selects one host, with the one deployment that declares it. A host that two
   deployments declare refuses; name the deployment with `--deploy-id`.
@@ -75,8 +75,8 @@ node bin tls <operation> --env <env> [--deploy-id <ids>] [--host <hosts>] [--all
 ## Read the TLS of a deployment
 
 ```bash
-node bin tls status --deploy-id dd-lampp --env production
-node bin tls audit --deploy-id dd-lampp --env production
+node bin tls status --deploy-id dd-static --env production
+node bin tls audit --deploy-id dd-static --env production
 ```
 
 `status` prints the mode, the issuer and one line for each host: the state of its objects, its Secret and
@@ -85,7 +85,7 @@ Kubernetes objects only: a `ready` host has a Ready Certificate, not yet a publi
 certificate a client receives from outside the cluster:
 
 ```bash
-openssl s_client -connect lampp.test:443 -servername lampp.test </dev/null | openssl x509 -noout -subject -issuer -dates
+openssl s_client -connect static.test:443 -servername static.test </dev/null | openssl x509 -noout -subject -issuer -dates
 ```
 
 | State       | Meaning                                                                                    |
@@ -110,10 +110,10 @@ and the listeners and routes of each host.
 
 ```bash
 # Preview: each change is a server dry run
-node bin tls reconcile --deploy-id dd-lampp --env production
+node bin tls reconcile --deploy-id dd-static --env production
 
 # Apply, then read the cluster again
-node bin tls reconcile --deploy-id dd-lampp --env production --apply
+node bin tls reconcile --deploy-id dd-static --env production --apply
 ```
 
 A reconcile does these steps, in this order:
@@ -226,12 +226,11 @@ Run these steps on the control node, which holds the production context, after t
    node bin tls audit --env production
    ```
 
-3. Preview, then apply, the reconcile of each deployment. For LAMPP, whose TLS Secrets reached
-   `underpost-workloads` without their Certificates:
+3. Preview, then apply, the reconcile of each deployment. For `dd-static`:
 
    ```bash
-   node bin tls reconcile --deploy-id dd-lampp --env production
-   node bin tls reconcile --deploy-id dd-lampp --env production --apply
+   node bin tls reconcile --deploy-id dd-static --env production
+   node bin tls reconcile --deploy-id dd-static --env production --apply
    ```
 
    Do the same for each other deployment, or once with `--all`.

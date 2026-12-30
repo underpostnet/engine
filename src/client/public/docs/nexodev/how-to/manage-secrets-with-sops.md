@@ -1084,12 +1084,12 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd" --dry-run
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd"
 
 # 3. Or a subset — `|`, `;` or whitespace, since --args splits on commas.
-node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd-cyberia|dd-lampp"
+node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=dd-cyberia|dd-static"
 ```
 
 ```
-dd.routes: dd-lampp,dd-cyberia,dd-core,dd-prototype,dd-test
-   -> engine-lampp-config-private     engine-lampp       engine-lampp-private
+dd.routes: dd-static,dd-cyberia,dd-core,dd-prototype,dd-test
+   -> engine-static-config-private    engine-static      engine-static-private
       engine-cyberia-config-private   engine-cyberia     engine-cyberia-private
       engine-core-config-private      engine-core        engine-core-private
       engine-prototype-config-private engine-prototype   engine-prototype-private
