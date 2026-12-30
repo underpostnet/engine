@@ -96,7 +96,7 @@
     "fs-extra": "^11.4.1",
     "fullcalendar": "^7.1.5",
     "helmet": "^8.3.0",
-    "html-minifier-terser": "^7.2.0",
+    "html-minifier-terser": "^8.0.0",
     "httpxy": "^0.5.6",
     "ignore-walk": "^9.0.1",
     "iovalkey": "^0.4.0",
