@@ -202,7 +202,7 @@ run_instance_mode() {
   [ "$DO_EXPOSE" = true ] || return 0
   if [ "$USE_TLS" = true ]; then
     # Instances are routed by the Contour ingress; port-forward Envoy so the
-    # HTTPProxy host routing (server/client.cyberiaonline.com) works locally.
+    # HTTPProxy host routing (server/play.cyberiaonline.com) works locally.
     echo "[test-monitor] exposing HTTPS via ${ENVOY_NAMESPACE}/${ENVOY_SERVICE} on :${HTTPS_PORT}"
     sudo kubectl port-forward -n "$ENVOY_NAMESPACE" "svc/${ENVOY_SERVICE}" "${HTTPS_PORT}:443" &
   else

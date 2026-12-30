@@ -13,7 +13,7 @@ One MongoDB replica set, one logical database per boundary:
 | `DB_NAME_OBJECTLAYER`               | Canonical Object Layers                                                                     | `objectlayer.org`                                                   |
 | `DB_NAME_ITEMLEDGER`                | Bindings, transfers, balances, checkpoints                                                  | `itemledger.com`, the indexer                                       |
 | `DB_NAME_CRYPTOKOYN`                | CKY accounts                                                                                | `cryptokoyn.net`                                                    |
-| `DB_NAME_CYBERIA`                   | Cyberia runtime: users, quest progress, server registry, release ledger, content lifecycles | `services.cyberiaonline.com`, the `cyberia` CLI for the lifecycles  |
+| `DB_NAME_CYBERIA`                   | Cyberia runtime: users, quest progress, server registry, release ledger, content lifecycles | `studio.cyberiaonline.com`, the `cyberia` CLI for the lifecycles    |
 | `DB_NAME_CYBERIA_CONTENT`           | Workspace: what the CLI authors, drafts included                                            | `cyberia` CLI, the Studio while no release is active                |
 | `DB_NAME_CYBERIA_CONTENT-<release>` | One content release: world, catalog, Object Layer cache, artifact copy                      | `cyberia content release build`, then moderators while it is active |
 | `DB_NAME_UNDERPOST`                 | `underpost.net`                                                                             | `underpost.net`                                                     |

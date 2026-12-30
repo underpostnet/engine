@@ -19,8 +19,9 @@ import { safeGitOutput } from '@underpostnet/runtime/git';
 import { CYBERIA_VERSION } from './product-version.js';
 import { resolveGraphLayout } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { openContentArtifact } from '../content/content-artifact.js';
-import { SERVER_READY_PATH, STACK_IMAGES } from '../compose-stack.js';
+import { SERVER_READY_PATH, STACK_IMAGES, gameServerHttp } from '../compose-stack.js';
 import { RELEASE_CONTENT } from '../content/release-content.js';
+import { CYBERIA_PUBLIC_HOST, CYBERIA_STUDIO_HOST } from './domain-ownership.js';
 
 /**
  * The sources an image build can take.
@@ -172,12 +173,14 @@ const stackUniverse = () => {
 };
 
 /**
- * The requests that show the running stack serves: the engine and the seeded universe, then each
- * world's client and server, by the gateway names.
- * @returns {Array<{name:string, url:string}>}
+ * The requests that show the running stack serves: the engine, the seeded universe, Studio and the website, then the
+ * client, the server, the redirect and the WebSocket of each world, by the gateway names.
+ * @returns {Array<{name:string, url:string, location?:string}>} `location` is the redirect a probe must get.
  * @memberof CyberiaLocalStack
  */
 const stackProbes = () => [
+  { name: 'cyberia-studio', url: `http://${CYBERIA_STUDIO_HOST}/` },
+  { name: 'cyberia-public', url: `http://${CYBERIA_PUBLIC_HOST}/` },
   { name: 'engine-cyberia', url: `http://engine-cyberia/${API_BASE_PATH}/cyberia-content-release/active` },
   {
     name: 'cyberia-universe',
@@ -188,9 +191,44 @@ const stackProbes = () => [
     return [
       { name: `cyberia-client ${instanceCode}`, url: `http://cyberia-client${prefix}/` },
       { name: `cyberia-server ${instanceCode}`, url: `http://cyberia-server${prefix}${SERVER_READY_PATH}` },
+      {
+        name: `cyberia-server redirect ${instanceCode}`,
+        url: `http://cyberia-server${prefix}/`,
+        location: gameServerHttp('dd-cyberia').redirect,
+      },
+      { name: `cyberia-server socket ${instanceCode}`, url: `ws://cyberia-server${prefix}/ws` },
     ];
   }),
 ];
+
+/** Opens and closes a WebSocket: `101` when the server takes the upgrade. */
+const upgradeStatus = (url, signal) =>
+  new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    signal.addEventListener('abort', () => reject(signal.reason));
+    socket.addEventListener('error', () => reject(new Error('upgrade refused')));
+    socket.addEventListener('open', () => {
+      socket.close();
+      resolve(101);
+    });
+  });
+
+/**
+ * Sends one probe.
+ * @param {{url:string, location?:string}} probe - An entry of {@link stackProbes}.
+ * @returns {Promise<{status:number|string, ok:boolean}>}
+ * @memberof CyberiaLocalStack
+ */
+const requestProbe = async ({ url, location }) => {
+  const signal = AbortSignal.timeout(10000);
+  try {
+    if (url.startsWith('ws:')) return { status: await upgradeStatus(url, signal), ok: true };
+    const { status, headers } = await fetch(url, { signal, redirect: location ? 'manual' : 'follow' });
+    return { status, ok: location ? headers.get('location') === location : status < 400 };
+  } catch (error) {
+    return { status: error.cause?.code || error.message, ok: false };
+  }
+};
 
 export {
   STACK_BUILDER_STAGE,
@@ -203,6 +241,7 @@ export {
   engineCloneArgs,
   localImage,
   localImageEnv,
+  requestProbe,
   stackProbes,
   stackUniverse,
   stageLocalEngineSource,

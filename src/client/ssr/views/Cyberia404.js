@@ -1,8 +1,7 @@
 // Cyberia404.js — SSR "sector not found" page for the Cyberia MMO stack.
 //
-// A single static bundle served by BOTH the cyberia-server (Go static server)
-// and the cyberia-client (python docker-driver) for any unmatched path. It is
-// instance-aware: the same file is baked into every deployment variant, and it
+// A single static bundle the gateway serves for any path the cyberia-client does
+// not match. It is instance-aware: every deployment variant shares the file, and it
 // resolves its own sub-path at runtime so links and the normalised URL point
 // back at the right instance:
 //   /FOREST/<bad> → the FOREST 404 (return → /FOREST/)

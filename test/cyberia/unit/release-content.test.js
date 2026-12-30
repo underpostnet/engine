@@ -17,7 +17,7 @@ import {
 } from '../../../src/projects/cyberia/content/release-content.js';
 import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { buildInstanceEnv } from '../../../src/projects/cyberia/instance-data.js';
-import { CYBERIA_SERVICES_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
+import { CYBERIA_STUDIO_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 
 const withInstances = (instances) => ({ ...RELEASE_CONTENT, instances });
 const WORLD = { path: '/beneath-leviathan', instanceCode: 'beneath-leviathan' };
@@ -224,13 +224,13 @@ describe('instance env', () => {
     () => {
       const build = (runtime, environment, path = '/') =>
         buildInstanceEnv({ deployId: 'dd-cyberia', instance: { runtime, path }, environment, env: {} });
-      const portalPort = deployHostPortsFactory('dd-cyberia', 'development')[`${CYBERIA_SERVICES_HOST}/`];
+      const portalPort = deployHostPortsFactory('dd-cyberia', 'development')[`${CYBERIA_STUDIO_HOST}/`];
       expect(build('cyberia-client', 'development')).toMatchObject({
         CYBERIA_DATA_SERVER_URL: `http://localhost:${portalPort}`,
         CYBERIA_WS_ORIGIN: 'ws://localhost:8083',
       });
       expect(build('cyberia-client', 'production')).toMatchObject({
-        CYBERIA_DATA_SERVER_URL: `https://${CYBERIA_SERVICES_HOST}`,
+        CYBERIA_DATA_SERVER_URL: `https://${CYBERIA_STUDIO_HOST}`,
         CYBERIA_WS_ORIGIN: 'wss://server.cyberiaonline.com',
       });
       expect(build('cyberia-server', 'development')).toMatchObject({
@@ -239,8 +239,8 @@ describe('instance env', () => {
         CYBERIA_PUBLIC_URL: 'http://localhost:8083',
       });
       expect(build('cyberia-server', 'production')).toMatchObject({
-        CYBERIA_DATA_SERVER_URL: `https://${CYBERIA_SERVICES_HOST}`,
-        CYBERIA_CORS_ALLOWED_ORIGINS: `https://${CYBERIA_SERVICES_HOST},https://client.cyberiaonline.com`,
+        CYBERIA_DATA_SERVER_URL: `https://${CYBERIA_STUDIO_HOST}`,
+        CYBERIA_CORS_ALLOWED_ORIGINS: `https://${CYBERIA_STUDIO_HOST},https://play.cyberiaonline.com`,
         CYBERIA_PUBLIC_URL: 'https://server.cyberiaonline.com',
       });
       expect(build('cyberia-server', 'production', WORLD.path)).toMatchObject({

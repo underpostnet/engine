@@ -468,7 +468,7 @@ A client declares its whole documentation surface in `conf.client.json`, under
   "typedoc": {
     "name": "CYBERIA Online",
     "entryPoints": ["./src/server", "./src/api"],
-    "out": "./public/services.cyberiaonline.com/docs/",
+    "out": "./public/studio.cyberiaonline.com/docs/",
     "readme": "./src/client/public/docs/cyberia/overview/index.md"
   },
   "coverage": [

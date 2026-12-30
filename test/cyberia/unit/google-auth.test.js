@@ -63,9 +63,9 @@ describe('Google sign-in configuration', () => {
   });
 
   it('ends a flow on a public host of the context, and on the configured callback otherwise', () => {
-    const own = 'https://services.cyberiaonline.com/api/v1/google-auth/callback';
+    const own = 'https://studio.cyberiaonline.com/api/v1/google-auth/callback';
     const services = {
-      host: 'services.cyberiaonline.com',
+      host: 'studio.cyberiaonline.com',
       path: '/',
       apiBasePath: '/api/v1',
       publicHosts: ['www.cyberiaonline.com'],

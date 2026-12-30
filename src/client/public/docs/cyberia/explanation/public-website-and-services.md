@@ -1,22 +1,27 @@
 # Cyberia public website and services
 
-Cyberia has two web hosts. `www.cyberiaonline.com` is the public website. `services.cyberiaonline.com`
+Cyberia has two web hosts. `www.cyberiaonline.com` is the public website. `studio.cyberiaonline.com`
 holds accounts, the portal, Studio and every Cyberia API. This page states what each host does, how a
 visitor gets from one to the other, and how the edge serves both.
 
 ## Hosts
 
-| Host                         | Client           | Serves                                                                | APIs              |
-| ---------------------------- | ---------------- | --------------------------------------------------------------------- | ----------------- |
-| `www.cyberiaonline.com`      | `cyberia-public` | The landing page, a static build the edge serves. The portal, routed. | The portal's only |
-| `services.cyberiaonline.com` | `cyberia-portal` | Log-in, portal, Studio, `/launch`, `/docs`, the API                   | All               |
-| `cyberiaonline.com`          | —                | A permanent redirect (`301`) to `https://www.cyberiaonline.com`       | None              |
-| `client.cyberiaonline.com`   | `mmo-client`     | The game client (C/WASM)                                              | None              |
-| `server.cyberiaonline.com`   | `mmo-server`     | The game server (Go), one path per world                              | Own               |
+| Host                       | Client           | Serves                                                                | APIs              |
+| -------------------------- | ---------------- | --------------------------------------------------------------------- | ----------------- |
+| `www.cyberiaonline.com`    | `cyberia-public` | The landing page, a static build the edge serves. The portal, routed. | The portal's only |
+| `studio.cyberiaonline.com` | `cyberia-portal` | Log-in, portal, Studio, `/launch`, `/docs`, the API                   | All               |
+| `cyberiaonline.com`        | —                | A permanent redirect (`301`) to `https://www.cyberiaonline.com`       | None              |
+| `play.cyberiaonline.com`   | `mmo-client`     | The game client (C/WASM)                                              | None              |
+| `server.cyberiaonline.com` | `mmo-server`     | The game server (Go), one path per world                              | Own               |
 
-`conf.server.json` of `dd-cyberia` is the one source of these hosts. Every origin follows from it:
+A page request to `server.cyberiaonline.com` gets a `301` to `https://www.cyberiaonline.com`. The WebSocket
+upgrades and the REST API under `/api` reach the game server. The `redirect` and `servicePaths` of `mmo-server` set this;
+see [Redirect of plain requests](../../nexodev/how-to/deploy-a-custom-instance.md#redirect-of-plain-requests).
 
-- `gameOrigins` (`src/projects/cyberia/runtime/game-origins.js`) takes the services origin from the host
+`conf.server.json` of `dd-cyberia` is the one source of the engine hosts, and `conf.instances.json` of the game hosts.
+Every origin follows from them:
+
+- `gameOrigins` (`src/projects/cyberia/runtime/game-origins.js`) takes the Studio origin from the host
   that mounts `cyberia-game-ticket`. The game envs, the launch links and the deploy readiness probes
   read it from there.
 - `validate-domains` (`src/projects/cyberia/stack/domain-ownership.js`) refuses a public host that
@@ -88,17 +93,17 @@ names the status the artifact holds.
 ## Portal paths on the public website
 
 `www.cyberiaonline.com` serves the public website only. Its `conf.server.json` entry sends the portal
-paths to `services.cyberiaonline.com` with
+paths to `studio.cyberiaonline.com` with
 [redirect path routes](../../nexodev/reference/path-routes.md#redirect-routes):
 
-| Route             | Paths                                 | Answer                                         |
-| ----------------- | ------------------------------------- | ---------------------------------------------- |
-| `portal-views`    | Every portal view but `/` and `/test` | `308` to the same path and query on `services` |
-| `portal-api-docs` | `/api-docs`                           | `308` to the same path and query on `services` |
+| Route             | Paths                                 | Answer                                       |
+| ----------------- | ------------------------------------- | -------------------------------------------- |
+| `portal-views`    | Every portal view but `/` and `/test` | `308` to the same path and query on `studio` |
+| `portal-api-docs` | `/api-docs`                           | `308` to the same path and query on `studio` |
 
 `www.cyberiaonline.com/log-in/?play=violet` answers `308` with
-`Location: https://services.cyberiaonline.com/log-in/?play=violet`. The browser loads the portal on
-`services` before any portal script runs. The paths come from the configuration of the portal, so a
+`Location: https://studio.cyberiaonline.com/log-in/?play=violet`. The browser loads the portal on
+`studio` before any portal script runs. The paths come from the configuration of the portal, so a
 new view needs no second entry. `www` routes no API, socket or portal asset, and `/` and
 `/index.html` stay the landing page. In development the runtime of `www` redirects to the local port
 of the portal.
@@ -108,22 +113,22 @@ of the portal (`publicCopyNonExistingFiles`).
 
 ## Sessions and origins
 
-The portal, its session and its worker live on `services.cyberiaonline.com` alone
+The portal, its session and its worker live on `studio.cyberiaonline.com` alone
 ([ADR 0018](../../underpost/adr/0018-one-application-origin.md)):
 
-- The access token is in the local storage of `services`, and the refresh cookie is a host-only
-  cookie of `services`. No cookie names the parent domain, and no session crosses hosts.
-- The links of the landing page go to `services`, where the game client returns too. "Open portal"
+- The access token is in the local storage of `studio`, and the refresh cookie is a host-only
+  cookie of `studio`. No cookie names the parent domain, and no session crosses hosts.
+- The links of the landing page go to `studio`, where the game client returns too. "Open portal"
   opens the portal home, which shows the session the browser holds there.
-- Google sign-in starts and ends on `services`.
-- The portal worker registers only on `services`. A browser that installed a portal worker on `www`
+- Google sign-in starts and ends on `studio`.
+- The portal worker registers only on `studio`. A browser that installed a portal worker on `www`
   before the split gets the retiring worker of the public website: it deletes the old caches,
   unregisters and reloads the page it controlled, which then reaches the redirect.
 - A session started on `www` before the redirect stays there: the visitor signs in once on
-  `services`.
+  `studio`.
 
 The portal reads the status of each world from the metrics of its game server. The game servers
-accept the browser origins of `services` and the game client. A server that answers without metrics
+accept the browser origins of `studio` and the game client. A server that answers without metrics
 shows Offline; a read that gets no answer, from the network, the origin policy or a timeout, shows
 Unknown and leaves the world playable: the launch decides.
 
@@ -134,7 +139,7 @@ closes itself.
 
 ## World entry and log-in
 
-Each world links to `https://services.cyberiaonline.com/launch?world=<code>`, the launch bridge. It
+Each world links to `https://studio.cyberiaonline.com/launch?world=<code>`, the launch bridge. It
 issues a single-use game ticket for the current session, or offers a guest session. When the world
 needs an account, the bridge opens the portal log-in at `/log-in?play=<code>`. After log-in the
 portal launches that world. The bridge never sends a visitor to `/`, which on `www` is the landing
@@ -145,22 +150,22 @@ can redirect a visitor off the Cyberia hosts. No session token travels in a quer
 goes in the URL fragment, which the browser never sends to a server.
 
 Google sign-in uses the callback of the host the flow starts on:
-`https://services.cyberiaonline.com/api/v1/google-auth/callback`, and
+`https://studio.cyberiaonline.com/api/v1/google-auth/callback`, and
 `https://www.cyberiaonline.com/api/v1/google-auth/callback` for a flow on `www`. The OAuth client
 must list both. See [Configure Google sign-in](../how-to/configure-google-sign-in.md).
 
 ## Search
 
-| Host                         | Indexed                                      | Sitemap  |
-| ---------------------------- | -------------------------------------------- | -------- |
-| `www.cyberiaonline.com`      | The landing page, with its own canonical URL | `/`      |
-| `services.cyberiaonline.com` | `/docs`, and the Object Layer pages          | `/docs/` |
+| Host                       | Indexed                                      | Sitemap  |
+| -------------------------- | -------------------------------------------- | -------- |
+| `www.cyberiaonline.com`    | The landing page, with its own canonical URL | `/`      |
+| `studio.cyberiaonline.com` | `/docs`, and the Object Layer pages          | `/docs/` |
 
 Every other portal view carries `"noindex": true` in `conf.client.json`: its document has a robots
 `noindex` tag and stays out of the sitemap. `/object-layer` is the shell of every
 `/object-layer/<cid>` page, so it stays indexable; its own path opens the item list, so it carries
 `"sitemap": false`. `/launch` and `/test` send `X-Robots-Tag: noindex`. A portal view routed through
-`www` keeps its `services` canonical URL, so search engines do not index it twice. Each host has its
+`www` keeps its `studio` canonical URL, so search engines do not index it twice. Each host has its
 own `robots.txt`, which disallows `/api/v1/` and names its sitemap.
 
 ## Edge, TLS and failures
@@ -200,7 +205,7 @@ socket, and a log-in deep link in a browser. Run it on a development sandbox:
 ```bash
 node bin sandbox up --ipfs
 npm run dev dd-cyberia
-CYBERIA_E2E_PUBLIC_ORIGIN=http://localhost:4006 CYBERIA_E2E_SERVICES_ORIGIN=http://localhost:4004 \
+CYBERIA_E2E_PUBLIC_ORIGIN=http://localhost:4006 CYBERIA_E2E_STUDIO_ORIGIN=http://localhost:4004 \
   npx vitest run test/cyberia/e2e/public-host-routing.test.js
 ```
 
@@ -209,7 +214,7 @@ The runtime log shows the route plan of `www` at start (`Path routes`) and each 
 
 ## Limits
 
-- The public website and the services host run in the same engine pod. A pod failure shows the
+- The public website and the Studio host run in the same engine pod. A pod failure shows the
   maintenance document on the portal paths of both hosts; the landing page stays up once synced.
 - The HTTP/3 path is configured but has no end-to-end check in this repository.
 - No world has a page of its own, so the sitemap of `www` holds the landing page only.

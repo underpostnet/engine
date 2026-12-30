@@ -115,7 +115,7 @@ const CONF_SERVER = {
 const INSTANCES = [
   { id: 'mmo-server', templateId: 'mmo-server', host: 'server.cyberiaonline.com', path: '/' },
   { id: 'mmo-server-forest', templateId: 'mmo-server', host: 'server.cyberiaonline.com', path: '/FOREST' },
-  { id: 'mmo-client', templateId: 'mmo-client', host: 'client.cyberiaonline.com', path: '/' },
+  { id: 'mmo-client', templateId: 'mmo-client', host: 'play.cyberiaonline.com', path: '/' },
 ];
 
 const PEERS = [
@@ -170,7 +170,7 @@ describe('edge hub routing', () => {
   describe('instanceProxyEntriesFactory', () => {
     it('collapses a variant family onto one hostname reachable by id and by template id', () => {
       expect(instanceProxyEntriesFactory({ instances: INSTANCES })).to.deep.equal([
-        { host: 'client.cyberiaonline.com', ports: [80, 443], instances: ['mmo-client'] },
+        { host: 'play.cyberiaonline.com', ports: [80, 443], instances: ['mmo-client'] },
         {
           host: 'server.cyberiaonline.com',
           ports: [80, 443],

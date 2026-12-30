@@ -185,15 +185,15 @@ Every `cyberiaonline.com` hostname is served through one Envoy Gateway data plan
 
 Status pages never reach the engine at all, and the engine knows nothing about them. All three runtimes are agnostic: they return a standard HTTP status code or become unreachable. `underpost-gateway` — one shared Nginx workload in the gateway tier — proxies the site paths and intercepts those statuses, serving the declared document with the original URI and the original status code.
 
-| Condition                   | Declared by                             | Answered from                                                 |
-| --------------------------- | --------------------------------------- | ------------------------------------------------------------- |
-| `404` on any unmatched path | a `CyberiaPortal` view with path `/404` | `services.cyberiaonline.com/root/status-pages/404/index.html` |
-| `502` / `503` / `504`       | the view flagged `maintenanceDefault`   | `services.cyberiaonline.com/root/maintenance/index.html`      |
-| `/offline`, `/maintenance`  | `offlineDefault` / `maintenanceDefault` | the matching context directory                                |
+| Condition                   | Declared by                             | Answered from                                               |
+| --------------------------- | --------------------------------------- | ----------------------------------------------------------- |
+| `404` on any unmatched path | a `CyberiaPortal` view with path `/404` | `studio.cyberiaonline.com/root/status-pages/404/index.html` |
+| `502` / `503` / `504`       | the view flagged `maintenanceDefault`   | `studio.cyberiaonline.com/root/maintenance/index.html`      |
+| `/offline`, `/maintenance`  | `offlineDefault` / `maintenanceDefault` | the matching context directory                              |
 
 A request to an unknown path reaches the portal, which answers a bare 404; the gateway swaps in the page. The address bar keeps the path the player typed, and the response is a true 404 — no redirect, no client-side script, and nothing for `engine-cyberia`, `cyberia-server` or `cyberia-client` to implement. API sub-paths bypass the interception, so a JSON 404 stays JSON.
 
-Per-instance hosts follow the same layout under their own sub-path — `client.cyberiaonline.com/FOREST/status-pages/404/index.html` — from the `customStatusPages` entries in `conf.instances.json`. Both configuration files live in `engine-private/`, which is a private repository: expect the layout to be referenced without assuming the files are present locally.
+Per-instance hosts follow the same layout under their own sub-path — `play.cyberiaonline.com/FOREST/status-pages/404/index.html` — from the `customStatusPages` entries in `conf.instances.json`. Both configuration files live in `engine-private/`, which is a private repository: expect the layout to be referenced without assuming the files are present locally.
 
 ---
 

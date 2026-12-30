@@ -62,7 +62,7 @@ is the Object Layer authority there as well. Its nginx also answers each domain 
 `http://objectlayer.org/` — for the browser and for every container, which is what
 `node bin/cyberia run-workflow docker:up` maintains the `/etc/hosts` block for. The Cyberia
 data plane (the WASM client's `/api/` and `/assets/`, the game server's `engine-cyberia`) is
-answered by `services.cyberiaonline.com`, the host that owns the Cyberia APIs. The stack is generated;
+answered by `studio.cyberiaonline.com`, the host that owns the Cyberia APIs. The stack is generated;
 [Run the Cyberia Docker stack locally](./run-the-docker-stack-locally.md) shows how, and how to
 run it on images built from this workspace.
 
@@ -77,14 +77,14 @@ node bin/cyberia debug engine-cyberia    # npm run dev dd-cyberia
 The engine builds the clients, then starts one runtime per host of `conf.server.json`. The
 `Runtime network` log names the local port of each host:
 
-| Host                         | Local address    | Serves                                               |
-| ---------------------------- | ---------------- | ---------------------------------------------------- |
-| `services.cyberiaonline.com` | `localhost:4004` | Portal, Studio, content and runtime APIs, gRPC 50051 |
-| `www.cyberiaonline.com`      | `localhost:4006` | The public website, static                           |
-| `objectlayer.org`            | `localhost:4014` | The Object Layer authority                           |
-| `itemledger.com`             | `localhost:4011` | ItemLedger                                           |
-| `cryptokoyn.net`             | `localhost:4008` | CKY finance, wallet UI                               |
-| `underpost.net`              | `localhost:4001` | Journal                                              |
+| Host                       | Local address    | Serves                                               |
+| -------------------------- | ---------------- | ---------------------------------------------------- |
+| `studio.cyberiaonline.com` | `localhost:4004` | Portal, Studio, content and runtime APIs, gRPC 50051 |
+| `www.cyberiaonline.com`    | `localhost:4006` | The public website, static                           |
+| `objectlayer.org`          | `localhost:4014` | The Object Layer authority                           |
+| `itemledger.com`           | `localhost:4011` | ItemLedger                                           |
+| `cryptokoyn.net`           | `localhost:4008` | CKY finance, wallet UI                               |
+| `underpost.net`            | `localhost:4001` | Journal                                              |
 
 A development build addresses every other domain on its local port. The `apiHosts` of a client
 (`conf.client.json`) name the owner domain; the build resolves each owner to `localhost:<port>`
@@ -212,7 +212,7 @@ whose server does not run shows as offline.
    `node bin/cyberia content catalog check --dev` checks each world as the game server receives it.
    Each finding names the missing or invalid dependency.
 
-9. Test in the client, the Studio or the server dashboard.
+9. Test in the client or in Studio.
 10. Modify and go back to step 5. Nothing has to be built or promoted.
 
 A restart of the engine changes no data. Startup never drops a database, never re-imports an

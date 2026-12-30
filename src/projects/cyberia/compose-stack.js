@@ -6,8 +6,12 @@
  * @namespace CyberiaComposeStack
  */
 
-import { normalizeInstanceTopology } from '@underpostnet/runtime/config';
-import { getConfFolder, loadConfServerJson } from '@underpostnet/runtime/config';
+import {
+  getConfFolder,
+  loadConfServerJson,
+  normalizeInstanceTopology,
+  readConfInstances,
+} from '@underpostnet/runtime/config';
 import { deployHostPortsFactory, hostPortsFactory } from '@underpostnet/runtime/http';
 import { RELEASE_CONTENT, buildCyberiaMmoInstanceEnv } from './content/release-content.js';
 import { CYBERIA_VERSION } from './stack/product-version.js';
@@ -81,6 +85,18 @@ const servedDomains = (confServer) =>
 const gatewayHostAliases = (deployId) => [...GATEWAY_ALIASES, ...servedDomains(confServerOf(deployId))];
 
 /**
+ * The plain HTTP rules of the game server host, from its instance in `conf.instances.json`: the paths the server
+ * answers, and the page every other request gets. The stack has no TLS.
+ * @param {string} deployId
+ * @returns {{redirect: string, servicePaths: string[]}}
+ * @memberof CyberiaComposeStack
+ */
+const gameServerHttp = (deployId) => {
+  const { redirect, servicePaths } = readConfInstances(deployId).find(({ runtime }) => runtime === 'cyberia-server');
+  return { redirect: `http://${new URL(redirect).host}/`, servicePaths };
+};
+
+/**
  * The locations that serve one release path: `/` itself, or a redirect to `<path>/` and its prefix.
  * @param {string} prefix - The release path, empty for `/`.
  * @param {string} target - The `host:port` that serves it.
@@ -115,6 +131,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
   const engine = `${ENGINE_SERVICE}:${restPort}`;
   const network = `${deployId}-internal`;
   const engineImage = imageReference('engine-cyberia', env);
+  const { redirect, servicePaths } = gameServerHttp(deployId);
 
   const { variants } = normalizeInstanceTopology({ variants: RELEASE_CONTENT.instances.map(({ path }) => path) });
   const worlds = variants.map(({ path, slug }) => ({
@@ -136,7 +153,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
   });
   nginx.addServer({
     listen: ['80 default_server'],
-    names: ['localhost', '127.0.0.1', 'cyberia-client', 'cyberia.localhost', 'client.cyberia.localhost', '_'],
+    names: ['localhost', '127.0.0.1', 'cyberia-client', 'cyberia.localhost', 'play.cyberia.localhost', '_'],
     health: true,
     locations: [
       { match: '/api/', proxy: engine },
@@ -149,7 +166,14 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
     listen: [80, `${GAME_PORT} default_server`],
     names: ['cyberia-server', 'server.cyberia.localhost'],
     health: true,
-    locations: worlds.flatMap(({ prefix, server }) => pathLocations(prefix, `${server}:${GAME_PORT}`)),
+    locations: worlds.flatMap(({ prefix, server }) => {
+      const proxy = `${server}:${GAME_PORT}`;
+      return [
+        ...servicePaths.map((path) => ({ match: `^~ ${prefix}${path}/`, proxy })),
+        ...(prefix ? [{ match: `= ${prefix}`, redirect }] : []),
+        { match: prefix ? `^~ ${prefix}/` : '/', proxy, redirect },
+      ];
+    }),
   });
   nginx.addServer({ names: domains, locations: [{ match: '/', proxy: '$engine_upstream' }] });
   nginx.addServer({
@@ -194,7 +218,6 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
           CYBERIA_DATA_SERVER_URL: '${CYBERIA_DATA_SERVER_URL:-http://engine-cyberia}',
           CYBERIA_DATA_SERVER_GRPC: `\${CYBERIA_DATA_SERVER_GRPC:-${ENGINE_SERVICE}:50051}`,
           ENGINE_GRPC_RELOAD_INTERVAL_SEC: '${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}',
-          STATIC_DIR: '${CYBERIA_SERVER_STATIC_DIR:-/home/dd/engine/cyberia-server/public}',
           APP_ENV: `\${CYBERIA_SERVER_APP_ENV:-${env}}`,
           LOG_LEVEL: '${CYBERIA_SERVER_LOG_LEVEL:-}',
           ...Object.fromEntries(SERVER_PASSTHROUGH.map((name) => [name, `\${${name}:-}`])),
@@ -384,4 +407,4 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
 /** The stacks of this project, by docker-compose id. */
 const composeStacks = Object.freeze({ cyberia: cyberiaComposeStack });
 
-export { SERVER_READY_PATH, STACK_IMAGES, composeStacks, cyberiaComposeStack, gatewayHostAliases };
+export { SERVER_READY_PATH, STACK_IMAGES, composeStacks, cyberiaComposeStack, gameServerHttp, gatewayHostAliases };

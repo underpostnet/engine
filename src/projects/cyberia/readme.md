@@ -264,7 +264,7 @@ cyberia release lock --commit
 cyberia release publish --channel public
 
 # Named workflows
-cyberia run-workflow build-server-dashboard
+cyberia run-workflow validate-domains
 ```
 
 ### Run the MMO services

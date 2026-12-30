@@ -17,20 +17,11 @@ spec:
       enableWebsockets: true
       services:
         - name: dd-test-development-traffic-service
-          port: 4037
-          weight: 100
-    
-    - conditions:
-        - prefix: /peer
-      
-      enableWebsockets: true
-      services:
-        - name: dd-test-development-traffic-service
           port: 4038
           weight: 100
     
     - conditions:
-        - prefix: /r1
+        - prefix: /peer
       
       enableWebsockets: true
       services:
@@ -39,7 +30,7 @@ spec:
           weight: 100
     
     - conditions:
-        - prefix: /r1/peer
+        - prefix: /r1
       
       enableWebsockets: true
       services:
@@ -48,7 +39,7 @@ spec:
           weight: 100
     
     - conditions:
-        - prefix: /r2
+        - prefix: /r1/peer
       
       enableWebsockets: true
       services:
@@ -57,7 +48,7 @@ spec:
           weight: 100
     
     - conditions:
-        - prefix: /r2/peer
+        - prefix: /r2
       
       enableWebsockets: true
       services:
@@ -65,33 +56,12 @@ spec:
           port: 4042
           weight: 100
     
----
-apiVersion: projectcontour.io/v1
-kind: HTTPProxy
-metadata:
-  name: stagging.nexodev.org
-  namespace: underpost-workloads
-spec:
-  virtualhost:
-    fqdn: stagging.nexodev.org
-    tls:
-      secretName: stagging.nexodev.org
-  routes:
     - conditions:
-        - prefix: /
+        - prefix: /r2/peer
       
       enableWebsockets: true
       services:
         - name: dd-test-development-traffic-service
           port: 4043
-          weight: 100
-    
-    - conditions:
-        - prefix: /peer
-      
-      enableWebsockets: true
-      services:
-        - name: dd-test-development-traffic-service
-          port: 4044
           weight: 100
     

@@ -26,7 +26,7 @@ The deploy configuration also names the API, its client parts and its packages:
 
 | File                 | Entry                                                                                                                        |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `conf.server.json`   | `google-auth` in `apis` of `services.cyberiaonline.com`                                                                      |
+| `conf.server.json`   | `google-auth` in `apis` of `studio.cyberiaonline.com`                                                                        |
 | `conf.client.json`   | `GoogleSignIn` and `TranslateGoogleAuth` in the `google-auth` components and `google-auth` in `services` of `cyberia-portal` |
 | `catalog-cyberia.js` | `passport` and `passport-google-oauth20` in `packageDependencies`                                                            |
 
@@ -38,13 +38,13 @@ In production, the callback must be HTTPS. The start error names the missing key
 
 ## Production
 
-The default callback of `services.cyberiaonline.com` is
-`https://services.cyberiaonline.com/api/v1/google-auth/callback`. List this URI as an authorized
-redirect URI of the OAuth client, and `https://services.cyberiaonline.com` as an authorized
+The default callback of `studio.cyberiaonline.com` is
+`https://studio.cyberiaonline.com/api/v1/google-auth/callback`. List this URI as an authorized
+redirect URI of the OAuth client, and `https://studio.cyberiaonline.com` as an authorized
 JavaScript origin. Production then needs no `GOOGLE_CALLBACK_URL`. Apply the environment and
 restart the deploy.
 
-`www.cyberiaonline.com` routes the portal and its API to the services host. A flow that starts on
+`www.cyberiaonline.com` routes the portal and its API to the Studio host. A flow that starts on
 `www` ends on the callback of `www`, so its cookies stay on one host. List
 `https://www.cyberiaonline.com/api/v1/google-auth/callback` as a second redirect URI, and
 `https://www.cyberiaonline.com` as a second JavaScript origin. A set `GOOGLE_CALLBACK_URL` fixes one

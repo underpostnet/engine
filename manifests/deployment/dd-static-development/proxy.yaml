@@ -83,3 +83,24 @@ spec:
           port: 4036
           weight: 100
     
+---
+apiVersion: projectcontour.io/v1
+kind: HTTPProxy
+metadata:
+  name: stagging.nexodev.org
+  namespace: underpost-workloads
+spec:
+  virtualhost:
+    fqdn: stagging.nexodev.org
+    tls:
+      secretName: stagging.nexodev.org
+  routes:
+    - conditions:
+        - prefix: /
+      
+      enableWebsockets: true
+      services:
+        - name: dd-static-development-traffic-service
+          port: 4037
+          weight: 100
+    

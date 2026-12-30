@@ -11,26 +11,6 @@ metadata:
 spec:
   gatewayClassName: eg
   listeners:
-    - name: http-client-cyberiaonline-com-7ace62a4
-      hostname: "client.cyberiaonline.com"
-      protocol: HTTP
-      port: 80
-      allowedRoutes:
-        namespaces:
-          from: Same
-    - name: https-client-cyberiaonline-com-7ace62a4
-      hostname: "client.cyberiaonline.com"
-      protocol: HTTPS
-      port: 443
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - group: ""
-            kind: Secret
-            name: client.cyberiaonline.com
-      allowedRoutes:
-        namespaces:
-          from: Same
     - name: http-cryptokoyn-net-b6255398
       hostname: "cryptokoyn.net"
       protocol: HTTP
@@ -111,6 +91,26 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+    - name: http-play-cyberiaonline-com-93fcc46c
+      hostname: "play.cyberiaonline.com"
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https-play-cyberiaonline-com-93fcc46c
+      hostname: "play.cyberiaonline.com"
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: play.cyberiaonline.com
+      allowedRoutes:
+        namespaces:
+          from: Same
     - name: http-server-cyberiaonline-com-611c12b2
       hostname: "server.cyberiaonline.com"
       protocol: HTTP
@@ -131,15 +131,15 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
-    - name: http-services-cyberiaonline-com-faf19a70
-      hostname: "services.cyberiaonline.com"
+    - name: http-studio-cyberiaonline-com-945b54d5
+      hostname: "studio.cyberiaonline.com"
       protocol: HTTP
       port: 80
       allowedRoutes:
         namespaces:
           from: Same
-    - name: https-services-cyberiaonline-com-faf19a70
-      hostname: "services.cyberiaonline.com"
+    - name: https-studio-cyberiaonline-com-945b54d5
+      hostname: "studio.cyberiaonline.com"
       protocol: HTTPS
       port: 443
       tls:
@@ -147,7 +147,7 @@ spec:
         certificateRefs:
           - group: ""
             kind: Secret
-            name: services.cyberiaonline.com
+            name: studio.cyberiaonline.com
       allowedRoutes:
         namespaces:
           from: Same
@@ -286,10 +286,6 @@ spec:
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: dd-cyberia-development
-      sectionName: https-client-cyberiaonline-com-7ace62a4
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: dd-cyberia-development
       sectionName: https-cryptokoyn-net-b6255398
     - group: gateway.networking.k8s.io
       kind: Gateway
@@ -306,11 +302,15 @@ spec:
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: dd-cyberia-development
+      sectionName: https-play-cyberiaonline-com-93fcc46c
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: dd-cyberia-development
       sectionName: https-server-cyberiaonline-com-611c12b2
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: dd-cyberia-development
-      sectionName: https-services-cyberiaonline-com-faf19a70
+      sectionName: https-studio-cyberiaonline-com-945b54d5
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: dd-cyberia-development

@@ -105,7 +105,7 @@ Some views carry no request-time logic at all, so the gateway answers them and t
 | `path` is a bare status code (`/404`, `/503`) | a status page                 | `<host>/<sub-path>/status-pages/<status>/index.html` |
 | `offlineDefault` or `maintenanceDefault`      | an intercepted static context | `<host>/<sub-path>/<context>/index.html`             |
 
-`<sub-path>` is the client's proxy sub-path with `/` written as `root`, so the `CyberiaPortal` `/404` view on `services.cyberiaonline.com` lands at `services.cyberiaonline.com/root/status-pages/404/index.html`.
+`<sub-path>` is the client's proxy sub-path with `/` written as `root`, so the `CyberiaPortal` `/404` view on `studio.cyberiaonline.com` lands at `studio.cyberiaonline.com/root/status-pages/404/index.html`.
 
 `deploy --build-manifest` emits one HTTPRoute rule per entry, rewriting the request prefix onto that **directory** — so `/404` resolves the document through `index.html` and `/404/logo.png` resolves the asset beside it, from one rule. `deploy --sync-static` places the documents those rules point at. Both read the same selectors, so a new edge-served view needs nothing beyond its `views[]` entry.
 
@@ -117,7 +117,7 @@ The application runtime does nothing. It returns a bare 404 and no more; no runt
 
 The gateway proxies the site path through `underpost-gateway`, whose Nginx has `proxy_intercept_errors on` and an `error_page` per declared status. When the workload answers 404, Nginx swaps in the declared document from disk. Three things hold as a result:
 
-- the client keeps its own URI — `https://services.cyberiaonline.com/no-exist-page` stays in the address bar
+- the client keeps its own URI — `https://studio.cyberiaonline.com/no-exist-page` stays in the address bar
 - the response keeps the workload's status code — a true `404`, not a `200` carrying an error page
 - the document has no size limit, because it is read from disk rather than inlined into the gateway config
 

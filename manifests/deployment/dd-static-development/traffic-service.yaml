@@ -47,3 +47,12 @@ spec:
       protocol: UDP
       port: 4036
       targetPort: 4036
+
+    - name: 'tcp-4037'
+      protocol: TCP
+      port: 4037
+      targetPort: 4037
+    - name: 'udp-4037'
+      protocol: UDP
+      port: 4037
+      targetPort: 4037

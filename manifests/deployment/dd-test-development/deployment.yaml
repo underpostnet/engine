@@ -33,10 +33,10 @@ spec:
                 optional: true
           env:
             - name: UNDERPOST_INTERNAL_PORT
-              value: "4036"
+              value: "4037"
           ports:
             - name: internal
-              containerPort: 4036
+              containerPort: 4037
 
           command:
             - /bin/sh
@@ -47,7 +47,7 @@ spec:
             {
               "httpGet": {
                 "path": "/_internal/ready",
-                "port": 4036
+                "port": 4037
               },
               "initialDelaySeconds": 5,
               "periodSeconds": 5,
@@ -58,7 +58,7 @@ spec:
             {
               "httpGet": {
                 "path": "/_internal/health",
-                "port": 4036
+                "port": 4037
               },
               "initialDelaySeconds": 30,
               "periodSeconds": 15,
@@ -69,7 +69,7 @@ spec:
             {
               "httpGet": {
                 "path": "/_internal/ready",
-                "port": 4036
+                "port": 4037
               },
               "initialDelaySeconds": 10,
               "periodSeconds": 10,
@@ -89,15 +89,6 @@ spec:
   selector:
     app: dd-test-development-blue
   ports:
-    - name: 'tcp-4037'
-      protocol: TCP
-      port: 4037
-      targetPort: 4037
-    - name: 'udp-4037'
-      protocol: UDP
-      port: 4037
-      targetPort: 4037
-
     - name: 'tcp-4038'
       protocol: TCP
       port: 4038
@@ -151,13 +142,4 @@ spec:
       protocol: UDP
       port: 4043
       targetPort: 4043
-
-    - name: 'tcp-4044'
-      protocol: TCP
-      port: 4044
-      targetPort: 4044
-    - name: 'udp-4044'
-      protocol: UDP
-      port: 4044
-      targetPort: 4044
   type: LoadBalancer

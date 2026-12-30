@@ -48,8 +48,6 @@ WORKDIR /home/dd/engine/cyberia-server
 
 COPY --from=builder /build/server ./server
 
-COPY public/ ./public/
-
 EXPOSE 8081
 
 # Both Data Server endpoints are flags, not environment reads (cmd/cyberia-server/main.go), and

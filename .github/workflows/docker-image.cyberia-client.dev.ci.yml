@@ -32,7 +32,7 @@ jobs:
         working-directory: engine
         run: npm ci --ignore-scripts
 
-      - name: Build cyberia-server SSR dashboard
+      - name: Build the 404 page
         working-directory: engine
         run: |
           node bin package dd-cyberia --install

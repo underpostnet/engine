@@ -11,26 +11,6 @@ metadata:
 spec:
   gatewayClassName: eg
   listeners:
-    - name: http-stagging-nexodev-org-14bce29d
-      hostname: "stagging.nexodev.org"
-      protocol: HTTP
-      port: 80
-      allowedRoutes:
-        namespaces:
-          from: Same
-    - name: https-stagging-nexodev-org-14bce29d
-      hostname: "stagging.nexodev.org"
-      protocol: HTTPS
-      port: 443
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - group: ""
-            kind: Secret
-            name: stagging.nexodev.org
-      allowedRoutes:
-        namespaces:
-          from: Same
     - name: http-test-nexodev-org-dc058d24
       hostname: "test.nexodev.org"
       protocol: HTTP
@@ -63,10 +43,6 @@ metadata:
     deploy-id: dd-test-development
 spec:
   targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: dd-test-development
-      sectionName: https-stagging-nexodev-org-14bce29d
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: dd-test-development

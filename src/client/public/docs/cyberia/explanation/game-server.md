@@ -49,6 +49,9 @@ The server speaks two protocols:
 - **gRPC (or its REST boot fallback), inbound, at boot and hot reload:** consumes world configuration from `engine-cyberia`.
 - **WebSocket, ongoing:** delivers AOI snapshots to clients, accepts batches of client events. Every message is a JSON envelope `{ "type", "payload" }` in a binary frame.
 
+The server host shows no page: the edge redirects each plain request outside `/api` to `https://www.cyberiaonline.com`.
+The WebSocket upgrades and the REST API reach the server.
+
 There is no per-tick traffic between `cyberia-server` and `engine-cyberia`, and no presentation authority in the Go runtime.
 
 ---
@@ -423,7 +426,7 @@ Paths are relative to `cyberia-server/`. Gameplay logic lives under `game/`, in 
 | `game/sim/`               | Tick phases (`simulation_phases.go`), typed input dispatch (`phase_input_handlers.go`), movement, AI, skill activation and automatic skills, collision and death, world reconstruction (`instance_loader.go`)                                                 |
 | `game/net/`               | `GameServer`: the tick loop, WebSocket lifecycle and the `events` uplink (`handlers.go`), admission and session end (`sessions.go`), the friend broker (`friends.go`), snapshot build (`snapshot.go`), metrics                              |
 | `engine_client/`          | engine-cyberia transport clients (gRPC, REST fallback, dispatcher), the player service client (`player_client.go`) + world builder                                                                                                          |
-| `api/`                    | chi router; `/api/v1/*` endpoints                                                                                                                                                                                                           |
+| `api/`                    | The operational routes under `/api/v1` and their RFC 9457 errors (`api/problem`)                                                                                                                                                            |
 | `gen/proto/cyberia.proto` | gRPC service contract, generated from engine-cyberia (do not edit)                                                                                                                                                                          |
 
 ---
@@ -432,14 +435,15 @@ Paths are relative to `cyberia-server/`. Gameplay logic lives under `game/`, in 
 
 `/api/v1/*` is the operational surface; it is independent of the WebSocket gameplay protocol.
 
-| Endpoint                    | Method | Description                               |
-| --------------------------- | ------ | ----------------------------------------- |
-| `/api/v1/health`            | GET    | Simple health check                       |
-| `/api/v1/metrics`           | GET    | Complete server metrics snapshot          |
-| `/api/v1/metrics/health`    | GET    | Detailed health with entity/player counts |
-| `/api/v1/metrics/entities`  | GET    | Entity-type breakdown                     |
-| `/api/v1/metrics/websocket` | GET    | Active connections, message rates         |
-| `/api/v1/metrics/workload`  | GET    | Measured tick workload                   |
+| Endpoint                  | Method | Description                                                                         |
+| ------------------------- | ------ | ----------------------------------------------------------------------------------- |
+| `/api/v1/health`          | GET    | Liveness: the process answers                                                       |
+| `/api/v1/health/ready`    | GET    | Readiness: 503 until the world loads, and while the server drains                   |
+| `/api/v1/metrics`         | GET    | Complete server metrics snapshot                                                    |
+| `/api/v1/metrics/runtime` | GET    | Tick cadence, session and content outcomes, and process telemetry                   |
+| `/api/v1/hot-reload`      | POST   | Reload trigger with `CYBERIA_SERVER_API_KEY`; the REST fallback of the gRPC control |
+
+An error answer is an RFC 9457 `application/problem+json` document. An unmatched route answers a plain 404.
 
 Workload measures tick processing time, including simulation, replication, and lock waits.
 It averages the latest 30 ticks, one second at the configured 30 Hz rate.
@@ -462,7 +466,7 @@ each is const for the life of the process.
 
 | Flag                 | Example                              | Description               |
 | -------------------- | ------------------------------------ | ------------------------- |
-| `--data-server-url`  | `https://services.cyberiaonline.com` | Data Server REST origin   |
+| `--data-server-url`  | `https://studio.cyberiaonline.com`   | Data Server REST origin   |
 | `--data-server-grpc` | `localhost:50051`                    | Data Server gRPC endpoint |
 
 | Variable                          | Default      | Description                                                                                                                        |
@@ -472,7 +476,6 @@ each is const for the life of the process.
 | `CYBERIA_SERVER_API_KEY`          | _(none)_     | Server key of the player service, the registry and the hot-reload trigger                                                          |
 | `ENGINE_GRPC_RELOAD_INTERVAL_SEC` | _(disabled)_ | ObjectLayer hot-reload polling interval                                                                                            |
 | `SERVER_PORT`                     | `8081`       | WebSocket + HTTP listen port                                                                                                       |
-| `STATIC_DIR`                      | `./public`   | Directory for static WASM client files                                                                                             |
 
 `instance-build-manifest` writes `INSTANCE_CODE`, `CYBERIA_BASE_PATH`, `CYBERIA_DATA_SERVER_URL`,
 `CYBERIA_CORS_ALLOWED_ORIGINS` and `CYBERIA_PUBLIC_URL` to the env file of each world from the deploy

@@ -85,7 +85,7 @@ class NginxService {
    * @param {boolean} [server.health] - Answer `GET /healthz` with 200.
    * @param {Array<{match:string, proxy?:string, redirect?:string}>} [server.locations] - `match` is the
    *   location argument (`/api/`, `= /ws`, `^~ /test/`). `proxy` is a `host:port` or a `$variable`;
-   *   `redirect` is a 301 destination.
+   *   `redirect` is a 301 destination. With both, `proxy` takes the WebSocket upgrades only.
    * @returns {NginxService}
    * @memberof NginxService
    */
@@ -114,7 +114,12 @@ class NginxService {
    * @memberof NginxService
    */
   renderLocation({ match, proxy, redirect }) {
-    const directives = redirect ? [`return 301 ${redirect};`] : [...this.proxyDirectives(proxy), ...PROXY_HEADERS];
+    const directives = [
+      ...(redirect
+        ? [proxy ? `if ($connection_upgrade = close) { return 301 ${redirect}; }` : `return 301 ${redirect};`]
+        : []),
+      ...(proxy ? [...this.proxyDirectives(proxy), ...PROXY_HEADERS] : []),
+    ];
     return renderBlock(`location ${match}`, directives, '    ');
   }
 

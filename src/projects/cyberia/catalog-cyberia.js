@@ -167,7 +167,6 @@ export default {
           'INSTANCE_CODE',
           'LOG_LEVEL',
           'SERVER_PORT',
-          'STATIC_DIR',
         ],
         'cyberia-client': ['CONTAINER_DEPLOY_ID', 'CYBERIA_BASE_PATH', 'CYBERIA_DATA_SERVER_URL', 'CYBERIA_WS_ORIGIN'],
       },
@@ -296,7 +295,6 @@ export default {
       'chain index': 'db.change',
       'chain reconcile': 'db.change',
       'run-workflow validate-domains': 'product.local',
-      'run-workflow build-server-dashboard': 'product.local',
       'run-workflow build-status-page': 'product.local',
       'run-workflow build-cyberia-404': 'product.local',
       'run-workflow test': 'test.local',
@@ -322,7 +320,6 @@ export default {
   sourcePaths: [],
   templatePaths: [
     '/src/grpc/cyberia',
-    '/src/client/ssr/views/CyberiaServerMetrics.js',
     '/src/client/ssr/views/Cyberia404.js',
     '/src/client/ssr/head/CyberiaPublicCss.js',
     '/src/client/ssr/body/CyberiaPublicLanding.js',

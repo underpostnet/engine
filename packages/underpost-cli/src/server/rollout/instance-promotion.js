@@ -190,21 +190,23 @@ const instancePromotionPlan = (target, input, context = {}) => {
         host,
         {
           instances: hostInstances,
-          // Each variant of the host is one proxied sub-path of the shared gateway.
+          // Each variant of the host is one proxied sub-path of the shared gateway; the edge serves a redirect itself.
           serverConf: options.gatewayApi
             ? hostServerConfFactory({
                 host,
                 namespace,
                 clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
-                routes: hostInstances.map((instance) => ({
-                  path: instance.path,
-                  upstream: `${Underpost.deploy.trafficServiceNameFactory({
-                    deployId: `${deployId}-${instance.id}`,
-                    env,
-                  })}:${instancePortFactory({ instance, env })}`,
-                  statuses: instanceInterceptStatusesFactory(instance),
-                  stripPrefix: Array.isArray(instance.pathRewritePolicy) && instance.pathRewritePolicy.length > 0,
-                })),
+                routes: hostInstances
+                  .filter(({ redirect }) => !redirect)
+                  .map((instance) => ({
+                    path: instance.path,
+                    upstream: `${Underpost.deploy.trafficServiceNameFactory({
+                      deployId: `${deployId}-${instance.id}`,
+                      env,
+                    })}:${instancePortFactory({ instance, env })}`,
+                    statuses: instanceInterceptStatusesFactory(instance),
+                    stripPrefix: Array.isArray(instance.pathRewritePolicy) && instance.pathRewritePolicy.length > 0,
+                  })),
               })
             : '',
           route: options.gatewayApi

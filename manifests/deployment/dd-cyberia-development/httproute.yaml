@@ -138,7 +138,7 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: services.cyberiaonline.com
+  name: studio.cyberiaonline.com
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
@@ -150,7 +150,7 @@ spec:
       name: dd-cyberia-development
       namespace: underpost-workloads
   hostnames:
-    - services.cyberiaonline.com
+    - studio.cyberiaonline.com
   rules:
     - matches:
         - path:
@@ -161,7 +161,7 @@ spec:
           urlRewrite:
             path:
               type: ReplacePrefixMatch
-              replacePrefixMatch: /services.cyberiaonline.com/root/offline
+              replacePrefixMatch: /studio.cyberiaonline.com/root/offline
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             set:
@@ -181,7 +181,7 @@ spec:
           urlRewrite:
             path:
               type: ReplacePrefixMatch
-              replacePrefixMatch: /services.cyberiaonline.com/root/maintenance
+              replacePrefixMatch: /studio.cyberiaonline.com/root/maintenance
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             set:

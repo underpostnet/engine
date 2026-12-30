@@ -54,13 +54,13 @@ spec:
 apiVersion: projectcontour.io/v1
 kind: HTTPProxy
 metadata:
-  name: services.cyberiaonline.com
+  name: studio.cyberiaonline.com
   namespace: underpost-workloads
 spec:
   virtualhost:
-    fqdn: services.cyberiaonline.com
+    fqdn: studio.cyberiaonline.com
     tls:
-      secretName: services.cyberiaonline.com
+      secretName: studio.cyberiaonline.com
   routes:
     - conditions:
         - prefix: /

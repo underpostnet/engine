@@ -97,14 +97,16 @@ The engine publishes one port for each domain of `conf.server.json`, from `PORT+
 | Address                                   | Serves                                                 |
 | ----------------------------------------- | ------------------------------------------------------ |
 | `http://localhost/<path>`, `:8082/<path>` | The game client of the world at `<path>`               |
-| `http://localhost:8081/<path>`            | The game server of the world at `<path>`               |
+| `http://localhost:8081/<path>`            | The WebSocket and `/api` of the world at `<path>`      |
 | `/api/`, `/assets/` on port 80            | The engine host that serves the `cyberia-instance` API |
 | `http://<domain>/`                        | The engine port of that domain                         |
 | `http://engine-cyberia/`                  | The same host as `/api/`, for every container          |
 
-`--test` requests the engine and the universe of the world at `/`, then the client and the server
-readiness of each world, by these names. It exits with code 1 if one request fails or answers 400 or
-more.
+Each other request to the game server gateway gets a `301` to `http://www.cyberiaonline.com/`.
+
+`--test` requests the engine, the universe of the world at `/`, Studio and the public website. Then, for each world, it
+requests the client and the server readiness, checks the redirect of the server host and opens a WebSocket. It uses these
+names. It exits with code 1 if one check fails.
 
 ## Follow a port change
 

@@ -9,10 +9,15 @@ const CONF_SERVER = {
   'www.portal.test': { '/': {} },
 };
 const BASE_PORTS = { development: 4000, production: 3000 };
+const CONF_INSTANCES = [
+  { runtime: 'cyberia-server', redirect: 'https://www.portal.test', servicePaths: ['/api'] },
+  { runtime: 'cyberia-client' },
+];
 
 vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
   ...(await importOriginal()),
   loadConfServerJson: vi.fn(() => CONF_SERVER),
+  readConfInstances: vi.fn(() => CONF_INSTANCES),
 }));
 
 vi.mock(import('@underpostnet/runtime/http'), async (importOriginal) => {
@@ -130,6 +135,21 @@ describe('the dd-cyberia compose stack', () => {
     expect(locationOf(serverGateway, `^~ ${WORLD.path}/`)).toContain(`cyberia-server-${SLUG}:8081;`);
     expect(locationOf(serverGateway, '/')).toContain('cyberia-server-runtime:8081;');
     expect(nginx).toContain('listen 8081 default_server;');
+  });
+
+  it('redirects each plain request of the server gateway to the website, except the service paths', () => {
+    const { nginx } = generate();
+    const serverGateway = nginx.slice(nginx.indexOf('server_name cyberia-server'));
+    const redirect = 'if ($connection_upgrade = close) { return 301 http://www.portal.test/; }';
+    for (const match of ['/', `^~ ${WORLD.path}/`]) expect(locationOf(serverGateway, match), match).toContain(redirect);
+    expect(locationOf(serverGateway, `= ${WORLD.path}`)).toContain('return 301 http://www.portal.test/;');
+    for (const [match, server] of [
+      ['^~ /api/', 'cyberia-server-runtime'],
+      [`^~ ${WORLD.path}/api/`, `cyberia-server-${SLUG}`],
+    ]) {
+      expect(locationOf(serverGateway, match), match).toContain(`${server}:8081;`);
+      expect(locationOf(serverGateway, match), match).not.toContain('return');
+    }
   });
 
   it('resolves every gateway name and domain to the proxy', () => {

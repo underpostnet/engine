@@ -17,7 +17,7 @@ underpost db <deploy-id> --list
 
 # Print the collections and documents of the newest backup, or of one
 underpost db <deploy-id> --inspect
-underpost db <deploy-id> --inspect --backup 20261029T101500Z-a1b2c3 --hosts services.cyberiaonline.com
+underpost db <deploy-id> --inspect --backup 20261029T101500Z-a1b2c3 --hosts studio.cyberiaonline.com
 
 # Restore the newest available backup (drop each collection first)
 underpost db <deploy-id> --import --drop --preserveUUID
@@ -167,7 +167,7 @@ the store does not list every part with its size. The backup then reads as `fail
 
 ```bash
 underpost db dd-cyberia --import --drop --preserveUUID
-underpost db dd-cyberia --import --backup 20261029T101500Z-a1b2c3 --hosts services.cyberiaonline.com --paths /
+underpost db dd-cyberia --import --backup 20261029T101500Z-a1b2c3 --hosts studio.cyberiaonline.com --paths /
 ```
 
 The import restores every database stream of the selected hosts: the host databases and their
@@ -190,7 +190,7 @@ databases:
 ```bash
 # example2-cyberia, example2-cyberia-content and example2-cyberia-content-<release> restore as
 # cyberia, cyberia-content and cyberia-content-<release>
-underpost db dd-cyberia --import --hosts services.cyberiaonline.com --rename-database example2-cyberia:cyberia --drop
+underpost db dd-cyberia --import --hosts studio.cyberiaonline.com --rename-database example2-cyberia:cyberia --drop
 ```
 
 The configuration names the new databases: the import restores the streams whose new name a
@@ -243,7 +243,7 @@ one. `--import --drop` returns each collection to the time of the backup: each l
 ```bash
 underpost db dd-cyberia --list
 underpost db dd-cyberia --list --restore-point --field id
-underpost db dd-cyberia --inspect --backup 20261111T010009Z-0a2e8d --hosts services.cyberiaonline.com
+underpost db dd-cyberia --inspect --backup 20261111T010009Z-0a2e8d --hosts studio.cyberiaonline.com
 ```
 
 `--list` prints each backup, newest first, as plain text with these columns:
@@ -269,7 +269,7 @@ last verification, and each stream with the documents and indexes of every colle
 backup    20261111T010009Z-0a2e8d  started 2026-11-11 01:00:09 UTC  took 22 s  53.9 MiB stored, 210.4 MiB plain  expires 2026-12-11 01:00:09 UTC
 source    production  context kubernetes-admin@kubernetes  replica set rs0 6744f1c2…  engine v3.4.0
 verified  never
-stream    mongodb-cyberia  mongodb  cyberia  services.cyberiaonline.com/  48.2 MiB
+stream    mongodb-cyberia  mongodb  cyberia  studio.cyberiaonline.com/  48.2 MiB
           cyberia.users                                                      412 documents  4 indexes
 ```
 
@@ -327,7 +327,7 @@ cluster. [Replicate production data](run-a-development-sandbox.md#replicate-prod
 the workflow:
 
 ```bash
-underpost db dd-cyberia --import --dev --backup 20261111T010009Z-0a2e8d --hosts services.cyberiaonline.com --drop
+underpost db dd-cyberia --import --dev --backup 20261111T010009Z-0a2e8d --hosts studio.cyberiaonline.com --drop
 ```
 
 ## Collection operations
