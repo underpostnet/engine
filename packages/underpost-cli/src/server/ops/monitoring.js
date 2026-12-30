@@ -18,7 +18,10 @@
  */
 
 import { INTERNAL_METRICS_PATH, INTERNAL_PORT_NAME } from '@underpostnet/runtime/status';
+import { UNDERPOST_EDGE } from '@underpostnet/runtime/edge';
 import { serviceDnsName } from '@underpostnet/runtime/service-dns';
+import crypto from 'node:crypto';
+import { nginxImageFactory } from '../network/underpost-compression.js';
 import { HOSTNAME_LABEL, schedulePodTemplate } from '../runtime/pod-scheduling.js';
 import { containerStorageCommandsFactory } from '../security/container-storage.js';
 import { systemdServiceCommandsFactory, systemdUnitFactory } from './systemd.js';
@@ -32,10 +35,18 @@ import { systemdServiceCommandsFactory, systemdUnitFactory } from './systemd.js'
  */
 const UNDERPOST_MONITORING = {
   scrapeInterval: '30s',
+  // The large answers of a further cluster cross the hub.
+  remoteScrapeInterval: '1m',
   prometheus: {
     name: 'prometheus',
     configMapName: 'prometheus-config',
     rulesConfigMapName: 'prometheus-rules',
+    // One token for each further cluster, under its id, and the TLS files of each hypervisor, under its node name. The
+    // Deployment of Prometheus mounts them at this path.
+    clusterTokensSecretName: 'prometheus-clusters',
+    clusterTokensPath: '/etc/prometheus/clusters',
+    // In a further cluster: the Secret of the token that Prometheus uses there.
+    scrapeTokenSecretName: 'prometheus-scrape',
     port: 9090,
   },
   alertmanager: {
@@ -94,7 +105,48 @@ const UNDERPOST_MONITORING = {
     filesystemExclude: '^/(dev|proc|sys|var/lib/(docker|containers|kubelet)|run)($|/)',
     // Physical and tunnel interfaces, named by what they are not: enumerating
     // them misses whatever a given host calls its NIC (ens3 on the hub).
-    networkDeviceSelector: 'device!~"lo|veth.*|docker.*|br-.*|cni.*|flannel.*|cali.*|tunl.*|virbr.*"',
+    networkDeviceSelector: 'device!~"lo|veth.*|docker.*|br-.*|cni.*|flannel.*|cali.*|tunl.*|virbr.*|lxdbr.*|tap.*"',
+  },
+  // In a further cluster: gives Prometheus the container metrics of each kubelet, and no other path of the kubelet.
+  kubeletMetrics: {
+    name: 'kubelet-metrics',
+    port: 9250,
+    kubeletPort: 10250,
+    path: '/metrics/cadvisor',
+    metrics: [
+      'container_cpu_usage_seconds_total',
+      'container_memory_working_set_bytes',
+      'container_spec_cpu_period',
+      'container_spec_cpu_quota',
+      'container_spec_memory_limit_bytes',
+      'container_start_time_seconds',
+    ],
+  },
+  // One K3s process runs the API server, the scheduler and the controllers: its API answers with the metrics of all.
+  k3s: {
+    name: 'k3s',
+    path: '/metrics',
+    metrics: [
+      'apiserver_request_duration_seconds_bucket',
+      'apiserver_request_total',
+      'apiserver_storage_size_bytes',
+      'k3s_certificate_expiration_seconds',
+      'scheduler_pending_pods',
+      'workqueue_depth',
+    ],
+    droppedBuckets: ['0.6', '1.25', '1.5', '3.0', '4.0', '6.0', '8.0', '15.0', '20.0', '45.0'],
+  },
+  // The LXD host of the VMs gives the metrics of each VM.
+  lxd: {
+    name: 'lxd',
+    path: '/1.0/metrics',
+    metrics: [
+      'lxd_cpu_seconds_total',
+      'lxd_disk_(read|written)_bytes_total',
+      'lxd_filesystem_(avail|size)_bytes',
+      'lxd_memory_Mem(Available|Total)_bytes',
+      'lxd_network_(receive|transmit)_bytes_total',
+    ],
   },
   // Where Alertmanager delivers, and where `underpost event --serve` listens.
   eventWebhook: {
@@ -170,6 +222,84 @@ const servedRuntimesFactory = (confServer = {}) => [
   ),
 ];
 
+/** The token and the TLS trust of the API of a further cluster, as a block after a line of a scrape job. */
+const clusterAccessFactory = (cluster, spaces) =>
+  `\n${indentBlock(
+    `authorization:
+  credentials_file: ${UNDERPOST_MONITORING.prometheus.clusterTokensPath}/${cluster.id}
+tls_config:
+  server_name: ${cluster.serverName}
+  ca: ${JSON.stringify(cluster.ca)}`,
+    spaces,
+  )}`;
+
+/** The interval of a job whose answers cross the hub. A slow answer keeps half of it. */
+const remoteIntervalFactory = () => `
+    scrape_interval: ${UNDERPOST_MONITORING.remoteScrapeInterval}
+    scrape_timeout: 30s`;
+
+/** Keeps the named metrics of a job, and drops all others. */
+const keepMetricsFactory = (metrics) => `
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: '${metrics.join('|')}'
+        action: keep`;
+
+/**
+ * @method podScrapeJobFactory
+ * @description Renders one scrape job over the pods of some namespaces.
+ *
+ * Prometheus has no route to the pods of a further cluster. It discovers and reads them through the Kubernetes API of
+ * that cluster. Such a target keeps the `job` and the `instance` of a direct one, and has the label `cluster`.
+ * @param {object} params
+ * @param {string} params.job - The job of the series.
+ * @param {string} params.path - The path of the metrics.
+ * @param {string[]} params.namespaces - Where the pods run.
+ * @param {string} params.relabels - Rendered relabel rules. They end with the pod address and port in `__address__`.
+ * @param {string} [params.metricRelabels] - Rendered `metric_relabel_configs`.
+ * @param {boolean} [params.honorLabels] - Keeps the labels that a process gives its series.
+ * @param {string} [params.interval] - Rendered interval; the one of the stack without it.
+ * @param {{id: string, host: string, serverName: string, ca: string}} [params.cluster] - The further cluster: `host` is
+ *   the address of its API, and `serverName` and `ca` verify it.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const podScrapeJobFactory = ({
+  job,
+  path,
+  namespaces,
+  relabels,
+  metricRelabels = '',
+  honorLabels = false,
+  interval = '',
+  cluster,
+}) => {
+  const access = (spaces) => (cluster ? clusterAccessFactory(cluster, spaces) : '');
+  const proxied = cluster
+    ? `
+      - source_labels: [__address__]
+        target_label: instance
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_name, __address__, __metrics_path__]
+        regex: '([^;]+);([^;]+);[^;]+:([0-9]+);(.+)'
+        target_label: __metrics_path__
+        replacement: '/api/v1/namespaces/$1/pods/$2:$3/proxy$4'
+      - target_label: __address__
+        replacement: '${cluster.host}'
+      - target_label: job
+        replacement: '${job}'
+      - target_label: cluster
+        replacement: '${cluster.id}'`
+    : '';
+  return `
+  - job_name: '${[job, cluster?.id].filter(Boolean).join('-')}'
+    metrics_path: ${path}${interval}${honorLabels ? '\n    honor_labels: true' : ''}${cluster ? '\n    scheme: https' : ''}${access(4)}
+    kubernetes_sd_configs:
+      - role: pod${cluster ? `\n        api_server: 'https://${cluster.host}'` : ''}${access(8)}
+        namespaces:
+          names: ${yamlList(namespaces)}
+    relabel_configs:${relabels}${proxied}${metricRelabels}`;
+};
+
 /** The Prometheus job of the workloads of one runtime. */
 const runtimeJobName = (runtime) => `underpost-${runtime}`;
 
@@ -182,22 +312,21 @@ const runtimeJobName = (runtime) => `underpost-${runtime}`;
  * of its replica deploys.
  * @param {Array<{runtime: string, deployId: string, namespace: string}>} workloads - The scraped workloads.
  * @param {string} env - The environment of the workloads.
+ * @param {object} [cluster] - The further cluster that runs them, for {@link podScrapeJobFactory}.
  * @returns {string[]} Rendered scrape jobs.
  * @memberof UnderpostMonitoring
  */
-const runtimeScrapeJobsFactory = (workloads = [], env = 'production') =>
+const runtimeScrapeJobsFactory = (workloads = [], env = 'production', cluster = undefined) =>
   [...new Set(workloads.map(({ runtime }) => runtime))].map((runtime) => {
     const members = workloads.filter((workload) => workload.runtime === runtime);
     const deployIds = members.map(({ deployId }) => promRegexEscape(deployId)).join('|');
-    return `
-  - job_name: '${runtimeJobName(runtime)}'
-    metrics_path: ${INTERNAL_METRICS_PATH}
-    honor_labels: true
-    kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names: ${yamlList([...new Set(members.map(({ namespace }) => namespace))])}
-    relabel_configs:
+    return podScrapeJobFactory({
+      job: runtimeJobName(runtime),
+      path: INTERNAL_METRICS_PATH,
+      honorLabels: true,
+      namespaces: [...new Set(members.map(({ namespace }) => namespace))],
+      cluster,
+      relabels: `
       - source_labels: [__meta_kubernetes_pod_container_port_name]
         regex: ${INTERNAL_PORT_NAME}
         action: keep
@@ -211,7 +340,8 @@ const runtimeScrapeJobsFactory = (workloads = [], env = 'production') =>
         regex: '(.+)-${env}'
         target_label: deploy_id
       - source_labels: [__meta_kubernetes_pod_name]
-        target_label: pod`;
+        target_label: pod`,
+    });
   });
 
 /**
@@ -335,15 +465,198 @@ const staleSeriesMatchersFactory = (activeTargets = []) => {
 };
 
 /**
+ * @method envoyScrapeJobFactory
+ * @description The scrape job of an Envoy Gateway data plane.
+ *
+ * It discovers the data plane instead of naming it: Envoy Gateway provisions its own Deployment per GatewayClass with a
+ * generated name.
+ * @param {string} namespace - Namespace of the data plane.
+ * @param {object} [cluster] - The further cluster that runs it, for {@link podScrapeJobFactory}.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const envoyScrapeJobFactory = (namespace, cluster) =>
+  podScrapeJobFactory({
+    job: 'envoy-gateway',
+    path: UNDERPOST_MONITORING.envoy.metricsPath,
+    namespaces: [namespace],
+    cluster,
+    relabels: `
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: envoy
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ip]
+        target_label: __address__
+        replacement: '$1:${UNDERPOST_MONITORING.envoy.metricsPort}'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace`,
+    metricRelabels: `
+    metric_relabel_configs:
+      # Envoy truncates a cluster name at its first hyphen when it extracts the
+      # tag, so every www-* HTTPRoute reports as httproute/default/www. The
+      # samples arrive already indistinguishable, no relabeling can separate
+      # them, and Prometheus drops the scrape's worth of them as duplicates with
+      # the same timestamp. Nothing reads this socket-match counter, so it goes.
+      - source_labels: [__name__]
+        regex: envoy_cluster_total_match_count
+        action: drop`,
+  });
+
+/** The relabel rules that give a pod its VM and the hypervisor of that VM. */
+const vmRelabelsFactory = ({ machines }) => `
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: node${machines
+          .map(
+            ({ id, hypervisor }) => `
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        regex: '${promRegexEscape(id)}'
+        target_label: hypervisor
+        replacement: '${hypervisor}'`,
+          )
+          .join('')}`;
+
+/**
+ * @method lxdAccessKeysFactory
+ * @description The entries of one hypervisor in the Secret of the further clusters.
+ * @param {string} nodeId
+ * @returns {{certificate: string, key: string, authority: string}} `certificate` and `key`: the identity of Prometheus
+ *   on that LXD host; `authority`: the certificate of the host.
+ * @memberof UnderpostMonitoring
+ */
+const lxdAccessKeysFactory = (nodeId) => ({
+  certificate: `${nodeId}.crt`,
+  key: `${nodeId}.key`,
+  authority: `${nodeId}.ca`,
+});
+
+/**
+ * @method vmScrapeJobFactory
+ * @description The scrape job of the host metrics of a further cluster: its nodes are VMs.
+ * @param {object} cluster - The further cluster, for {@link podScrapeJobFactory}.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const vmScrapeJobFactory = (cluster) =>
+  podScrapeJobFactory({
+    job: UNDERPOST_MONITORING.nodeExporter.name,
+    path: '/metrics',
+    namespaces: [cluster.namespace],
+    cluster,
+    relabels: `
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        regex: ${UNDERPOST_MONITORING.nodeExporter.name}
+        action: keep${vmRelabelsFactory(cluster)}
+      - target_label: underpost_role
+        replacement: 'vm'`,
+  });
+
+/**
+ * @method kubeletScrapeJobFactory
+ * @description The scrape job of the containers of a further cluster, through {@link kubeletMetricsManifestFactory}.
+ * @param {object} cluster - The further cluster, for {@link podScrapeJobFactory}.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const kubeletScrapeJobFactory = (cluster) => {
+  const { name, path, metrics } = UNDERPOST_MONITORING.kubeletMetrics;
+  return podScrapeJobFactory({
+    job: name,
+    path,
+    namespaces: [cluster.namespace],
+    interval: remoteIntervalFactory(),
+    cluster,
+    relabels: `
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        regex: ${name}
+        action: keep${vmRelabelsFactory(cluster)}`,
+    // A series with no pod is a system service of the VM.
+    metricRelabels: `${keepMetricsFactory(metrics)}
+      - source_labels: [pod]
+        regex: '.+'
+        action: keep`,
+  });
+};
+
+/**
+ * @method k3sScrapeJobFactory
+ * @description The scrape job of the control plane of a further cluster, at its API.
+ * @param {object} cluster - The further cluster, for {@link podScrapeJobFactory}.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const k3sScrapeJobFactory = (cluster) => {
+  const { name, path, metrics, droppedBuckets } = UNDERPOST_MONITORING.k3s;
+  return `
+  - job_name: '${name}-${cluster.id}'
+    metrics_path: ${path}${remoteIntervalFactory()}
+    scheme: https${clusterAccessFactory(cluster, 4)}
+    static_configs:
+      - targets: ['${cluster.host}']
+        labels:
+          cluster: '${cluster.id}'
+    relabel_configs:
+      - target_label: job
+        replacement: '${name}'${keepMetricsFactory(metrics)}
+      # The buckets are cumulative: the ones that stay are correct without the others. A watch has no latency.
+      - source_labels: [__name__, le]
+        regex: 'apiserver_request_duration_seconds_bucket;(${droppedBuckets.join('|')})'
+        action: drop
+      - source_labels: [__name__, verb]
+        regex: 'apiserver_request_duration_seconds_bucket;(WATCH|CONNECT)'
+        action: drop`;
+};
+
+/**
+ * @method lxdScrapeJobFactory
+ * @description The scrape job of one LXD host. A series of a VM gets the name of that VM as its `node`.
+ * @param {{nodeId: string, clusterId: string, project: string, endpoint: string, serverName: string}} hypervisor -
+ *   `project`: the LXD project of the VMs; `serverName`: a name that the certificate of the host holds.
+ * @returns {string} Rendered scrape job.
+ * @memberof UnderpostMonitoring
+ */
+const lxdScrapeJobFactory = ({ nodeId, clusterId, project, endpoint, serverName }) => {
+  const { name, path, metrics } = UNDERPOST_MONITORING.lxd;
+  const { certificate, key, authority } = lxdAccessKeysFactory(nodeId);
+  const file = (entry) => `${UNDERPOST_MONITORING.prometheus.clusterTokensPath}/${entry}`;
+  return `
+  - job_name: '${name}-${nodeId}'
+    metrics_path: ${path}
+    params:
+      project: ['${project}']
+    scheme: https
+    tls_config:
+      cert_file: ${file(certificate)}
+      key_file: ${file(key)}
+      ca_file: ${file(authority)}
+      server_name: ${serverName}
+    static_configs:
+      - targets: ['${endpoint}']
+        labels:
+          cluster: '${clusterId}'
+          hypervisor: '${nodeId}'
+          node: '${nodeId}'
+    relabel_configs:
+      - target_label: job
+        replacement: '${name}'${keepMetricsFactory(metrics)}
+      - source_labels: [name]
+        regex: '(.+)'
+        target_label: node`;
+};
+
+/**
  * @method prometheusConfFactory
  * @description Renders `prometheus.yml`.
- *
- * The Envoy job discovers the data plane instead of naming it: Envoy Gateway
- * provisions its own Deployment per GatewayClass with a generated name, so a
- * static target would break on every GatewayClass change. Pod discovery needs
- * the RBAC the Prometheus manifest carries.
  * @param {object} params
- * @param {Array<{runtime: string, deployId: string, namespace: string}>} [params.workloads] - The scraped workloads.
+ * @param {Array<{runtime: string, deployId: string, namespace: string, clusterId?: string}>} [params.workloads] - The
+ *   scraped workloads; `clusterId` names the further cluster that runs one.
+ * @param {Array<{id: string, host: string, serverName: string, ca: string, namespace: string, envoyNamespace: string,
+ *   machines: Array<{id: string, hypervisor: string}>, hypervisors: object[]}>} [params.clusters] - The further
+ *   clusters: the reach of {@link podScrapeJobFactory}, the namespaces of their collectors and of their Envoy Gateway,
+ *   their VMs, and the LXD hosts of {@link lxdScrapeJobFactory}.
+ * @param {Array<{nodeName: string, address: string, role: string}>} [params.hostTargets] - The machines that run the
+ *   host collector as a service, with their tunnel addresses.
  * @param {string} [params.env] - The environment of the workloads.
  * @param {string[]} [params.extraTargets] - Additional `host:port` targets scraped over HTTP at `/metrics`.
  * @param {Array<{eventId: string, module: string, targets: string[]}>} [params.probes] - Blackbox probes.
@@ -358,6 +671,7 @@ const staleSeriesMatchersFactory = (activeTargets = []) => {
  */
 const prometheusConfFactory = ({
   workloads = [],
+  clusters = [],
   env,
   extraTargets = [],
   probes = [],
@@ -368,7 +682,7 @@ const prometheusConfFactory = ({
   clusterDomain,
   scrapeInterval = UNDERPOST_MONITORING.scrapeInterval,
 } = {}) => {
-  const { prometheus, alertmanager, blackbox, envoy, nodeExporter } = UNDERPOST_MONITORING;
+  const { prometheus, alertmanager, blackbox, nodeExporter } = UNDERPOST_MONITORING;
 
   const extraJob =
     extraTargets.length > 0
@@ -379,8 +693,8 @@ const prometheusConfFactory = ({
       - targets: ${yamlList([...new Set(extraTargets)])}`
       : '';
 
-  // Cluster nodes are discovered; the hub is a VPS that discovery cannot see, so
-  // it is scraped across the tunnel at the address the WireGuard events probe.
+  // Cluster nodes are discovered. Discovery cannot see a hub or a hypervisor: each is
+  // scraped across the tunnel at the address the WireGuard events probe.
   // Discovery knows a node's name, not the role the deploy registry gives it, so
   // the role every panel and alert groups by is relabelled on from that registry.
   const roleRelabels = nodeRoles
@@ -407,16 +721,19 @@ const prometheusConfFactory = ({
         target_label: node
       - target_label: underpost_role
         replacement: 'cluster'${roleRelabels}`,
-    ...(hostTargets.length > 0
-      ? [
-          `
-  - job_name: '${nodeExporter.name}-hub'
-    static_configs:
-      - targets: ${yamlList(hostTargets.map((target) => `${target}:${nodeExporter.port}`))}
+    ...[...Map.groupBy(hostTargets, ({ role }) => role)].map(
+      ([role, targets]) => `
+  - job_name: '${nodeExporter.name}-${role}'
+    static_configs:${targets
+      .map(
+        ({ nodeName, address }) => `
+      - targets: ['${address}:${nodeExporter.port}']
         labels:
-          underpost_role: 'hub'`,
-        ]
-      : []),
+          node: '${nodeName || address}'
+          underpost_role: '${role}'`,
+      )
+      .join('')}`,
+    ),
   ];
 
   const probeJobs = probeGroupsFactory(probes).map(
@@ -460,34 +777,30 @@ scrape_configs:
   - job_name: '${prometheus.name}'
     static_configs:
       - targets: ['127.0.0.1:${prometheus.port}']
-
-  - job_name: 'envoy-gateway'
-    metrics_path: ${envoy.metricsPath}
-    kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names: ['${envoyNamespace}']
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
-        regex: envoy
-        action: keep
-      - source_labels: [__meta_kubernetes_pod_ip]
-        target_label: __address__
-        replacement: '\$1:${envoy.metricsPort}'
-      - source_labels: [__meta_kubernetes_pod_name]
-        target_label: pod
-      - source_labels: [__meta_kubernetes_namespace]
-        target_label: namespace
-    metric_relabel_configs:
-      # Envoy truncates a cluster name at its first hyphen when it extracts the
-      # tag, so every www-* HTTPRoute reports as httproute/default/www. The
-      # samples arrive already indistinguishable, no relabeling can separate
-      # them, and Prometheus drops the scrape's worth of them as duplicates with
-      # the same timestamp. Nothing reads this socket-match counter, so it goes.
-      - source_labels: [__name__]
-        regex: envoy_cluster_total_match_count
-        action: drop
-${[...runtimeScrapeJobsFactory(workloads, env), extraJob, ...hostJobs, ...probeJobs].filter(Boolean).join('\n')}
+${[
+  envoyScrapeJobFactory(envoyNamespace),
+  ...runtimeScrapeJobsFactory(
+    workloads.filter(({ clusterId }) => !clusterId),
+    env,
+  ),
+  ...clusters.flatMap((cluster) => [
+    envoyScrapeJobFactory(cluster.envoyNamespace, cluster),
+    ...runtimeScrapeJobsFactory(
+      workloads.filter(({ clusterId }) => clusterId === cluster.id),
+      env,
+      cluster,
+    ),
+    vmScrapeJobFactory(cluster),
+    kubeletScrapeJobFactory(cluster),
+    k3sScrapeJobFactory(cluster),
+    ...cluster.hypervisors.map((host) => lxdScrapeJobFactory({ ...host, clusterId: cluster.id })),
+  ]),
+  extraJob,
+  ...hostJobs,
+  ...probeJobs,
+]
+  .filter(Boolean)
+  .join('\n')}
 `;
 };
 
@@ -646,6 +959,7 @@ const dispatcherReportFactory = (service, webhook) =>
  * @param {string} params.host - Machine that ran the sync.
  * @param {string[]} [params.deployIds] - Scraped deploys.
  * @param {number} [params.scrapeTargets] - Scraped workloads and extra targets.
+ * @param {Record<string, string>} [params.clusters] - The state of the access to each further cluster, by cluster id.
  * @param {string[]} [params.events] - Provisioned event ids.
  * @param {string} [params.revision] - Engine commit of the checkout that synced.
  * @param {string} [params.dispatcher] - What the sync did to the dispatcher.
@@ -659,6 +973,7 @@ const observabilitySyncNoticeFactory = ({
   host,
   deployIds = [],
   scrapeTargets = 0,
+  clusters = {},
   events = [],
   revision = '',
   dispatcher = '',
@@ -676,6 +991,7 @@ const observabilitySyncNoticeFactory = ({
       `dispatcher:     ${dispatcher || '(not checked)'}`,
       `deploys:        ${deployIds.join(', ') || '(none)'}`,
       `scrape targets: ${scrapeTargets}`,
+      ...Object.entries(clusters).map(([id, state]) => `cluster:        ${id}, ${state}`),
       `events:         ${events.join(', ') || '(none)'}`,
       grafanaUrl ? `grafana:        ${grafanaUrl}` : '',
       `timestamp:      ${timestamp}`,
@@ -834,6 +1150,141 @@ spec:
 };
 
 /**
+ * @method kubeletMetricsManifestFactory
+ * @description The bridge between Prometheus and the kubelets of a further cluster.
+ *
+ * Only the kubelet has the container metrics. The API gives a path to it with the right `nodes/proxy`, which also runs
+ * commands in the pods. The account of this bridge reads metrics only, and the bridge serves one path.
+ * @param {object} params
+ * @param {string} params.namespace - Namespace of the bridge.
+ * @returns {string} Multi-document YAML.
+ * @memberof UnderpostMonitoring
+ */
+const kubeletMetricsManifestFactory = ({ namespace }) => {
+  const { name, port, kubeletPort, path } = UNDERPOST_MONITORING.kubeletMetrics;
+  const labels = `
+  labels:
+    app: ${name}`;
+  // The entrypoint of the image replaces each `${...}` with the environment of the container.
+  const site = `server {
+  listen ${port};
+  access_log off;
+  location = ${path} {
+    limit_except GET { deny all; }
+    proxy_pass https://\${HOST_IP}:${kubeletPort};
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_set_header Authorization "Bearer \${KUBELET_TOKEN}";
+    proxy_ssl_verify on;
+    proxy_ssl_name \${NODE_NAME};
+    proxy_ssl_trusted_certificate /var/run/secrets/kubernetes.io/serviceaccount/ca.crt;
+  }
+  location / { return 404; }
+}`;
+  return `---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${name}
+  namespace: ${namespace}${labels}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${name}
+  namespace: ${namespace}${labels}
+  annotations:
+    kubernetes.io/service-account.name: ${name}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${name}${labels}
+rules:
+  - apiGroups: ['']
+    resources: ['nodes/metrics']
+    verbs: ['get']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ${name}${labels}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${name}
+subjects:
+  - kind: ServiceAccount
+    name: ${name}
+    namespace: ${namespace}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${name}
+  namespace: ${namespace}${labels}
+data:
+  default.conf.template: |
+${indentBlock(site, 4)}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ${name}
+  namespace: ${namespace}${labels}
+spec:
+  selector:
+    matchLabels:
+      app: ${name}
+  template:
+    metadata:
+      labels:
+        app: ${name}
+      annotations:
+        underpost.net/site: '${crypto.createHash('sha256').update(site).digest('hex').slice(0, 12)}'
+    spec:
+      serviceAccountName: ${name}
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: ${name}
+          image: ${nginxImageFactory()}
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: KUBELET_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ${name}
+                  key: token
+          ports:
+            - name: metrics
+              containerPort: ${port}
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: site
+              mountPath: /etc/nginx/templates
+              readOnly: true
+      volumes:
+        - name: site
+          configMap:
+            name: ${name}
+`;
+};
+
+/**
  * @method nodeExporterServiceFactory
  * @description Renders the same host collector as a systemd unit, for a machine
  * the cluster cannot schedule a pod onto.
@@ -893,10 +1344,11 @@ const nodeExporterServiceFactory = ({ host, interfaceName = 'wg0' }) => {
  * @param {object} params
  * @param {string} params.host - Tunnel address the collector binds.
  * @param {string} [params.interfaceName='wg0'] - Tunnel interface carrying that address.
+ * @param {string} [params.tunnelCidr] - The network that may open the port of the collector.
  * @returns {string} Command to execute on the target host.
  * @memberof UnderpostMonitoring
  */
-const nodeExporterServiceScriptFactory = ({ host, interfaceName = 'wg0' }) => {
+const nodeExporterServiceScriptFactory = ({ host, interfaceName = 'wg0', tunnelCidr = UNDERPOST_EDGE.tunnelCidr }) => {
   const { nodeExporter } = UNDERPOST_MONITORING;
   const lifecycle = systemdServiceCommandsFactory({
     changed: true,
@@ -929,6 +1381,12 @@ fi
 sudo tee ${nodeExporter.unitPath} >/dev/null <<'UNIT'
 ${nodeExporterServiceFactory({ host, interfaceName })}UNIT
 ${lifecycle.join('\n')}
+# The trusted zone of firewalld holds the tunnel of a hub, and not the one of a hypervisor.
+if systemctl is-active --quiet firewalld && ! sudo firewall-cmd --quiet --zone=trusted --query-interface=${interfaceName}; then
+  RULE='rule family="ipv4" source address="${tunnelCidr}" port port="${nodeExporter.port}" protocol="tcp" accept'
+  sudo firewall-cmd --quiet --add-rich-rule="$RULE"
+  sudo firewall-cmd --quiet --permanent --add-rich-rule="$RULE"
+fi
 systemctl is-active --quiet ${nodeExporter.serviceName}
 `;
 
@@ -989,7 +1447,7 @@ const seriesColorOverride = (name, color) => ({
 });
 
 /** Series identity every host panel groups and labels by. */
-const NODE_LEGEND = '{{instance}} ({{underpost_role}})';
+const NODE_LEGEND = '{{node}} ({{underpost_role}})';
 
 /** Re-units one query of a panel and moves it to the opposite axis. */
 const secondaryAxisOverride = (refId, unit) => ({
@@ -2067,11 +2525,8 @@ spec:
  * @method nodeMetricsDashboardFactory
  * @description The host-metrics dashboard.
  *
- * Every panel is grouped by `instance`, which for a discovered node is its
- * InternalIP and for the hub its tunnel address — the same identity the node
- * events resolve a repair target from, so a spike here names a machine an
- * operator can act on, and legends carry the `underpost_role` Prometheus
- * relabels onto it so hub, control and worker are told apart at a glance.
+ * Every panel names a machine by its `node`: a node of a cluster, a VM of a hypervisor, a hub or a hypervisor. Legends
+ * carry the `underpost_role` that Prometheus relabels onto it, so the roles are told apart at a glance.
  * @returns {string} Dashboard JSON.
  * @memberof UnderpostMonitoring
  */
@@ -2094,8 +2549,7 @@ const nodeMetricsDashboardFactory = () => {
           gridPos: { h: 8, w: 12, x: 0, y: 0 },
           targets: [
             {
-              expr:
-                '100 - (avg by (instance, underpost_role) ' + '(rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100)',
+              expr: '100 - (avg by (node, underpost_role) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100)',
               legendFormat: NODE_LEGEND,
             },
           ],
@@ -2158,6 +2612,260 @@ const nodeMetricsDashboardFactory = () => {
           ],
         }),
       ],
+    },
+    null,
+    2,
+  )}\n`;
+};
+
+/**
+ * @method k3sVmsDashboardFactory
+ * @description The dashboard of the K3s VMs of all hypervisors: the VMs as LXD reads them, the containers as the
+ * kubelets read them, and the control plane as the API of each cluster gives it.
+ * @returns {string} Dashboard JSON.
+ * @memberof UnderpostMonitoring
+ */
+const k3sVmsDashboardFactory = () => {
+  const { kubeletMetrics, k3s, lxd, nodeExporter } = UNDERPOST_MONITORING;
+  const VM = 'cluster=~"$cluster",hypervisor=~"$hypervisor",node=~"$node"';
+  const LXD = `job="${lxd.name}",${VM}`;
+  const HOST = `job="${nodeExporter.name}-hypervisor",node=~"$hypervisor"`;
+  const API = `job="${k3s.name}",cluster=~"$cluster"`;
+  // The empty container is the sum of a pod, and POD is its sandbox.
+  const POD = `job="${kubeletMetrics.name}",${VM},namespace=~"$namespace",container!~"|POD"`;
+  const POD_LEGEND = '{{namespace}} · {{pod}}';
+  const latency = (quantile) =>
+    `histogram_quantile(${quantile}, sum by (le) (rate(apiserver_request_duration_seconds_bucket{${API}}[5m])))`;
+  /** The bytes of a VM each second, in one direction. */
+  const flow = (metric, ...matchers) => `sum by (node) (rate(${metric}{${[LXD, ...matchers].join(',')}}[2m]))`;
+  const panels = [
+    availabilityStatPanel({
+      id: 1,
+      title: 'Metric sources',
+      description:
+        'One card for each source. A missing LXD card: run `baremetal <hypervisor> --cluster-access <control node>`.',
+      gridPos: { h: 5, w: 24, x: 0, y: 0 },
+      targets: [
+        {
+          expr: `up{cluster=~"$cluster",job=~"${[lxd.name, k3s.name, kubeletMetrics.name, nodeExporter.name].join('|')}"}`,
+          legendFormat: '{{job}} · {{cluster}} {{node}}',
+          instant: true,
+        },
+      ],
+    }),
+    rowPanel({ id: 2, title: 'Hypervisor and LXD VMs', y: 5 }),
+    timeSeriesPanel({
+      id: 3,
+      title: 'CPU',
+      unit: 'percent',
+      gridPos: { h: 8, w: 12, x: 0, y: 6 },
+      targets: [
+        {
+          expr: `100 * (1 - avg by (node) (rate(lxd_cpu_seconds_total{${LXD},mode="idle"}[2m])))`,
+          legendFormat: '{{node}}',
+        },
+        {
+          expr: `100 * (1 - avg by (node) (rate(node_cpu_seconds_total{${HOST},mode="idle"}[2m])))`,
+          legendFormat: '{{node}} (hypervisor)',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 4,
+      title: 'Memory against the limit',
+      unit: 'percent',
+      gridPos: { h: 8, w: 12, x: 12, y: 6 },
+      targets: [
+        {
+          expr: `100 * (1 - lxd_memory_MemAvailable_bytes{${LXD}} / lxd_memory_MemTotal_bytes{${LXD}})`,
+          legendFormat: '{{node}}',
+        },
+        {
+          expr: `100 * (1 - node_memory_MemAvailable_bytes{${HOST}} / node_memory_MemTotal_bytes{${HOST}})`,
+          legendFormat: '{{node}} (hypervisor)',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 5,
+      title: 'Network (RX/TX)',
+      unit: 'binBps',
+      gridPos: { h: 8, w: 8, x: 0, y: 14 },
+      targets: [
+        {
+          expr: flow('lxd_network_receive_bytes_total', nodeExporter.networkDeviceSelector),
+          legendFormat: '{{node}} rx',
+        },
+        {
+          expr: flow('lxd_network_transmit_bytes_total', nodeExporter.networkDeviceSelector),
+          legendFormat: '{{node}} tx',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 6,
+      title: 'Disk I/O',
+      unit: 'binBps',
+      gridPos: { h: 8, w: 8, x: 8, y: 14 },
+      targets: [
+        { expr: flow('lxd_disk_read_bytes_total'), legendFormat: '{{node}} read' },
+        { expr: flow('lxd_disk_written_bytes_total'), legendFormat: '{{node}} write' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 7,
+      title: 'Root filesystem',
+      unit: 'percent',
+      gridPos: { h: 8, w: 8, x: 16, y: 14 },
+      targets: [
+        {
+          expr:
+            `100 * (1 - lxd_filesystem_avail_bytes{${LXD},mountpoint="/"} / ` +
+            `lxd_filesystem_size_bytes{${LXD},mountpoint="/"})`,
+          legendFormat: '{{node}}',
+        },
+      ],
+    }),
+    rowPanel({ id: 8, title: 'K3s workloads', y: 22 }),
+    timeSeriesPanel({
+      id: 9,
+      title: 'Pod CPU and its limit (cores)',
+      gridPos: { h: 8, w: 12, x: 0, y: 23 },
+      targets: [
+        {
+          expr: `topk(10, sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{${POD}}[5m])))`,
+          legendFormat: POD_LEGEND,
+        },
+        {
+          expr: `sum by (namespace, pod) (container_spec_cpu_quota{${POD}} / container_spec_cpu_period{${POD}})`,
+          legendFormat: `${POD_LEGEND} limit`,
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 10,
+      title: 'Pod memory',
+      unit: 'bytes',
+      gridPos: { h: 8, w: 12, x: 12, y: 23 },
+      targets: [
+        {
+          expr: `topk(10, sum by (namespace, pod) (container_memory_working_set_bytes{${POD}}))`,
+          legendFormat: POD_LEGEND,
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 11,
+      title: 'Container memory against its limit',
+      unit: 'percent',
+      gridPos: { h: 8, w: 12, x: 0, y: 31 },
+      targets: [
+        {
+          // A container with no limit reports 0.
+          expr:
+            `100 * max by (namespace, pod, container) (container_memory_working_set_bytes{${POD}} / ` +
+            `(container_spec_memory_limit_bytes{${POD}} > 0))`,
+          legendFormat: `${POD_LEGEND} · {{container}}`,
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 12,
+      title: 'Container restarts and OOM kills in one hour',
+      gridPos: { h: 8, w: 12, x: 12, y: 31 },
+      targets: [
+        {
+          expr:
+            'sum by (namespace, pod) (changes(' +
+            `max by (namespace, pod, container) (container_start_time_seconds{${POD}})[1h:1m]))`,
+          legendFormat: POD_LEGEND,
+        },
+        {
+          expr: `increase(node_vmstat_oom_kill{job="${nodeExporter.name}",${VM}}[1h])`,
+          legendFormat: '{{node}} OOM kills',
+        },
+      ],
+    }),
+    rowPanel({ id: 13, title: 'K3s API and control plane', y: 39 }),
+    timeSeriesPanel({
+      id: 14,
+      title: 'API latency',
+      unit: 's',
+      gridPos: { h: 8, w: 12, x: 0, y: 40 },
+      targets: [
+        { expr: latency(0.95), legendFormat: 'p95' },
+        { expr: latency(0.99), legendFormat: 'p99' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 15,
+      title: 'API requests and server errors',
+      unit: 'reqps',
+      gridPos: { h: 8, w: 12, x: 12, y: 40 },
+      overrides: [seriesColorOverride('5xx', 'red')],
+      targets: [
+        { expr: `sum(rate(apiserver_request_total{${API}}[5m]))`, legendFormat: 'requests' },
+        { expr: `sum(rate(apiserver_request_total{${API},code=~"5.."}[5m])) or vector(0)`, legendFormat: '5xx' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 16,
+      title: 'Scheduler and controller queues',
+      gridPos: { h: 8, w: 12, x: 0, y: 48 },
+      targets: [
+        { expr: `sum by (queue) (scheduler_pending_pods{${API}})`, legendFormat: 'pending pods · {{queue}}' },
+        { expr: `sum(workqueue_depth{${API}})`, legendFormat: 'controller work items' },
+      ],
+    }),
+    statPanel({
+      id: 17,
+      title: 'Datastore size',
+      unit: 'bytes',
+      gridPos: { h: 8, w: 6, x: 12, y: 48 },
+      targets: [{ expr: `sum by (cluster) (apiserver_storage_size_bytes{${API}})`, legendFormat: '{{cluster}}' }],
+    }),
+    statPanel({
+      id: 18,
+      title: 'First certificate to expire',
+      unit: 's',
+      gridPos: { h: 8, w: 6, x: 18, y: 48 },
+      targets: [{ expr: `min by (cluster) (k3s_certificate_expiration_seconds{${API}})`, legendFormat: '{{cluster}}' }],
+    }),
+  ];
+  return `${JSON.stringify(
+    {
+      uid: 'underpost-k3s-vms',
+      title: 'Underpost · K3s VMs',
+      tags: ['underpost', 'k3s', 'lxd'],
+      timezone: 'browser',
+      schemaVersion: 39,
+      refresh: '1m',
+      time: { from: 'now-6h', to: 'now' },
+      templating: {
+        list: [
+          dashboardVariableFactory({
+            name: 'cluster',
+            label: 'Cluster',
+            query: `label_values(up{job="${k3s.name}"}, cluster)`,
+          }),
+          dashboardVariableFactory({
+            name: 'hypervisor',
+            label: 'Hypervisor',
+            query: 'label_values(up{cluster=~"$cluster",underpost_role="vm"}, hypervisor)',
+          }),
+          dashboardVariableFactory({
+            name: 'node',
+            label: 'VM',
+            query: 'label_values(up{hypervisor=~"$hypervisor",underpost_role="vm"}, node)',
+          }),
+          dashboardVariableFactory({
+            name: 'namespace',
+            label: 'Namespace',
+            query: `label_values(container_start_time_seconds{${VM}}, namespace)`,
+          }),
+        ],
+      },
+      panels,
     },
     null,
     2,
@@ -2317,10 +3025,131 @@ ${indentBlock(eventsDashboardFactory(events), 4)}
 ${indentBlock(expressDashboardFactory(), 4)}
   underpost-static.json: |
 ${indentBlock(staticDashboardFactory(), 4)}
+  underpost-k3s-vms.json: |
+${indentBlock(k3sVmsDashboardFactory(), 4)}
   underpost-node-metrics.json: |
 ${indentBlock(nodeMetricsDashboardFactory(), 4)}
 `;
 };
+
+/**
+ * @method scrapeAccessManifestFactory
+ * @description What a further cluster runs for the stack: the host collector and the kubelet bridge of its nodes, and
+ * the account that Prometheus uses. The account reads the metrics of the API, lists the pods of the scraped namespaces
+ * and reads them through the API, and nothing else.
+ * @param {object} params
+ * @param {string} params.namespace - Namespace of the collector and the account in that cluster.
+ * @param {string[]} params.scraped - The namespaces that Prometheus scrapes there.
+ * @returns {string} Multi-document YAML.
+ * @memberof UnderpostMonitoring
+ */
+const scrapeAccessManifestFactory = ({ namespace, scraped }) => {
+  const { prometheus } = UNDERPOST_MONITORING;
+  return `${nodeExporterManifestFactory({ namespace })}${kubeletMetricsManifestFactory({ namespace })}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${prometheus.name}
+  namespace: ${namespace}
+  labels:
+    app: ${prometheus.name}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${prometheus.scrapeTokenSecretName}
+  namespace: ${namespace}
+  labels:
+    app: ${prometheus.name}
+  annotations:
+    kubernetes.io/service-account.name: ${prometheus.name}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${prometheus.name}
+  labels:
+    app: ${prometheus.name}
+rules:
+  - apiGroups: ['']
+    resources: ['pods']
+    verbs: ['get', 'list', 'watch']
+  - apiGroups: ['']
+    resources: ['pods/proxy']
+    verbs: ['get']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ${prometheus.name}-api
+  labels:
+    app: ${prometheus.name}
+rules:
+  - nonResourceURLs: ['${UNDERPOST_MONITORING.k3s.path}']
+    verbs: ['get']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ${prometheus.name}-api
+  labels:
+    app: ${prometheus.name}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${prometheus.name}-api
+subjects:
+  - kind: ServiceAccount
+    name: ${prometheus.name}
+    namespace: ${namespace}
+${[...new Set(scraped)]
+  .map(
+    (target) => `---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ${prometheus.name}
+  namespace: ${target}
+  labels:
+    app: ${prometheus.name}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ${prometheus.name}
+subjects:
+  - kind: ServiceAccount
+    name: ${prometheus.name}
+    namespace: ${namespace}`,
+  )
+  .join('\n')}
+`;
+};
+
+/**
+ * @method clusterTokensSecretFactory
+ * @description Renders the Secret with the credentials of each further cluster and its hypervisors, which Prometheus
+ * mounts.
+ * @param {object} params
+ * @param {Record<string, string>} params.tokens - Base64 values: the token of each cluster, by cluster id, and the
+ *   entries of {@link lxdAccessKeysFactory}.
+ * @param {string} [params.namespace] - Namespace holding the stack.
+ * @returns {string} Secret manifest.
+ * @memberof UnderpostMonitoring
+ */
+const clusterTokensSecretFactory = ({ tokens, namespace = 'default' }) =>
+  JSON.stringify({
+    apiVersion: 'v1',
+    kind: 'Secret',
+    metadata: {
+      name: UNDERPOST_MONITORING.prometheus.clusterTokensSecretName,
+      namespace,
+      labels: { app: UNDERPOST_MONITORING.prometheus.name },
+    },
+    type: 'Opaque',
+    data: tokens,
+  });
 
 /**
  * @method webhookSecretFactory
@@ -2358,6 +3187,7 @@ export {
   alertRulesFactory,
   alertmanagerConfFactory,
   blackboxConfFactory,
+  clusterTokensSecretFactory,
   deployedEventIdsFactory,
   dispatcherReportFactory,
   envoyDashboardFactory,
@@ -2377,9 +3207,12 @@ export {
   grafanaResetPlanFactory,
   grafanaStorageResetRequiredFactory,
   grafanaDatasourcesFactory,
+  k3sVmsDashboardFactory,
+  lxdAccessKeysFactory,
   monitoringConfigFactory,
   probeGroupsFactory,
   prometheusConfFactory,
+  scrapeAccessManifestFactory,
   scrapeDeployListFactory,
   servedRuntimesFactory,
   serviceDnsFactory,

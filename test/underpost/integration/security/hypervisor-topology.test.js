@@ -384,7 +384,7 @@ describe('the cleanup and the MAAS view of a hypervisor', () => {
     expect(await around(async () => 'done')).toBe('done');
     expect(trace.splice(0)).toEqual([register, 'vm-host-refresh']);
     expect(requests.at(-1)).toBe('hv-0 maas-access');
-    expect(world.maasAccess).toEqual({ certificate, controller: '192.0.2.2', address: HOSTS['hv-0'] });
+    expect(world.readers).toEqual({ maas: { certificate, source: '192.0.2.2', address: HOSTS['hv-0'] } });
     expect(lines).toEqual(['MAAS has the VM host hv-0, with the VMs: k3s-control (Deployed)']);
     const failed = around(async () => {
       throw new Error('the VM does not start');
@@ -395,6 +395,18 @@ describe('the cleanup and the MAAS view of a hypervisor', () => {
     expect(await around(async () => 'done')).toBe('done');
     expect(trace).toEqual([register]);
     expect(lines.at(-1)).toMatch(/not converged, the next run tries again: no answer/);
+  });
+
+  it('gives Prometheus the metrics of a host, and gives back the certificate that proves the host', async () => {
+    const certificate = '-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n';
+    const access = { certificate, address: '192.0.2.5' };
+    await expect(requestTo('hv-0', '')('metrics-access', access)).rejects.toThrow(/holds no topology plan/);
+    await bootstrap();
+    expect(await requestTo('hv-0', '')('metrics-access', access)).toMatchObject({ authority: 'certificate of hv-0' });
+    expect(world.readers.prometheus).toEqual({ certificate, source: '192.0.2.5', address: HOSTS['hv-0'] });
+    const request = { stage: 'metrics-access', nodeId: 'hv-0', planId: '', ...access };
+    expect(EXECUTOR_ACTIONS.hypervisor.args(request)).toEqual([]);
+    expect(EXECUTOR_ACTIONS.hypervisor.args({ ...request, certificate: 'key' }).join()).toMatch(/no PEM certificate/);
   });
 
   it('refuses a VM with no MAC address for MAAS, and reads the hardware of one VM', async () => {

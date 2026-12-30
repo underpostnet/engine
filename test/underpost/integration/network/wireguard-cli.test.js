@@ -1496,25 +1496,42 @@ describe('edge host provisioning', () => {
 
     // Cluster nodes already run the collector as a DaemonSet pod; a second copy
     // there would bind a port the pod holds.
-    it('provisions the host metrics collector on hubs only', async () => {
+    it('provisions the host metrics collector on hubs and hypervisors only', async () => {
       edgeFixture({ files: HUB_IDENTITY_FILES });
       vi.spyOn(UnderpostEvent.API, 'hubs').mockReturnValue([{ nodeName: 'hub-node', hubHost: HUB_HOST }]);
-      vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([{ nodeName: 'control-node', id: 'control-a' }]);
-      vi.spyOn(UnderpostEvent.API, 'hubTarget').mockReturnValue({ role: 'hub', via: 'local', host: HUB_HOST });
-      vi.spyOn(UnderpostEvent.API, 'spokeTarget').mockReturnValue({ role: 'spoke', via: 'ssh', host: '10.0.0.2' });
+      vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([
+        { nodeName: 'control-node', id: 'control' },
+        { nodeName: 'hypervisor-node', id: 'hypervisor' },
+      ]);
+      vi.spyOn(UnderpostEvent.API, 'hubTarget').mockReturnValue({ role: 'hub', via: 'local', address: '10.0.0.1' });
+      vi.spyOn(UnderpostEvent.API, 'spokeTarget').mockImplementation((id) => ({
+        role: 'spoke',
+        nodeRole: id,
+        via: 'ssh',
+        address: '10.0.0.7',
+      }));
       const run = vi.spyOn(UnderpostEvent.API, 'runCommand').mockResolvedValue({ ok: true });
 
       const result = await UnderpostWireguard.API.nodeExporter({});
 
-      expect(run.mock.calls.length).to.equal(1);
-      expect(result.ok).to.equal(true);
+      expect(result).to.deep.equal({
+        ok: true,
+        nodes: [
+          { nodeName: 'hub-node', via: 'local', ok: true },
+          { nodeName: 'hypervisor-node', via: 'ssh', ok: true },
+        ],
+      });
+      expect(run.mock.calls.map(([argv]) => argv.join(' '))).to.deep.equal([
+        'wireguard --node-exporter --node-exporter-host 10.0.0.1 --interface wg0',
+        'wireguard --node-exporter --node-exporter-host 10.0.0.7 --interface wg0',
+      ]);
     });
 
-    it('refuses to provision the collector when no hub matches', async () => {
+    it('refuses to provision the collector when no hub or hypervisor matches', async () => {
       vi.spyOn(UnderpostEvent.API, 'hubs').mockReturnValue([]);
       vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([{ nodeName: 'control-node', id: 'control-a' }]);
       vi.spyOn(UnderpostEvent.API, 'spokeTarget').mockReturnValue({ role: 'spoke', via: 'ssh', host: '10.0.0.2' });
-      await expect(UnderpostWireguard.API.nodeExporter({})).rejects.toThrow('no hub node');
+      await expect(UnderpostWireguard.API.nodeExporter({})).rejects.toThrow('no hub or hypervisor');
     });
   });
 

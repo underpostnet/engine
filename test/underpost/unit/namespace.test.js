@@ -957,6 +957,10 @@ describe('the cluster target', () => {
       expect(nodesOf('operations', 'dd-lab')).toEqual(['k3s-control']);
       expect(Underpost.namespace.ingressPeers('dd-lab', { path })).toEqual(['k3s-worker']);
       expect(Underpost.namespace.ingressPeers('dd-core', { path })).toBeNull();
+      expect(Underpost.namespace.furtherClusters({ path })).toEqual([
+        { clusterId: 'lxd-a', deployIds: ['dd-lab'], cluster: { fingerprint: K3S, servers: [] } },
+      ]);
+      expect(Underpost.namespace.furtherClusters({ path, environment: 'development' })).toEqual([]);
     });
 
     it('selects the cluster by --context or by the deployments, and refuses one command for two clusters', () => {

@@ -593,8 +593,8 @@ const NFS_ROOT_STAGES = Object.freeze({
 
 /**
  * The stages of a `hypervisor` request on an LXD host: its state, the hardware of a VM, its signed topology plan, the
- * steps of that plan, and the access of the MAAS controller at `address`. The `k3s-*` stages with no plan are of the
- * host of the server VM, which also serves the agents of other hosts.
+ * steps of that plan, and the access of the MAAS controller or of Prometheus at `address`. The `k3s-*` stages with no
+ * plan are of the host of the server VM, which also serves the agents of other hosts.
  */
 const HYPERVISOR_STAGES = Object.freeze({
   status: { fields: [], plan: false, operation: 'hypervisor.read' },
@@ -604,6 +604,7 @@ const HYPERVISOR_STAGES = Object.freeze({
   storage: { fields: [], operation: 'hypervisor.reconcile' },
   network: { fields: [], operation: 'hypervisor.reconcile' },
   'maas-access': { fields: ['certificate', 'address'], plan: false, operation: 'hypervisor.reconcile' },
+  'metrics-access': { fields: ['certificate', 'address'], plan: false, operation: 'hypervisor.reconcile' },
   'vm-remove': { fields: ['vm'], plan: false, operation: 'hypervisor.reconcile' },
   'volume-remove': { fields: ['volume'], plan: false, operation: 'hypervisor.reconcile' },
   'vm-create': { fields: ['vm'], operation: 'hypervisor.reconcile' },

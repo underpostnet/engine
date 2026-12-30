@@ -1711,6 +1711,11 @@ program
     'Regenerates the scrape configuration, alert rules and Alertmanager route from the live deploy configuration ' +
       'and event registry, applies Grafana admin credentials, then reloads or rolls only the affected component.',
   )
+  .option(
+    '--metrics-access <file>',
+    'Stores the access of Prometheus to the LXD metrics of a hypervisor; - reads stdin. baremetal --cluster-access ' +
+      'sends it to the control node, and the next sync of the stack uses it.',
+  )
   .option('--events <event-ids>', 'Comma-separated event ids to provision; empty provisions every registered event.')
   .option(
     '--webhook-url <url>',
@@ -2019,8 +2024,8 @@ const edgeCommandFactory = (name, description) =>
     )
     .option(
       '--node-exporter',
-      'Provisions the host metrics collector as a systemd service on the selected hub nodes, bound to their ' +
-        'tunnel address, so machines outside the cluster report hardware metrics like every cluster node.',
+      'Provisions the host metrics collector as a systemd service on the selected hubs and hypervisors, bound to ' +
+        'their tunnel address, so machines outside the cluster report hardware metrics like every cluster node.',
     )
     .option(
       '--node-exporter-host <address>',
@@ -2805,8 +2810,9 @@ program
   .option(
     '--cluster-access <node>',
     'For a hypervisor, as the root-workstation authority: gives root of this node the administrator access to the K3s ' +
-      'cluster of the hypervisor, over the WireGuard tunnel. The kubeconfig context has the id of the cluster. Run it ' +
-      'again once a year: K3s renews its certificate.',
+      'cluster of the hypervisor, over the WireGuard tunnel. The kubeconfig context has the id of the cluster. The ' +
+      'control node also gets the access of Prometheus to the LXD metrics of the hypervisor. Run it again once a year: ' +
+      'K3s renews its certificate.',
   )
   .option(
     '--topology-remove <names>',

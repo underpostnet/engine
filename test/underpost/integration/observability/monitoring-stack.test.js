@@ -15,6 +15,7 @@ import {
   nodeExporterManifestFactory,
   nodeExporterServiceFactory,
   nodeExporterServiceScriptFactory,
+  k3sVmsDashboardFactory,
   nodeMetricsDashboardFactory,
   alertmanagerConfFactory,
   blackboxConfFactory,
@@ -31,6 +32,7 @@ import {
   monitoringConfigFactory,
   probeGroupsFactory,
   prometheusConfFactory,
+  scrapeAccessManifestFactory,
   scrapeDeployListFactory,
   servedRuntimesFactory,
   serviceDnsFactory,
@@ -204,6 +206,137 @@ describe('prometheusConfFactory', () => {
   });
 });
 
+describe('the scrape of a further cluster', () => {
+  const cluster = {
+    id: 'lxd-a',
+    host: '10.0.0.8:6443',
+    serverName: '10.251.1.10',
+    ca: 'CERT\nLINE\n',
+    namespace: 'obs-vm',
+    envoyNamespace: 'envoy-vm',
+    machines: [
+      { id: 'vm-a', hypervisor: 'hv-0' },
+      { id: 'vm-b', hypervisor: 'hv-1' },
+    ],
+    hypervisors: [{ nodeId: 'hv-0', project: 'vms', endpoint: '192.0.2.20:8443', serverName: 'lxd-host' }],
+  };
+  const conf = prometheusConfFactory({
+    workloads: [
+      { runtime: 'express', deployId: 'dd-core', namespace: 'apps' },
+      { runtime: 'express', deployId: 'dd-lab', namespace: 'apps', clusterId: 'lxd-a' },
+    ],
+    clusters: [cluster],
+    env: 'production',
+    envoyNamespace: 'envoy',
+  });
+  const job = (name) => conf.split('\n\n').find((block) => block.includes(`job_name: '${name}'`));
+
+  it('keeps the deployments of each cluster in the jobs of that cluster', () => {
+    expect(job('underpost-express')).to.include("regex: '(?:dd-core)-production'");
+    expect(job('underpost-express')).to.not.include('api_server');
+    expect(job('underpost-express-lxd-a')).to.include("regex: '(?:dd-lab)-production'");
+  });
+
+  it('discovers and reads the pods through the API of the cluster, with its token and its certificate', () => {
+    for (const [name, namespace] of [
+      ['envoy-gateway-lxd-a', 'envoy-vm'],
+      ['underpost-express-lxd-a', 'apps'],
+      ['node-exporter-lxd-a', 'obs-vm'],
+      ['kubelet-metrics-lxd-a', 'obs-vm'],
+    ]) {
+      const block = job(name);
+      expect(block, name).to.include("api_server: 'https://10.0.0.8:6443'");
+      expect(block, name).to.include(`names: ['${namespace}']`);
+      expect(block.split('credentials_file: /etc/prometheus/clusters/lxd-a').length, name).to.equal(3);
+      expect(block, name).to.include('server_name: 10.251.1.10');
+      expect(block, name).to.include('ca: "CERT\\nLINE\\n"');
+      expect(block, name).to.include("replacement: '/api/v1/namespaces/$1/pods/$2:$3/proxy$4'");
+    }
+  });
+
+  it('keeps the job and the instance of a direct target, and names the cluster', () => {
+    const block = job('node-exporter-lxd-a');
+    expect(block).to.include("target_label: job\n        replacement: 'node-exporter'");
+    expect(block).to.include("target_label: cluster\n        replacement: 'lxd-a'");
+    expect(block).to.include("target_label: underpost_role\n        replacement: 'vm'");
+    expect(block.indexOf('target_label: instance')).to.be.below(block.indexOf('target_label: __metrics_path__'));
+    expect(block.indexOf('target_label: __metrics_path__')).to.be.below(block.indexOf("replacement: '10.0.0.8:6443'"));
+  });
+
+  it('names the VM and its hypervisor on each series of a VM', () => {
+    for (const name of ['node-exporter-lxd-a', 'kubelet-metrics-lxd-a']) {
+      const block = job(name);
+      expect(block, name).to.include('__meta_kubernetes_pod_node_name]\n        target_label: node');
+      for (const [vm, hypervisor] of [
+        ['vm-a', 'hv-0'],
+        ['vm-b', 'hv-1'],
+      ])
+        expect(block, name).to.include(
+          `regex: '${vm}'\n        target_label: hypervisor\n        replacement: '${hypervisor}'`,
+        );
+    }
+    expect(job('lxd-hv-0')).to.include("source_labels: [name]\n        regex: '(.+)'\n        target_label: node");
+  });
+
+  it('reads the VMs from the LXD host with the identity of Prometheus, and one project of it', () => {
+    const block = job('lxd-hv-0');
+    for (const part of [
+      "targets: ['192.0.2.20:8443']",
+      "project: ['vms']",
+      'cert_file: /etc/prometheus/clusters/hv-0.crt',
+      'key_file: /etc/prometheus/clusters/hv-0.key',
+      'ca_file: /etc/prometheus/clusters/hv-0.ca',
+      'server_name: lxd-host',
+      "hypervisor: 'hv-0'",
+    ])
+      expect(block, part).to.include(part);
+    expect(conf).to.not.include('insecure_skip_verify');
+    expect(conf).to.not.include("job_name: 'lxd-hv-1'");
+  });
+
+  it('keeps only the metrics that it names of the sources with thousands of series', () => {
+    for (const [name, metrics] of [
+      ['lxd-hv-0', UNDERPOST_MONITORING.lxd.metrics],
+      ['k3s-lxd-a', UNDERPOST_MONITORING.k3s.metrics],
+      ['kubelet-metrics-lxd-a', UNDERPOST_MONITORING.kubeletMetrics.metrics],
+    ])
+      expect(job(name), name).to.include(`regex: '${metrics.join('|')}'\n        action: keep`);
+  });
+
+  it('gives Prometheus there only the pods of the scraped namespaces and the metrics of the API', () => {
+    const manifest = scrapeAccessManifestFactory({ namespace: 'obs-vm', scraped: ['obs-vm', 'apps', 'apps'] });
+    const rolesOf = (account) =>
+      docs(manifest)
+        .filter((doc) => /\nkind: ClusterRole\n/.test(doc) && doc.includes(`app: ${account}\n`))
+        .flatMap((doc) => doc.match(/(nonResourceURLs|resources|verbs): .*/g));
+    expect(rolesOf('prometheus')).to.deep.equal([
+      "resources: ['pods']",
+      "verbs: ['get', 'list', 'watch']",
+      "resources: ['pods/proxy']",
+      "verbs: ['get']",
+      "nonResourceURLs: ['/metrics']",
+      "verbs: ['get']",
+    ]);
+    expect(rolesOf('kubelet-metrics')).to.deep.equal(["resources: ['nodes/metrics']", "verbs: ['get']"]);
+    expect(manifest).to.not.include('nodes/proxy');
+    expect(manifest.match(/^kind: RoleBinding$/gm)).to.have.lengthOf(2);
+  });
+
+  it('gives one path of the kubelet to Prometheus, and verifies the kubelet by the name of its node', () => {
+    const site = kind(scrapeAccessManifestFactory({ namespace: 'obs-vm', scraped: ['obs-vm'] }), 'ConfigMap');
+    expect(site.match(/location .*/g)).to.deep.equal(['location = /metrics/cadvisor {', 'location / { return 404; }']);
+    expect(site).to.include('proxy_ssl_verify on;');
+    expect(site).to.include('proxy_ssl_name ${NODE_NAME};');
+  });
+
+  it('mounts the tokens where the jobs read them', () => {
+    const { clusterTokensSecretName, clusterTokensPath } = UNDERPOST_MONITORING.prometheus;
+    const deployment = fs.readFileSync('packages/underpost-cli/manifests/prometheus/deployment.yaml', 'utf8');
+    expect(deployment).to.include(`mountPath: ${clusterTokensPath}/\n`);
+    expect(deployment).to.include(`secretName: ${clusterTokensSecretName}\n            optional: true`);
+  });
+});
+
 describe('alertRulesFactory', () => {
   const events = [
     {
@@ -335,6 +468,7 @@ describe('observabilitySyncNoticeFactory', () => {
       host: 'control-node',
       deployIds: ['dd-core', 'dd-test'],
       scrapeTargets: 15,
+      clusters: { 'lxd-a': 'connected' },
       events: ['wireguard-spoke-down'],
       revision: 'abc123',
       dispatcher: 'restarted, on this revision',
@@ -349,6 +483,7 @@ describe('observabilitySyncNoticeFactory', () => {
       'dispatcher:     restarted, on this revision',
       'deploys:        dd-core, dd-test',
       'scrape targets: 15',
+      'cluster:        lxd-a, connected',
       'events:         wireguard-spoke-down',
       'timestamp:      2026-12-04T00:00:00.000Z',
     ]);
@@ -635,6 +770,7 @@ describe('grafana dashboards', () => {
     eventsDashboardFactory(),
     expressDashboardFactory(),
     staticDashboardFactory(),
+    k3sVmsDashboardFactory(),
     nodeMetricsDashboardFactory(),
   ];
 
@@ -995,12 +1131,12 @@ describe('nodeMetricsDashboardFactory', () => {
       ]);
   });
 
-  it('names the role beside the host in every per-node legend', () => {
+  it('names the machine and its role in every per-node legend', () => {
     const perNode = dashboard.panels.filter((panel) => panel.targets.some((target) => target.expr.includes('node_')));
     expect(perNode).to.have.lengthOf(4);
     for (const panel of perNode)
       for (const target of panel.targets)
-        expect(target.legendFormat, panel.title).to.include('{{instance}} ({{underpost_role}})');
+        expect(target.legendFormat, panel.title).to.include('{{node}} ({{underpost_role}})');
   });
 
   it('measures whatever a host calls its interface, the hub included', () => {
@@ -1009,6 +1145,49 @@ describe('nodeMetricsDashboardFactory', () => {
       expect(target.expr).to.include('device!~');
       expect(target.expr).to.not.include('enp.*');
     }
+  });
+});
+
+describe('k3sVmsDashboardFactory', () => {
+  const { panels, templating } = JSON.parse(k3sVmsDashboardFactory());
+  const { lxd, k3s, kubeletMetrics, nodeExporter } = UNDERPOST_MONITORING;
+  const queries = panels.flatMap(({ title, targets = [] }) => targets.map(({ expr }) => ({ title, expr })));
+
+  it('has one row for each layer', () => {
+    expect(panels.filter(({ type }) => type === 'row').map(({ title }) => title)).to.deep.equal([
+      'Hypervisor and LXD VMs',
+      'K3s workloads',
+      'K3s API and control plane',
+    ]);
+    expect(templating.list.map(({ name }) => name)).to.deep.equal(['cluster', 'hypervisor', 'node', 'namespace']);
+  });
+
+  it('reads only metrics that a scrape job keeps', () => {
+    for (const { name, metrics } of [lxd, k3s, kubeletMetrics]) {
+      const kept = new RegExp(`^(${metrics.join('|')})$`);
+      const read = queries
+        .filter(({ expr }) => expr.includes(`job="${name}"`))
+        .flatMap(({ expr }) => expr.match(/\b(lxd|container|apiserver|k3s|scheduler|workqueue)_\w+(?=\{)/g));
+      expect(read, name).to.not.have.lengthOf(0);
+      for (const metric of read) expect(metric, name).to.match(kept);
+      for (const metric of metrics)
+        expect(
+          read.some((entry) => new RegExp(`^${metric}$`).test(entry)),
+          `${metric} is kept and not shown`,
+        ).to.equal(true);
+    }
+  });
+
+  it('filters each layer with the variables that it has', () => {
+    const jobs = {
+      [lxd.name]: ['cluster', 'hypervisor', 'node'],
+      [kubeletMetrics.name]: ['cluster', 'hypervisor', 'node', 'namespace'],
+      [k3s.name]: ['cluster'],
+      [`${nodeExporter.name}-hypervisor`]: ['hypervisor'],
+    };
+    for (const [job, variables] of Object.entries(jobs))
+      for (const { title, expr } of queries.filter((query) => query.expr.includes(`job="${job}"`)))
+        for (const variable of variables) expect(expr, title).to.include(`"$${variable}"`);
   });
 });
 
@@ -1048,10 +1227,32 @@ describe('host metric scrape jobs', () => {
   });
 
   it('scrapes the hub statically, because discovery cannot see a VPS', () => {
-    const conf = prometheusConfFactory({ hostTargets: ['10.0.0.1'] });
+    const conf = prometheusConfFactory({ hostTargets: [{ nodeName: 'edge', address: '10.0.0.1', role: 'hub' }] });
     expect(conf).to.include("job_name: 'node-exporter-hub'");
     expect(conf).to.include("targets: ['10.0.0.1:9100']");
     expect(conf).to.include("underpost_role: 'hub'");
+  });
+
+  it('scrapes a hypervisor statically too, and gives each machine its name', () => {
+    const conf = prometheusConfFactory({
+      hostTargets: [
+        { nodeName: '', address: '10.0.0.1', role: 'hub' },
+        { nodeName: 'hv-0', address: '10.0.0.7', role: 'hypervisor' },
+        { nodeName: 'hv-1', address: '10.0.0.8', role: 'hypervisor' },
+      ],
+    });
+    expect(conf.match(/job_name: 'node-exporter-\w+'/g)).to.deep.equal([
+      "job_name: 'node-exporter-hub'",
+      "job_name: 'node-exporter-hypervisor'",
+    ]);
+    for (const [address, node, role] of [
+      ['10.0.0.1', '10.0.0.1', 'hub'],
+      ['10.0.0.7', 'hv-0', 'hypervisor'],
+      ['10.0.0.8', 'hv-1', 'hypervisor'],
+    ])
+      expect(conf).to.include(
+        `- targets: ['${address}:9100']\n        labels:\n          node: '${node}'\n          underpost_role: '${role}'`,
+      );
   });
 
   it('emits no hub job when no hub is registered', () => {
@@ -1115,6 +1316,13 @@ describe('nodeExporterServiceScriptFactory', () => {
     expect(script).to.include('ARCH=$(uname -m)');
     expect(script).to.include('x86_64) ARCH=amd64');
     expect(script).to.include('aarch64) ARCH=arm64');
+  });
+
+  it('opens its port to the tunnel only, on a host whose firewall does not trust the tunnel', () => {
+    expect(script).to.include('--zone=trusted --query-interface=wg0');
+    expect(script).to.include('source address="10.0.0.0/24" port port="9100" protocol="tcp" accept');
+    expect(script).to.not.include('--add-port');
+    expect(script.match(/--permanent/g)).to.have.lengthOf(1);
   });
 
   it('fails the run when the service did not come up', () => {

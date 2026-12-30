@@ -77,6 +77,7 @@ import {
   assertRoleCapability,
   hostAddressesFactory,
   roleHasCapability,
+  runsCollectorService,
   tunnelAddressFactory,
 } from '@underpostnet/runtime/edge';
 import Underpost from '../index.js';
@@ -807,6 +808,22 @@ class UnderpostEvent {
     },
 
     /**
+     * @method collectorHosts
+     * @description The machines that run the host metrics collector as a service: node discovery does not see them.
+     * @returns {Array<{nodeName: string, address: string, role: string}>} Each one with its tunnel address.
+     * @memberof UnderpostEvent
+     */
+    collectorHosts() {
+      return [
+        ...Underpost.event.hubs().map(({ nodeName, address }) => ({ nodeName, address, role: 'hub' })),
+        ...Underpost.event
+          .spokes()
+          .filter(({ nodeRole }) => runsCollectorService(nodeRole))
+          .map(({ nodeName, address, nodeRole: role }) => ({ nodeName, address, role })),
+      ].filter(({ address }) => address);
+    },
+
+    /**
      * @method hubs
      * @description Registered hubs, joined from topology to the node documents
      * that name them.
@@ -1418,9 +1435,9 @@ class UnderpostEvent {
      * address Prometheus labels its series with.
      *
      * A discovered node reports its InternalIP, which is the management address
-     * topology already records; the hub reports its tunnel address. Both resolve
+     * topology already records; a hub or a hypervisor reports its tunnel address. Both resolve
      * to the identity that can run a command there, so a threshold alert names a
-     * machine an operator can reach.
+     * machine an operator can reach. A VM has no account: its hypervisor answers for its address.
      * @returns {Array<object>} Execution targets with the `instance` they answer to.
      * @memberof UnderpostEvent
      */
@@ -1432,13 +1449,21 @@ class UnderpostEvent {
         } catch (error) {
           targets.push({ role: 'hub', instance: hub.address, via: 'unresolved', error: error.message });
         }
-      for (const spoke of Underpost.event.spokes())
+      const vms = Object.values(readTopologyConf().machines);
+      for (const spoke of Underpost.event.spokes()) {
+        const instances = [
+          (runsCollectorService(spoke.nodeRole) ? '' : spoke.managementHost) || spoke.address,
+          ...vms.filter(({ hypervisor }) => hypervisor === spoke.nodeName).map(({ address }) => address),
+        ];
         try {
           const target = Underpost.event.spokeTarget(spoke.id, { remote: true });
-          targets.push({ ...target, instance: spoke.managementHost || spoke.address });
+          targets.push(...instances.map((instance) => ({ ...target, instance })));
         } catch (error) {
-          targets.push({ role: 'spoke', instance: spoke.managementHost, via: 'unresolved', error: error.message });
+          targets.push(
+            ...instances.map((instance) => ({ role: 'spoke', instance, via: 'unresolved', error: error.message })),
+          );
         }
+      }
       return targets;
     },
 
