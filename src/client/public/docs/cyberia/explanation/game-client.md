@@ -630,11 +630,17 @@ bin/
 
 ### Server URLs
 
-No server URL is compiled in. The websocket origin has one source:
-`CYBERIA_WS_ORIGIN`, which `wasm-driver.py` injects as `window.CYBERIA_WS_ORIGIN`.
-The client dials `<origin>/ws` for the default world and `<origin>/<instance>/ws`
-for any other. `instance-build-manifest` writes the value of each environment to
-the instance env ([origins](accounts-and-persistence.md#origins)).
+No server URL is compiled in. The websocket origin of a page has one source:
+`window.CYBERIA_WS_ORIGIN`, which `wasm-driver.py` injects from its env. The client dials
+`<origin>/ws` for the default world and `<origin>/<instance>/ws` for any other.
+
+| Env of `wasm-driver.py`                  | Serves                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `CYBERIA_BASE_PATH`, `CYBERIA_WS_ORIGIN` | One world: `instance-build-manifest` writes both ([origins](accounts-and-persistence.md#origins)) |
+| `CYBERIA_WORLDS`                         | Several worlds: a JSON object, world path to websocket origin                                     |
+
+A travel inside the page dials the public URL that the
+[server registry](server-registry.md) names for the target world.
 
 The Data Server URL is a command line argument, not a build argument:
 

@@ -10,20 +10,33 @@ vi.mock(import('../../../src/projects/cyberia/content/content-artifact.js'), asy
   openContentArtifact: vi.fn(),
 }));
 
-vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
+const { STUDIO, PUBLIC, WORLDS } = vi.hoisted(() => ({
+  STUDIO: 'http://localhost:4004',
+  PUBLIC: 'http://localhost:4006',
+  WORLDS: [
+    { path: '/', instanceCode: 'root', server: 'http://localhost:8083' },
+    { path: '/deep', instanceCode: 'deep', server: 'http://localhost:8093/deep' },
+  ],
+}));
+
+vi.mock(import('../../../src/projects/cyberia/compose-stack.js'), async (importOriginal) => ({
   ...(await importOriginal()),
-  readConfInstances: vi.fn(() => [{ runtime: 'cyberia-server', redirect: 'https://www.game.test', servicePaths: [] }]),
+  stackAddresses: () => ({
+    hosts: { 'studio.cyberiaonline.com': STUDIO, 'www.cyberiaonline.com': PUBLIC },
+    dataPlane: 'studio.cyberiaonline.com',
+    client: 'http://localhost:8082',
+    worlds: WORLDS,
+  }),
 }));
 
 const { openContentArtifact } = await import('../../../src/projects/cyberia/content/content-artifact.js');
 const { STACK_IMAGES } = await import('../../../src/projects/cyberia/compose-stack.js');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
-const { CYBERIA_PUBLIC_HOST, CYBERIA_STUDIO_HOST } =
-  await import('../../../src/projects/cyberia/stack/domain-ownership.js');
 const { universeDefect } = await import('../../../src/api/cyberia-universe/cyberia-universe.service.js');
 const {
   STACK_BUILDER_STAGE,
   STACK_IMAGE_IDS,
+  assertDockerStack,
   assertStackImages,
   assertStackSource,
   engineCloneArgs,
@@ -117,46 +130,46 @@ describe('the local stack', () => {
     });
   });
 
-  it('probes the engine, the seeded universe, both websites and each world through the gateway names', () => {
-    const probes = stackProbes();
-    expect(probes).toHaveLength(4 + 4 * RELEASE_CONTENT.instances.length);
-    expect(probes.map(({ url }) => url)).toEqual(
-      expect.arrayContaining([
-        `http://${CYBERIA_STUDIO_HOST}/`,
-        `http://${CYBERIA_PUBLIC_HOST}/`,
-        'http://engine-cyberia/api/v1/cyberia-content-release/active',
-        `http://engine-cyberia/api/v1/cyberia-universe/instance/${RELEASE_CONTENT.instances[0].instanceCode}`,
-        'http://cyberia-client/',
-        'http://cyberia-server/api/v1/health/ready',
-        `http://cyberia-client${RELEASE_CONTENT.instances[1].path}/`,
-        `http://cyberia-server${RELEASE_CONTENT.instances[1].path}/api/v1/health/ready`,
-        'ws://cyberia-server/ws',
-        `ws://cyberia-server${RELEASE_CONTENT.instances[1].path}/ws`,
-      ]),
-    );
-    expect(probes.filter(({ location }) => location)).toEqual(
-      RELEASE_CONTENT.instances.map(({ path: world, instanceCode }) => ({
-        name: `cyberia-server redirect ${instanceCode}`,
-        url: `http://cyberia-server${world === '/' ? '' : world}/`,
-        location: 'http://www.game.test/',
-      })),
-    );
+  it('takes --docker-stack only in a container of the stack: never on a host, never in a pod', () => {
+    const marker = path.join(tempDir('local-stack-marker-'), '.dockerenv');
+    const argv = ['content', 'import', '--docker-stack'];
+    expect(() => assertDockerStack(argv, { env: {}, marker })).toThrow('only in a container of the Docker stack');
+    fs.writeFileSync(marker, '');
+    expect(() => assertDockerStack(argv, { env: {}, marker })).not.toThrow();
+    for (const flag of ['--docker-stack', '--docker-stack=1'])
+      expect(() =>
+        assertDockerStack(['content', 'import', flag], { env: { KUBERNETES_SERVICE_HOST: '10.96.0.1' }, marker }),
+      ).toThrow('only in a container of the Docker stack');
+    expect(() =>
+      assertDockerStack(['content', 'import'], { env: { KUBERNETES_SERVICE_HOST: '10.96.0.1' } }),
+    ).not.toThrow();
   });
 
-  it('accepts a redirect probe only at its location, and a page probe below 400', async () => {
-    const answer = (status, location) =>
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue({ status, headers: new Headers(location ? { location } : {}) });
-    const redirect = { url: 'http://cyberia-server/', location: 'http://www.game.test/' };
-    answer(301, 'http://www.game.test/');
-    expect(await requestProbe(redirect)).toEqual({ status: 301, ok: true });
-    expect(fetch).toHaveBeenLastCalledWith(redirect.url, expect.objectContaining({ redirect: 'manual' }));
-    answer(301, 'http://other.test/');
-    expect((await requestProbe(redirect)).ok).toBe(false);
-    answer(200);
-    expect((await requestProbe(redirect)).ok).toBe(false);
-    expect((await requestProbe({ url: 'http://cyberia-client/' })).ok).toBe(true);
-    answer(502);
-    expect((await requestProbe({ url: 'http://cyberia-client/' })).ok).toBe(false);
+  it('probes Studio, its assets, the content, the website and each world on localhost', () => {
+    expect(stackProbes().map(({ url }) => url)).toEqual([
+      `${STUDIO}/`,
+      `${STUDIO}/assets/ui-icons/bag.png`,
+      `${STUDIO}/api/v1/cyberia-content-release/active`,
+      `${STUDIO}/api/v1/cyberia-universe/instance/root`,
+      `${PUBLIC}/`,
+      'http://localhost:8082/',
+      'http://localhost:8083/api/v1/health/ready',
+      'ws://localhost:8083/ws',
+      'http://localhost:8082/deep',
+      'http://localhost:8093/deep/api/v1/health/ready',
+      'ws://localhost:8093/deep/ws',
+    ]);
+  });
+
+  it('accepts a page probe below 400, and names the error of a closed port', async () => {
+    const probe = { url: 'http://localhost:8082/' };
+    const request = vi.spyOn(globalThis, 'fetch');
+    request.mockResolvedValueOnce({ status: 200, ok: true });
+    expect(await requestProbe(probe)).toEqual({ status: 200, ok: true });
+    request.mockResolvedValueOnce({ status: 502, ok: false });
+    expect(await requestProbe(probe)).toEqual({ status: 502, ok: false });
+    request.mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
+    expect(await requestProbe(probe)).toEqual({ status: 'ECONNREFUSED', ok: false });
   });
 
   it('seeds one valid universe of the release worlds, each linked both ways to the world at /', () => {

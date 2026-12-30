@@ -58,11 +58,8 @@ node bin docker-compose --deploy-id dd-cyberia --docker-compose-id cyberia --up
 
 It serves the same domains on the same ports as the development engine below: one engine
 container publishes the port block of `conf.server.json`, so `http://localhost:4014`
-is the Object Layer authority there as well. Its nginx also answers each domain by name —
-`http://objectlayer.org/` — for the browser and for every container, which is what
-`node bin/cyberia run-workflow docker:up` maintains the `/etc/hosts` block for. The Cyberia
-data plane (the WASM client's `/api/` and `/assets/`, the game server's `engine-cyberia`) is
-answered by `studio.cyberiaonline.com`, the host that owns the Cyberia APIs. The stack is generated;
+is the Object Layer authority there as well. The game client reads `/api/` and `/assets/` at
+`http://localhost:4004`, the host that owns the Cyberia APIs. The stack is generated;
 [Run the Cyberia Docker stack locally](./run-the-docker-stack-locally.md) shows how, and how to
 run it on images built from this workspace.
 

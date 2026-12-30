@@ -184,7 +184,7 @@ const PRODUCT_HOOKS = Object.freeze({
   composeStacks: {
     export: 'composeStacks',
     type: 'object',
-    about: 'The Docker Compose stacks by compose id: `{ [id]: ({ deployId, env, nginx }) => stack }`.',
+    about: 'The Docker Compose stacks by compose id: `{ [id]: ({ deployId, env }) => stack }`.',
   },
   instanceEnv: {
     export: 'buildInstanceEnv',

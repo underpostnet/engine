@@ -56,7 +56,7 @@ COPY --from=builder /cyberia-client/bin              ./bin/
 
 ENV PYTHONUNBUFFERED=1
 ENV CYBERIA_PORT=8081
-# CYBERIA_DATA_SERVER_URL and CYBERIA_WS_ORIGIN come from the instance env; the driver refuses to start without them.
+# CYBERIA_DATA_SERVER_URL and CYBERIA_WS_ORIGIN (or CYBERIA_WORLDS) come from the env; the driver refuses to start without them.
 
 EXPOSE 8081
 

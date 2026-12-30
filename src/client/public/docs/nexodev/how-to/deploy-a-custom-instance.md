@@ -441,7 +441,7 @@ the first path segment of `window.location.pathname`: the root is the default
 world and dials `<CYBERIA_WS_ORIGIN>/ws`, any other segment dials
 `<CYBERIA_WS_ORIGIN>/<instance>/ws`. `wasm-driver.py` injects
 `CYBERIA_WS_ORIGIN` into `index.html` from the deployment env and strips the
-leading instance segment when resolving files, so the flat bundle is served
+instance segment it serves when resolving files, so the flat bundle is served
 under every path while the browser URL — the source of the instance code — is
 preserved.
 

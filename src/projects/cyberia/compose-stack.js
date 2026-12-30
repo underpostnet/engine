@@ -1,6 +1,7 @@
 /**
  * The dd-cyberia Docker Compose stack: MongoDB, Valkey and IPFS, the engine and its content release,
- * and one game server and one game client per release instance, behind one nginx gateway.
+ * one game server per release instance, and one game client for all of them. Each process a browser reaches
+ * has its own `localhost:<port>`; the containers reach each other by service name.
  * `node bin docker-compose --generate --deploy-id dd-cyberia --docker-compose-id cyberia` renders it.
  * @module src/projects/cyberia/compose-stack.js
  * @namespace CyberiaComposeStack
@@ -13,7 +14,9 @@ import {
   readConfInstances,
 } from '@underpostnet/runtime/config';
 import { deployHostPortsFactory, hostPortsFactory } from '@underpostnet/runtime/http';
+import { instanceOriginsFactory } from '@underpostnet/runtime/routes';
 import { RELEASE_CONTENT, buildCyberiaMmoInstanceEnv } from './content/release-content.js';
+import { worldOrigin } from './runtime/game-origins.js';
 import { CYBERIA_VERSION } from './stack/product-version.js';
 
 /** The API whose host is the Cyberia data plane: the WASM client's `/api/` and the game servers' engine. */
@@ -21,14 +24,11 @@ const DATA_PLANE_API = 'cyberia-instance';
 
 const ENGINE_SERVICE = 'engine-cyberia-runtime';
 
-/** The port every game server and client listens on inside the network. */
+/** The port every game server and the game client listen on inside the network. */
 const GAME_PORT = 8081;
 
 /** The path under a world's prefix where its game server answers once the world is loaded. */
 const SERVER_READY_PATH = '/api/v1/health/ready';
-
-/** The names the gateway answers beside the deploy's domains, inside the network and on the host. */
-const GATEWAY_ALIASES = Object.freeze(['cyberia-client', 'cyberia-server', 'engine-cyberia']);
 
 /**
  * The compose variable prefix of each image: `<PREFIX>_IMAGE` and `<PREFIX>_TAG` select it.
@@ -77,108 +77,69 @@ const servedDomains = (confServer) =>
     .map((key) => key.slice(0, -1));
 
 /**
- * The names a host resolves to the gateway: the gateway aliases and every domain the engine serves.
+ * The addresses of the stack on this host, one `localhost:<port>` for each: the hosts the engine serves, the game
+ * client, and the game server of each release instance. The game ports are the development ports of
+ * `conf.instances.json`, which the portal build names too.
  * @param {string} deployId
- * @returns {string[]}
+ * @param {string} [env='development'] - The env file whose base port the engine ports start from.
+ * @returns {{hosts: Object<string,string>, dataPlane: string, client: string, worlds: Array<{path: string, instanceCode: string, server: string}>}}
+ *   `dataPlane` is the engine host of the Cyberia APIs and assets.
+ * @throws {Error} When no domain serves the Cyberia data plane.
  * @memberof CyberiaComposeStack
  */
-const gatewayHostAliases = (deployId) => [...GATEWAY_ALIASES, ...servedDomains(confServerOf(deployId))];
-
-/**
- * The plain HTTP rules of the game server host, from its instance in `conf.instances.json`: the paths the server
- * answers, and the page every other request gets. The stack has no TLS.
- * @param {string} deployId
- * @returns {{redirect: string, servicePaths: string[]}}
- * @memberof CyberiaComposeStack
- */
-const gameServerHttp = (deployId) => {
-  const { redirect, servicePaths } = readConfInstances(deployId).find(({ runtime }) => runtime === 'cyberia-server');
-  return { redirect: `http://${new URL(redirect).host}/`, servicePaths };
+const stackAddresses = (deployId, env = 'development') => {
+  const confServer = confServerOf(deployId);
+  const ports = deployHostPortsFactory(deployId, env);
+  const domains = servedDomains(confServer);
+  const dataPlane = domains.find((host) => confServer[host]['/'].apis?.includes(DATA_PLANE_API));
+  if (!dataPlane) throw new Error(`${deployId}: no domain serves the ${DATA_PLANE_API} API at /`);
+  const { 'cyberia-client': client, 'cyberia-server': server } = instanceOriginsFactory(
+    readConfInstances(deployId),
+    true,
+  );
+  return {
+    hosts: Object.fromEntries(domains.map((host) => [host, `http://localhost:${ports[`${host}/`]}`])),
+    dataPlane,
+    client,
+    worlds: RELEASE_CONTENT.instances.map(({ path, instanceCode }, rank) => ({
+      path,
+      instanceCode,
+      server: `${worldOrigin(server, rank)}${path === '/' ? '' : path}`,
+    })),
+  };
 };
 
-/**
- * The locations that serve one release path: `/` itself, or a redirect to `<path>/` and its prefix.
- * @param {string} prefix - The release path, empty for `/`.
- * @param {string} target - The `host:port` that serves it.
- */
-const pathLocations = (prefix, target) =>
-  prefix
-    ? [
-        { match: `= ${prefix}`, redirect: `${prefix}/` },
-        { match: `^~ ${prefix}/`, proxy: target },
-      ]
-    : [{ match: '/', proxy: target }];
+/** Publishes a container port on the loopback of this host only. */
+const publish = (host, container = host) => `127.0.0.1:${host}:${container}`;
 
 /**
- * Declares the dd-cyberia gateway on `nginx` and returns the compose document.
+ * Returns the dd-cyberia compose document.
  * @param {object} context
  * @param {string} context.deployId
  * @param {string} context.env - `development` or `production`: the default images and environments, and
  *   the env file whose base port the engine ports start from.
- * @param {{useResolver: Function, addMap: Function, addServer: Function}} context.nginx - The nginx configuration
- *   the compose command of Core builds: this stack adds its maps and servers to it.
  * @returns {object} The compose document.
  * @memberof CyberiaComposeStack
  */
-const cyberiaComposeStack = ({ deployId, env, nginx }) => {
-  const confServer = confServerOf(deployId);
-  const ports = deployHostPortsFactory(deployId, env);
-  const domains = servedDomains(confServer);
-  const dataPlaneHost = domains.find((host) => confServer[host]['/'].apis?.includes(DATA_PLANE_API));
-  if (!dataPlaneHost) throw new Error(`${deployId}: no domain serves the ${DATA_PLANE_API} API at /`);
-  const restPort = ports[`${dataPlaneHost}/`];
-  const portRange = `${Math.min(...Object.values(ports))}-${Math.max(...Object.values(ports))}`;
-  const engine = `${ENGINE_SERVICE}:${restPort}`;
+const cyberiaComposeStack = ({ deployId, env }) => {
+  const { hosts, dataPlane, client, worlds: worldAddresses } = stackAddresses(deployId, env);
+  const portOf = (address) => Number(new URL(address).port);
+  const ports = Object.values(deployHostPortsFactory(deployId, env));
+  const portRange = `${Math.min(...ports)}-${Math.max(...ports)}`;
+  const restPort = portOf(hosts[dataPlane]);
   const network = `${deployId}-internal`;
   const engineImage = imageReference('engine-cyberia', env);
-  const { redirect, servicePaths } = gameServerHttp(deployId);
 
-  const { variants } = normalizeInstanceTopology({ variants: RELEASE_CONTENT.instances.map(({ path }) => path) });
-  const worlds = variants.map(({ path, slug }) => ({
-    path,
-    prefix: path === '/' ? '' : path,
-    server: `cyberia-server-${slug.slice(1) || 'runtime'}`,
-    client: `cyberia-client-${slug.slice(1) || 'runtime'}`,
-    container: slug ? `-${slug.slice(1)}` : '',
-  }));
-
-  nginx.useResolver();
-  nginx.addMap({
-    source: '$host',
-    variable: '$engine_upstream',
-    entries: {
-      default: engine,
-      ...Object.fromEntries(domains.map((host) => [host, `${ENGINE_SERVICE}:${ports[`${host}/`]}`])),
-    },
-  });
-  nginx.addServer({
-    listen: ['80 default_server'],
-    names: ['localhost', '127.0.0.1', 'cyberia-client', 'cyberia.localhost', 'play.cyberia.localhost', '_'],
-    health: true,
-    locations: [
-      { match: '/api/', proxy: engine },
-      { match: '/assets/', proxy: engine },
-      ...worlds.map(({ prefix, server }) => ({ match: `= ${prefix}/ws`, proxy: `${server}:${GAME_PORT}` })),
-      ...worlds.flatMap(({ prefix, client }) => pathLocations(prefix, `${client}:${GAME_PORT}`)),
-    ],
-  });
-  nginx.addServer({
-    listen: [80, `${GAME_PORT} default_server`],
-    names: ['cyberia-server', 'server.cyberia.localhost'],
-    health: true,
-    locations: worlds.flatMap(({ prefix, server }) => {
-      const proxy = `${server}:${GAME_PORT}`;
-      return [
-        ...servicePaths.map((path) => ({ match: `^~ ${prefix}${path}/`, proxy })),
-        ...(prefix ? [{ match: `= ${prefix}`, redirect }] : []),
-        { match: prefix ? `^~ ${prefix}/` : '/', proxy, redirect },
-      ];
-    }),
-  });
-  nginx.addServer({ names: domains, locations: [{ match: '/', proxy: '$engine_upstream' }] });
-  nginx.addServer({
-    names: ['engine-cyberia', 'engine.cyberia.localhost'],
-    locations: [{ match: '/', proxy: engine }],
+  const { variants } = normalizeInstanceTopology({ variants: worldAddresses.map(({ path }) => path) });
+  const worlds = worldAddresses.map(({ path, server }, rank) => {
+    const slug = variants[rank].slug.slice(1);
+    return {
+      path,
+      address: server,
+      prefix: path === '/' ? '' : path,
+      service: `cyberia-server-${slug || 'runtime'}`,
+      container: slug ? `-${slug}` : '',
+    };
   });
 
   const engineEnv = {
@@ -206,16 +167,16 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
   });
 
   const gameServers = Object.fromEntries(
-    worlds.map(({ path, prefix, server, container }) => [
-      server,
+    worlds.map(({ path, address, prefix, service, container }) => [
+      service,
       {
         image: imageReference('cyberia-server', env),
         container_name: `${deployId}-server${container}`,
         environment: {
           ...buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-server', path } }),
-          CYBERIA_PUBLIC_URL: `\${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:${GAME_PORT}}${prefix}`,
+          CYBERIA_PUBLIC_URL: address,
           CYBERIA_SERVER_API_KEY: '${CYBERIA_SERVER_API_KEY:-}',
-          CYBERIA_DATA_SERVER_URL: '${CYBERIA_DATA_SERVER_URL:-http://engine-cyberia}',
+          CYBERIA_DATA_SERVER_URL: `http://${ENGINE_SERVICE}:${restPort}`,
           CYBERIA_DATA_SERVER_GRPC: `\${CYBERIA_DATA_SERVER_GRPC:-${ENGINE_SERVICE}:50051}`,
           ENGINE_GRPC_RELOAD_INTERVAL_SEC: '${ENGINE_GRPC_RELOAD_INTERVAL_SEC:-300}',
           APP_ENV: `\${CYBERIA_SERVER_APP_ENV:-${env}}`,
@@ -223,37 +184,12 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
           ...Object.fromEntries(SERVER_PASSTHROUGH.map((name) => [name, `\${${name}:-}`])),
         },
         networks: [network],
-        expose: [`${GAME_PORT}`],
+        ports: [publish(portOf(address), GAME_PORT)],
         healthcheck: healthcheck(
           ['CMD-SHELL', `curl -fsS http://127.0.0.1:${GAME_PORT}${prefix}${SERVER_READY_PATH} >/dev/null || exit 1`],
           '30s',
         ),
-        depends_on: { proxy: healthy, 'engine-cyberia-universe': completed },
-        restart: 'unless-stopped',
-      },
-    ]),
-  );
-
-  // Each client waits for its own server only, so the server-client pairs start in parallel.
-  const gameClients = Object.fromEntries(
-    worlds.map(({ path, prefix, server, client, container }) => [
-      client,
-      {
-        image: imageReference('cyberia-client', env),
-        container_name: `${deployId}-client${container}`,
-        environment: {
-          CYBERIA_PORT: `${GAME_PORT}`,
-          ...buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-client', path } }),
-          CYBERIA_WS_ORIGIN: `\${CYBERIA_WS_ORIGIN:-ws://localhost:${GAME_PORT}}`,
-          CYBERIA_DATA_SERVER_URL: '${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}',
-        },
-        networks: [network],
-        expose: [`${GAME_PORT}`],
-        healthcheck: healthcheck(
-          ['CMD-SHELL', `curl -fsS http://127.0.0.1:${GAME_PORT}${prefix}/ >/dev/null || exit 1`],
-          '20s',
-        ),
-        depends_on: { [server]: healthy },
+        depends_on: { 'engine-cyberia-universe': completed },
         restart: 'unless-stopped',
       },
     ]),
@@ -274,7 +210,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
         volumes: ['./mongodb:/docker-init:ro', 'mongodb-keyfile:/opt/keyfile', 'mongodb-data:/data/db'],
         networks: [network],
         expose: ['27017'],
-        ports: ['${MONGO_HOST_PORT:-27017}:27017'],
+        ports: [publish('${MONGO_HOST_PORT:-27017}', 27017)],
         healthcheck: {
           ...healthcheck(
             [
@@ -309,7 +245,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
         volumes: ['valkey-data:/data'],
         networks: [network],
         expose: ['6379'],
-        ports: ['${VALKEY_NODEPORT:-32079}:6379'],
+        ports: [publish('${VALKEY_NODEPORT:-32079}', 6379)],
         healthcheck: { ...healthcheck(['CMD', 'valkey-cli', '-p', '6379', 'ping'], '10s', 10), interval: '10s' },
         restart: 'unless-stopped',
       },
@@ -319,7 +255,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
         volumes: ['./ipfs/configure-ipfs.sh:/container-init.d/001-configure-ipfs.sh:ro', 'ipfs-data:/data/ipfs'],
         networks: [network],
         expose: ['5001', '8080', '4001'],
-        ports: ['${IPFS_API_PORT:-5001}:5001', '${IPFS_GATEWAY_PORT:-8080}:8080'],
+        ports: [publish('${IPFS_API_PORT:-5001}', 5001), publish('${IPFS_GATEWAY_PORT:-8080}', 8080)],
         healthcheck: healthcheck(
           ['CMD-SHELL', 'ipfs --api=/ip4/127.0.0.1/tcp/5001 id >/dev/null 2>&1 || exit 1'],
           '40s',
@@ -340,7 +276,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
         volumes: ['ipfs-cluster-data:/data/ipfs-cluster'],
         networks: [network],
         expose: ['9094', '9096'],
-        ports: ['${IPFS_CLUSTER_API_PORT:-9094}:9094'],
+        ports: [publish('${IPFS_CLUSTER_API_PORT:-9094}', 9094)],
         healthcheck: healthcheck(
           ['CMD-SHELL', 'ipfs-cluster-ctl --host /ip4/127.0.0.1/tcp/9094 id >/dev/null 2>&1 || exit 1'],
           '40s',
@@ -355,7 +291,7 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
         environment: engineEnv,
         networks: [network],
         expose: [portRange, '50051'],
-        ports: [`${portRange}:${portRange}`, '${ENGINE_CYBERIA_GRPC_PORT:-50051}:50051'],
+        ports: [publish(portRange), publish('${ENGINE_CYBERIA_GRPC_PORT:-50051}', 50051)],
         healthcheck: healthcheck(
           ['CMD-SHELL', `timeout 2 bash -c '</dev/tcp/127.0.0.1/${restPort}' || exit 1`],
           '180s',
@@ -365,32 +301,29 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
       },
       // The development bootstrap, not a release: the content of the image into the workspace the
       // engine serves, then the universe of its worlds. Each step is idempotent, so a rerun is safe.
-      'engine-cyberia-content': bootstrapStep('content', ['content', 'workspace', 'import'], {
+      'engine-cyberia-content': bootstrapStep('content', ['content', 'workspace', 'import', '--docker-stack'], {
         [ENGINE_SERVICE]: healthy,
       }),
       'engine-cyberia-universe': bootstrapStep('universe', ['run-workflow', 'seed-universe'], {
         'engine-cyberia-content': completed,
       }),
       ...gameServers,
-      ...gameClients,
-      proxy: {
-        image: '${PROXY_IMAGE:-nginx:stable-alpine}',
-        container_name: `${deployId}-proxy`,
-        volumes: ['./nginx.conf:/etc/nginx/conf.d/default.conf:ro'],
-        networks: { [network]: { aliases: [...GATEWAY_ALIASES, ...domains] } },
-        ports: [
-          '${PROXY_HTTP_PORT:-80}:80',
-          `\${CYBERIA_SERVER_PORT:-${GAME_PORT}}:${GAME_PORT}`,
-          '${CYBERIA_CLIENT_PORT:-8082}:80',
-        ],
-        healthcheck: healthcheck(
-          [
-            'CMD-SHELL',
-            `wget -q -O /dev/null http://127.0.0.1/healthz && wget -q -O /dev/null http://127.0.0.1:${GAME_PORT}/healthz`,
-          ],
-          '10s',
-        ),
-        depends_on: { [ENGINE_SERVICE]: healthy },
+      // One process serves the client bundle at the path of every world.
+      'cyberia-client': {
+        image: imageReference('cyberia-client', env),
+        container_name: `${deployId}-client`,
+        environment: {
+          CYBERIA_PORT: `${GAME_PORT}`,
+          CYBERIA_WORLDS: JSON.stringify(
+            Object.fromEntries(
+              worlds.map(({ path, address }) => [path, new URL(address).origin.replace(/^http/, 'ws')]),
+            ),
+          ),
+          CYBERIA_DATA_SERVER_URL: hosts[dataPlane],
+        },
+        networks: [network],
+        ports: [publish(portOf(client), GAME_PORT)],
+        healthcheck: healthcheck(['CMD-SHELL', `curl -fsS http://127.0.0.1:${GAME_PORT}/ >/dev/null || exit 1`], '20s'),
         restart: 'unless-stopped',
       },
     },
@@ -407,4 +340,4 @@ const cyberiaComposeStack = ({ deployId, env, nginx }) => {
 /** The stacks of this project, by docker-compose id. */
 const composeStacks = Object.freeze({ cyberia: cyberiaComposeStack });
 
-export { SERVER_READY_PATH, STACK_IMAGES, composeStacks, cyberiaComposeStack, gameServerHttp, gatewayHostAliases };
+export { SERVER_READY_PATH, STACK_IMAGES, composeStacks, cyberiaComposeStack, stackAddresses };

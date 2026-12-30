@@ -13,6 +13,18 @@ import { readConfInstances, readConfJson } from '@underpostnet/runtime/config';
 import { instanceOriginsFactory } from '@underpostnet/runtime/routes';
 import { trafficServiceName } from '@underpostnet/runtime/service-dns';
 
+/** The world processes of a runtime listen this many ports apart on one host. */
+const WORLD_PORT_STEP = 10;
+
+/**
+ * The local origin of one world process of a runtime.
+ * @param {string} origin - The development origin of the runtime.
+ * @param {number} rank - `0` is the port of the origin itself.
+ * @returns {string}
+ * @memberof CyberiaGameOrigins
+ */
+const worldOrigin = (origin, rank) => `http://localhost:${Number(new URL(origin).port) + rank * WORLD_PORT_STEP}`;
+
 /**
  * @param {string} deployId
  * @param {'development'|'production'} environment
@@ -57,4 +69,4 @@ const gameOriginEnv = ({ deployId, instance, environment }) => {
   return {};
 };
 
-export { gameOriginEnv, gameOrigins };
+export { gameOriginEnv, gameOrigins, worldOrigin };

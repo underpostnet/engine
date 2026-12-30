@@ -265,7 +265,7 @@ instances. `src/projects/cyberia/content/content-release.js` holds that order, a
 | ----------------------------------- | --------------------------- | ------------------------------------------------------------------------------ |
 | `cyberia content release build`     | An empty candidate database | The release copy, the foundation, the release sagas, then the served instances |
 | `cyberia content workspace import`  | The workspace               | The foundation, the release sagas, then the release instances                  |
-| The content job of the Docker stack | The workspace               | As `content workspace import`                                                  |
+| The content job of the Docker stack | The workspace               | As `content workspace import`, with `--docker-stack`                           |
 
 A release build always starts from an empty candidate database, so the release is a function of
 the source revision, the release content and the release configuration alone. The workspace is a

@@ -19,9 +19,9 @@ import { safeGitOutput } from '@underpostnet/runtime/git';
 import { CYBERIA_VERSION } from './product-version.js';
 import { resolveGraphLayout } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { openContentArtifact } from '../content/content-artifact.js';
-import { SERVER_READY_PATH, STACK_IMAGES, gameServerHttp } from '../compose-stack.js';
+import { SERVER_READY_PATH, STACK_IMAGES, stackAddresses } from '../compose-stack.js';
 import { RELEASE_CONTENT } from '../content/release-content.js';
-import { CYBERIA_PUBLIC_HOST, CYBERIA_STUDIO_HOST } from './domain-ownership.js';
+import { CYBERIA_PUBLIC_HOST } from './domain-ownership.js';
 
 /**
  * The sources an image build can take.
@@ -156,6 +156,20 @@ const stageLocalEngineSource = ({ context, engineRoot, deploymentRoot, contentRo
 };
 
 /**
+ * Refuses a command line with `--docker-stack` outside a container of the Docker stack: the flag names no protected
+ * operation, so it must reach no other database.
+ * @param {string[]} argv - The command line after the CLI name.
+ * @param {{env?:object, marker?:string}} [options] - `marker` is the file Docker puts in each container.
+ * @throws {Error} When this process runs on a host or in a Kubernetes pod.
+ * @memberof CyberiaLocalStack
+ */
+const assertDockerStack = (argv, { env = process.env, marker = '/.dockerenv' } = {}) => {
+  if (!argv.some((word) => word.split('=')[0] === '--docker-stack')) return;
+  if (env.KUBERNETES_SERVICE_HOST || !fs.existsSync(marker))
+    throw new Error('--docker-stack runs only in a container of the Docker stack (cyberia run-workflow dev-env)');
+};
+
+/**
  * The universe the stack bootstrap seeds: every release world on its default cell, and a two-way
  * link from the world at `/` to each other world.
  * @returns {{code:string, name:string, instances:Object[], links:Object[]}}
@@ -173,33 +187,30 @@ const stackUniverse = () => {
 };
 
 /**
- * The requests that show the running stack serves: the engine, the seeded universe, Studio and the website, then the
- * client, the server, the redirect and the WebSocket of each world, by the gateway names.
- * @returns {Array<{name:string, url:string, location?:string}>} `location` is the redirect a probe must get.
+ * The requests that show the running stack serves: Studio, its assets, the content, the seeded universe and the
+ * website, then the client page, the server and the WebSocket of each world.
+ * @returns {Array<{name:string, url:string}>}
  * @memberof CyberiaLocalStack
  */
-const stackProbes = () => [
-  { name: 'cyberia-studio', url: `http://${CYBERIA_STUDIO_HOST}/` },
-  { name: 'cyberia-public', url: `http://${CYBERIA_PUBLIC_HOST}/` },
-  { name: 'engine-cyberia', url: `http://engine-cyberia/${API_BASE_PATH}/cyberia-content-release/active` },
-  {
-    name: 'cyberia-universe',
-    url: `http://engine-cyberia/${API_BASE_PATH}/cyberia-universe/instance/${RELEASE_CONTENT.instances[0].instanceCode}`,
-  },
-  ...RELEASE_CONTENT.instances.flatMap(({ path, instanceCode }) => {
-    const prefix = path === '/' ? '' : path;
-    return [
-      { name: `cyberia-client ${instanceCode}`, url: `http://cyberia-client${prefix}/` },
-      { name: `cyberia-server ${instanceCode}`, url: `http://cyberia-server${prefix}${SERVER_READY_PATH}` },
-      {
-        name: `cyberia-server redirect ${instanceCode}`,
-        url: `http://cyberia-server${prefix}/`,
-        location: gameServerHttp('dd-cyberia').redirect,
-      },
-      { name: `cyberia-server socket ${instanceCode}`, url: `ws://cyberia-server${prefix}/ws` },
-    ];
-  }),
-];
+const stackProbes = () => {
+  const { hosts, dataPlane, client, worlds } = stackAddresses('dd-cyberia');
+  const studio = hosts[dataPlane];
+  return [
+    { name: 'cyberia-studio', url: `${studio}/` },
+    { name: 'cyberia-assets', url: `${studio}/assets/ui-icons/bag.png` },
+    { name: 'cyberia-content', url: `${studio}/${API_BASE_PATH}/cyberia-content-release/active` },
+    {
+      name: 'cyberia-universe',
+      url: `${studio}/${API_BASE_PATH}/cyberia-universe/instance/${worlds[0].instanceCode}`,
+    },
+    { name: 'cyberia-public', url: `${hosts[CYBERIA_PUBLIC_HOST]}/` },
+    ...worlds.flatMap(({ path, instanceCode, server }) => [
+      { name: `cyberia-client ${instanceCode}`, url: `${client}${path}` },
+      { name: `cyberia-server ${instanceCode}`, url: `${server}${SERVER_READY_PATH}` },
+      { name: `cyberia-server socket ${instanceCode}`, url: `${server.replace(/^http/, 'ws')}/ws` },
+    ]),
+  ];
+};
 
 /** Opens and closes a WebSocket: `101` when the server takes the upgrade. */
 const upgradeStatus = (url, signal) =>
@@ -215,16 +226,16 @@ const upgradeStatus = (url, signal) =>
 
 /**
  * Sends one probe.
- * @param {{url:string, location?:string}} probe - An entry of {@link stackProbes}.
+ * @param {{url:string}} probe - An entry of {@link stackProbes}.
  * @returns {Promise<{status:number|string, ok:boolean}>}
  * @memberof CyberiaLocalStack
  */
-const requestProbe = async ({ url, location }) => {
+const requestProbe = async ({ url }) => {
   const signal = AbortSignal.timeout(10000);
   try {
     if (url.startsWith('ws:')) return { status: await upgradeStatus(url, signal), ok: true };
-    const { status, headers } = await fetch(url, { signal, redirect: location ? 'manual' : 'follow' });
-    return { status, ok: location ? headers.get('location') === location : status < 400 };
+    const { status, ok } = await fetch(url, { signal });
+    return { status, ok };
   } catch (error) {
     return { status: error.cause?.code || error.message, ok: false };
   }
@@ -235,6 +246,7 @@ export {
   STACK_IMAGE_IDS,
   STACK_SOURCES,
   STACK_WORKDIR,
+  assertDockerStack,
   assertStackImages,
   assertStackSource,
   copyWorkingTree,

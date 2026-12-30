@@ -21,7 +21,7 @@ import {
 import { proxyErrorStatusFactory, proxyTargetFactory } from '@underpostnet/runtime/http';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { buildInstanceEnv } from '../instance-data.js';
-import { gameOrigins } from '../runtime/game-origins.js';
+import { gameOrigins, worldOrigin } from '../runtime/game-origins.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -33,9 +33,6 @@ const DEBUG_TARGETS = Object.freeze(['engine-cyberia', 'gateway', 'cyberia-serve
 
 /** Each game runtime and the development origin it answers on. */
 const GAME_ORIGINS = Object.freeze({ 'cyberia-server': 'server', 'cyberia-client': 'client' });
-
-/** The instance of rank `n` of a runtime listens on the port of its origin plus `n * DEBUG_PORT_STEP`. */
-const DEBUG_PORT_STEP = 10;
 
 const originPort = (origin) => Number(new URL(origin).port);
 
@@ -55,7 +52,8 @@ const debugTopology = ({ origins, grpcPort, instances }) => ({
   instances: instances.map((instance) => {
     const origin = origins[GAME_ORIGINS[instance.runtime]];
     const rank = instances.filter(({ runtime }) => runtime === instance.runtime).indexOf(instance) + 1;
-    return { ...instance, origin, port: originPort(origin) + rank * DEBUG_PORT_STEP };
+    // Rank 0 is the gateway, on the port of the origin.
+    return { ...instance, origin, port: originPort(worldOrigin(origin, rank)) };
   }),
 });
 
