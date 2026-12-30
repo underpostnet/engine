@@ -505,10 +505,10 @@ const groupProblems = (group, descriptors, required = Object.keys(group.componen
 
 /**
  * How an open group whose run stopped is closed, from its steps and the recovery of its component descriptors. A group
- * with no side effect is failed, and so is one whose failed promotion step moved no traffic; a group with an open step,
- * a done irreversible step and a later failure, or a promoted component without a rollback target is
- * `recovery-required`. A promoted group whose promoted components each rolled back is `rolled-back`; one whose promoted
- * components can each roll back is `rollback-started`.
+ * with no side effect is failed, and so is one whose stopped promotion step moved no traffic; a group with an open step
+ * of a component that did not close, a done irreversible step and a later failure, or a promoted component without a
+ * rollback target is `recovery-required`. A promoted group whose promoted components each rolled back is `rolled-back`;
+ * one whose promoted components can each roll back is `rollback-started`.
  * @param {object} group
  * @param {Object<string, object>} descriptors - The component descriptors by component.
  * @returns {{action: 'none'|'record', state?: string, reason?: string, rollback?: string[]}}
@@ -519,12 +519,13 @@ const groupRecoveryOf = (group, descriptors) => {
     return { action: 'none', state: groupState(group) };
   const { done, open, failed } = stepStatus(group);
   const required = (reason) => ({ action: 'record', state: 'recovery-required', reason });
-  if (open.length) return required(`the step ${open[0]} began and recorded no result`);
-  // A failed step may have made part of its change: it counts as one that happened.
-  const steps = [...done, ...failed];
-  // A deployment that closed before its promotion proves that its failed step moved no traffic.
+  // A deployment that closed before its promotion proves that its stopped step moved no traffic.
   const heldBack = (step) =>
     !done.has(step) && /^failed-before-/.test(descriptors[RELEASE_STEPS[step].component]?.state ?? '');
+  const unknown = open.find((step) => !heldBack(step));
+  if (unknown) return required(`the step ${unknown} began and recorded no result`);
+  // A stopped step may have made part of its change: it counts as one that happened.
+  const steps = [...done, ...failed, ...open];
   const promoted = steps.filter((step) => RELEASE_STEPS[step].promotion && !heldBack(step));
   const irreversible = steps.filter((step) => RELEASE_STEPS[step].irreversible);
   if (!promoted.length) {

@@ -613,8 +613,9 @@ class UnderpostSSH {
      * @async
      * @function runRequest
      * @param {{action: 'cli'|'diagnose'|'probe'|'egress', args: object, remote?: boolean, host?: string, user?: string,
-     *   port?: number, keyPath?: string, cd?: string, silent?: boolean|'stdout'}} request - `cd`: the checkout a local
-     *   `cli` request runs in. `silent`: writes no output here; `stdout` still writes the progress on stderr.
+     *   port?: number, keyPath?: string, cd?: string, silent?: boolean|'stdout', body?: string[]}} request - `cd`: the checkout a local
+     *   `cli` request runs in. `silent`: writes no output here; `stdout` still writes the progress on stderr. `body`:
+     *   the files of a remote request that `args` names by digest.
      * @returns {Promise<string>} The output.
      * @memberof UnderpostSSH
      */
@@ -628,6 +629,7 @@ class UnderpostSSH {
       keyPath = '',
       cd = '/home/dd/engine',
       silent = false,
+      body = [],
     }) => {
       if (!remote) {
         const command =
@@ -676,6 +678,7 @@ class UnderpostSSH {
         connection: { ...connection, knownHosts: knownHostsFiles() },
         action,
         args,
+        body,
         operations,
         stream: silent === true ? false : redactedWriter(silent ? ['stderr'] : ['stdout', 'stderr']),
       });

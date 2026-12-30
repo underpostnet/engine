@@ -8,14 +8,13 @@ import { resourceRootFactory } from '../server/runtime/environment.js';
 import {
   installHostFile,
   makeHostDirectory,
-  moveHostPath,
   removeHostPath,
   shellExec,
   writeHostFile,
 } from '../server/runtime/process.js';
 import { runCommandSync, shellArgumentFactory } from '@underpostnet/runtime/process';
 import { pbcopy } from '../server/ops/clipboard.js';
-import { loggerFactory } from '@underpostnet/runtime/logging';
+import { loggerFactory, redactSensitiveText } from '@underpostnet/runtime/logging';
 import { installHostTool } from '../server/ops/host-tooling.js';
 import fs from 'fs-extra';
 import path from 'path';
@@ -31,13 +30,23 @@ import {
   buildMedium,
   buildRootfs,
   commission,
+  controllerNodeOf,
   createPlan,
+  eepromConfig,
   enroll,
+  planDirectoryOf,
   printControllerKey,
+  provisioningFleetOf,
+  readDiagnostic,
   resolvedNodeOf,
+  rollbackRootfs,
+  stageRequest,
   status,
   unenroll,
 } from './commissioning.js';
+import { architectureOf } from './namespace.js';
+import { giveClusterAccess, planTopology, readMachineHardware, reconcileTopology, showTopology } from './hypervisor.js';
+import { configure, reconcileInfrastructure, resolvedPlanOf, targetStorage } from './provisioning.js';
 import {
   nodeInService,
   readNodeConfig,
@@ -48,21 +57,39 @@ import {
 } from './wireguard.js';
 import { rockyNfsRootPackages } from '../server/provisioning/rocky-baseline.js';
 import {
+  BAREMETAL_CONF_PATH,
+  deploymentProblems,
+  deploymentWith,
   nodeProvisioningProblems,
   readDeploymentConfig,
   readWorkflowProfiles,
+  withFleetDeclaration,
+  writeDeploymentConfig,
 } from '../server/provisioning/baremetal-config.js';
-import { cidrContains, maasAddressFacts, verifyManagementAddress } from '../server/provisioning/management-address.js';
+import { BOOT_ADAPTERS } from '../server/provisioning/boot-adapters.js';
+import { cidrContains, maasAddressFacts } from '../server/provisioning/management-address.js';
 import {
   fleetClassesOf,
   fleetInventoryOf,
   fleetResultsOf,
+  imageGives,
+  imagePlanOf,
+  imageStateOf,
   inventoryPlanOf,
   machineMacsOf,
   newDiscoveriesOf,
   onboardedNodesOf,
   onboardingOf,
+  vmHostOf,
+  vmRecordCommandsOf,
 } from '../server/provisioning/maas-inventory.js';
+import { hardwareDifferences, hardwareReportOf, reportRequestOf } from '../server/provisioning/maas-hardware.js';
+import {
+  MAAS_POWER,
+  convergePowerService,
+  powerCommandOf,
+  powerParametersOf,
+} from '../server/provisioning/maas-power.js';
 import {
   applicableChangesOf,
   convergedOf,
@@ -75,29 +102,29 @@ import {
   readCommissioningRecord,
   writeCommissioningRecord,
 } from '../server/provisioning/commissioning-record.js';
-import { PLAN_FILES, commissioningPathsOf, commissioningRoot } from '../server/provisioning/commissioning-plan.js';
-import { fetchPinned } from '../server/provisioning/commissioning-medium.js';
+import { commissioningRoot } from '../server/provisioning/commissioning-plan.js';
+import { VM_PROJECT } from '../server/hypervisor/hypervisor-profile.js';
+import { readTopologyConf } from '../server/hypervisor/topology.js';
 import { canonicalJson } from '../server/runtime/canonical-json.js';
+import { withHostLock } from '../server/runtime/host-lock.js';
+import { fileDigest } from '../server/provisioning/commissioning-medium.js';
+import { bootDigestsOf } from '../server/provisioning/nfs-root-boot.js';
+import { setupNfsServer } from '../server/provisioning/nfs-root-storage.js';
 import {
   BOOT_ARTIFACTS,
-  NFS_SERVER_DROP_IN,
+  NFS_KERNEL_MODULES,
   STATE_CONSUMERS,
   STATE_DROP_IN,
   STATE_UNIT,
-  STATE_VOLUME,
-  TFTP_NODES_DIRECTORY,
   TREE_DIGEST_SCRIPT,
-  eepromBootConfOf,
-  exportLineOf,
-  exportsFileOf,
-  grubDispatcherOf,
+  initramfsChecksOf,
   latestReleaseOf,
-  nfsExportRoot,
-  nfsFirewallRulesOf,
+  machineIdOf,
   nfsRootCmdlineOf,
   nfsRootPathsOf,
   nodeGrubConfigOf,
-  sharedExportsOf,
+  rootfsBuildPathsOf,
+  stateConfigOf,
 } from '../server/provisioning/nfs-root.js';
 
 /** The MAAS states in which MAAS owns the OS of a machine: Underpost installs no such machine. */
@@ -117,11 +144,8 @@ const MAAS_OWNED_STATES = Object.freeze([
 /** The consecutive failed MAAS reads a discovery takes before it stops. */
 const MAAS_READ_ATTEMPTS = 5;
 
-/** The UEFI boot loaders MAAS serves over its TFTP service, by architecture. */
-const MAAS_UEFI_LOADERS = Object.freeze({
-  directory: '/var/snap/maas/common/maas/image-storage/bootloaders/uefi',
-  files: Object.freeze({ arm64: ['bootaa64.efi', 'grubaa64.efi'], amd64: ['bootx64.efi', 'grubx64.efi'] }),
-});
+/** The metadata API of the MAAS region controller on this host: a machine gives its hardware there. */
+const MAAS_METADATA_URL = 'http://localhost:5240/MAAS/metadata/2012-03-01/';
 
 const logger = loggerFactory(import.meta);
 
@@ -131,15 +155,21 @@ const MAAS_PRIVILEGE = 'uses the MAAS CLI profile and the region controller of r
 /** The `privileged` reason of the rootful Podman storage that builds an NFS root. */
 const PODMAN_PRIVILEGE = 'builds the NFS root in the rootful Podman storage';
 
-/** The `privileged` reason of a release of an NFS root, its TFTP files and its export. */
-const NFS_ROOT_PRIVILEGE = 'builds and serves the NFS root of a node';
+/** The `privileged` reason of a release build of an NFS root. */
+const NFS_ROOT_PRIVILEGE = 'builds the NFS root of a node';
 
-/** The system file systems that a chroot of a release mounts, in mount order. */
+/** The binfmt_misc handler that runs the binaries of an architecture. */
+const QEMU_HANDLERS = Object.freeze({ amd64: 'qemu-x86_64', arm64: 'qemu-aarch64' });
+
+/** The system file systems of this host that a chroot of a release mounts, in mount order. */
 const CHROOT_MOUNTS = Object.freeze([
   ['--bind', '/proc'],
   ['--bind', '/sys'],
   ['--rbind', '/dev'],
 ]);
+
+/** The directory of a release build that holds its console logins until the chroot sets them; no archive holds it. */
+const LOGINS_DIRECTORY = '/run/underpost-logins';
 
 /** The scripts directory of the CLI. */
 const scriptsRoot = () => path.join(resourceRootFactory(), 'scripts');
@@ -152,22 +182,8 @@ const scriptsRoot = () => path.join(resourceRootFactory(), 'scripts');
  */
 const rootfulPodman = (args, options = {}) => shellExec(`podman ${args}`, { privileged: PODMAN_PRIVILEGE, ...options });
 
-/** Runs a shell command as root for a release of an NFS root. */
+/** Runs a shell command as root for a release build of an NFS root. */
 const asRoot = (command, options = {}) => shellExec(command, { privileged: NFS_ROOT_PRIVILEGE, ...options });
-
-/** The SHA-256 of each file of {@link BOOT_ARTIFACTS} in a directory, read as root: an initramfs is mode 0600. */
-const bootDigestsOf = (directory, names = BOOT_ARTIFACTS) => {
-  const files = Object.values(names).map((name) => path.join(directory, name));
-  const output = `${asRoot(`sha256sum ${files.map(shellArgumentFactory).join(' ')}`, { stdout: true, silent: true })}`;
-  const digests = Object.fromEntries(
-    output
-      .trim()
-      .split('\n')
-      .map((line) => line.trim().split(/\s+/))
-      .map(([digest, file]) => [file, digest]),
-  );
-  return Object.fromEntries(Object.keys(names).map((key, index) => [key, digests[files[index]] ?? '']));
-};
 
 /** The tree digest of {@link TREE_DIGEST_SCRIPT} of a directory, read as root. */
 const treeDigestOf = (root) =>
@@ -177,6 +193,16 @@ const treeDigestOf = (root) =>
       silent: true,
     })}`,
   );
+
+/** Removes the release builds of a node. A mount in a build stops it: the removal would delete files of this host. */
+const removeBuilds = (base) => {
+  if (!fs.existsSync(base)) return;
+  const held = `${shellExec('findmnt -rn -o TARGET', { stdout: true, silent: true })}`
+    .split('\n')
+    .filter((target) => target.startsWith(`${base}/`));
+  if (held.length) throw new Error(`[baremetal] a release build holds ${held.join(', ')}: unmount it first`);
+  removeHostPath(base, { reason: NFS_ROOT_PRIVILEGE, within: path.dirname(base) });
+};
 
 /**
  * @class UnderpostBaremetal
@@ -198,10 +224,31 @@ class UnderpostBaremetal {
      * @returns {Promise<void>}
      */
     async callback(nodeId, options = {}) {
+      const declare = (work) => (options.apply === true ? withFleetDeclaration(work) : work());
+      if (options.configSet) return declare(() => Underpost.baremetal.setDeploymentConfig(options));
+      if (options.configure) return configure(nodeId, options);
+      if (options.infraReconcile) return reconcileInfrastructure(nodeId, options);
+      if (options.storageInspect || options.storagePrepare || options.storageFormat)
+        return targetStorage(nodeId, options);
+      if (options.enroll) {
+        const result = await enroll(planDirectoryOf(nodeId, options.enroll), options);
+        // The VMs of a hypervisor are the rest of its enrollment.
+        return result.waiting || readNodeConfig(result.record.nodeId).role !== 'hypervisor'
+          ? result
+          : reconcileTopology(result.record.nodeId, { ...options, apply: true });
+      }
+      if (options.topologyShow || options.topologyPlan || options.topologyReconcile || options.clusterAccess) {
+        if (!nodeId) throw new Error('[baremetal] a topology command names a hypervisor: baremetal <node-id>');
+        if (options.clusterAccess) return giveClusterAccess(nodeId, options.clusterAccess);
+        if (options.topologyShow) return showTopology(nodeId);
+        return options.topologyPlan ? planTopology(nodeId, options) : reconcileTopology(nodeId, options);
+      }
+      if (options.unenroll) return unenroll(planDirectoryOf(nodeId, options.unenroll));
+      if (options.commissioningStatus) return status(planDirectoryOf(nodeId, options.commissioningStatus));
       if (options.configShow) return Underpost.baremetal.showConfig(nodeId, options);
       if (options.maasReconcile) {
         if (!nodeId) throw new Error('[baremetal] --maas-reconcile names a node: baremetal <node-id> --maas-reconcile');
-        const shown = await Underpost.baremetal.reconcileNode(nodeId, options);
+        const shown = await declare(() => Underpost.baremetal.reconcileNode(nodeId, options));
         console.log(JSON.stringify(shown, null, 2));
         return shown;
       }
@@ -221,24 +268,25 @@ class UnderpostBaremetal {
           throw new Error(`[baremetal] ${nodeId} boots its NFS root over TFTP: it has no iPXE ISO`);
         if (options.nfsBuild) return buildRootfs(nodeId, options);
         if (options.commission) return commission(nodeId, options);
+        if (options.nfsRollback) return rollbackRootfs(nodeId, options);
+        if (options.eepromConfig) return eepromConfig(nodeId, options);
         if (options.nfsSh || options.rockyToolsTest) return Underpost.baremetal.nfsRootMaintenance(nodeId, options);
         throw new Error(
           '[baremetal] a chroot-container node runs the commissioning lifecycle: --nfs-build builds and signs a ' +
-            'release of its NFS root, then --commission publishes it and watches the boot',
+            'release of its NFS root, then --commission sends it to its NFS target and boot service and watches the boot',
         );
       }
       if (options.commissioningPlan) return createPlan(options.commissioningPlan, options);
       if (options.commissioningMedium) return buildMedium(options.commissioningMedium, options);
-      if (options.enroll) return enroll(options.enroll, options);
-      if (options.unenroll) return unenroll(options.unenroll);
-      if (options.commissioningStatus) return status(options.commissioningStatus);
       if (options.controllerKey === true) return printControllerKey();
+      if (options.nfsTargetSetup === true) return Underpost.baremetal.setupNfsTarget();
 
       // The MAAS controller and its machines live on the host LAN: only a node its document assigns runs this.
       const node = readNodeIdentity();
       if (node.role) assertNodeCapability({ node, capability: 'baremetal-provisioning', operation: 'baremetal' });
 
       if (options.controlServerInstall === true) {
+        installHostTool('snapd');
         shellExec(`bash ${shellArgumentFactory(path.join(scriptsRoot(), 'maas-setup.sh'))}`, {
           privileged: 'installs and initializes the MAAS region and rack controller',
         });
@@ -310,7 +358,11 @@ class UnderpostBaremetal {
       }
 
       if (options.networkNormalize) return Underpost.baremetal.normalizeNetwork(options);
-      if (options.apply) throw new Error('[baremetal] --apply applies the plan of --network-normalize');
+      if (options.apply)
+        throw new Error(
+          '[baremetal] --apply goes with --configure, --topology-reconcile, --infra-reconcile, --storage-prepare, ' +
+            '--maas-reconcile, --network-normalize or --config-set',
+        );
       if (options.onboard) throw new Error('[baremetal] --onboard goes with --network-normalize');
       if (options.removeMachines) {
         const systemIds = `${options.removeMachines}`.split(',');
@@ -320,36 +372,53 @@ class UnderpostBaremetal {
       }
       throw new Error(
         '[baremetal] name a node of engine-private/deploy/nodes: baremetal <node-id> --ipxe-build-iso, --nfs-build, ' +
-          '--commission or --maas-reconcile',
+          '--commission, --configure, --infra-reconcile or --maas-reconcile',
       );
     },
 
     /**
+     * @method setupNfsTarget
+     * @description Installs the host-level NFS service of an NFS target: the packages, the NFSv3 configuration and
+     * the units. It exports nothing. Only a node with the `nfs-root-storage` capability runs it.
+     * @memberof UnderpostBaremetal
+     * @returns {{changed: boolean}}
+     */
+    setupNfsTarget() {
+      assertNodeCapability({
+        node: readNodeIdentity(),
+        capability: 'nfs-root-storage',
+        operation: 'the setup of an NFS target',
+      });
+      installHostTool('nfs-server', { arch: Underpost.baremetal.getHostArch().alias });
+      const result = setupNfsServer();
+      logger.info('[baremetal] the NFS service of this target runs at boot', result);
+      return result;
+    },
+
+    /**
      * @method nfsRootMaintenance
-     * @description The diagnosis of the newest release of the NFS root of a node: `--nfs-sh` copies
-     * its chroot command to the clipboard, `--rocky-tools-test` prints what the release holds. A change to a
-     * release breaks its signed tree digest: build a new release instead.
+     * @description The diagnosis of the newest release build of a node on this authority: `--nfs-sh` copies its
+     * chroot command to the clipboard, `--rocky-tools-test` prints what the release holds. The NFS target holds the
+     * verified copy: a change here changes no release.
      * @param {string} nodeId
      * @param {{nfsSh?: boolean, rockyToolsTest?: boolean}} options
      * @memberof UnderpostBaremetal
-     * @returns {void}
+     * @returns {Promise<void>}
      */
-    nfsRootMaintenance(nodeId, options) {
+    async nfsRootMaintenance(nodeId, options) {
       const { architecture } = resolvedNodeOf(nodeId, options).resolved.config;
-      const { releases } = nfsRootPathsOf({ exportRoot: nfsExportRoot(), nodeId });
-      const releaseId = latestReleaseOf(fs.existsSync(releases) ? fs.readdirSync(releases) : []);
-      if (!releaseId) throw new Error(`[baremetal] ${nodeId} has no NFS root release: build one with --nfs-build`);
-      const { release } = nfsRootPathsOf({ exportRoot: nfsExportRoot(), nodeId, releaseId });
-      logger.info(`[baremetal] ${nodeId}: release ${releaseId}`, { release });
+      const root = commissioningRoot();
+      const { base } = rootfsBuildPathsOf({ root, nodeId });
+      const releaseId = latestReleaseOf(fs.existsSync(base) ? fs.readdirSync(base) : []);
+      if (!releaseId) throw new Error(`[baremetal] ${nodeId} has no NFS root release here: build one with --nfs-build`);
+      const { tree } = rootfsBuildPathsOf({ root, nodeId, releaseId });
+      logger.info(`[baremetal] ${nodeId}: release ${releaseId}`, { tree });
       if (options.nfsSh) {
-        pbcopy(`sudo chroot ${release} /bin/bash`);
+        pbcopy(`sudo chroot ${tree} /bin/bash`);
         return;
       }
-      const node = readNodeIdentity();
-      if (node.role)
-        assertNodeCapability({ node, capability: 'baremetal-provisioning', operation: 'an NFS root diagnosis' });
-      Underpost.baremetal.crossArchRunner({
-        root: release,
+      await Underpost.baremetal.crossArchRunner({
+        root: tree,
         architecture,
         steps: [
           `node --version`,
@@ -366,30 +435,29 @@ class UnderpostBaremetal {
 
     /**
      * @method buildNfsRoot
-     * @description Builds a new release of the NFS root of a node in a staging tree, then renames it into place: the
-     * image of the spec pinned by its digest, the Rocky packages from the repositories of the spec under its release
-     * key, the system script, the state volume unit and the boot files. Root is locked and the release holds no SSH
-     * host key: the node makes its key on its state volume. It changes no published release and formats no disk.
-     * @param {{spec: object, releaseId: string, server: string}} params - `server`: the address the node loads its
-     *   boot files and mounts its root from.
-     * @returns {{image: {digest: string}, boot: object, tree: object, artifacts: object, machineId: string}}
+     * @description Builds a new release of the NFS root of a node on the authority, in a build tree that no host
+     * exports: the image of the spec pinned by its digest, the Rocky packages from the repositories of the spec under
+     * its release key, the system script, the state unit and the boot files. The login prompt of the first terminal is
+     * on. Root is locked and the release holds no SSH host key: the node keeps its key in its persistent state. It
+     * writes the transfer archive and a copy of the boot files, and replaces the last build of the node.
+     * @param {{spec: object, releaseId: string, logins?: Array<{user: string, hash: string}>}} params - `logins`: the
+     *   console logins, with SHA-512 crypt hashes. No log holds one.
+     * @returns {Promise<{image: {digest: string}, boot: object, tree: object, archive: object, artifacts: object,
+     *   machineId: string}>}
      * @memberof UnderpostBaremetal
      */
-    buildNfsRoot({ spec, releaseId, server }) {
+    async buildNfsRoot({ spec, releaseId, logins = [] }) {
       const { nodeId } = spec.identity;
       const { architecture } = spec.hardware;
-      const paths = nfsRootPathsOf({ exportRoot: nfsExportRoot(), nodeId, releaseId });
-      if (fs.existsSync(paths.release)) throw new Error(`[baremetal] release ${releaseId} of ${nodeId} exists`);
+      const { storage } = spec.rootfs;
+      const paths = rootfsBuildPathsOf({ root: commissioningRoot(), nodeId, releaseId });
+      const { release } = nfsRootPathsOf({ exportRoot: storage.exportRoot, nodeId, releaseId });
       const reason = NFS_ROOT_PRIVILEGE;
-      makeHostDirectory(paths.releases, { reason });
-      makeHostDirectory(paths.metadata, { reason });
-      // The machine id of a node is made once and outlives its releases.
-      const machineIdFile = path.join(paths.metadata, 'machine-id');
-      if (!fs.existsSync(machineIdFile))
-        writeHostFile({ target: machineIdFile, content: `${crypto.randomBytes(16).toString('hex')}\n` });
-      const machineId = fs.readFileSync(machineIdFile, 'utf8').trim();
-      // An interrupted build leaves its staging tree: no release is published from it.
-      const staging = path.join(paths.releases, `.staging-${releaseId}`);
+      const machineId = machineIdOf(nodeId);
+      const modules = [...NFS_KERNEL_MODULES, ...BOOT_ADAPTERS[spec.boot.adapter].kernelModules];
+      removeBuilds(paths.base);
+      fs.mkdirSync(paths.boot, { recursive: true, mode: 0o700 });
+      const staging = paths.tree;
       makeHostDirectory(staging, { reason });
 
       const image = shellArgumentFactory(spec.rootfs.image);
@@ -451,10 +519,9 @@ class UnderpostBaremetal {
       writeHostFile({ target: `${libexec}/system`, content: artifacts.system, mode: '0700' });
       writeHostFile({ target: `${libexec}/state`, content: artifacts.state, mode: '0755' });
       writeHostFile({ target: `${libexec}/commission`, content: artifacts.commission, mode: '0755' });
-      const { label, fsType, mountPoint, minBytes, paths: statePaths } = STATE_VOLUME;
       writeHostFile({
         target: `${staging}/etc/underpost/state.json`,
-        content: `${JSON.stringify({ device: spec.rootfs.stateDevice, nodeId, label, fsType, mountPoint, minBytes, paths: statePaths }, null, 2)}\n`,
+        content: `${JSON.stringify(stateConfigOf(spec), null, 2)}\n`,
       });
       writeHostFile({ target: `${staging}/etc/systemd/system/underpost-state.service`, content: STATE_UNIT });
       for (const unit of STATE_CONSUMERS)
@@ -467,278 +534,87 @@ class UnderpostBaremetal {
         content: 'HostKey /etc/ssh/ssh_host_ed25519_key\n',
       });
       const cmdline = nfsRootCmdlineOf({
-        server,
-        exportPath: paths.release,
+        server: storage.address,
+        exportPath: release,
         interfaceName: spec.rootfs.interface,
         hostname: spec.identity.hostname,
         network: spec.network,
       });
       writeHostFile({
         target: `${staging}/boot/${BOOT_ARTIFACTS.grub}`,
-        content: nodeGrubConfigOf({ server, nodeId, menuentry: spec.rootfs.menuentry, cmdline }),
+        content: nodeGrubConfigOf({
+          server: spec.boot.service.address,
+          nodeId,
+          releaseId,
+          menuentry: spec.rootfs.menuentry,
+          cmdline,
+        }),
+      });
+      writeHostFile({
+        target: `${staging}${LOGINS_DIRECTORY}/library`,
+        content: fs.readFileSync(path.join(scriptsRoot(), 'rocky-commission-lib.sh')),
+        mode: '0600',
+      });
+      writeHostFile({
+        target: `${staging}${LOGINS_DIRECTORY}/logins`,
+        content: logins.map(({ user, hash }) => `${user}:${hash}\n`).join(''),
+        mode: '0600',
       });
       // The chroot resolves names with the resolver of the host; the release keeps no resolver file.
       installHostFile({ source: '/etc/resolv.conf', target: `${staging}/etc/resolv.conf` });
 
-      for (const [kind, source] of CHROOT_MOUNTS)
-        asRoot(
-          `mountpoint -q ${shellArgumentFactory(`${staging}${source}`)} || mount ${kind} ${source} ${shellArgumentFactory(`${staging}${source}`)}`,
-        );
-      try {
-        Underpost.baremetal.crossArchRunner({
-          root: staging,
-          architecture,
-          steps: [
-            `set -euo pipefail`,
-            `find /etc/yum.repos.d -name '*.repo' ! -name underpost-rocky.repo -delete`,
-            `dnf -y upgrade`,
-            `dnf -y install --allowerasing ${rockyNfsRootPackages().join(' ')}`,
-            `/usr/local/libexec/underpost/system`,
-            `systemctl enable underpost-state.service`,
-            `systemctl mask sshd-keygen@rsa.service sshd-keygen@ecdsa.service sshd-keygen@ed25519.service`,
-            `passwd -l root`,
-            `KVER=$(ls /lib/modules | sort -V | tail -n 1); [ -f "/lib/modules/$KVER/vmlinuz" ] || { echo 'the release holds no kernel' >&2; exit 1; }`,
-            // GRUB boots a raw kernel image: a gzip kernel is decompressed.
-            `if file -b "/lib/modules/$KVER/vmlinuz" | grep -q '^gzip'; then gunzip -c "/lib/modules/$KVER/vmlinuz" > /boot/${BOOT_ARTIFACTS.kernel}; else cp "/lib/modules/$KVER/vmlinuz" /boot/${BOOT_ARTIFACTS.kernel}; fi`,
-            `dracut --force --no-hostonly --add 'nfs network base' --add-drivers 'nfs sunrpc' /boot/${BOOT_ARTIFACTS.initrd} "$KVER"`,
-            `printf '%s\\n' "$KVER" > /boot/underpost-kernel-version`,
-            `dnf clean all`,
-            `rm -f /etc/ssh/ssh_host_*`,
-          ],
-        });
-      } finally {
-        for (const [, source] of [...CHROOT_MOUNTS].reverse())
-          asRoot(
-            `! mountpoint -q ${shellArgumentFactory(`${staging}${source}`)} || umount -R ${shellArgumentFactory(`${staging}${source}`)}`,
-          );
-      }
+      await Underpost.baremetal.crossArchRunner({
+        root: staging,
+        architecture,
+        steps: [
+          `set -euo pipefail`,
+          `find /etc/yum.repos.d -name '*.repo' ! -name underpost-rocky.repo -delete`,
+          `dnf -y upgrade`,
+          `dnf -y install --allowerasing ${rockyNfsRootPackages().join(' ')}`,
+          `/usr/local/libexec/underpost/system`,
+          `bash -c 'source "$1/library" && set_logins / < "$1/logins"' set-logins ${LOGINS_DIRECTORY}`,
+          `rm -rf ${LOGINS_DIRECTORY}`,
+          `systemctl enable underpost-state.service getty@tty1.service`,
+          `systemctl mask sshd-keygen@rsa.service sshd-keygen@ecdsa.service sshd-keygen@ed25519.service`,
+          `passwd -l root`,
+          `KVER=$(ls /lib/modules | sort -V | tail -n 1); [ -f "/lib/modules/$KVER/vmlinuz" ] || { echo 'the release holds no kernel' >&2; exit 1; }`,
+          // GRUB boots a raw kernel image: a gzip kernel is decompressed.
+          `if file -b "/lib/modules/$KVER/vmlinuz" | grep -q '^gzip'; then gunzip -c "/lib/modules/$KVER/vmlinuz" > /boot/${BOOT_ARTIFACTS.kernel}; else cp "/lib/modules/$KVER/vmlinuz" /boot/${BOOT_ARTIFACTS.kernel}; fi`,
+          `dracut --force --no-hostonly --add 'nfs network base' --add-drivers '${modules.join(' ')}' /boot/${BOOT_ARTIFACTS.initrd} "$KVER"`,
+          ...initramfsChecksOf(modules),
+          `printf '%s\\n' "$KVER" > /boot/underpost-kernel-version`,
+          `dnf clean all`,
+          `rm -f /etc/ssh/ssh_host_*`,
+          // An archive holds no socket.
+          `find / -xdev -type s -delete`,
+        ],
+      });
       removeHostPath(`${staging}/etc/resolv.conf`, { reason, within: staging });
       writeHostFile({ target: `${staging}/etc/machine-id`, content: `${machineId}\n`, mode: '0444' });
 
-      const boot = {
-        ...bootDigestsOf(`${staging}/boot`),
-        kernelVersion: fs.readFileSync(`${staging}/boot/underpost-kernel-version`, 'utf8').trim(),
-      };
       const tree = treeDigestOf(staging);
-      moveHostPath(staging, paths.release, { reason });
+      const owner = `${process.getuid()}:${process.getgid()}`;
+      asRoot(
+        `tar -c -z --numeric-owner --sort=name -f ${shellArgumentFactory(paths.archive)} -C ${shellArgumentFactory(staging)} .`,
+      );
+      for (const file of Object.values(BOOT_ARTIFACTS))
+        asRoot(`cp ${shellArgumentFactory(`${staging}/boot/${file}`)} ${shellArgumentFactory(paths.boot)}`);
+      asRoot(`chown -R ${owner} ${shellArgumentFactory(paths.archive)} ${shellArgumentFactory(paths.boot)}`);
+      const sizeOf = (file) => fs.statSync(file).size;
       const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
       return {
         image: { digest: pinned },
-        boot,
+        boot: {
+          ...bootDigestsOf(paths.boot),
+          sizes: Object.fromEntries(
+            Object.entries(BOOT_ARTIFACTS).map(([name, file]) => [name, sizeOf(path.join(paths.boot, file))]),
+          ),
+          kernelVersion: fs.readFileSync(`${staging}/boot/underpost-kernel-version`, 'utf8').trim(),
+        },
         tree,
+        archive: { sha256: fileDigest(paths.archive), size: sizeOf(paths.archive) },
         artifacts: Object.fromEntries(Object.entries(artifacts).map(([name, text]) => [name, sha256(text)])),
         machineId,
-      };
-    },
-
-    /**
-     * @method storeRootfsManifest
-     * @description Places the signed manifest of a release beside it, as root.
-     * @param {{nodeId: string, releaseId: string, file: string}} params - `file`: the manifest; its signature is
-     *   `<file>.sig`.
-     * @memberof UnderpostBaremetal
-     * @returns {string} The manifest beside the release.
-     */
-    storeRootfsManifest({ nodeId, releaseId, file }) {
-      const { manifest } = nfsRootPathsOf({ exportRoot: nfsExportRoot(), nodeId, releaseId });
-      installHostFile({ source: file, target: manifest });
-      installHostFile({ source: `${file}.sig`, target: `${manifest}.sig` });
-      return manifest;
-    },
-
-    /**
-     * @method observeNfsRoot
-     * @description The tree and boot digests of the release of a manifest, read again from disk.
-     * @param {object} manifest
-     * @memberof UnderpostBaremetal
-     * @returns {{tree: object, boot: object}}
-     */
-    observeNfsRoot(manifest) {
-      const { release } = nfsRootPathsOf({
-        exportRoot: nfsExportRoot(),
-        nodeId: manifest.nodeId,
-        releaseId: manifest.releaseId,
-      });
-      if (!fs.existsSync(release)) return { tree: null, boot: null };
-      return { tree: treeDigestOf(release), boot: bootDigestsOf(`${release}/boot`) };
-    },
-
-    /**
-     * @method nfsConnections
-     * @description The established NFS connections from one address to this host.
-     * @param {string} address
-     * @memberof UnderpostBaremetal
-     * @returns {string[]} The peer of each connection.
-     */
-    nfsConnections(address) {
-      const listed = runCommandSync(
-        'ss',
-        ['-Htn', 'state', 'established', 'sport', '=', ':2049', 'and', 'dst', address],
-        {
-          silentOnError: true,
-          disableLog: true,
-        },
-      );
-      return `${listed.stdout ?? ''}`
-        .split('\n')
-        .map((line) => line.trim().split(/\s+/).at(-1))
-        .filter(Boolean);
-    },
-
-    /**
-     * @method publishNfsRoot
-     * @description Serves the release of a plan to its node, as its provisioning controller: the commissioning files
-     * of the plan in the release, its boot files in the TFTP directory of the node, the pinned firmware, the GRUB
-     * dispatcher of the TFTP root, the export of the release to the management address of the node, the firewall
-     * rules of that address and the active manifest. It waits while the node holds an NFS root, or while an export
-     * gives the NFS export root to more than one address.
-     * @param {{directory: string, plan: object, digest: string, manifest: object, token: string}} params -
-     *   `token`: the session token of the plan.
-     * @memberof UnderpostBaremetal
-     * @returns {{evidence?: object, waiting?: string}}
-     */
-    publishNfsRoot({ directory, plan, digest, manifest, token }) {
-      const { nodeId, spec } = plan;
-      const { address } = plan.network;
-      const exportRoot = nfsExportRoot();
-      const tftpRoot = `${process.env.TFTP_ROOT ?? ''}`;
-      if (!path.isAbsolute(tftpRoot)) throw new Error(`TFTP_ROOT must name an absolute directory, not '${tftpRoot}'`);
-      const paths = nfsRootPathsOf({ exportRoot, nodeId, releaseId: manifest.releaseId });
-      if (!fs.existsSync(paths.manifest) || fs.readFileSync(paths.manifest, 'utf8') !== canonicalJson(manifest))
-        throw new Error(`[baremetal] ${paths.manifest} is not the signed manifest of the plan`);
-      const reserved = verifyManagementAddress({
-        maas: (command) => Underpost.baremetal.maasCliExec(command),
-        nodeId,
-        network: readDeploymentConfig().network,
-        macAddress: spec.network.macAddress,
-        address,
-        firmwareBoot: true,
-      });
-      if (reserved.problems.length)
-        throw new Error(`[baremetal] ${nodeId} gets no export of ${address}: ${reserved.problems.join('; ')}`);
-      const connections = Underpost.baremetal.nfsConnections(address);
-      if (connections.length)
-        return { waiting: `${address} holds an NFS root now: power off ${nodeId}, then run --commission again` };
-      const loaders = MAAS_UEFI_LOADERS.files[spec.hardware.architecture].filter(
-        (file) => !fs.existsSync(path.join(MAAS_UEFI_LOADERS.directory, spec.hardware.architecture, file)),
-      );
-      if (loaders.length)
-        return {
-          waiting: `MAAS serves no ${loaders.join(', ')}: sync the ${spec.hardware.architecture} UEFI boot loaders in MAAS`,
-        };
-      const ownExports = exportsFileOf(nodeId);
-      const exportFiles = [
-        '/etc/exports',
-        ...(fs.existsSync('/etc/exports.d')
-          ? fs.readdirSync('/etc/exports.d').map((name) => `/etc/exports.d/${name}`)
-          : []),
-      ].filter((file) => file !== ownExports && fs.existsSync(file));
-      const shared = exportFiles.flatMap((file) =>
-        sharedExportsOf(fs.readFileSync(file, 'utf8'), exportRoot).map((line) => `${file}: ${line}`),
-      );
-      if (shared.length)
-        return {
-          waiting: `remove the shared exports of ${exportRoot}, then run --commission again: ${shared.join('; ')}`,
-        };
-
-      // The commissioning files of the plan: the node reads them at its first boot, then removes the token.
-      const state = `${paths.release}/etc/underpost/commissioning`;
-      writeHostFile({ target: `${state}/plan.json`, content: fs.readFileSync(path.join(directory, PLAN_FILES.plan)) });
-      writeHostFile({ target: `${state}/plan.digest`, content: `${digest}\n` });
-      writeHostFile({ target: `${state}/boot_token`, content: `${token}\n`, mode: '0600' });
-      const keyLine = runCommandSync(
-        'bash',
-        [
-          '-c',
-          'source "$1" && commissioning_key_line "$2"',
-          'key-line',
-          path.join(scriptsRoot(), 'rocky-commission-lib.sh'),
-          path.join(directory, PLAN_FILES.plan),
-        ],
-        { silentOnError: true, disableLog: true },
-      );
-      if (keyLine.code !== 0 || !`${keyLine.stdout}`.trim())
-        throw new Error('[baremetal] the plan gives no commissioning key line');
-      writeHostFile({
-        target: `${paths.release}/root/.ssh/authorized_keys`,
-        content: `${keyLine.stdout}`,
-        mode: '0600',
-      });
-
-      // One TFTP service: the MAAS one. Each node boots from its own directory.
-      const nodeDirectory = path.join(tftpRoot, TFTP_NODES_DIRECTORY, nodeId);
-      const served = { kernel: BOOT_ARTIFACTS.kernel, initrd: BOOT_ARTIFACTS.initrd, grub: 'grub.cfg' };
-      for (const name of Object.keys(served))
-        installHostFile({
-          source: `${paths.release}/boot/${BOOT_ARTIFACTS[name]}`,
-          target: path.join(nodeDirectory, served[name]),
-        });
-      const copied = bootDigestsOf(nodeDirectory, served);
-      const differ = Object.keys(served).filter((name) => copied[name] !== manifest.boot[name]);
-      if (differ.length)
-        throw new Error(`[baremetal] the TFTP copy of ${differ.join(', ')} is not the file of the manifest`);
-      writeHostFile({
-        target: path.join(nodeDirectory, 'macs'),
-        content: `${spec.hardware.macAddresses.join('\n')}\n`,
-      });
-      const nodes = fs
-        .readdirSync(path.join(tftpRoot, TFTP_NODES_DIRECTORY))
-        .filter((name) => fs.existsSync(path.join(tftpRoot, TFTP_NODES_DIRECTORY, name, 'macs')))
-        .map((name) => ({
-          nodeId: name,
-          macAddresses: fs
-            .readFileSync(path.join(tftpRoot, TFTP_NODES_DIRECTORY, name, 'macs'), 'utf8')
-            .split('\n')
-            .filter(Boolean),
-        }));
-      writeHostFile({ target: path.join(tftpRoot, 'grub', 'grub.cfg'), content: grubDispatcherOf(nodes) });
-      const { firmware, tftpPrefix } = spec.rootfs;
-      if (firmware) {
-        const archive = fetchPinned({
-          ...firmware,
-          cacheDir: path.join(commissioningRoot(), 'firmware'),
-          extension: 'zip',
-        });
-        const target = path.join(tftpRoot, tftpPrefix);
-        makeHostDirectory(target, { reason: NFS_ROOT_PRIVILEGE });
-        asRoot(`unzip -q -o ${shellArgumentFactory(archive)} -d ${shellArgumentFactory(target)}`);
-        fs.writeFileSync(
-          path.join(
-            commissioningPathsOf({ root: commissioningRoot(), nodeId, planId: plan.planId }).base,
-            'eeprom-boot.conf',
-          ),
-          eepromBootConfOf({ server: plan.controller.address, tftpPrefix }),
-        );
-      }
-
-      // The export of the release to the one management address of the node, and the ports of that address only.
-      const configured = writeHostFile({ target: NFS_SERVER_DROP_IN.file, content: NFS_SERVER_DROP_IN.content });
-      asRoot('systemctl enable --now rpcbind nfs-server');
-      if (configured) asRoot('systemctl restart nfs-server');
-      const firewall =
-        runCommandSync('systemctl', ['is-active', '--quiet', 'firewalld'], { silentOnError: true }).code === 0;
-      const rules = firewall ? nfsFirewallRulesOf(address) : [];
-      for (const rule of rules)
-        for (const scope of ['--permanent ', ''])
-          asRoot(
-            `firewall-cmd ${scope}--query-rich-rule=${shellArgumentFactory(rule)} || ` +
-              `firewall-cmd ${scope}--add-rich-rule=${shellArgumentFactory(rule)}`,
-          );
-      const exportLine = exportLineOf({ path: paths.release, address });
-      writeHostFile({ target: ownExports, content: exportLine });
-      asRoot('exportfs -ra');
-      installHostFile({ source: paths.manifest, target: paths.active });
-      installHostFile({ source: `${paths.manifest}.sig`, target: `${paths.active}.sig` });
-      return {
-        evidence: {
-          releaseId: manifest.releaseId,
-          tftp: nodeDirectory,
-          boot: copied,
-          firmware: firmware?.sha256 ?? '',
-          export: exportLine.trim(),
-          firewall: firewall ? rules : 'firewalld is not active',
-          plan: digest,
-        },
       };
     },
 
@@ -896,8 +772,9 @@ class UnderpostBaremetal {
      * peer) goes in as a deployed machine with its reservation. `onboard` adds one live node that has no such
      * section ({@link onboardedNodesOf}). It reads only.
      * @param {{baremetalConfig?: string, onboard?: string}} [options]
-     * @returns {{deployment: object, nodes: object[], entries: object[], inventory: object[], plan: object,
-     *   maas: object, resultsOf: Function}} `resultsOf`: the result of every node document ({@link fleetResultsOf}).
+     * @returns {{deployment: object, nodes: object[], live: object[], inventory: object[], plan: object,
+     *   maas: object, resultsOf: Function}} `live`: the entries of the nodes in service; `resultsOf`: the result of every
+     *   node document ({@link fleetResultsOf}).
      * @memberof UnderpostBaremetal
      */
     fleetNetworkPlan(options = {}) {
@@ -922,7 +799,7 @@ class UnderpostBaremetal {
       const entries = fleetInventoryOf({ nodes, topology, deployment });
       const fleet = entries.map(({ nodeId, address, macAddresses }) => ({ nodeId, address, macAddresses }));
       // A node in commissioning goes into MAAS with --maas-reconcile, never as a live node.
-      const live = new Set(nodes.filter(nodeInService).map(({ nodeName }) => nodeName));
+      const inService = new Set(nodes.filter(nodeInService).map(({ nodeName }) => nodeName));
       const planned = (mode, selected) =>
         maas.ready
           ? selected.map((entry) =>
@@ -939,14 +816,12 @@ class UnderpostBaremetal {
             )
           : [];
       const addressed = entries.filter(({ address }) => address);
-      const inventory = planned(
-        'onboard',
-        addressed.filter(({ nodeId }) => live.has(nodeId)),
-      );
+      const live = addressed.filter(({ nodeId }) => inService.has(nodeId));
+      const inventory = planned('onboard', live);
       // The normalizer only reports a node in commissioning: --maas-reconcile applies its plan.
       const commissioning = planned(
         'commission',
-        addressed.filter(({ nodeId }) => !live.has(nodeId)),
+        addressed.filter(({ nodeId }) => !inService.has(nodeId)),
       );
       const plan = networkPlanOf({
         network: deployment.network,
@@ -957,6 +832,13 @@ class UnderpostBaremetal {
       });
       for (const { nodeId } of entries.filter(({ address }) => !address))
         plan.warnings.push(`${nodeId} has no live management address: run baremetal ${nodeId} --maas-reconcile`);
+      for (const { nodeId, machine } of inventory) {
+        const held = maas.machines.find(({ system_id: id }) => id === machine?.systemId);
+        if (held && !held.cpu_count)
+          plan.warnings.push(`MAAS has no hardware data of ${nodeId}: --network-normalize --apply reads the node`);
+        if (held && held.power_type !== 'webhook')
+          plan.warnings.push(`MAAS cannot read the power state of ${nodeId}: --network-normalize --apply lets it`);
+      }
       const managed = new Set([...entries.map(({ nodeId }) => nodeId), deployment.maas.controller]);
       const peerNodes = new Map(nodes.map((node) => [node.peerId, node.nodeName]));
       for (const peer of Object.values(topology).flatMap((hub) => hub.peers ?? []))
@@ -974,14 +856,15 @@ class UnderpostBaremetal {
       });
       const resultsOf = (applied = []) =>
         fleetResultsOf({ classes, plans: [...inventory, ...commissioning], maas, rack, applied });
-      return { deployment, nodes, entries, inventory, plan, maas, resultsOf };
+      return { deployment, nodes, live, inventory, plan, maas, resultsOf };
     },
 
     /**
      * @method normalizeNetwork
      * @description `--network-normalize`: prints the plan of {@link fleetNetworkPlan}. With `apply`, on the MAAS
      * controller, it reads the state again, runs each change that no blocker stops, onboards each live node it
-     * inventoried ({@link onboardNode}) and plans again to report the convergence. It changes no host, router or
+     * inventoried ({@link onboardNode}), gives MAAS the power state ({@link convergePower}) and the hardware
+     * ({@link convergeHardware}) of these nodes and plans again to report the convergence. It changes no node, router or
      * firewall.
      * @param {{apply?: boolean, baremetalConfig?: string, onboard?: string}} options
      * @returns {Promise<object>}
@@ -1022,13 +905,170 @@ class UnderpostBaremetal {
               Underpost.baremetal.onboardNode({
                 plan,
                 deployment: before.deployment,
-                provisioning: before.nodes.find(({ nodeName }) => nodeName === plan.nodeId).provisioning,
+                node: before.nodes.find(({ nodeName }) => nodeName === plan.nodeId),
               }),
             );
+      const nodeIds = onboarded.filter(({ state }) => state === 'onboarded').map(({ nodeId }) => nodeId);
+      const power = Underpost.baremetal.convergePower({
+        nodeIds,
+        live: before.live,
+        server: before.plan.observed.host.addresses[0]?.address,
+      });
+      const hardware = await Underpost.baremetal.convergeHardware({ nodeIds, machines: before.maas.machines });
       const after = Underpost.baremetal.fleetNetworkPlan(options);
-      const shown = report(after, { results, onboarded, converged: !failed.size && convergedOf(after.plan) });
+      const converged = !failed.size && convergedOf(after.plan);
+      const shown = report(after, { results, onboarded, power, hardware, converged });
       console.log(JSON.stringify(shown, null, 2));
       return shown;
+    },
+
+    /**
+     * @method convergePower
+     * @description On the MAAS controller: lets MAAS read the power state of physical nodes from the power service of this
+     * host, then reads it through MAAS. MAAS reads the power of a VM from its VM host. A node with a problem is one result.
+     * @param {{nodeIds: string[], live: Array<{nodeId: string, address: string}>, server: string}} params - `nodeIds`: the
+     *   onboarded nodes; `live`: all nodes in service, which the service answers for; `server`: the management address of
+     *   this host.
+     * @returns {Array<{nodeId: string, state: string, changed?: boolean, problem?: string}>} `state`: the one MAAS shows, or
+     *   `failed`.
+     * @memberof UnderpostBaremetal
+     */
+    convergePower({ nodeIds, live, server }) {
+      if (live.length && !nodeIds.length) return [];
+      const maas = (command) => Underpost.baremetal.maasCliExec(command);
+      const failed = (nodeId, error) => ({ nodeId, state: 'failed', problem: `${error.message}`.split('\n')[0] });
+      try {
+        Underpost.baremetal.servePowerState({ server, nodes: live });
+      } catch (error) {
+        return nodeIds.map((nodeId) => failed(nodeId, error));
+      }
+      return nodeIds.map((nodeId) => {
+        try {
+          const systemId = readNodeConfig(nodeId).provisioning.machine.maasSystemId;
+          const command = powerCommandOf({
+            systemId,
+            parameters: powerParametersOf({ nodeId, server }),
+            held: maas(`machine power-parameters ${systemId}`),
+          });
+          if (command) maas(command);
+          const { state } = maas(`machine query-power-state ${systemId}`);
+          const problem = state === 'on' ? {} : { problem: `${nodeId} does not reply to this host` };
+          return { nodeId, state, changed: command !== '', ...problem };
+        } catch (error) {
+          return failed(nodeId, error);
+        }
+      });
+    },
+
+    /**
+     * @method servePowerState
+     * @description Converges the power service of this host ({@link convergePowerService}).
+     * @param {{server: string, nodes: Array<{nodeId: string, address: string}>}} params
+     * @returns {object|null}
+     * @memberof UnderpostBaremetal
+     */
+    servePowerState({ server, nodes }) {
+      return convergePowerService({ server, nodes, host: { run: runCommandSync, power: MAAS_POWER } });
+    },
+
+    /**
+     * @method convergeHardware
+     * @description On the MAAS controller: reads the hardware of live nodes and of the VMs of live hypervisors, all at the
+     * same time, and gives MAAS each one that it does not hold. MAAS reads a hypervisor itself, through its VM host. MAAS
+     * is an inventory: a machine that does not answer is one result, and the next run reads it again.
+     * @param {{nodeIds: string[], machines: object[]}} params - `nodeIds`: the onboarded nodes; `machines`: the MAAS
+     *   machines before the run.
+     * @returns {Promise<Array<{nodeId: string, state: 'unchanged'|'recorded'|'failed', problem?: string}>>}
+     * @memberof UnderpostBaremetal
+     */
+    async convergeHardware({ nodeIds, machines }) {
+      const nodes = nodeIds
+        .map((nodeId) => readNodeConfig(nodeId))
+        .filter(({ role }) => role !== 'hypervisor')
+        .map(({ nodeName: nodeId, provisioning }) => ({
+          nodeId,
+          address: provisioning.network.managementAddress,
+          macAddress: provisioning.machine.macAddresses[0],
+          systemId: provisioning.machine.maasSystemId,
+          read: () => Underpost.baremetal.readHardware(nodeId),
+        }));
+      const vms = Object.entries(readTopologyConf().machines)
+        .filter(([, { hypervisor }]) => nodeIds.includes(hypervisor))
+        .map(([vm, { hypervisor, address }]) => {
+          const record = machines.find(({ hostname, pod }) => hostname === vm && pod);
+          return {
+            nodeId: vm,
+            address,
+            macAddress: record?.boot_interface.mac_address,
+            systemId: record?.system_id,
+            read: async () => {
+              if (record) return readMachineHardware({ nodeId: hypervisor, vm });
+              throw new Error(`MAAS does not show this VM: run baremetal ${hypervisor} --topology-reconcile --apply`);
+            },
+          };
+        });
+      const results = await Promise.all(
+        [...nodes, ...vms].map(async ({ nodeId, address, macAddress, systemId, read }) => {
+          try {
+            const report = hardwareReportOf({ text: await read(), macAddress, address });
+            return { nodeId, state: 'unchanged', systemId, report };
+          } catch (error) {
+            return { nodeId, state: 'failed', problem: `${error.message}`.split('\n')[0] };
+          }
+        }),
+      );
+      let held = machines;
+      const missing = ({ systemId, report }) =>
+        report ? hardwareDifferences({ machine: held.find(({ system_id: id }) => id === systemId), report }) : [];
+      // The first report of a machine sets its VLAN, and MAAS then drops the address: the second one keeps it.
+      for (let round = 0; round < 2; round++) {
+        const open = results.filter((result) => missing(result).length);
+        if (!open.length) break;
+        for (const result of open)
+          try {
+            await Underpost.baremetal.sendMachineReport(result);
+            result.state = 'recorded';
+          } catch (error) {
+            Object.assign(result, { state: 'failed', problem: error.message, report: null });
+          }
+        held = Underpost.baremetal.maasCliExec('machines read') ?? [];
+      }
+      for (const result of results) {
+        const names = missing(result);
+        if (names.length)
+          Object.assign(result, { state: 'failed', problem: `MAAS does not show the reported ${names.join(', ')}` });
+      }
+      return results.map(({ nodeId, state, problem }) => ({ nodeId, state, ...(problem ? { problem } : {}) }));
+    },
+
+    /**
+     * @method readHardware
+     * @description The hardware of a node, as its `hardware` diagnostic prints it. It changes nothing on the node.
+     * @param {string} nodeId
+     * @returns {Promise<string>}
+     * @memberof UnderpostBaremetal
+     */
+    readHardware(nodeId) {
+      return readDiagnostic({ nodeId, name: 'hardware' });
+    },
+
+    /**
+     * @method sendMachineReport
+     * @description On the MAAS controller: gives MAAS the hardware report of a deployed machine, with the token of that
+     * machine. The token stays in this process.
+     * @param {{systemId: string, report: object}} params
+     * @returns {Promise<void>}
+     * @memberof UnderpostBaremetal
+     */
+    async sendMachineReport({ systemId, report }) {
+      const token = Underpost.baremetal.maasCliExec(`machine get-token ${systemId}`);
+      if (!token) throw new Error(`MAAS has no token of the machine ${systemId}`);
+      const response = await fetch(MAAS_METADATA_URL, {
+        ...reportRequestOf({ report, token }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!response.ok)
+        throw new Error(`MAAS refused the report: ${response.status} ${(await response.text()).slice(0, 200)}`);
     },
 
     /**
@@ -1081,12 +1121,12 @@ class UnderpostBaremetal {
      * @method recordInventory
      * @description Records what MAAS holds for a node in its node document: its MAC, its MAAS system id and its
      * management address. Every other field of the document stays.
-     * @param {{nodeId: string, macAddress: string, systemId: string, address: string, provisioning?: object}} params
-     *   - `provisioning`: the section a document without one gets.
+     * @param {{nodeId: string, macAddress: string, systemId: string, address: string, architecture?: string,
+     *   provisioning?: object}} params - `architecture`, `provisioning`: what a document without them gets.
      * @returns {object} The node identity.
      * @memberof UnderpostBaremetal
      */
-    recordInventory({ nodeId, macAddress, systemId, address, provisioning }) {
+    recordInventory({ nodeId, macAddress, systemId, address, architecture, provisioning }) {
       const node = readNodeConfig(nodeId);
       const section = node.provisioning ?? provisioning;
       const { machine } = section;
@@ -1095,6 +1135,7 @@ class UnderpostBaremetal {
         throw new Error(`[baremetal] ${nodeId} has the MAC ${macAddresses[0]}, not ${macAddress}`);
       return writeNodeIdentity({
         ...node,
+        architecture: node.architecture || architecture,
         provisioning: {
           ...section,
           machine: { ...machine, macAddresses, maasSystemId: systemId },
@@ -1108,12 +1149,12 @@ class UnderpostBaremetal {
      * @description Onboards one live node after its inventory changes: it reads its MAAS machine and reservation
      * back, records them in its node document and appends an onboarding record, the audit of the onboarding. It
      * deletes, drains, reboots and boots nothing. A node onboarded with the same evidence gets no new record.
-     * @param {{plan: object, deployment: object, provisioning: object}} params - `plan`: an {@link inventoryPlanOf}
-     *   plan; `provisioning`: the section of the node.
+     * @param {{plan: object, deployment: object, node: {architecture: string, provisioning: object}}} params - `plan`:
+     *   an {@link inventoryPlanOf} plan; `node`: the {@link onboardedNodesOf} entry of the node.
      * @returns {{nodeId: string, state: string, record?: string, problems?: string[]}}
      * @memberof UnderpostBaremetal
      */
-    onboardNode({ plan, deployment, provisioning }) {
+    onboardNode({ plan, deployment, node: { architecture, provisioning } }) {
       const { nodeId, macAddress, address } = plan;
       const held = Underpost.baremetal.inventoryState({ macAddress, address });
       if (held.problems.length) return { nodeId, state: 'not-onboarded', problems: held.problems };
@@ -1122,6 +1163,7 @@ class UnderpostBaremetal {
         macAddress,
         systemId: held.machine.systemId,
         address,
+        architecture,
         provisioning,
       });
       const subject = {
@@ -1216,23 +1258,19 @@ class UnderpostBaremetal {
      * its machine, `deployed=true` in service or `commission=false` in commissioning, and the reservation of its
      * management address. The MAC comes from the node document, `--provisioning-mac`, or the one new MAC MAAS observes
      * while the operator powers the machine on; the address from the node document, `--management-ip`, or MAAS (D-26).
-     * With `apply`, on the MAAS controller, it runs the plan and records the MAC, the system id and the address in the
-     * node document.
+     * The MAAS controller plans it: this host, or another node through a typed request. With `apply`, the controller
+     * runs the plan, and this host records the MAC, the system id and the address in the node document.
      * @param {string} nodeId
      * @param {{apply?: boolean, provisioningMac?: string, managementIp?: string, baremetalConfig?: string}} options
      * @returns {Promise<object>} The plan, with what MAAS holds after an apply.
      * @memberof UnderpostBaremetal
      */
     async reconcileNode(nodeId, options = {}) {
-      const profiles = readWorkflowProfiles();
-      const deployment = readDeploymentConfig({
-        ...(options.baremetalConfig ? { file: options.baremetalConfig } : {}),
-        profiles,
-      });
-      if (options.apply) Underpost.baremetal.assertMaasController(deployment);
+      const deployment = readDeploymentConfig(options.baremetalConfig ? { file: options.baremetalConfig } : {});
       const nodes = readNodeConfigs();
-      const entries = fleetInventoryOf({ nodes, topology: readTopology(), deployment });
-      const entry = entries.find((candidate) => candidate.nodeId === nodeId);
+      const entry = fleetInventoryOf({ nodes, topology: readTopology(), deployment }).find(
+        (candidate) => candidate.nodeId === nodeId,
+      );
       if (!entry)
         throw new Error(
           nodes.some(({ nodeName }) => nodeName === nodeId)
@@ -1241,18 +1279,215 @@ class UnderpostBaremetal {
             : `[baremetal] engine-private/deploy/nodes holds no document of ${nodeId}: write it with wireguard ` +
                 '--peer-add --build-conf --provisioning-workflow, with no --dry-run',
         );
-      const fleet = entries.map(({ nodeId: id, address, macAddresses }) => ({ nodeId: id, address, macAddresses }));
-      let facts = Underpost.baremetal.maasNetworkFacts(deployment.network.subnet);
-      if (!facts.ready)
-        throw new Error(`[baremetal] MAAS answers no API (${facts.error}): run --control-server-install`);
-      let requestedMac = `${options.provisioningMac ?? ''}`.trim().toLowerCase();
-      let macSource = '';
-      if (!entry.macAddresses.length && !requestedMac && !entry.address) {
+      const { macAddresses, maasSystemId, architecture, workflow, address, addressSource } = entry;
+      const machine = {
+        inService: nodeInService(nodes.find(({ nodeName }) => nodeName === nodeId)),
+        macAddresses,
+        maasSystemId,
+        architecture,
+        workflow,
+        address,
+        addressSource,
+        requestedMac: `${options.provisioningMac ?? ''}`.trim().toLowerCase(),
+        requestedAddress: `${options.managementIp ?? ''}`.trim(),
+      };
+      if (!macAddresses.length && !machine.requestedMac && !address)
         logger.info(
           `[baremetal] ${nodeId} has no MAC: power it on with a network boot, so MAAS observes its MAC (Ctrl-C stops)`,
         );
+      const apply = options.apply === true;
+      const held = await Underpost.baremetal.machineInventory({ nodeId, machine, apply, deployment, options });
+      if (apply && !held.problems.length) {
+        const node = Underpost.baremetal.recordInventory({
+          nodeId,
+          macAddress: held.macAddress,
+          systemId: held.machine.systemId,
+          address: held.address,
+        });
+        const peer = readTopology()[node.hubHost]?.peers.find(({ id }) => id === node.peerId);
+        if (!machine.inService && peer && peer.managementHost !== held.address)
+          Underpost.wireguard.peerAdd({
+            peerAdd: peer.id,
+            hubHost: node.hubHost,
+            buildConf: true,
+            publicKey: peer.publicKey,
+            managementHost: held.address,
+          });
+      }
+      return held;
+    },
+
+    /**
+     * @method machineInventory
+     * @description The inventory of a node on the MAAS controller of the deployment: this host, or another node.
+     * @param {{nodeId: string, machine: object, apply?: boolean, deployment: object,
+     *   options?: {baremetalConfig?: string}}} params
+     * @returns {Promise<object>} The {@link UnderpostBaremetal.convergeInventory} output.
+     * @memberof UnderpostBaremetal
+     */
+    async machineInventory({ nodeId, machine, apply = false, deployment, options = {} }) {
+      const { controller } = deployment.maas;
+      return readNodeIdentity().nodeName === controller
+        ? Underpost.baremetal.convergeInventory({ nodeId, machine, apply, deployment })
+        : Underpost.baremetal.remoteInventory({ nodeId, machine, apply, controller, options });
+    },
+
+    /**
+     * @method remoteInventory
+     * @description The inventory of a node on a MAAS controller that is another node: a typed request of the authority.
+     * The controller plans it with the deployment policy of its own checkout.
+     * @param {{nodeId: string, machine: object, apply: boolean, controller: string,
+     *   options: {baremetalConfig?: string}}} params
+     * @returns {Promise<object>} The {@link UnderpostBaremetal.convergeInventory} output.
+     * @memberof UnderpostBaremetal
+     */
+    async remoteInventory({ nodeId, machine, apply, controller, options }) {
+      if (options.baremetalConfig)
+        throw new Error(
+          `[baremetal] --baremetal-config is a file of this host, and ${controller} reads its own policy: sync it`,
+        );
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-inventory-'));
+      try {
+        return await stageRequest({
+          node: controllerNodeOf(controller, { source: 'maas.controller' }),
+          stage: apply ? 'inventory-apply' : 'inventory-status',
+          nodeId,
+          machine,
+          scratch,
+        });
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+
+    /**
+     * @method vmHostState
+     * @description On the MAAS controller: the MAAS VM host of the LXD daemon at an address, with the VMs that MAAS shows.
+     * With `refresh`, MAAS reads the host first.
+     * @param {{address: string, refresh?: boolean}} params
+     * @returns {{vmHost: {id: number, name: string, project: string,
+     *   machines: Array<{name: string, status: string}>}|null}}
+     * @memberof UnderpostBaremetal
+     */
+    vmHostState({ address, refresh = false }) {
+      const maas = (command) => Underpost.baremetal.maasCliExec(command);
+      const hosts = (maas('vm-hosts read') ?? [])
+        .filter(({ type }) => type === 'lxd')
+        .map(({ id, name }) => {
+          // The answer also holds the client key of MAAS: only these two values leave it.
+          const { power_address: powerAddress = '', project = '' } = maas(`vm-host parameters ${id}`);
+          return { id, name, powerAddress, project };
+        });
+      const vmHost = vmHostOf({ hosts, address });
+      if (!vmHost) return { vmHost };
+      if (refresh) maas(`vm-host refresh ${vmHost.id}`);
+      const machines = (maas('machines read') ?? [])
+        .filter(({ pod }) => pod?.id === vmHost.id)
+        .map(({ hostname: name, status_name: status }) => ({ name, status }));
+      return { vmHost: { ...vmHost, machines } };
+    },
+
+    /**
+     * @method registerVmHost
+     * @description On the MAAS controller: records the VMs of a hypervisor ({@link vmRecordCommandsOf}), then makes the
+     * MAAS VM host of its LXD daemon, or corrects the LXD project that MAAS shows. MAAS makes the key of this VM host and
+     * keeps it: only the certificate leaves.
+     * @param {{name: string, address: string, subnet: string, vms: Array<{name: string, macAddress: string}>}} params -
+     *   `name`: the node id of the hypervisor; `subnet`: the management subnet; `vms`: the live VMs.
+     * @returns {{vmHost: object, certificate: string, controller: string}} `vmHost`: see {@link vmHostState};
+     *   `certificate`: empty for a VM host with no certificate of its own; `controller`: the address of this host in the
+     *   management subnet, from which MAAS reads the VM host.
+     * @memberof UnderpostBaremetal
+     */
+    registerVmHost({ name, address, subnet, vms }) {
+      const maas = (command) => Underpost.baremetal.maasCliExec(command);
+      const read = () => Underpost.baremetal.vmHostState({ address }).vmHost;
+      const own = Underpost.baremetal
+        .hostNetworkFacts(subnet)
+        .addresses.find((held) => cidrContains(subnet, held.address));
+      if (!own) throw new Error(`[baremetal] this host has no address in ${subnet}: MAAS cannot read ${name}`);
+      const machines = maas('machines read') ?? [];
+      for (const command of vmRecordCommandsOf({ vms, machines, architecture: architectureOf(name) })) maas(command);
+      const held = read();
+      // MAAS keeps the VM host also when LXD does not know its certificate yet.
+      if (!held) maas(`vm-hosts create type=lxd name=${name} power_address=${address} project=${VM_PROJECT}`);
+      else if (held.project !== VM_PROJECT) maas(`vm-host update ${held.id} project=${VM_PROJECT}`);
+      const vmHost = read();
+      if (!vmHost) throw new Error(`[baremetal] MAAS did not keep the VM host ${name} at ${address}`);
+      return {
+        vmHost,
+        certificate: maas(`vm-host parameters ${vmHost.id}`).certificate ?? '',
+        controller: own.address,
+      };
+    },
+
+    /**
+     * @method convergeImages
+     * @description On the MAAS controller: plans the image that gives MAAS an architecture ({@link imagePlanOf}). With
+     * `apply` it imports the image and waits until it is complete. MAAS continues an import when this wait stops.
+     * @param {{architecture: string, apply: boolean, timeoutMs?: number, intervalMs?: number}} params -
+     *   `architecture`: as MAAS names it, for example `arm64/generic`.
+     * @returns {Promise<{problems: string[], commands: string[]}>} No command when MAAS holds the architecture.
+     * @memberof UnderpostBaremetal
+     */
+    async convergeImages({ architecture, apply, timeoutMs = 60 * 60 * 1000, intervalMs = 30 * 1000 }) {
+      const read = (command) => Underpost.baremetal.maasCliExec(command) ?? [];
+      const state = () =>
+        imageStateOf(
+          read('boot-resources read')
+            .filter((image) => imageGives(image, architecture))
+            .map(({ id }) => read(`boot-resource read ${id}`)),
+        );
+      let current = state();
+      if (current.held) return { problems: [], commands: [] };
+      const plan = imagePlanOf({
+        architecture,
+        sources: read('boot-sources read').map(({ id }) => ({
+          id,
+          selections: read(`boot-source-selections read ${id}`),
+        })),
+        importing: /^true$/i.test(Underpost.baremetal.maasCliExec('boot-resources is-importing', { text: true })),
+      });
+      if (!apply || plan.problems.length) return plan;
+      for (const command of plan.commands) Underpost.baremetal.maasCliExec(command, { text: true });
+      const deadline = Date.now() + timeoutMs;
+      while (!(current = state()).held) {
+        if (Date.now() >= deadline)
+          throw new Error(
+            `[baremetal] the ${architecture} image of MAAS is at ${current.progress} % after ` +
+              `${Math.round(timeoutMs / 60000)} minutes: MAAS continues the import, run the same command again`,
+          );
+        logger.info(`[baremetal] MAAS imports its ${architecture} image: ${current.progress} %`);
+        await delay(intervalMs);
+      }
+      return plan;
+    },
+
+    /**
+     * @method convergeInventory
+     * @description On the MAAS controller: plans the machine and the reservation of one node ({@link inventoryPlanOf})
+     * against the other nodes of its checkout, and the image that a new machine needs
+     * ({@link UnderpostBaremetal.convergeImages}). With `apply` it runs the plan and reads the result back. It writes
+     * no node document.
+     * @param {{nodeId: string, machine: object, apply: boolean, deployment?: object}} params - `machine`: the entry of
+     *   the node with `inService`, `requestedMac` and `requestedAddress`.
+     * @returns {Promise<object>} The plan, with what MAAS holds after an apply.
+     * @memberof UnderpostBaremetal
+     */
+    async convergeInventory({ nodeId, machine, apply, deployment = readDeploymentConfig() }) {
+      Underpost.baremetal.assertMaasController(deployment);
+      const { inService, requestedMac, requestedAddress, ...entry } = machine;
+      const fleet = fleetInventoryOf({ nodes: readNodeConfigs(), topology: readTopology(), deployment }).map(
+        ({ nodeId: id, address, macAddresses }) => ({ nodeId: id, address, macAddresses }),
+      );
+      const { subnet } = deployment.network;
+      let facts = Underpost.baremetal.maasNetworkFacts(subnet);
+      if (!facts.ready)
+        throw new Error(`[baremetal] MAAS answers no API (${facts.error}): run --control-server-install`);
+      let observedMac = '';
+      if (!entry.macAddresses.length && !requestedMac && !entry.address) {
         const found = await Underpost.baremetal.awaitNewDiscoveries({
-          fleetMacs: fleet.flatMap((f) => f.macAddresses),
+          fleetMacs: fleet.flatMap(({ macAddresses }) => macAddresses),
         });
         if (found.length !== 1)
           return {
@@ -1260,43 +1495,63 @@ class UnderpostBaremetal {
             problems: [
               found.length
                 ? `MAAS observed ${found.length} new MACs: give --provisioning-mac with the MAC of ${nodeId}`
-                : `MAAS observed no new MAC: the machine sent no traffic on ${deployment.network.subnet}`,
+                : `MAAS observed no new MAC: the machine sent no traffic on ${subnet}`,
             ],
             discoveries: found,
           };
-        requestedMac = found[0].macAddress;
-        macSource = 'maas-new-discovery';
-        facts = Underpost.baremetal.maasNetworkFacts(deployment.network.subnet);
+        observedMac = found[0].macAddress;
+        facts = Underpost.baremetal.maasNetworkFacts(subnet);
       }
       const plan = inventoryPlanOf({
-        entry,
-        mode: nodeInService(nodes.find(({ nodeName }) => nodeName === nodeId)) ? 'onboard' : 'commission',
+        entry: { ...entry, nodeId },
+        mode: inService ? 'onboard' : 'commission',
         facts,
         machines: facts.machines,
         deployment,
-        profiles,
+        profiles: readWorkflowProfiles(),
         fleet,
-        requestedMac,
-        requestedAddress: `${options.managementIp ?? ''}`.trim(),
+        requestedMac: observedMac || requestedMac,
+        requestedAddress,
       });
-      if (macSource && plan.macSource) plan.macSource = macSource;
-      if (!options.apply || plan.problems.length) return plan;
+      if (observedMac && plan.macSource) plan.macSource = 'maas-new-discovery';
+      if (plan.problems.length) return plan;
+      const { architecture, action } = plan.machine;
+      const images = ['create', 'replace'].includes(action)
+        ? await Underpost.baremetal.convergeImages({ architecture, apply })
+        : { problems: [], commands: [] };
+      if (images.problems.length) return { ...plan, problems: images.problems, commands: [] };
+      const commands = [...images.commands, ...plan.commands];
+      if (!apply) return { ...plan, commands };
       for (const command of plan.commands) Underpost.baremetal.maasCliExec(command);
       const held = Underpost.baremetal.inventoryState({ macAddress: plan.macAddress, address: plan.address });
       if (held.problems.length) throw new Error(`[baremetal] ${held.problems.join('; ')}`);
-      Underpost.baremetal.recordInventory({
-        nodeId,
-        macAddress: plan.macAddress,
-        systemId: held.machine.systemId,
-        address: plan.address,
-      });
-      return { ...plan, machine: held.machine, reservation: held.reservation, applied: plan.commands };
+      return { ...plan, machine: held.machine, reservation: held.reservation, applied: commands };
+    },
+
+    /**
+     * @method setDeploymentConfig
+     * @description `--config-set`: new values of the deployment policy, by the path of their field. It refuses a result
+     * that is not valid. With `apply` it writes the file; else it prints the changes only.
+     * @param {{configSet: Record<string, string>, apply?: boolean, baremetalConfig?: string}} options
+     * @returns {{file: string, changes: object[], written: boolean}}
+     * @memberof UnderpostBaremetal
+     */
+    setDeploymentConfig(options) {
+      const file = options.baremetalConfig || BAREMETAL_CONF_PATH;
+      const { deployment, changes } = deploymentWith(fs.readJsonSync(file), options.configSet);
+      const problems = deploymentProblems(deployment, readWorkflowProfiles());
+      if (problems.length) throw new Error(`[baremetal] ${file} would not be valid: ${problems.join('; ')}`);
+      const written = options.apply === true && changes.length > 0;
+      if (written) writeDeploymentConfig(deployment, file);
+      const shown = { file, changes, written };
+      console.log(JSON.stringify(shown, null, 2));
+      return shown;
     },
 
     /**
      * @method showConfig
-     * @description `--config-show`: the resolved configuration of a node with the source of each value and the
-     * digests of its profile, deployment and node document. With no node, the problems of every node document with
+     * @description `--config-show`: the resolved plan of a node ({@link resolvedPlanOf}) with the source of each value
+     * and the digests of its profile, deployment and node document. With no node, the problems of every node document with
      * a provisioning section.
      * @param {string} [nodeId]
      * @param {{baremetalConfig?: string}} [options]
@@ -1305,8 +1560,7 @@ class UnderpostBaremetal {
      */
     showConfig(nodeId, options = {}) {
       if (nodeId) {
-        const { resolved } = resolvedNodeOf(nodeId, options);
-        const shown = { nodeId, ...resolved };
+        const shown = resolvedPlanOf(nodeId, options);
         console.log(JSON.stringify(shown, null, 2));
         return shown;
       }
@@ -1316,12 +1570,20 @@ class UnderpostBaremetal {
         profiles,
       });
       const nodes = readNodeConfigs().filter(({ provisioning }) => provisioning);
-      const fleet = nodes.map(({ nodeName, provisioning }) => ({ nodeId: nodeName, provisioning }));
-      const shown = nodes.map(({ nodeName, provisioning }) => ({
+      const fleet = provisioningFleetOf();
+      const shown = nodes.map(({ nodeName, architecture, provisioning }) => ({
         nodeId: nodeName,
+        architecture,
         workflow: provisioning.workflow ?? '',
         workflowStatus: provisioning.workflowStatus ?? '',
-        problems: nodeProvisioningProblems({ nodeId: nodeName, provisioning, deployment, profiles, fleet }),
+        problems: nodeProvisioningProblems({
+          nodeId: nodeName,
+          architecture,
+          provisioning,
+          deployment,
+          profiles,
+          fleet,
+        }),
       }));
       console.table(shown.map(({ problems, ...row }) => ({ ...row, problems: problems.join('; ') || 'none' })));
       return shown;
@@ -1361,12 +1623,11 @@ class UnderpostBaremetal {
           );
           for (const { ip } of observed.filter(({ ip }) => ip !== address && !others.has(ip))) {
             others.add(ip);
-            logger.warn(
-              `[baremetal] the machine is at ${ip}, not at ${address}: it did not boot the medium of the plan`,
-              {
-                next: 'turn Secure Boot off in the firmware and boot the USB device; this session waits',
-              },
-            );
+            logger.warn(`[baremetal] the machine is at ${ip}, not at ${address}: it did not boot the plan`, {
+              next:
+                'an install boots its USB device with Secure Boot off; an NFS root boots with MAAS as the only DHCP ' +
+                'server; this session waits',
+            });
           }
           const found = observed.find(({ ip }) => ip === address);
           if (found) {
@@ -1403,18 +1664,26 @@ class UnderpostBaremetal {
 
     /**
      * @method maasCliExec
-     * @description Executes a MAAS CLI command and returns the parsed JSON output.
-     * This method abstracts the execution of MAAS CLI commands, ensuring that the output is captured and parsed correctly.
+     * @description Runs a MAAS CLI command and returns its parsed JSON output. An error names the answer of MAAS.
      * @param {string} cmd - The MAAS CLI command to execute (e.g., 'machines read').
-     * @returns {object|null} The parsed JSON output from the MAAS CLI command, or null if there is no output.
+     * @param {{text?: boolean}} [options] - `text`: returns the output as it is, for a command that answers no JSON.
+     * @returns {object|string|null} The output, or null when a command that answers JSON has none.
      * @memberof UnderpostBaremetal
      */
-    maasCliExec(cmd) {
-      const output = shellExec(`maas ${process.env.MAAS_ADMIN_USERNAME} ${cmd}`, {
-        stdout: true,
-        silent: true,
-        privileged: MAAS_PRIVILEGE,
-      }).trim();
+    maasCliExec(cmd, { text = false } = {}) {
+      let output;
+      try {
+        output = shellExec(`maas ${process.env.MAAS_ADMIN_USERNAME} ${cmd}`, {
+          stdout: true,
+          silent: true,
+          privileged: MAAS_PRIVILEGE,
+        }).trim();
+      } catch (error) {
+        const answer = redactSensitiveText(`${error.stdout ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, 500));
+        if (answer) error.message += `: MAAS answered ${answer}`;
+        throw error;
+      }
+      if (text) return output;
       try {
         return output ? JSON.parse(output) : null;
       } catch (error) {
@@ -1441,52 +1710,75 @@ class UnderpostBaremetal {
 
     /**
      * @method mountBinfmtMisc
-     * @description Registers the QEMU user-static handlers of binfmt_misc, so a chroot of the other architecture
-     * runs its binaries.
+     * @description Registers the QEMU user-static handlers of binfmt_misc one time, so a chroot of the other
+     * architecture runs its binaries. A registration resets every handler of the host, so none runs beside a build that
+     * uses them.
+     * @param {'arm64'|'amd64'} architecture - The architecture of the chroot.
+     * @param {string} [root] - The mount of binfmt_misc.
      * @memberof UnderpostBaremetal
-     * @returns {void}
+     * @returns {Promise<void>}
      */
-    mountBinfmtMisc() {
+    async mountBinfmtMisc(architecture, root = '/proc/sys/fs/binfmt_misc') {
       installHostTool('nfs-root-build', { arch: Underpost.baremetal.getHostArch().alias });
-      const reason = 'mounts the binfmt_misc file system of the host';
-      shellExec('modprobe binfmt_misc', { privileged: reason });
-      if (!fs.existsSync('/proc/sys/fs/binfmt_misc/register'))
-        shellExec('mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc', { privileged: reason });
-      // `-p yes` loads each interpreter at registration: the chroot needs no QEMU binary.
-      rootfulPodman('run --rm --privileged docker.io/multiarch/qemu-user-static:latest --reset -p yes');
+      const handler = path.join(root, QEMU_HANDLERS[architecture]);
+      // The flag F: the kernel holds the interpreter, so the chroot needs no QEMU binary.
+      const registered = () =>
+        fs.existsSync(handler) && /^enabled$[^]*^flags: \S*F/m.test(fs.readFileSync(handler, 'utf8'));
+      if (registered()) return;
+      await withHostLock({ name: 'qemu-handlers', label: 'the QEMU handlers of this host' }, () => {
+        if (registered()) return;
+        const reason = 'mounts the binfmt_misc file system of the host';
+        shellExec('modprobe binfmt_misc', { privileged: reason });
+        if (!fs.existsSync(path.join(root, 'register')))
+          shellExec(`mount -t binfmt_misc binfmt_misc ${root}`, { privileged: reason });
+        rootfulPodman('run --rm --privileged docker.io/multiarch/qemu-user-static:latest --reset -p yes');
+      });
     },
 
     /**
      * @method crossArchRunner
-     * @description Runs shell commands as root in the chroot of a release. A release of the other architecture runs
-     * through the QEMU handlers of binfmt_misc, which load their interpreter at registration.
+     * @description Runs shell commands as root in the chroot of a release. Its system file systems are mounted in a
+     * mount namespace of its own: this host never holds them, and they end with the commands. A release of the other
+     * architecture runs through the QEMU handlers of binfmt_misc, which load their interpreter at registration.
      * @param {object} params
      * @param {string} params.root - The tree of the release on the host.
      * @param {'arm64'|'amd64'} params.architecture - The architecture of the release.
      * @param {string[]} params.steps - The shell commands.
      * @memberof UnderpostBaremetal
-     * @returns {void}
+     * @returns {Promise<void>}
      */
-    crossArchRunner({ root, architecture, steps }) {
-      if (architecture !== Underpost.baremetal.getHostArch().alias) Underpost.baremetal.mountBinfmtMisc();
+    async crossArchRunner({ root, architecture, steps }) {
+      if (architecture !== Underpost.baremetal.getHostArch().alias)
+        await Underpost.baremetal.mountBinfmtMisc(architecture);
+      const mounts = CHROOT_MOUNTS.map(
+        ([kind, source]) => `mount ${kind} ${source} ${shellArgumentFactory(`${root}${source}`)}`,
+      );
       shellExec(
-        `chroot ${shellArgumentFactory(root)} /bin/bash <<'EOF'
+        `unshare --mount --propagation private /bin/bash <<'NAMESPACE'
+set -e
+${mounts.join('\n')}
+exec chroot ${shellArgumentFactory(root)} /bin/bash <<'EOF'
 ${Underpost.baremetal.stepsRender(steps)}
-EOF`,
+EOF
+NAMESPACE`,
         { privileged: 'runs provisioning steps in the chroot of the NFS root' },
       );
     },
 
     /**
      * @method stepsRender
-     * @description Renders shell commands as one script that logs the time and the number of each step before it.
+     * @description Renders shell commands as one script that logs the time, the number and the text of each step
+     * before it. The log expands nothing of the step.
      * @param {string[]} [steps=[]]
      * @memberof UnderpostBaremetal
      * @returns {string}
      */
     stepsRender(steps = []) {
       return steps
-        .map((step, i, a) => `echo "$(date) | ${i + 1}/${a.length} - ${step.split('\n')[0]}"\n${step}`)
+        .map((step, i, a) => {
+          const [line] = step.split('\n');
+          return `echo "$(date) | ${i + 1}/${a.length} -" ${shellArgumentFactory(line)}\n${step}`;
+        })
         .join('\n');
     },
 

@@ -18,17 +18,12 @@ import {
   UNDERPOST_GATEWAY,
   assertStaticAssets,
   gatewayFallbackProbeRunner,
+  gatewayStaticAssetExists,
   pwaFallbackChecksFactory,
 } from '../network/underpost-gateway.js';
 import { cronDeployIdResolve } from '../ops/cron.js';
 import { setHostTimezone } from '../ops/host-tooling.js';
-import {
-  OPEN_STATES,
-  artifactPolicyOf,
-  knownGoodDescriptor,
-  policyOf,
-  readDescriptor,
-} from '../release/deployment-descriptor.js';
+import { OPEN_STATES, artifactPolicyOf, policyOf, readDescriptor } from '../release/deployment-descriptor.js';
 import { isTrafficServingFactory } from '../runtime/conf.js';
 import { shellExec } from '../runtime/process.js';
 import { assertDeployState, observeDeployState } from './deploy-state.js';
@@ -203,13 +198,6 @@ const syncPlan = async (input, { ownLock = false, made = false } = {}) => {
     ...(options.skipFullBuild ? { ssr: '--skip-full-build: the image or the bundle carries the views' } : {}),
     ...(options.gatewayApi ? {} : { gateway: 'the environment routes through Contour' }),
     ...(options.gatewayApi && !serving ? {} : { fallback: serving ? 'a live colour serves' : 'no shared gateway' }),
-    // A routed colour proves no finished rollout: an earlier one can stop between its promotion and these stages.
-    ...(!first && knownGoodDescriptor(deployId, env)
-      ? {
-          routing: 'a verified deployment already owns its hosts',
-          tls: 'the hosts of a verified deployment have their certificates',
-        }
-      : {}),
   };
   return {
     ...identity,
@@ -341,16 +329,19 @@ const deployFlagsFactory = ({ options, replicas, targetTraffic, descriptor }) =>
   };
 };
 
-/** The manifests and the router table of the colour to deploy. */
+/**
+ * The manifests and the router table of the colour to deploy. An immutable deployment takes the ports of its committed
+ * configuration, which its sealed environment holds; `--sync` assigns the ports of any other from the route table.
+ */
 const renderManifests = (plan) => {
-  const { deployId, env, options, image } = plan;
+  const { deployId, env, options, image, policy } = plan;
   const { workload, shared } = deployFlagsFactory(plan);
   shellExec(
     deployCommand({
       deployId,
       env,
       flags:
-        `${workload} --build-manifest --sync --info-router${image ? ` --image ${shellArgumentFactory(image)}` : ''}` +
+        `${workload} --build-manifest${policy === 'immutable' ? '' : ' --sync'} --info-router${image ? ` --image ${shellArgumentFactory(image)}` : ''}` +
         `${options.skipFullBuild ? ' --skip-full-build' : ''}${options.pullBundle ? ' --pull-bundle' : ''}${shared}`,
     }),
   );
@@ -412,6 +403,10 @@ const rollout = async (plan, operation, { owned, promoting }) => {
   await stage('ssr', async () => shellExec(`${underpost} client ${deployId} --env ${env} --ssr`));
   await stage('manifest-render', async () => renderManifests(plan));
 
+  const hostRoot = Underpost.deploy.underpostGatewayRootFactory(options);
+  // This host renders no document, and the colour that serves holds none of a new host: the switch takes each one from
+  // the target and checks it.
+  const documentsFollow = !!skipped.ssr;
   await stage('gateway', async () => {
     shellExec(
       `kubectl rollout status deployment/${UNDERPOST_GATEWAY.name} -n ${Underpost.namespace.of('platform', { options })} --timeout=5m`,
@@ -421,11 +416,7 @@ const rollout = async (plan, operation, { owned, promoting }) => {
       ...options,
       versions: liveTraffic || targetTraffic,
     });
-    assertStaticAssets({
-      records: staticAssets,
-      hostRoot: Underpost.deploy.underpostGatewayRootFactory(options),
-      label: 'sync',
-    });
+    if (!documentsFollow) assertStaticAssets({ records: staticAssets, hostRoot, label: 'sync' });
     if (serving)
       logger.info('[sync] Live colour serving; holding traffic until the target colour is Ready', {
         deployId,
@@ -433,7 +424,7 @@ const rollout = async (plan, operation, { owned, promoting }) => {
         target: targetTraffic,
       });
   });
-  // The Gateway of a retired deployment holds its hosts until the Gateway of this one replaces it.
+  // A Gateway that another deployment left holds its hosts until this removes it: a rollout can take a new host.
   const reconciled = { apply: true, options: { ...placement, env, deployId } };
   const takeRouting = async () => {
     const { plan: steps, unchanged } = await Underpost.ingress.reconcile(reconciled);
@@ -452,7 +443,9 @@ const rollout = async (plan, operation, { owned, promoting }) => {
     shellExec(deployCommand({ deployId, env, flags: `${flags.workload} --disable-update-deployment${flags.shared}` }));
     await takeRouting();
     await gatewayFallbackProbeRunner({
-      checks: pwaFallbackChecksFactory(deployId),
+      checks: pwaFallbackChecksFactory(deployId).filter(
+        ({ assetPath }) => !documentsFollow || gatewayStaticAssetExists({ hostRoot, assetPath }),
+      ),
       options,
       label: 'sync',
     });

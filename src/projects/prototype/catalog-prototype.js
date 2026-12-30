@@ -32,7 +32,6 @@ export default {
     'src/client/ssr/head/CecinasmarcelinaScripts.js',
     'src/client/ssr/head/HealthcareScripts.js',
     'src/client/ssr/head/PwaBymyelectrics.js',
-    'src/client/ssr/head/PwaCecinasmarcelina.js',
     'src/client/ssr/head/PwaHealthcare.js',
   ],
   templatePaths: ['/src/projects/prototype'],

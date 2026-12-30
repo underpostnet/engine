@@ -28,18 +28,19 @@ import { missingConfSecrets } from '@underpostnet/runtime/config';
 import { assertPrivateDestination, assertPrivateRepository } from '../github/repository-catalog.js';
 import { githubRequest, repositoryMetadata } from '../github/github-client.js';
 import { readAuthPolicy, releaseSignersFile } from '../auth/auth-store.js';
-import { bindingGrantReasons } from '../auth/authorization.js';
+import { bindingGrantReasons, nodeCapabilityReasons } from '../auth/authorization.js';
 import { bindingOf } from '../auth/policy.js';
 import { credentialPaths } from '../runtime/config-guard.js';
 import { runCommandSync } from '../runtime/process.js';
 import { bulkScratch, removeScratch } from '../runtime/scratch.js';
 import { gitleaksScan, lifecycleRoot } from './lifecycle.js';
 import { IMPORT_ACCOUNT } from './image-import.js';
+import { hostNodeOf } from '../hypervisor/topology.js';
 import { RELEASE_JOB_COMPONENTS, STEP_COMPONENTS } from './release-group.js';
 import { projectionTrailers, publishProjection } from './projection-publisher.js';
 import { BUILD_LIMITATIONS, baseImagesOf, buildInputProblems } from './image-build.js';
 import { lockfileProblems, nodeDistributionOf } from './dependency-policy.js';
-import { routeContext, routeRepositoriesOf } from './route-repositories.js';
+import { routeConfOf, routeContext, routeRepositoriesOf } from './route-repositories.js';
 import { proxyEnvironment, refusedHosts, startEgressProxy } from './egress-proxy.js';
 import { builderEgress, builderPaths, builderRunFactory } from './rootless-builder.js';
 import {
@@ -354,7 +355,8 @@ const resolvePlanSources = async ({
     const configurationFile = (name) =>
       fileAt(sourceGitDir(scratch, 'workloadConfig'), sources.workloadConfig.commit, `conf/${deployId}/${name}`);
     const serverConfig = JSON.parse(configurationFile('conf.server.json') ?? 'null');
-    const served = routes && serverConfig ? routeRepositoriesOf(serverConfig) : null;
+    const served =
+      routes && serverConfig ? routeRepositoriesOf(routeConfOf((name) => configurationFile(name) ?? '{}')) : null;
     if (served) {
       sources.sites = [];
       for (const { name, repository, ref } of served.repositories) {
@@ -1024,6 +1026,7 @@ const releaseBuildPlans = ({ plan, directory, engineRoot }) => {
         ...(node ? { NODE_VERSION: node.version, NODE_SHA256: node.sha256 } : {}),
         WORKLOAD_REPOSITORY: main.repository,
         WORKLOAD_COMMIT: main.commit,
+        WORKLOAD_DEPLOY_ID: plan.deployId,
       },
     };
   });
@@ -1051,7 +1054,7 @@ const releaseTransfers = (directory) => {
 };
 
 /** The arguments of the `image-import` request of one component of a manifest. */
-const imageRequestOf = ({ manifest, component, approvalDigest }) => {
+const imageRequestOf = ({ manifest, component, approvalDigest, vm }) => {
   const image = manifest.images[component];
   return {
     releaseId: manifest.releaseId,
@@ -1063,15 +1066,17 @@ const imageRequestOf = ({ manifest, component, approvalDigest }) => {
     sha256: image.archive.sha256,
     size: image.archive.size,
     platform: image.platform,
+    vm,
   };
 };
 
 /** Sends one image of a release to a node and refuses an answer that is no receipt of that image on that node. */
 const sendReleaseImage = async ({ manifest, directory, component, node, approvalDigest, sendImage }) => {
   const image = manifest.images[component];
+  const host = hostNodeOf(node);
   const receipt = await sendImage({
-    node,
-    args: imageRequestOf({ manifest, component, approvalDigest }),
+    node: host,
+    args: imageRequestOf({ manifest, component, approvalDigest, vm: host === node ? '' : node }),
     archive: nodePath.join(directory, image.archive.path),
   });
   if (receipt?.digest !== image.digest || receipt?.sha256 !== image.archive.sha256 || receipt?.nodeId !== node)
@@ -1106,7 +1111,7 @@ const confirmReleaseImage = async ({ nodes, ...request }) => {
  * @param {string} params.allowedSigners
  * @param {string} params.approvalDigest - The approved plan digest the requests name.
  * @param {(request: {node: string, args: object, archive: string}) => Promise<object>} params.sendImage - Sends one
- *   `image-import` request and returns the receipt of the node.
+ *   `image-import` request to a fleet node, the hypervisor of a VM, and returns the receipt.
  * @param {Function} [params.run]
  * @returns {Promise<object[]>} The transfers.
  * @memberof PrivateRelease
@@ -1194,36 +1199,30 @@ const releaseScopeOf = (images, group) => [...new Set([...images, ...group.compo
  * @param {object} params
  * @param {string} params.deployId
  * @param {{components: string[]}} params.group - {@link releaseGroupOf}.
- * @param {(resource: string) => string[]} params.nodesOf - The nodes the placement gives a namespace resource.
- * @param {string[]} [params.requested] - The nodes of `--workload-node`; every workload node of the placement without it.
+ * @param {string[]} params.workloadNodes - `UnderpostNamespace.workloadNodes`.
+ * @param {() => string[]} params.jobNodesOf - The nodes the placement gives the Release Jobs.
  * @returns {{workloadNodes: string[], nodes: string[]}}
  * @memberof PrivateRelease
  */
-const releaseNodesFactory = ({ deployId, group, nodesOf, requested = [] }) => {
-  const placed = nodesOf('workloads');
-  const outside = placed.length ? requested.filter((node) => !placed.includes(node)) : [];
-  if (outside.length)
-    throw new Error(`--workload-node ${outside.join(', ')} is no workload node of the placement: ${placed.join(', ')}`);
-  const workloadNodes = requested.length ? requested : placed;
-  if (!workloadNodes.length)
-    throw new Error(`The placement of ${deployId} names no workload node: pass --workload-node`);
+const releaseNodesFactory = ({ deployId, group, workloadNodes, jobNodesOf }) => {
   const runsJobs = group.components.some((component) => RELEASE_JOB_COMPONENTS.includes(component));
-  const jobNodes = runsJobs ? nodesOf('releases') : [];
+  const jobNodes = runsJobs ? jobNodesOf() : [];
   if (runsJobs && !jobNodes.length) throw new Error(`The placement of ${deployId} names no node of its Release Jobs`);
   return { workloadNodes, nodes: [...new Set([...workloadNodes, ...jobNodes])] };
 };
 
 /**
  * Why the policy does not carry a release to its target: the deployer of the control node, and the importer of every
- * other node that takes the images.
- * @param {{policy: object, deployId: string, nodes: string[], controlNode: string}} params
+ * other node that takes the images. The importer of a VM is the one of its hypervisor.
+ * @param {{policy: object, deployId: string, nodes: string[], controlNode: string, fleet: object[]}} params - `fleet`:
+ *   the node documents.
  * @returns {string[]}
  * @memberof PrivateRelease
  */
-const releaseAccessProblems = ({ policy, deployId, nodes, controlNode }) =>
+const releaseAccessProblems = ({ policy, deployId, nodes, controlNode, fleet }) =>
   [
     { nodeId: controlNode, unixUsername: 'root', operation: 'private-release.deploy' },
-    ...nodes
+    ...[...new Set(nodes.map((node) => hostNodeOf(node)))]
       .filter((node) => node !== controlNode)
       .map((nodeId) => ({ nodeId, unixUsername: IMPORT_ACCOUNT, operation: 'private-release.import' })),
   ].flatMap(({ nodeId, unixUsername, operation }) => {
@@ -1236,7 +1235,10 @@ const releaseAccessProblems = ({ policy, deployId, nodes, controlNode }) =>
             scope: { deployIds: [deployId], environments: ['production'], nodeIds: [nodeId] },
           })
         : ['no active binding in the policy'];
-    return reasons.map((reason) => `${unixUsername}@${nodeId}: ${reason}`);
+    const node = fleet.find(({ nodeName }) => nodeName === nodeId) ?? {};
+    return [...reasons, ...nodeCapabilityReasons({ operation, node })].map(
+      (reason) => `${unixUsername}@${nodeId}: ${reason}`,
+    );
   });
 
 export {

@@ -7,7 +7,6 @@
 
 import { actionInitLog, loggerFactory } from '@underpostnet/runtime/logging';
 import { cli, activeExecutionTarget } from '../server/build/execution.js';
-import { readDeployRoutes } from '../server/network/router.js';
 import { dispatchDeployment, dispatchReport } from '../server/release/deployment-dispatch.js';
 import { configuredDeployIds } from '../server/release/deployment-target.js';
 import { deployTemplate } from '../server/release/template-deploy.js';
@@ -332,7 +331,9 @@ class UnderpostRun {
      */
     cluster: async (path = '', options = {}) => {
       const given = runnerInputFactory('cluster', { path, options });
-      const deployList = (given.deployId ?? readDeployRoutes()).map(assertDeployment);
+      const deployList = (given.deployId ?? Underpost.namespace.deployments({ environment: given.env })).map(
+        assertDeployment,
+      );
       if (deployList.length === 0) throw refusal('cluster: no deployment in --deploy-id or the route table');
       const result = await bootstrapCluster({
         cli: cli('underpost', { local: true }),

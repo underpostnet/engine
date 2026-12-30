@@ -45,7 +45,11 @@ import {
   logged,
 } from '../../../packages/underpost-cli/src/server/cluster/lifecycle-step.js';
 import { runCommandSync } from '../../../packages/underpost-runtime/src/process.js';
-import { accessAuditOf, accessFactsOf } from '../../../packages/underpost-cli/src/server/auth/access-audit.js';
+import {
+  accessAuditOf,
+  accessFactsOf,
+  accountRowsOf,
+} from '../../../packages/underpost-cli/src/server/auth/access-audit.js';
 import { sshPublicKeyOf } from '../../../packages/underpost-cli/src/server/auth/policy.js';
 import {
   capabilitiesOf,
@@ -2121,6 +2125,68 @@ describe('the access audit of a node', () => {
     const audit = accessAuditOf({ policy: { ...policy, principals: [service] }, nodeId: 'node-a', facts, now: NOW });
     expect(audit.problems.join()).not.toMatch(/has no account/);
     expect(audit.unmanaged).toEqual(['maas']);
+  });
+
+  it('lists each Unix account of a node against the policy, and reports the console and the retired ones', () => {
+    const declared = { ...policy, hostAccounts: { console: ['admin'], retired: ['maas'] } };
+    const facts = factsOfNode();
+    const [root, alice, maas] = facts.accounts;
+    const rowsOf = (accounts) =>
+      accountRowsOf({ policy: declared, nodeId: 'node-a', facts: { ...facts, accounts }, now: NOW });
+    const before = [root, { ...alice, sudo: 'full', password: 'locked' }, { ...maas, sudo: 'none', password: 'set' }];
+    expect(rowsOf(before).map(({ node, user, kind, state }) => [node, user, kind, state])).toEqual([
+      ['node-a', 'root', 'service', 'ok'],
+      ['node-a', 'alice', 'operator', 'no password'],
+      ['node-a', 'maas', 'retired', 'retired, and still present'],
+      ['node-a', 'admin', 'console', 'missing'],
+    ]);
+    const audit = accessAuditOf({
+      policy: declared,
+      nodeId: 'node-a',
+      facts: { ...facts, accounts: before },
+      now: NOW,
+    });
+    expect(audit.problems).toEqual(['maas: retired, and still present', 'admin: missing']);
+    expect(audit.warnings).toEqual(['alice has no password for its console login']);
+    expect(audit.unmanaged).toEqual([]);
+
+    const admin = { ...maas, user: 'admin', uid: 1003, sudo: 'none', password: 'set' };
+    const normal = [root, { ...alice, sudo: 'full', password: 'set' }, admin];
+    expect(rowsOf(normal).map(({ state }) => state)).toEqual(['ok', 'ok', 'ok']);
+    const drift = [
+      root,
+      { ...alice, sudo: 'none' },
+      { ...admin, sudo: 'full' },
+      { ...maas, user: 'guest', sudo: 'full' },
+    ];
+    expect(rowsOf(drift).map(({ user, state }) => [user, state])).toEqual([
+      ['root', 'ok'],
+      ['alice', 'sudo: none, not full'],
+      ['guest', 'sudo: full, not none'],
+      ['admin', 'sudo: full, not none'],
+    ]);
+  });
+
+  it('reads what sudo lets an account do and the state of its password, and no hash', () => {
+    const passwd = ['ops', 'svc', 'person'].map((user, i) => `${user}:x:${1000 + i}:100::/nonexistent/${user}:/bin/sh`);
+    const answers = {
+      'sudo ops': 'User ops may run the following commands on host:\n    (ALL) ALL\n',
+      'sudo svc':
+        'User svc may run the following commands on host:\n    (root) NOPASSWD: /usr/local/libexec/underpost/exec ""\n',
+      'sudo person': 'User person is not allowed to run sudo on host.\n',
+      'getent ops': 'ops:$6$salt$hash:20000::::::',
+      'getent svc': 'svc:!:20000::::::',
+      'getent person': 'person::20000::::::',
+    };
+    const run = (command, args) =>
+      command === 'getent' && args[0] === 'passwd' ? ok(passwd.join('\n')) : ok(answers[`${command} ${args.at(-1)}`]);
+    const facts = accessFactsOf({ run, sudoersDirectory: '/nonexistent/sudoers.d' });
+    expect(facts.accounts.map(({ user, sudo, password }) => [user, sudo, password])).toEqual([
+      ['ops', 'full', 'set'],
+      ['svc', 'executor', 'locked'],
+      ['person', 'none', 'empty'],
+    ]);
+    expect(JSON.stringify(facts)).not.toContain('$6$');
   });
 
   it('reports each drift: a missing key, a shell, a home, a sudoers rule and the root login policy', () => {

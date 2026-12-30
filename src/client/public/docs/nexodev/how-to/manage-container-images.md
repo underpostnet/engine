@@ -336,6 +336,31 @@ node bin image --digest underpost/engine-cyberia:v4.5.0 --nodes hp-envy-iso-ram-
 A node that no record names as its `kubernetesNodeName` is refused with the command that links it:
 `node bin namespace nodes identify <node record> --kubernetes-node <node>`.
 
+### Act on the VMs of a Hypervisor
+
+A K3s VM has no account and no node record: its hypervisor reads and prunes its runtime. The VM has the name of its
+Kubernetes node, and the `NODE` column shows it. `wireguard --nodes` selects the hypervisor, and the options of `image`
+select the VMs:
+
+| Options of `image`                       | Selected VMs                                             |
+| ---------------------------------------- | -------------------------------------------------------- |
+| `--k3s`                                  | each VM of the hypervisor                                |
+| `--k3s --nodes k3s-control`              | the named VMs, comma-separated                           |
+| `--k3s --deploy-id dd-test`              | the VMs that run the pods of the deployment              |
+| `--k3s --deploy-id dd-test --nodes <vm>` | the named VMs of that deployment; another one is refused |
+
+```bash
+node bin wireguard --nodes hp-envy-iso-ram-rocky9-0 --cmd 'image --ls --k3s'
+node bin wireguard --nodes hp-envy-iso-ram-rocky9-0 \
+  --cmd 'image --prune --include-local --keep-release none --k3s --nodes k3s-control --dry-run'
+```
+
+`--deploy-id` works for a kubeadm deployment too. It filters nodes, not images: a prune removes the unused images of every
+deployment on those nodes.
+
+A hypervisor holds no release records. Without `--keep-release`, the prune keeps the image of every release. With `none`, it
+removes each one that no container uses: do not use it between the transfer and the deploy of a release.
+
 ### List in Custom Namespace
 
 ```bash

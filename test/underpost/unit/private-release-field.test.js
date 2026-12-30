@@ -118,6 +118,7 @@ describe('private-release --node --field', () => {
     vi.spyOn(Underpost.wireguard, 'withConfirmation').mockImplementation((node, work) => work());
     vi.spyOn(Underpost.namespace, 'schedule').mockImplementation(({ resource }) => ({
       nodes: resource === 'workloads' ? ['worker-1', 'worker-2'] : ['worker-1'],
+      skipped: [],
     }));
   });
   afterEach(() => vi.restoreAllMocks());
@@ -136,9 +137,9 @@ describe('private-release --node --field', () => {
     await expect(run('plan', 'dd-cyberia', { ...options, workloadNode: 'worker-2' })).rejects.toThrow(
       'has workloadNodes worker-1, not worker-2',
     );
-    Underpost.namespace.schedule.mockReturnValue({ nodes: ['worker-2'] });
+    Underpost.namespace.schedule.mockReturnValue({ nodes: ['worker-2'], skipped: [] });
     await expect(run('approve', plan.releaseId, release)).rejects.toThrow(
-      '--workload-node worker-1 is no workload node of the placement: worker-2',
+      'worker-1 is no workload node of dd-cyberia: worker-2',
     );
     expect(sent.stages.map(({ stage }) => stage)).toEqual(['plan', 'show', 'show']);
   });

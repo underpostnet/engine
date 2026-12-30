@@ -969,7 +969,8 @@ nothing changes, and stops while the page is hidden.
 
 **Worker health.** The generations, the publications and the automatic runs drain apart: a subsystem
 that fails waits a doubling time, at most one minute, and the others still run. The Prometheus
-metrics `cyberia_procedural_worker_drains_total`, `cyberia_procedural_worker_last_success_seconds` and
+metrics `cyberia_procedural_worker_drains_total`,
+`cyberia_procedural_worker_last_success_timestamp_seconds` and
 `cyberia_procedural_worker_consecutive_failures` show the health of each one.
 
 ## Instance maps and portals

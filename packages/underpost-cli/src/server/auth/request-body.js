@@ -57,6 +57,27 @@ async function* chunksWithin(body, deadlineMs, label) {
 }
 
 /**
+ * The whole of a small body, whose SHA-256 the signed arguments name.
+ * @param {{body: AsyncIterable<Buffer>|Iterable<Buffer>, sha256: string, limit: number, label: string,
+ *   deadlineMs?: number}} params - `limit`: the most bytes; `label`: what the body carries, for the refusal.
+ * @returns {Promise<Buffer>}
+ * @memberof RequestBody
+ */
+const readBody = async ({ body, sha256, limit, label, deadlineMs = 30 * 1000 }) => {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of chunksWithin(body, deadlineMs, label)) {
+    size += chunk.length;
+    if (size > limit) throw refusal(`${label} is longer than ${limit} bytes`);
+    chunks.push(chunk);
+  }
+  const data = Buffer.concat(chunks);
+  if (crypto.createHash('sha256').update(data).digest('hex') !== sha256)
+    throw refusal(`the body is not ${label} of the request`);
+  return data;
+};
+
+/**
  * Writes the parts of a body in order, each to a new file (exclusive create, no symlink followed), and checks the
  * size and SHA-256 of each. A byte after the last part is refused. On a refusal the caller removes the files.
  * @param {{body: AsyncIterable<Buffer>|Iterable<Buffer>, parts: Array<{file: string, size: number, sha256: string,
@@ -121,4 +142,4 @@ const requireFreeSpace = ({ dir, bytes, reserve, label, statfs = fs.statfsSync }
   if (ffree !== undefined && ffree < 1024) throw refusal(`${dir} has ${ffree} free inodes: ${label} needs 1024`);
 };
 
-export { chunksWithin, ownedDirectory, receiveParts, requireFreeSpace };
+export { ownedDirectory, readBody, receiveParts, requireFreeSpace };

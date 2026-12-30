@@ -16,6 +16,9 @@ import { identityFactory, storageRootsFactory } from '@underpostnet/runtime/stor
 
 const logger = loggerFactory(import.meta);
 
+/** The engine checkout of a fleet node. */
+const NODE_ENGINE_ROOT = '/home/dd/engine';
+
 /**
  * Node directory backing every hostPath PersistentVolume the deploy flow
  * materializes (`<root>/<pv id>`), including the shared gateway's static tree.
@@ -24,7 +27,7 @@ const logger = loggerFactory(import.meta);
  * @constant {string}
  * @memberof ServerEnvironment
  */
-const HOST_VOLUME_ROOT = '/home/dd/engine/volume';
+const HOST_VOLUME_ROOT = `${NODE_ENGINE_ROOT}/volume`;
 
 /**
  * Root of the package that runs this process. Its scripts, manifests and templates resolve from
@@ -327,6 +330,7 @@ export {
   getNpmRootPath,
   getUnderpostRootPath,
   HOST_VOLUME_ROOT,
+  NODE_ENGINE_ROOT,
   hostConfigRootFactory,
   hostConfigRootPath,
   identityFactory,

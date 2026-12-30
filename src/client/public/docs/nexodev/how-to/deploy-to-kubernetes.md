@@ -7,10 +7,11 @@ This guide walks you through the process of creating a new deployment ID with cl
 1. [Prerequisites](#prerequisites)
 2. [Quick Start](#quick-start)
 3. [Creating a New Deployment](#creating-a-new-deployment)
-4. [Deploy Command Reference](#deploy-command-reference)
-5. [Advanced Deployment Options](#advanced-deployment-options)
-6. [Common Deployment Workflows](#common-deployment-workflows)
-7. [Troubleshooting](#troubleshooting)
+4. [Add and Remove a Production Deployment](#add-and-remove-a-production-deployment)
+5. [Deploy Command Reference](#deploy-command-reference)
+6. [Advanced Deployment Options](#advanced-deployment-options)
+7. [Common Deployment Workflows](#common-deployment-workflows)
+8. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -33,7 +34,8 @@ underpost cluster --contour
 ### Create and Deploy a New Service
 
 ```bash
-# 1. Create deployment configuration with cluster files
+# 1. Create the configuration, then its route and workflows
+node bin new --deploy-id dd-my-new-service
 node bin new --deploy-id dd-my-new-service --cluster
 
 # 2. Build Kubernetes manifests
@@ -49,19 +51,25 @@ node bin deploy dd-my-new-service development
 
 ### Step 1: Create Deployment ID with Cluster Files
 
-Create a new deployment configuration with Kubernetes support:
+Create the configuration, then register the deployment:
 
 ```bash
+node bin new --deploy-id dd-my-new-service
 node bin new --deploy-id dd-my-new-service --cluster
 ```
 
-**What this does:**
+**What the first command does:**
 
-- Creates `./engine-private/conf/dd-my-new-service/` directory
-- Generates configuration files (client.js, server.js, ssr.js)
-- Creates Kubernetes-related files (CI/CD workflows)
-- Adds `dd-my-new-service` to `./engine-private/deploy/dd.routes`
-- Runs synchronization to prepare cluster configurations
+- Creates `./engine-private/conf/dd-my-new-service/` with its `.env.<env>` files and `conf.client.json`,
+  `conf.server.json` and `conf.ssr.json`
+
+**What `--cluster` does:**
+
+- Adds `dd-my-new-service` at the end of `./engine-private/deploy/dd.routes`
+- Creates the CI and CD workflows of the deployment
+- Writes its configuration manifest, `underpost.config.dd-my-new-service.js`
+
+A second run of `--cluster` keeps the files that exist and adds the id one time only.
 
 ### Step 2: Build Kubernetes Manifests
 
@@ -107,6 +115,94 @@ node bin deploy dd-my-new-service development
 kubectl get pods,svc,httpproxy -n default
 kubectl get pods -l app=dd-my-new-service
 ```
+
+---
+
+## Add and Remove a Production Deployment
+
+`engine-private/deploy/dd.routes` is the list of the deployments. The edge, the scrape targets, the CronJobs, the
+ports and each `--all` command read it. Change it with `node bin new` only. Run each step from the sync source. You
+can run each step again: a step that is complete changes nothing.
+
+### Add
+
+1. Create and register the deployment, then give it its ports:
+
+   ```bash
+   node bin new --deploy-id dd-my-new-service &&
+     node bin new --deploy-id dd-my-new-service --cluster &&
+     node bin client --sync-env-port
+   ```
+
+   The new id is last in `dd.routes`, so the ports of the other deployments stay the same.
+
+2. Give the deployment its grants ([Manage SSH access](manage-ssh-access.md)) and its secrets
+   ([Manage secrets with SOPS](manage-secrets-with-sops.md)).
+3. Commit and push the engine and `engine-private`, then bring the nodes to that revision
+   ([Roll out a network change](roll-out-a-network-change.md)).
+4. Release the deployment.
+5. Publish its hosts on the edge, then add its scrape targets and probes:
+
+   ```bash
+   node bin wireguard --nodes vultr --cmd 'wireguard --haproxy-sync'
+   node bin wireguard --nodes lenovo-thinksystem-st45v3 --cmd 'monitor --all production --sync-prom'
+   ```
+
+### Remove
+
+Stop the workloads first. After the purge, the route and the grants that `run stop` needs are gone.
+
+1. Back up the databases of the deployment ([Manage databases and backups](manage-databases-and-backups.md)).
+2. Stop the two colours:
+
+   ```bash
+   node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+     --cmd 'run stop --deploy-id dd-my-new-service --env production --traffic blue'
+   node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+     --cmd 'run stop --deploy-id dd-my-new-service --env production --traffic green'
+   ```
+
+3. Remove the deployment from the checkouts:
+
+   ```bash
+   node bin new --deploy-id dd-my-new-service --purge &&
+     node bin client --sync-env-port
+   ```
+
+   `--purge` removes the id from `dd.routes`, its configuration, its workflows, and the clones `../engine-<name>` and
+   `../engine-<name>-config-private`. **Push the commits of these clones first.** It does not read the cluster, and it
+   does not remove a GitHub repository.
+
+   The deployments after the removed id get new ports. Release each one again: a pod of an older manifest does not
+   start.
+
+4. Revoke the grants of the deployment:
+
+   ```bash
+   node bin auth users revoke --scope deployIds=dd-my-new-service
+   ```
+
+   Delete its files in `engine-private/secrets`. Commit and push the engine and `engine-private`, then bring the nodes
+   to that revision. The sync writes the CronJobs again from `dd.routes`.
+
+5. Withdraw its hosts, its scrape targets and its series:
+
+   ```bash
+   node bin wireguard --nodes vultr --cmd 'wireguard --haproxy-sync'
+   node bin wireguard --nodes lenovo-thinksystem-st45v3 \
+     --cmd 'monitor --all production --sync-prom --prune-series'
+   ```
+
+6. Verify. No row shows the reason `undeclared`:
+
+   ```bash
+   node bin wireguard --nodes lenovo-thinksystem-st45v3 --cmd 'deploy --all production --ls'
+   ```
+
+The Gateway, the routes, the Secret and the volumes of the deployment stay in the cluster. `ingress reconcile` removes
+the Gateway only when another deployment of `dd.routes` serves each of its hosts.
+
+`--haproxy-sync` needs the `network-operator` role on the hub: see [Run the edge hub](run-the-edge-hub.md).
 
 ---
 

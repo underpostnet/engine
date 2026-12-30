@@ -10,23 +10,35 @@ import { runCommand, shellExec } from '../server/runtime/process.js';
 import { shellArgumentFactory, sleepSync } from '@underpostnet/runtime/process';
 import { pbcopy } from '../server/ops/clipboard.js';
 import { controlHostService, ensureIptablesRule } from '../server/ops/host-tooling.js';
+import {
+  ADMIN_PROFILE,
+  BRIDGE_NETWORK,
+  bridgeSettingsOf,
+  ensureTrusted,
+  guestK3s,
+  guestScript,
+  installLxd,
+  issueToken,
+  labelAgent,
+  snapCommand,
+  snapEnvironment,
+} from '../server/hypervisor/lxd-provider.js';
+import { K3S_VERSION, VM_PROJECT } from '../server/hypervisor/hypervisor-profile.js';
+import { nodeCapabilitiesOf } from '@underpostnet/runtime/edge';
 import walk from 'ignore-walk';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import Underpost from '../index.js';
+import { hostTopologyPlan, syncHostTopology } from './hypervisor.js';
+import { readNodeIdentity } from './wireguard.js';
 
 const logger = loggerFactory(import.meta);
 
 const ENGINE_ROOT_IN_VM = '/home/dd/engine';
 const ENGINE_ROOT_ON_HOST = '/home/dd/engine';
-const ADMIN_PROFILE = 'admin-profile';
-const BRIDGE_NETWORK = 'lxdbr0';
 const BRIDGE_SUBNET_PREFIX = '10.250.250';
-
-/** The LXD daemon command. The secure_path of sudo does not hold /snap/bin. */
-const LXD_DAEMON = '/snap/bin/lxd';
 
 /** What `lxc` prints when the LXD socket refuses the user. */
 const LXD_SOCKET_DENIED = /unix\.socket.*permission denied|connect: permission denied/i;
@@ -135,17 +147,19 @@ class UnderpostLxd {
   }
 
   /**
-   * Runs `packages/underpost-cli/scripts/k3s-node-setup.sh` as root inside a VM. The role arguments may carry the join token, so the
-   * command line stays out of the log.
-   * @param {string} vmName
-   * @param {string} scriptPath
-   * @param {string[]} roleArgs
+   * Joins a VM of this host to the K3s server of another one with a token of 15 minutes, and labels it.
+   * @param {string} workerNode
+   * @param {string} controlNode
    */
-  static _setupK3sNode(vmName, scriptPath, roleArgs) {
-    UnderpostLxd._lxc(['exec', vmName, '--', 'bash', '-s', '--', `--engine-root=${ENGINE_ROOT_IN_VM}`, ...roleArgs], {
-      stdin: scriptPath,
-      disableLog: true,
-    });
+  static async _joinWorker(workerNode, controlNode) {
+    const ip = UnderpostLxd._controlPlaneIp(controlNode);
+    logger.info(`Joining K3s worker ${workerNode} to control plane ${controlNode} (${ip})`);
+    const project = UnderpostLxd._project;
+    const input = await issueToken({ server: controlNode, agent: workerNode, project });
+    const args = ['agent', `--version=${K3S_VERSION}`, `--server=https://${ip}:6443`];
+    await guestK3s({ vm: workerNode, args, input, project });
+    await labelAgent({ server: controlNode, agent: workerNode, project });
+    logger.info(`Worker ${workerNode} joined successfully.`);
   }
 
   static API = {
@@ -196,6 +210,7 @@ class UnderpostLxd {
      *   host listens on each requested port but the proxy connects to this port inside the VM (e.g. expose
      *   host 27017 → VM NodePort 32017). Defaults to the same port on both sides.
      * @param {string} [options.deleteExpose=''] - Remove exposed ports: 'vmName:port1,port2'.
+     * @param {boolean} [options.topologySync=false] - On a hypervisor: {@link syncHostTopology}.
      * @param {boolean} [options.vmTest=false] - Run connectivity and health
      *   checks on the VM identified by `vmId`.
      * @param {boolean} [options.vmSyncEngine=false] - Re-copy the host engine
@@ -205,12 +220,10 @@ class UnderpostLxd {
      *   command for the user to execute (e.g. `--create-admin-profile` phase 1):
      *   when set, copy the command to the clipboard. When unset, print it to
      *   the terminal so the user can read it directly.
-     * @param {string} [options.maasProject=''] - LXD project managed by MAAS
-     *   (e.g. 'k3s-cluster'). When set, all lxc commands target this project so
-     *   MAAS can enumerate the VMs in its machines UI.
-     * @param {boolean} [options.moveToProject=false] - Stop the VM identified
-     *   by `vmId`, move it from the default project to `maasProject`, then start
-     *   it so MAAS picks it up. Requires `--maas-project`.
+     * @param {string} [options.maasProject=''] - The LXD project of all commands: by default the topology project on a
+     *   hypervisor, else the current project of the client.
+     * @param {boolean} [options.moveToProject=false] - Stop the VM identified by `vmId`, move it from the default
+     *   project to `maasProject`, then start it. Requires `--maas-project`.
      * @memberof UnderpostLxd
      */
     async callback(
@@ -252,7 +265,10 @@ class UnderpostLxd {
       const vmInit = options.vmInit === true;
       const vmTest = options.vmTest === true;
       const vmSyncEngine = options.vmSyncEngine === true;
-      UnderpostLxd._project = options.maasProject ? lxdName(options.maasProject, 'project') : '';
+      const own = () => (nodeCapabilitiesOf(readNodeIdentity()).includes('lxd-vm-host') ? VM_PROJECT : '');
+      UnderpostLxd._project = options.maasProject ? lxdName(options.maasProject, 'project') : own();
+      process.env.PATH = snapEnvironment().PATH;
+      if (options.topologySync === true) return syncHostTopology();
 
       // =====================================================================
       // SHUTDOWN: graceful pre-host-reboot procedure
@@ -266,7 +282,7 @@ class UnderpostLxd {
       // RESTORE: symmetric counterpart to --shutdown
       // =====================================================================
       if (options.restore === true) {
-        UnderpostLxd._restoreAll();
+        await UnderpostLxd._restoreAll();
         return;
       }
 
@@ -287,13 +303,7 @@ class UnderpostLxd {
       // =====================================================================
       // INSTALL (idempotent: skip if already installed)
       // =====================================================================
-      if (options.install === true) {
-        if (UnderpostLxd._snapInstalled('lxd')) {
-          logger.info('LXD snap is already installed; skipping.');
-        } else {
-          shellExec('snap install lxd', { privileged: 'installs the LXD snap' });
-        }
-      }
+      if (options.install === true) await installLxd();
 
       // =====================================================================
       // INIT (LXD preseed)
@@ -341,15 +351,7 @@ class UnderpostLxd {
         // DNS listener) BEFORE assigning ipv4.address, or setting the subnet on
         // an existing bridge spawns a default dnsmasq that collides with MAAS
         // before raw.dnsmasq lands. On a fresh inline create this is atomic.
-        const bridgeSettings = {
-          'ipv4.dhcp': 'false',
-          'dns.mode': 'none',
-          'raw.dnsmasq': 'port=0',
-          'ipv6.address': 'none',
-          'ipv4.address': gatewayCidr,
-          'ipv4.nat': 'true',
-          'ipv4.firewall': 'true',
-        };
+        const bridgeSettings = bridgeSettingsOf({ gateway: gatewayCidr, nat: true });
 
         if (UnderpostLxd._networkExists(BRIDGE_NETWORK)) {
           logger.info(`Network '${BRIDGE_NETWORK}' already exists; reconciling managed bridge settings.`);
@@ -364,7 +366,7 @@ class UnderpostLxd {
           ]);
         }
 
-        UnderpostLxd._ensureBridgeInTrustedZone(BRIDGE_NETWORK);
+        ensureTrusted('interface', BRIDGE_NETWORK);
         UnderpostLxd._ensureBridgeForwardingAccept(BRIDGE_NETWORK);
       }
 
@@ -521,48 +523,36 @@ class UnderpostLxd {
         if (!UnderpostLxd._vmExists(vmName)) {
           throw new Error(`VM '${vmName}' does not exist. Create it first with 'underpost lxd ${vmName} --vm-create'.`);
         }
-        const lxdSetupPath = `${underpostRoot}/scripts/lxd-vm-setup.sh`;
-        const k3sSetupPath = `${underpostRoot}/scripts/k3s-node-setup.sh`;
+        if (options.worker === true && !options.joinNode)
+          throw new Error(`--vm-init --worker requires --join-node <controlVmName>: a worker joins a control plane.`);
 
         const fallbackIp = UnderpostLxd._allocateFallbackIp(vmName);
         logger.info(`[${vmName}] Step 1/3: OS base setup (DHCP fallback IP: ${fallbackIp}/24)...`);
-        UnderpostLxd._lxc(
-          [
-            'exec',
-            vmName,
-            '--env',
-            `LXD_FALLBACK_IPV4_CIDR=${fallbackIp}/24`,
-            '--env',
-            `LXD_NODE_NAME=${vmName}`,
-            '--',
-            'bash',
-          ],
-          { stdin: lxdSetupPath },
-        );
+        await guestScript({
+          vm: vmName,
+          script: 'lxd-vm-setup.sh',
+          env: { LXD_FALLBACK_IPV4_CIDR: `${fallbackIp}/24`, LXD_NODE_NAME: vmName },
+          project: UnderpostLxd._project,
+        });
 
         logger.info(`[${vmName}] Step 2/3: Bootstrapping engine source into VM...`);
         await UnderpostLxd._bootstrapEngineSource(vmName);
+        await guestScript({
+          vm: vmName,
+          script: 'lxd-vm-engine-setup.sh',
+          args: [ENGINE_ROOT_IN_VM],
+          project: UnderpostLxd._project,
+        });
 
-        // Step 3: K3s role setup, driven by the local engine source.
         logger.info(`[${vmName}] Step 3/3: K3s role setup...`);
-        if (options.worker === true) {
-          if (!options.joinNode) {
-            throw new Error(
-              `--vm-init --worker requires --join-node <controlVmName>. A worker is meaningless without a control plane to join; the script would only fail after npm install completes.`,
-            );
-          }
-          const controlNode = lxdName(options.joinNode.split(',').pop(), 'instance');
-          const { ip: controlPlaneIp, token: k3sToken } = UnderpostLxd._readControlPlaneJoinInfo(controlNode);
-          logger.info(`[${vmName}] Joining control plane ${controlNode} (${controlPlaneIp})`);
-          UnderpostLxd._setupK3sNode(vmName, k3sSetupPath, [
-            '--worker',
-            `--control-ip=${controlPlaneIp}`,
-            `--token=${k3sToken}`,
-          ]);
-          UnderpostLxd._labelWorkerNodeRole(controlNode, vmName);
-        } else {
-          UnderpostLxd._setupK3sNode(vmName, k3sSetupPath, ['--control']);
-        }
+        if (options.worker === true)
+          await UnderpostLxd._joinWorker(vmName, lxdName(options.joinNode.split(',').pop(), 'instance'));
+        else
+          await guestK3s({
+            vm: vmName,
+            args: ['server', `--version=${K3S_VERSION}`],
+            project: UnderpostLxd._project,
+          });
         logger.info(`[${vmName}] Init complete. Engine mirrored at ${ENGINE_ROOT_IN_VM}.`);
       }
 
@@ -577,16 +567,7 @@ class UnderpostLxd {
         if (!UnderpostLxd._vmExists(workerNode)) {
           throw new Error(`Worker VM '${workerNode}' does not exist.`);
         }
-        const { ip: controlPlaneIp, token: k3sToken } = UnderpostLxd._readControlPlaneJoinInfo(controlNode);
-        const k3sSetupPath = `${underpostRoot}/scripts/k3s-node-setup.sh`;
-        logger.info(`Joining K3s worker ${workerNode} to control plane ${controlNode} (${controlPlaneIp})`);
-        UnderpostLxd._setupK3sNode(workerNode, k3sSetupPath, [
-          '--worker',
-          `--control-ip=${controlPlaneIp}`,
-          `--token=${k3sToken}`,
-        ]);
-        UnderpostLxd._labelWorkerNodeRole(controlNode, workerNode);
-        logger.info(`Worker ${workerNode} joined successfully.`);
+        await UnderpostLxd._joinWorker(workerNode, controlNode);
       }
 
       // =====================================================================
@@ -909,34 +890,6 @@ class UnderpostLxd {
   }
 
   /**
-   * Adds the bridge to the firewalld `trusted` zone so VM<->host and VM
-   * outbound traffic isn't dropped by the host firewall. An interface the zone
-   * already holds is a no-op, a host without firewalld is skipped with a
-   * warning, and a failed change or reload fails.
-   * @param {string} bridge
-   * @private
-   */
-  static _ensureBridgeInTrustedZone(bridge) {
-    if (shellExec('command -v firewall-cmd', { silent: true, silentOnError: true, disableLog: true }).code !== 0) {
-      logger.warn(`firewall-cmd is not installed; ${bridge} is not bound to the trusted zone.`);
-      return;
-    }
-    const privileged = `binds ${bridge} to the trusted firewalld zone`;
-    const zone = `--permanent --zone=trusted`;
-    const interfaceArg = shellArgumentFactory(bridge);
-    if (
-      shellExec(`firewall-cmd ${zone} --query-interface=${interfaceArg}`, {
-        silent: true,
-        silentOnError: true,
-        privileged,
-      }).code === 0
-    )
-      return;
-    shellExec(`firewall-cmd ${zone} --add-interface=${interfaceArg}`, { privileged });
-    shellExec('firewall-cmd --reload', { privileged });
-  }
-
-  /**
    * Explicitly accepts forwarded traffic to/from the plain bridge in the
    * iptables FORWARD chain. A LXD-managed bridge inserts these itself
    * (`ipv4.firewall=true`); a plain bridge does not, so on a host where Docker
@@ -1012,62 +965,20 @@ class UnderpostLxd {
   }
 
   /**
-   * Reads the K3s join info (control plane IPv4 + node token) from the control
-   * VM. The control must already be running — VMs created with `admin-profile`
-   * have `boot.autostart=false`, so after a host reboot bring it up explicitly
-   * ('lxc start <control>' or 'node bin lxd --restore') before joining a worker.
-   * Throws if either value is missing — callers depend on both.
+   * The IPv4 of a running control VM. A VM of `admin-profile` has `boot.autostart=false`: after a restart of the host,
+   * bring it up with 'node bin lxd --restore' before a join.
    * @param {string} controlNode
-   * @returns {{ip: string, token: string}}
+   * @returns {string}
    * @private
    */
-  static _readControlPlaneJoinInfo(controlNode) {
+  static _controlPlaneIp(controlNode) {
     const state = UnderpostLxd._vmState(controlNode);
-    if (state === null) {
-      throw new Error(`Control node VM '${controlNode}' does not exist.`);
-    }
-    if (state !== 'Running') {
-      throw new Error(
-        `Control node VM '${controlNode}' is ${state}. Start it first ('lxc start ${controlNode}' or 'node bin lxd --restore'), then re-run the worker join.`,
-      );
-    }
-    // `lxc exec` runs as root in the guest, which owns the token.
-    const token = UnderpostLxd._lxc(['exec', controlNode, '--', 'cat', '/var/lib/rancher/k3s/server/node-token'], {
-      stdout: true,
-      silent: true,
-      disableLog: true,
-    }).trim();
+    if (state === null) throw new Error(`Control node VM '${controlNode}' does not exist.`);
+    if (state !== 'Running')
+      throw new Error(`Control node VM '${controlNode}' is ${state}: start it with 'node bin lxd --restore' first.`);
     const ip = UnderpostLxd._vmIpv4(controlNode);
-    if (!ip || !token) {
-      throw new Error(
-        `Could not read join info from control node '${controlNode}' (ip='${ip}', token ${token ? 'read' : 'missing'}).`,
-      );
-    }
-    return { ip, token };
-  }
-
-  /**
-   * Applies the `node-role.kubernetes.io/worker` label to a freshly joined
-   * worker. A K3s agent cannot self-apply `node-role.kubernetes.io/*` labels
-   * (the NodeRestriction admission plugin rejects them), so the label must be
-   * set from the control plane after the worker registers — otherwise the node
-   * shows ROLES `<none>`. The K3s node name defaults to the VM hostname, which
-   * LXD sets to the instance name, so `workerName` is the VM name. Waits up to
-   * 60s for the node to appear before labeling.
-   * @param {string} controlNode
-   * @param {string} workerName
-   * @private
-   */
-  static _labelWorkerNodeRole(controlNode, workerName) {
-    logger.info(`Labeling worker '${workerName}' as node-role.kubernetes.io/worker (from control '${controlNode}')...`);
-    UnderpostLxd._lxc([
-      'exec',
-      controlNode,
-      '--',
-      'bash',
-      '-c',
-      `for i in $(seq 1 30); do if k3s kubectl get node ${workerName} >/dev/null 2>&1; then k3s kubectl label node ${workerName} node-role.kubernetes.io/worker=worker --overwrite && exit 0; fi; sleep 2; done; echo "WARN: worker ${workerName} did not register within 60s; role label not applied." >&2`,
-    ]);
+    if (!ip) throw new Error(`Control node VM '${controlNode}' shows no IPv4 address.`);
+    return ip;
   }
 
   /**
@@ -1241,7 +1152,7 @@ class UnderpostLxd {
    * @private
    */
   static _shutdownDaemon() {
-    shellExec(`${LXD_DAEMON} shutdown --timeout 60`, { privileged: 'shuts the LXD daemon down cleanly' });
+    shellExec(`${snapCommand('lxd')} shutdown --timeout 60`, { privileged: 'shuts the LXD daemon down cleanly' });
   }
 
   /**
@@ -1277,14 +1188,15 @@ class UnderpostLxd {
    *   1. Start the LXD daemon via `snap start lxd` (idempotent).
    *   2. Wait up to 30 s for `lxc info` to respond, so we don't race the
    *      daemon's socket-bring-up.
-   *   3. Start every VM that exists. Skips VMs that are already Running.
+   *   3. Start every VM that exists, or on a hypervisor only the VMs of its topology plan, the server first.
+   *      Skips VMs that are already Running.
    *
    * VMs created with `admin-profile` have `boot.autostart=false` by design
    * (host-safety), so this command is how you explicitly bring them online.
    *
    * @private
    */
-  static _restoreAll() {
+  static async _restoreAll() {
     logger.info('=== LXD RESTORE (bring lab back up) ===');
     if (!UnderpostLxd._snapInstalled('lxd')) {
       throw new Error('LXD snap is not installed; nothing to restore.');
@@ -1312,7 +1224,11 @@ class UnderpostLxd {
     }
     logger.info('LXD daemon is responsive.');
 
-    const vmList = UnderpostLxd._listVms();
+    const present = UnderpostLxd._listVms();
+    const declared = hostTopologyPlan()?.spec.machines.map(({ id }) => id);
+    const vmList = declared ? declared.filter((name) => present.includes(name)) : present;
+    const undeclared = present.filter((name) => !vmList.includes(name));
+    if (undeclared.length) logger.warn(`Not started, the topology plan does not name them: ${undeclared.join(', ')}`);
     logger.info(`Starting ${vmList.length} VM(s)...`);
     for (const vmName of vmList) {
       const state = UnderpostLxd._vmState(vmName);

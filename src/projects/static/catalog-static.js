@@ -1,6 +1,7 @@
 /**
  * The product catalog of `dd-static`: the general-purpose static HTTP workload. Its image is Caddy with the content of
- * the repositories its `conf.server.json` names, and it serves every route itself. TLS ends at the Gateway.
+ * the repositories and the built clients its `conf.server.json` names, and it serves every route itself. TLS ends at
+ * the Gateway.
  * @module src/projects/static/catalog-static.js
  * @namespace StaticCatalog
  */
@@ -31,8 +32,9 @@ export default {
         { host: 'auth.docker.io', category: 'oci-registry' },
         { host: 'production.cloudflare.docker.com', category: 'oci-registry' },
         { host: 'production.cloudfront.docker.com', category: 'oci-registry' },
+        { host: 'registry.npmjs.org', category: 'npm-registry' },
       ],
-      resources: { engine: { memory: '1g', cpus: 1, disk: '4g', timeoutMinutes: 15 } },
+      resources: { engine: { memory: '4g', cpus: 2, disk: '10g', timeoutMinutes: 30 } },
     },
     rollout: { baselineReplicas: 1, cronJobs: 'none' },
     releaseGroup: { components: [] },

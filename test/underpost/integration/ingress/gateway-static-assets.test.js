@@ -373,6 +373,9 @@ describe('gateway static assets', () => {
       return gatewayFixture({ [`${HOST_ROOT}/${CHECK.assetPath}`]: DOCUMENT });
     };
 
+    const edgeAnswers = (status, body) =>
+      harness.route({ match: 'curl -sS -i', code: 0, stdout: `HTTP/1.1 ${status}\r\nServer: nginx\r\n\r\n${body}` });
+
     it('runs nothing when the Gateway API stack is not in use', async () => {
       probeFixture();
       expect(await gatewayFallbackProbeRunner({ checks: [CHECK], options: {}, label: 'deploy' })).to.deep.equal([]);
@@ -414,8 +417,7 @@ describe('gateway static assets', () => {
     // route says nothing about which document a client receives.
     it('passes only when the edge answers an upstream failure with the configured document', async () => {
       probeFixture();
-      harness.route({ match: 'wget -q -O -', code: 0, stdout: DOCUMENT });
-      harness.route({ match: 'wget -S -O /dev/null', code: 0, stdout: 'HTTP/1.1 502 Bad Gateway\n' });
+      edgeAnswers('502 Bad Gateway', DOCUMENT);
       const [result] = await gatewayFallbackProbeRunner({
         checks: [CHECK],
         options: { gatewayApi: true },
@@ -440,18 +442,34 @@ describe('gateway static assets', () => {
     });
 
     // A probe must not pass against a shared default page.
-    it('fails a probe answered with a body that is not the configured document', async () => {
+    it('fails a probe answered with a body that is not the configured document, with the log of the gateway', async () => {
       probeFixture();
-      harness.route({ match: 'wget -q -O -', code: 0, stdout: '<!doctype html>shared default\n' });
-      harness.route({ match: 'wget -S -O /dev/null', code: 0, stdout: 'HTTP/1.1 502 Bad Gateway\n' });
+      harness.route({ match: 'kubectl logs deployment/', code: 0, stdout: 'upstream timed out while connecting' });
+      edgeAnswers('502 Bad Gateway', '<!doctype html>shared default\n');
       await expect(
         gatewayFallbackProbeRunner({
           checks: [{ ...CHECK, host: 'app.fixture.test' }],
           options: { gatewayApi: true },
           label: 'deploy',
           inspect: async () => ({ programmed: true, servesHttps: true }),
+          limitMs: 0,
         }),
-      ).rejects.toThrow('fallback probes failed');
-    }, 90000);
+      ).rejects.toThrow(/1\/1 fallback probes failed[^]*upstream timed out while connecting/);
+    });
+
+    it('probes a further cluster inside the gateway pod only', async () => {
+      probeFixture();
+      vi.spyOn(Underpost.namespace, 'cluster').mockReturnValue({ clusterId: 'lab' });
+      edgeAnswers('504 Gateway Time-out', DOCUMENT);
+      const [result] = await gatewayFallbackProbeRunner({
+        checks: [CHECK],
+        options: { gatewayApi: true },
+        label: 'deploy',
+        inspect: async () => ({ programmed: true, servesHttps: true }),
+      });
+      expect(result).to.include({ passed: true, status: '504', attempts: 1 });
+      expect(harness.ran('clusterIP')).to.equal(false);
+      expect(harness.ran('deploy/underpost-gateway -- sh -c "curl ')).to.equal(true);
+    });
   });
 });

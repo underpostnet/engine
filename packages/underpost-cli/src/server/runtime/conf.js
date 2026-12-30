@@ -1937,7 +1937,7 @@ const waitForPort = async ({
 /**
  * Publishes the runtime configuration of a deploy to its configuration repository: an explicit operator write, never
  * a deploy step. The branch tip becomes exactly the allowlisted projection of engine-private at its HEAD (the
- * `conf.*.json`, `package.json` and replica conf of the deploy); every other path, credential files included, leaves
+ * `conf.*.json` and `package.json` of the deploy and its replicas); every other path, credential files included, leaves
  * it. A credential in the projection refuses it ({@link publishProjection}).
  *
  * @method publishWorkloadConfig

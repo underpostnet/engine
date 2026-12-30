@@ -219,7 +219,13 @@ const networkPlanOf = ({ network, controllerId, host, maas, inventory = [] }) =>
   const egress = observed.host.defaultRoutes.filter(
     ({ gateway, dev }) => gateway === network.gateway && (!hostAddress || dev === hostAddress.ifname),
   );
-  if (!egress.length)
+  // A controller on an isolated segment keeps its default route on the LAN: it cannot prove the gateway of the segment.
+  if (!egress.length && network.isolation === 'isolated')
+    warnings.push(
+      `${network.gateway} is no default gateway of this host: check that it routes ${network.subnet} to the NFS ` +
+        'target, the cluster and the hub',
+    );
+  else if (!egress.length)
     block(
       'G6',
       'all',

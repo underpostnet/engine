@@ -273,8 +273,9 @@ if override:
 if not eligible:
     answer("none", "no internal disk is eligible", candidates=candidates)
 if len(eligible) > 1:
-    answer("ambiguous", "%d internal disks are eligible (%s): name one in provisioning.disk.byId" % (
-        len(eligible), ", ".join(candidate["path"] for candidate in eligible)), candidates=candidates)
+    named = ["%s, %d GiB" % (candidate["byId"][0], candidate["sizeBytes"] >> 30) for candidate in eligible]
+    answer("ambiguous", "%d internal disks are eligible (%s): name one with baremetal <node-id> --configure "
+           "--disk-by-id, then make a new plan" % (len(eligible), "; ".join(named)), candidates=candidates)
 answer("selected", "the unique eligible internal disk", eligible[0], candidates)
 PY
 }
@@ -476,8 +477,18 @@ set_logins() {
   done
 }
 
+# partition_disk <disk> <uefi|bios>: a new GPT with the boot partition of the firmware, /boot and the root. sfdisk wipes
+# the old signatures at each new partition before the kernel reads the table: LVM finds no volume of an old install.
+partition_disk() {
+  local first='size=600M, type=U, name="EFI System"'
+  [ "$2" = uefi ] || first='size=2M, type=21686148-6449-6E6F-744E-656564454649, name="BIOS boot"'
+  printf '%s\n' 'label: gpt' "$first" 'size=1024M, type=L, name=boot' 'type=L, name=root' |
+    sfdisk --wipe always --wipe-partitions always "$1"
+}
+
+# install_failed <line>: reports the last output of the step that failed, which names the reason.
 install_failed() {
-  progress failed "the installer stopped at line $1"
+  progress failed "the installer stopped at line $1: $(tail -n 1 "$KS_LOG" | tr -d '\r' | cut -c1-200)"
   if mountpoint -q "$TARGET"; then umount -R "$TARGET" 2> /dev/null || true; fi
 }
 
@@ -499,15 +510,7 @@ install_main() {
   [ -z "$problems" ] || { progress failed "$(head -n 1 <<< "$problems")"; return 3; }
   progress installing "partitioning $disk ($fw)"
   {
-    wipefs -a "$disk"
-    sgdisk --zap-all "$disk"
-    if [ "$fw" = uefi ]; then
-      sgdisk -n 1:0:+600M -t 1:ef00 -c 1:"EFI System" "$disk"
-    else
-      sgdisk -n 1:0:+2M -t 1:ef02 -c 1:"BIOS boot" "$disk"
-    fi
-    sgdisk -n 2:0:+1024M -t 2:8300 -c 2:boot "$disk"
-    sgdisk -n 3:0:0 -t 3:8300 -c 3:root "$disk"
+    partition_disk "$disk" "$fw"
     partprobe "$disk"
   } >> "$KS_LOG" 2>&1
   udevadm settle
@@ -551,10 +554,11 @@ install_main() {
   progress installing "signed packages: reading the repositories"
   local dnf=(dnf -y --installroot="$TARGET" --releasever="$(json_get "$plan" spec.os.release)"
     --setopt=reposdir="$repos" --setopt=gpgcheck=1 --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False)
-  local modules=() packages=() boot=(grub2-pc) stream
+  local modules=() packages=() boot=(grub2-pc) stream efi_arch=x64
   mapfile -t modules < <(json_get "$plan" spec.system.modules)
   mapfile -t packages < <(json_get "$plan" spec.system.packages)
-  [ "$fw" = bios ] || boot=(grub2-efi-x64 shim-x64 efibootmgr)
+  [ "$(uname -m)" = x86_64 ] || efi_arch=aa64
+  [ "$fw" = bios ] || boot=("grub2-efi-$efi_arch" "shim-$efi_arch" efibootmgr)
   {
     trap - ERR
     export PYTHONUNBUFFERED=1
@@ -602,7 +606,7 @@ install_main() {
     for stale in $(chroot "$TARGET" efibootmgr -v | boot_entries_of "$old_parts"); do
       chroot "$TARGET" efibootmgr -b "$stale" -B >> "$KS_LOG" 2>&1
     done
-    chroot "$TARGET" efibootmgr -c -d "$disk" -p 1 -L "Rocky Linux" -l '\EFI\rocky\shimx64.efi' >> "$KS_LOG" 2>&1 || boot_rc=$?
+    chroot "$TARGET" efibootmgr -c -d "$disk" -p 1 -L "Rocky Linux" -l "\\EFI\\rocky\\shim$efi_arch.efi" >> "$KS_LOG" 2>&1 || boot_rc=$?
     new_part=$(blkid -s PARTUUID -o value "$efi_part" | tr 'A-F' 'a-f')
     entry=$(chroot "$TARGET" efibootmgr -v | boot_entries_of "$new_part" | head -n 1)
     [ -n "$entry" ] || { progress failed "the firmware holds no boot entry of the new EFI partition"; return 1; }

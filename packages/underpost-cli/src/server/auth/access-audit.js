@@ -1,7 +1,8 @@
 /**
- * The read-only audit of the host access of a node against its account bindings: each bound account, its login
- * key, its sudoers file, its shell and home, and the sshd policy of the node. A human binding is an interactive
- * account; a service binding runs the executor only. An account the policy does not bind is reported and kept.
+ * The read-only audit of the host access of a node against the policy: each bound account, its login key, its sudoers
+ * file, its shell and home, the console and the retired accounts, and the sshd policy of the node. A human binding is an
+ * interactive account; a service binding runs the executor only. An account the policy does not name is reported and
+ * kept.
  * `auth reconcile` on the node converges what the audit finds; a fleet sync runs it.
  * @module packages/underpost-cli/src/server/auth/access-audit.js
  * @namespace AuthAccessAudit
@@ -9,7 +10,9 @@
 
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import { principalTypeOf, sshPublicKeyOf } from './policy.js';
+import { EXECUTOR_PATH } from './auth-paths.js';
+import { FIRST_PERSON_UID } from './host-accounts.js';
+import { hostAccountsOf, principalTypeOf, sshPublicKeyOf } from './policy.js';
 import { accessPlan, sudoersPath } from './ssh-access.js';
 
 const quiet = { disableLog: true, silentOnError: true };
@@ -32,6 +35,24 @@ const lines = (text) =>
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
+
+/** What `sudo` lets an account do: `none`, the `executor` alone, or `full`; null when sudo gives no answer. */
+const sudoOf = ({ user, run }) => {
+  const listed = `${run('sudo', ['-n', '-l', '-U', user], quiet).stdout ?? ''}`;
+  if (/is not allowed to run/.test(listed)) return 'none';
+  const rules = lines(listed).filter((line) => /^\(.+\)/.test(line));
+  if (!rules.length) return null;
+  return rules.every((rule) => rule.includes(` NOPASSWD: ${EXECUTOR_PATH} `)) ? 'executor' : 'full';
+};
+
+/** The password state of an account, never its hash: `set`, `locked` or `empty`; null when this process reads none. */
+const passwordOf = ({ user, run }) => {
+  const { code, stdout } = run('getent', ['shadow', user], quiet);
+  const hash = `${stdout ?? ''}`.trim().split(':')[1];
+  if (code !== 0 || hash === undefined) return null;
+  if (!hash) return 'empty';
+  return /^[!*]/.test(hash) ? 'locked' : 'set';
+};
 
 /**
  * The access facts of this node: each account but nobody, the sshd policy and the sudoers files. A service account
@@ -57,6 +78,8 @@ const accessFactsOf = ({ run, sudoersDirectory = SUDOERS_DIRECTORY }) => {
         groups: `${run('id', ['-Gn', account.user], quiet).stdout ?? ''}`.trim().split(/\s+/).filter(Boolean),
         home: { path: account.home, uid: stat?.uid ?? null, mode: stat ? stat.mode & 0o777 : null },
         keys,
+        sudo: sudoOf({ user: account.user, run }),
+        password: passwordOf({ user: account.user, run }),
       };
     });
   const sshd = Object.fromEntries(
@@ -71,6 +94,69 @@ const accessFactsOf = ({ run, sudoersDirectory = SUDOERS_DIRECTORY }) => {
       })
     : [];
   return { accounts, sshd, sudoers, sudoersValid: run('visudo', ['-c'], quiet).code === 0 };
+};
+
+/** The sudo state of each privilege of a binding. */
+const SUDO_OF_PRIVILEGE = Object.freeze({ 'break-glass': 'full', executor: 'executor', none: 'none' });
+
+/** Why an account differs from what the policy declares for it; empty when it does not. */
+const accountState = ({ kind, privilege, account }) => {
+  if (!account) return 'missing';
+  if (kind === 'retired') return 'retired, and still present';
+  const held = account.user === 'root' ? null : account.sudo;
+  const expected = SUDO_OF_PRIVILEGE[privilege] ?? 'none';
+  if (held && held !== expected) return `sudo: ${held}, not ${expected}`;
+  if (account.password === 'empty') return 'the password is empty';
+  if (account.password === 'locked' && (kind === 'console' || privilege === 'break-glass')) return 'no password';
+  return kind === 'unknown' ? 'not in the policy' : '';
+};
+
+/**
+ * The Unix accounts of a node against the policy, one row for each: root, each person and each account the policy names.
+ * @param {{policy: object, nodeId: string, facts: object, now?: Date}} params - `facts`: {@link accessFactsOf}.
+ * @returns {Array<{node: string, user: string, uid: number|null, kind: 'operator'|'service'|'console'|'retired'|
+ *   'unknown', principal: string, sudo: string|null, password: string|null, state: string}>} `state`: `ok`, or how the
+ *   account differs from the policy.
+ * @memberof AuthAccessAudit
+ */
+const accountRowsOf = ({ policy, nodeId, facts, now = new Date() }) => {
+  const declared = hostAccountsOf(policy, nodeId);
+  const bindings = new Map(
+    accessPlan(policy, { now })
+      .filter(({ node, keys }) => node === nodeId && keys.length)
+      .map((binding) => [binding.user, binding]),
+  );
+  const accounts = new Map(facts.accounts.map((account) => [account.user, account]));
+  const users = new Set([
+    ...bindings.keys(),
+    ...declared.console,
+    ...facts.accounts
+      .filter(({ user, uid }) => uid === 0 || uid >= FIRST_PERSON_UID || declared.retired.includes(user))
+      .map(({ user }) => user),
+  ]);
+  return [...users]
+    .map((user) => {
+      const binding = bindings.get(user);
+      const account = accounts.get(user);
+      const kind = binding
+        ? { human: 'operator', service: 'service' }[principalTypeOf(binding.principalId)]
+        : declared.console.includes(user)
+          ? 'console'
+          : declared.retired.includes(user)
+            ? 'retired'
+            : 'unknown';
+      return {
+        node: nodeId,
+        user,
+        uid: account?.uid ?? null,
+        kind,
+        principal: binding?.principalId ?? '',
+        sudo: account?.sudo ?? null,
+        password: account?.password ?? null,
+        state: accountState({ kind, privilege: binding?.privilege, account }) || 'ok',
+      };
+    })
+    .sort((a, b) => (a.uid ?? Infinity) - (b.uid ?? Infinity) || a.user.localeCompare(b.user));
 };
 
 /**
@@ -92,7 +178,8 @@ const accessAuditOf = ({ policy, nodeId, facts, now = new Date() }) => {
     const type = principalTypeOf(binding.principalId);
     const account = facts.accounts.find(({ user }) => user === binding.user);
     if (!account) {
-      problems.push(`${binding.user} of ${binding.principalId} has no account: run ssh --user-add`);
+      if (binding.keys.length)
+        problems.push(`${binding.user} of ${binding.principalId} has no account: run ssh --user-add`);
       continue;
     }
     for (const key of binding.keys)
@@ -122,8 +209,15 @@ const accessAuditOf = ({ policy, nodeId, facts, now = new Date() }) => {
   for (const { file, uid, mode } of facts.sudoers)
     if (uid !== 0 || mode & 0o022) problems.push(`${file} is not a root file that only root writes`);
   const bound = new Set(plan.map(({ user }) => user));
+  const rows = accountRowsOf({ policy, nodeId, facts, now });
+  for (const { user, kind, state } of rows)
+    if (state === 'no password') warnings.push(`${user} has no password for its console login`);
+    else if (state !== 'ok' && state !== 'not in the policy' && !(state === 'missing' && kind !== 'console'))
+      problems.push(`${user}: ${state}`);
+  const named = new Set(rows.filter(({ kind }) => kind !== 'unknown').map(({ user }) => user));
   const unmanaged = facts.accounts
-    .filter(({ user, uid, shell }) => uid >= 1000 && !bound.has(user) && !NO_LOGIN.test(shell))
+    .filter(({ user, uid }) => uid >= FIRST_PERSON_UID && !bound.has(user) && !named.has(user))
+    .filter(({ shell }) => !NO_LOGIN.test(shell))
     .map(({ user }) => user);
   if (unmanaged.length) warnings.push(`accounts the policy does not bind stay as they are: ${unmanaged.join(', ')}`);
   return {
@@ -141,4 +235,4 @@ const accessAuditOf = ({ policy, nodeId, facts, now = new Date() }) => {
   };
 };
 
-export { NO_LOGIN, accessAuditOf, accessFactsOf };
+export { NO_LOGIN, accessAuditOf, accessFactsOf, accountRowsOf };

@@ -110,6 +110,9 @@ machine; it is no hardware attestation. The master key is the proof.
 - `actions` names the executor actions a service binding may request (`--executor-actions`). A service binding names
   at least one; a human binding names none. The executor refuses any other action before it decides an operation.
 - A revoked key stays revoked in every later revision; a revoked binding keeps its account so `reconcile` empties it.
+- `hostAccounts` is optional: `{ "console": ["admin"], "retired": ["maas"] }` names the console accounts and the removed
+  accounts of every node but the authority. Its `nodes` holds the same two lists for one node, and they win there. An
+  active binding wins over both. `auth accounts add` and `auth accounts retire` change it.
 - Purposes: `ssh-login` (human or service), `release-approval` (human), `release-manifest-signing` (service). The
   authority key signs the policy; no principal holds it.
 
@@ -131,31 +134,35 @@ that keeps no value of a dimension leaves its binding. A workload that would kee
 
 ## Roles
 
-| Role                          | Grants                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `cluster-viewer`              | every read-only operational operation                                  |
-| `deployment-viewer`           | `deploy --ls` of its deploy ids only: no database, secret or host read |
-| `workload-operator`           | deploy, sync, promote, stop, app configuration, deployment descriptors |
-| `infrastructure-operator`     | cluster bootstrap, datastores, namespaces, TLS, ingress, images, LXD   |
-| `network-operator`            | firewall, WireGuard, HAProxy, forward proxy, Vultr egress              |
-| `host-operator`               | SSH service, host configuration, permissions, fleet dispatch           |
-| `secrets-operator`            | the SOPS secret lifecycle: change, load, apply and rotate apart        |
-| `data-operator`               | backups, restores, collections, metadata                               |
-| `cron-operator`               | cron jobs (`cron.execute.<job>`) and CronJob publication               |
-| `observability-operator`      | monitoring, events, alerting, runtime state                            |
-| `baremetal-commissioner`      | the MAAS controller, images, machines and commissioning                |
-| `private-release-operator`    | plan, acquire, prepare, build, transfer and verify a private release   |
-| `private-release-importer`    | import the verified images of a release on one workload node           |
-| `private-release-approver`    | the approval of a release plan (human only)                            |
-| `private-release-deployer`    | the deploy of one approved release on the control node                 |
-| `private-release-build-agent` | the report, dependency and build steps of a release on its build node  |
-| `public-release-operator`     | client bundles and assets in the object store                          |
-| `fleet-sync-operator`         | the convergence of one node: deployment set, confirmation, role steps  |
+| Role                          | Grants                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------- |
+| `cluster-viewer`              | every read-only operational operation                                   |
+| `deployment-viewer`           | `deploy --ls` of its deploy ids only: no database, secret or host read  |
+| `workload-operator`           | deploy, sync, promote, stop, app configuration, deployment descriptors  |
+| `infrastructure-operator`     | cluster bootstrap, datastores, namespaces, TLS, ingress, images, LXD    |
+| `network-operator`            | firewall, WireGuard, HAProxy, forward proxy, Vultr egress               |
+| `host-operator`               | SSH service, host configuration, permissions, fleet dispatch            |
+| `secrets-operator`            | the SOPS secret lifecycle: change, load, apply and rotate apart         |
+| `data-operator`               | backups, restores, collections, metadata                                |
+| `cron-operator`               | cron jobs (`cron.execute.<job>`) and CronJob publication                |
+| `observability-operator`      | monitoring, events, alerting, runtime state                             |
+| `baremetal-commissioner`      | the MAAS controller, images, machines and commissioning                 |
+| `baremetal-operator`          | the sessions, boot files and MAAS records of signed plans               |
+| `nfs-root-operator`           | the disk, the NFS service, the releases and the node states of a target |
+| `private-release-operator`    | plan, acquire, prepare, build, transfer and verify a private release    |
+| `private-release-importer`    | import the verified images of a release on one workload node            |
+| `private-release-approver`    | the approval of a release plan (human only)                             |
+| `private-release-deployer`    | the deploy of one approved release on the control node                  |
+| `private-release-build-agent` | the report, dependency and build steps of a release on its build node   |
+| `public-release-operator`     | client bundles and assets in the object store                           |
+| `fleet-sync-operator`         | the convergence of one node: deployment set, confirmation, role steps   |
 
 `node bin auth roles show <role>` lists the operations of a role; `node bin auth operations list` prints the catalog.
-`fleet-sync-operator` grants `fleet.status`, `fleet.deployment-set`, `fleet.confirm`, `cron.apply`, `event.service`,
-`event.service-stop`, `wireguard.host`, `forward-proxy.change`, `fleet.node-exporter` and `host.access.read`, and
-nothing else.
+`fleet-sync-operator` grants `fleet.status`, `fleet.deployment-set`, `fleet.confirm`, `cluster.access`, `cron.apply`, `event.service`,
+`event.service-stop`, `wireguard.host`, `haproxy.change`, `forward-proxy.change`, `fleet.node-exporter`, `host.access.read`,
+`host.diagnose`, `host.accounts.password`, `private-release.builder-setup`, `nfs-root.read` and `nfs-root.service`, and nothing else.
+`private-release.builder-setup` and `nfs-root.service` run only on a node that holds the capability of a build node or of an NFS target.
+`nfs-root.storage-format` erases a disk: `nfs-root-operator` holds it, and each run needs a signed confirmation.
 
 No role grants an operation that changes the trust path: a Unix account or key outside the policy (`ssh.account`,
 `ssh.key`), the cluster admin credential (`cluster.credentials`), a policy change or a private publication. Only the
@@ -335,19 +342,21 @@ ends it; a release that changes neither keeps it. A service principal whose key 
 account. `auth reconcile` installs it on a node that has a service binding, only when the Node binary of root and the
 engine checkout belong to root with no write access for another user. It reads one request on stdin:
 
-| Action            | Operation                              | Runs                                                                                                                                                          |
-| ----------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`          | `fleet.status`                         | answers the node, the caller, its binding, policy and catalog                                                                                                 |
-| `deployment-set`  | `fleet.deployment-set`                 | the pinned pair from the Git bundles of the request, install, reconcile                                                                                       |
-| `confirm`         | `fleet.confirm`                        | renews the confirmation of the applied policy                                                                                                                 |
-| `cli`             | the operations of argv                 | `node bin <argv>`, an argument vector                                                                                                                         |
-| `diagnose`        | `host.diagnose`, `host.access.read`    | one fixed diagnostic: `cpu`, `memory`, `disk`, `network`, or `access` (`host.access.read`): the keys, sudo rules, accounts and GitHub credentials of the node |
-| `egress`          | `network.firewall`                     | `node bin ip --block-all-egress` or `--unblock-all-egress`: `state` is `blocked` or `open`                                                                    |
-| `probe`           | `event.read`                           | one Blackbox probe read through the API server                                                                                                                |
-| `deploy-target`   | `run.deploy` / `run.sync`              | `deploy/target.sh <deploy-id> <deploy\|init\|sync-deploy>`                                                                                                    |
-| `deploy-instance` | `run.instance`, `run.instance-promote` | the deploy script of one instance family, one release                                                                                                         |
-| `private-release` | `private-release.<stage>`              | one stage of one private release: `node bin private-release <stage>`                                                                                          |
-| `release-deploy`  | `private-release.deploy`               | the release group of one approved private release: `node bin private-release deploy`                                                                          |
+| Action            | Operation                              | Runs                                                                                                                                                                      |
+| ----------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`          | `fleet.status`                         | answers the node, the caller, its binding, policy and catalog                                                                                                             |
+| `deployment-set`  | `fleet.deployment-set`                 | the pinned pair from the Git bundles of the request, install, reconcile                                                                                                   |
+| `confirm`         | `fleet.confirm`                        | renews the confirmation of the applied policy                                                                                                                             |
+| `cli`             | the operations of argv                 | `node bin <argv>`, an argument vector. A secret is the body of the request, which the command reads on stdin                                                              |
+| `diagnose`        | `host.diagnose`, `host.access.read`    | one fixed diagnostic: `cpu`, `memory`, `disk`, `network`, `hardware`, or `access` (`host.access.read`): the keys, sudo rules, accounts and GitHub credentials of the node |
+| `egress`          | `network.firewall`                     | `node bin ip --block-all-egress` or `--unblock-all-egress`: `state` is `blocked` or `open`                                                                                |
+| `probe`           | `event.read`                           | one Blackbox probe read through the API server                                                                                                                            |
+| `deploy-target`   | `run.deploy` / `run.sync`              | `deploy/target.sh <deploy-id> <deploy\|init\|sync-deploy>`                                                                                                                |
+| `deploy-instance` | `run.instance`, `run.instance-promote` | the deploy script of one instance family, one release                                                                                                                     |
+| `private-release` | `private-release.<stage>`              | one stage of one private release: `node bin private-release <stage>`                                                                                                      |
+| `commission`      | `baremetal.session`                    | one stage of a signed plan on its MAAS controller or its boot service                                                                                                     |
+| `nfs-root`        | `nfs-root.<operation>`                 | one stage on an NFS target: its disk, its service, or a release and the state of one node                                                                                 |
+| `release-deploy`  | `private-release.deploy`               | the release group of one approved private release: `node bin private-release deploy`                                                                                      |
 
 Every action but `status` needs a request assertion that the login key of the caller's binding signs
 (`server/auth/request-assertion.js`). It names the protocol, a request id, the principal, the node, the account and

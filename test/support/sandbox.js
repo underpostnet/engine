@@ -59,7 +59,7 @@ if (args.includes('port-forward')) {
 else if (args.includes('exec')) {
   if (args.includes('mongosh')) console.log(fixture.primary ?? '');
 } else if (args.includes('pods'))
-  console.log(['NAME READY STATUS', ...(fixture.pods ?? []).map((name) => name + ' 1/1 Running')].join('\\n'));
+  console.log(['NAME   READY   STATUS', ...(fixture.pods ?? []).map((name) => name + '   1/1   Running')].join('\\n'));
 else if (args.includes('current-context')) console.log(fixture.currentContext ?? '');
 else if (args.includes('view')) console.log(fixture.server ?? '');
 else if (args.includes('namespace')) console.log((fixture.uids ?? {})[args[args.indexOf('namespace') + 1]] ?? '');

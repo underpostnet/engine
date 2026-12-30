@@ -54,8 +54,10 @@ import {
   sourceGitDir,
 } from '../server/release/private-release.js';
 import { sourceRemoteProblems } from '../server/release/source-policy.js';
-import { resolveRouteRepositories, routeContext } from '../server/release/route-repositories.js';
+import { resolveRouteRepositories, routeConfOf, routeContext } from '../server/release/route-repositories.js';
 import {
+  CONFIGURATION_SOURCE,
+  contextSourcesOf,
   imageInventory,
   inspectBuiltImage,
   recordImageEvidence,
@@ -299,14 +301,37 @@ const releaseSourcesOf = (descriptor) => {
 const routeSourcesOf = async (deployId, commit) => {
   const { build } = (await loadDeployCatalog(deployId)).capabilities ?? {};
   if (build?.routes !== 'image') return {};
-  const { stdout } = safeRunGit('./engine-private', ['show', `${commit}:conf/${deployId}/conf.server.json`]);
-  return resolveRouteRepositories(JSON.parse(stdout), { describe: (slug) => assertPrivateRepository({ slug }) });
+  const conf = routeConfOf(
+    (name) => safeRunGit('./engine-private', ['show', `${commit}:conf/${deployId}/${name}`]).stdout,
+  );
+  return resolveRouteRepositories(conf, { describe: (slug) => assertPrivateRepository({ slug }) });
+};
+
+/**
+ * The published configuration of a deployment that no release pins: the head of its configuration repository. Its image
+ * and its pods read this one commit. Refuses a repository that is not private, and a projection of another
+ * engine-private commit.
+ * @param {{deployId: string, shared: {commit: string}}} params
+ * @returns {Promise<{repository: string, commit: string}>}
+ */
+const configurationSourceOf = async ({ deployId, shared }) => {
+  const repository = `${process.env.GITHUB_USERNAME}/${Underpost.repo.configRepoFactory(deployId)}`;
+  await assertPrivateDestination({ slug: repository, role: 'workload-config' });
+  const { commit, source } = readProjection({ repository, role: 'workload-config' });
+  const expected = `engine-private@${shared.commit}`;
+  if (source !== expected)
+    throw new Error(
+      `${repository}@${commit.slice(0, 12)} was published from ${source || 'no recorded source'}, ` +
+        `not from ${expected}: run the --conf publication of ${deployId} from that engine-private commit`,
+    );
+  return { repository, commit };
 };
 
 /**
  * The source provenance of a deployment: the private control-plane source that runs the deploy and the engine commit
- * it projects, the workload source projection the private channel serves, the engine-private commit, the digest of
- * the installed deploy manifest, the locked product sources, the workspace packages and the toolchain. A deployment of
+ * it projects, the workload source projection the private channel serves, the engine-private commit and its published
+ * configuration, the digest of the installed deploy manifest, the locked product sources, the workspace packages and
+ * the toolchain. A deployment of
  * a signed release takes its sources from the manifest. Refuses a control plane that reads any remote but its private
  * source, or has any other change, and a workload source generated from another engine commit than the control plane
  * projects: both trailers are lineage, checked against each other.
@@ -381,6 +406,7 @@ const sourcesOf = async (descriptor) => {
   return {
     controlPlane: controlPlaneSection,
     workload,
+    workloadConfig: await configurationSourceOf({ deployId, shared }),
     shared,
     products: inputs.sources.map(({ name, repository, revision, lockedBy, lock }) => ({
       name,
@@ -436,7 +462,11 @@ const recordDeployment = async (deploymentId, options) => {
     if (!digest) throw new Error(`--image ${options.image} names no digest`);
     artifacts.image = { reference: options.image, digest, nodes: parseNodeDigests(options.nodeDigests) };
   }
-  if (options.bundle) artifacts.bundle = { reference: options.bundle };
+  if (options.bundle) {
+    if (policyOf(descriptor) === 'immutable')
+      throw new Error(`The image of ${descriptor.deployId} holds its client: record no bundle`);
+    artifacts.bundle = { reference: options.bundle };
+  }
   if (options.contentRelease) artifacts.content = { release: options.contentRelease };
   if (options.image || options.bundle || options.contentRelease) sections.artifacts = artifacts;
   if (options.colour || options.previousColour)
@@ -495,6 +525,11 @@ const configureEphemeral = (descriptor, options) => {
   });
 };
 
+/** Makes sure the namespaces of a deployment exist in the cluster that runs it. */
+const ensureNamespaces = async ({ env, deployId }, resources) => {
+  for (const resource of resources) await Underpost.namespace.ensure({ resource, options: { env, deployId } });
+};
+
 /** Materializes the configuration of a deployment: see {@link UnderpostDeployment.API.configure}. */
 const configureDeployment = async (deploymentId, options) => {
   const descriptor = readDescriptor(deploymentId);
@@ -507,6 +542,7 @@ const configureDeployment = async (deploymentId, options) => {
     return saved;
   }
   if (descriptor.component?.kind === 'instance') {
+    if (!options.dryRun) await ensureNamespaces(descriptor, ['workloads']);
     const configuration = materializeInstanceConfiguration({
       deployId: descriptor.component.workload,
       instances: descriptor.component.instances,
@@ -528,20 +564,8 @@ const configureDeployment = async (deploymentId, options) => {
   }
   // A release acquired its configuration repository: the deploy reads that copy and no remote.
   const release = descriptor.release ? releaseOf(descriptor.release, workloadOf(descriptor)) : null;
-  const slug = release
-    ? release.manifest.sources.workloadConfig.repository
-    : `${process.env.GITHUB_USERNAME}/${Underpost.repo.configRepoFactory(deployId)}`;
-  if (!release) await assertPrivateDestination({ slug, role: 'workload-config' });
-  const pinned = (!release && options.configCommit) || descriptor.sources.workloadConfig?.commit;
-  const projection = pinned
-    ? { commit: pinned, source: '' }
-    : readProjection({ repository: slug, role: 'workload-config' });
-  const shared = `engine-private@${descriptor.sources.shared.commit}`;
-  if (!pinned && projection.source !== shared)
-    throw new Error(
-      `${slug}@${projection.commit.slice(0, 12)} was published from ${projection.source || 'no recorded source'}, ` +
-        `not from ${shared}: run the --conf publication of ${deployId} from that engine-private commit`,
-    );
+  const { repository, commit } = descriptor.sources.workloadConfig;
+  if (!options.dryRun) await ensureNamespaces(descriptor, ['workloads', 'releases']);
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-config-'));
   try {
     const configuration = materializeConfiguration({
@@ -549,13 +573,11 @@ const configureDeployment = async (deploymentId, options) => {
       env,
       namespace: descriptor.cluster.namespace,
       config: {
-        repository: slug,
-        url: release ? sourceGitDir(release.directory, 'workloadConfig') : remoteUrlFactory(slug),
-        commit: projection.commit,
+        repository,
+        url: release ? sourceGitDir(release.directory, 'workloadConfig') : remoteUrlFactory(repository),
+        commit,
       },
       engine: { root: './engine-private', commit: descriptor.sources.shared.commit },
-      bundle: descriptor.artifacts?.bundle?.reference ?? '',
-      client: (await loadDeployCatalog(deployId)).capabilities?.build?.client ?? '',
       releaseNamespace: Underpost.namespace.of('releases', { options: { env, deployId } }),
       scratch: nodePath.join(scratch, 'config'),
       secrets: Underpost.secret,
@@ -588,9 +610,9 @@ const configureDeployment = async (deploymentId, options) => {
 
 /**
  * The image a deployment builds: its repository, the exact sources of its staged context, its Dockerfile and its build
- * arguments. A workload builds with the Dockerfile and release repositories its catalog `build` capability names,
- * beside its workload source; an image that serves its routes also takes their repositories and the route list. An
- * instance builds its product repository with the Dockerfile at its root.
+ * arguments. A workload builds with the Dockerfile and the context sources of its catalog `build` capability
+ * ({@link ImageBuild.contextSourcesOf}) beside its workload source; an image that serves its routes also takes their
+ * repositories and the route list. An instance builds its product repository with the Dockerfile at its root.
  * @param {object} descriptor - A resolved deployment.
  * @returns {Promise<{repository: string, revision: string, sources: object[], files?: object, dockerfile: string,
  *   buildArgs: object}>}
@@ -616,7 +638,9 @@ const imagePlanOf = async (descriptor) => {
   const build = (await loadDeployCatalog(descriptor.deployId)).capabilities?.build;
   if (!build) throw new Error(`The catalog of ${descriptor.deployId} declares no image build`);
   if (build.strategy === 'prebuilt') return { strategy: build.strategy, repository: build.image, digest: build.digest };
-  const products = build.sources.map((name) => {
+  const carried = contextSourcesOf(build).map((name) => {
+    if (name === CONFIGURATION_SOURCE)
+      return { at: name, ...sources[name], url: remoteUrlFactory(sources[name].repository) };
     const product = sources.products.find((entry) => entry.name === name);
     if (!/^[0-9a-f]{40}$/.test(`${product?.revision ?? ''}`)) throw new Error(`${name} has no exact revision`);
     return {
@@ -641,7 +665,7 @@ const imagePlanOf = async (descriptor) => {
         commit: sources.workload.commit,
         url: remoteUrlFactory(sources.workload.repository),
       },
-      ...products,
+      ...carried,
       ...served.sources,
     ],
     dockerfile: build.dockerfile,
@@ -649,6 +673,7 @@ const imagePlanOf = async (descriptor) => {
       UNDERPOST_VERSION: Underpost.version,
       WORKLOAD_REPOSITORY: sources.workload.repository,
       WORKLOAD_COMMIT: sources.workload.commit,
+      WORKLOAD_DEPLOY_ID: descriptor.deployId,
     },
   };
 };
@@ -978,7 +1003,7 @@ class UnderpostDeployment {
         throw new Error(`${named.releaseId} names its workload nodes: --nodes and --release exclude each other`);
       const nodes = manifest
         ? manifest.target.workloadNodes
-        : Underpost.namespace.schedule({ resource: 'workloads', environment: env, nodes: requested }).nodes;
+        : Underpost.namespace.schedule({ resource: 'workloads', environment: env, deployId, nodes: requested }).nodes;
       if (manifest && !nodes?.length)
         throw new Error(`The plan of ${named.releaseId} names no workload node: make a new plan`);
       const descriptor = await withDeploymentLock({ deployId: target, env }, async () =>
@@ -1049,12 +1074,11 @@ class UnderpostDeployment {
     },
 
     /**
-     * Materializes the configuration of a deployment. An immutable one takes the configuration repository at its
-     * default head (or `--config-commit`), checked against the private `workload-config` role, and the sealed
-     * environment at the engine-private commit the deployment resolved. An ephemeral one records the image and the
+     * Materializes the configuration of a deployment. An immutable one takes the configuration repository and the
+     * sealed environment at the commits the deployment resolved. An ephemeral one records the image and the
      * start of its pods with the host configuration. `--dry-run` resolves and checks; it creates nothing.
      * @param {string} deploymentId
-     * @param {{configCommit?: string, dryRun?: boolean, image?: string, instances?: Object<string, string>,
+     * @param {{dryRun?: boolean, image?: string, instances?: Object<string, string>,
      *   command?: string, skipFullBuild?: boolean, pullBundle?: boolean}} [options]
      * @returns {Promise<object>} The descriptor, or the configuration section with `--dry-run`.
      * @memberof UnderpostDeployment

@@ -61,7 +61,8 @@ describe('start receives every flag its command registers', () => {
 
 describe('the build phase of a pod', () => {
   const TREE_CLI = 'node packages/underpost-cli/bin/index.js';
-  const REFERENCE = `v3-5-0-abc1234/client-20261030151234567-4242@sha256:${'a'.repeat(64)}`;
+  // The suite can run in a container: a case names the host that runs the build.
+  beforeEach(() => vi.spyOn(Underpost.state, 'isInsideContainer').mockReturnValue(false));
   afterEach(() => vi.restoreAllMocks());
 
   /** Runs the build phase with every shell command recorded, none executed. */
@@ -81,11 +82,10 @@ describe('the build phase of a pod', () => {
     return commands;
   };
 
-  it('restores the exact bundle and never builds the client', async () => {
-    const commands = await build({ bundle: REFERENCE });
-    expect(commands).to.include(`${TREE_CLI} pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`);
+  it('restores the bundle the conf names and never builds the client', async () => {
+    const commands = await build({ pullBundle: true });
+    expect(commands).to.include(`${TREE_CLI} pwa bundle pull --deploy-id dd-test`);
     expect(commands.some((command) => /index\.js client|typedoc/.test(command))).to.equal(false);
-    expect(await build({ pullBundle: true })).to.include(`${TREE_CLI} pwa bundle pull --deploy-id dd-test`);
   });
 
   it('runs the platform CLI of the tree: `node bin` is the CLI of the product there', async () => {
@@ -98,17 +98,14 @@ describe('the build phase of a pod', () => {
     expect(await build({})).to.include(`${TREE_CLI} client dd-test --env production`);
   });
 
-  it('refuses any clone in a production pod, before running a command', async () => {
+  it('refuses to run in a production pod', async () => {
     vi.spyOn(Underpost.state, 'isInsideContainer').mockReturnValue(true);
-    for (const skip of [{ skipPullRepoBase: false }, { skipPullPrivateRepo: false }]) {
-      const error = await build(skip).catch((caught) => caught);
+    for (const options of [{}, { pullBundle: true }, { skipFullBuild: true }]) {
+      const error = await build(options).catch((caught) => caught);
       expect(error.message).to.equal(
-        'A production pod clones no repository: it runs the engine of its image and reads its mounted configuration',
+        'A production pod builds nothing: its image holds the engine and the client (start --run)',
       );
     }
-    expect(await build({ bundle: REFERENCE })).to.include(
-      `${TREE_CLI} pwa bundle pull --deploy-id dd-test --bundle '${REFERENCE}'`,
-    );
   });
 });
 

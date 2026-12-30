@@ -36,6 +36,7 @@ import { loadConfServerJson, loadReplicas } from '@underpostnet/runtime/config';
 import { compressionConfFactory, compressionModulesConfFactory, nginxImageFactory } from './underpost-compression.js';
 import { serviceDnsName } from '@underpostnet/runtime/service-dns';
 import { podSchedulingYaml } from '../runtime/pod-scheduling.js';
+import { PROVISIONED_STORAGE_CLASS } from '../security/container-storage.js';
 import Underpost from '../../index.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { removeHostPath, shellExec } from '../runtime/process.js';
@@ -67,6 +68,12 @@ const UNDERPOST_GATEWAY = {
   // kube-dns's conventional ClusterIP; overridden from the live Service.
   resolver: '10.96.0.10',
 };
+
+/** How long the gateway waits for the address of an upstream, and then for its connection. */
+const UPSTREAM_TIMEOUT = '5s';
+
+/** How long the fallback probes poll: a data plane takes a new generation in this time. */
+const PROBE_LIMIT_MS = 2 * 60 * 1000;
 
 /**
  * @method staticPathSegmentFactory
@@ -410,6 +417,10 @@ server {
   server_name ${host};
   root ${UNDERPOST_GATEWAY.root};
 
+  # Envoy ends a request with no answer after 15 s, without a page: a dead upstream fails here first.
+  resolver_timeout ${UPSTREAM_TIMEOUT};
+  proxy_connect_timeout ${UPSTREAM_TIMEOUT};
+
   # This host's own documents, served from disk before anything is proxied.
   # Every path in the layout begins with the hostname, which is exactly what the
   # gateway rewrites a status or context route onto — and a longer prefix than
@@ -431,12 +442,14 @@ ${[...statusLocations.values()].join('\n')}
 
 /**
  * @method underpostGatewayManifestsFactory
- * @description Renders the whole workload: the Nginx config, the hostPath volume
- * holding the documents, the deployment and the Service routes target.
+ * @description Renders the whole workload: the Nginx config, the volume holding the documents, the
+ * deployment and the Service routes target.
  * @param {string} [namespace] - Kubernetes namespace.
- * @param {string} hostPath - Node directory backing the static root.
+ * @param {string} [hostPath] - Node directory backing the static root. Without it the cluster provisions
+ * the volume, and {@link UnderpostGateway.publishGatewayRoot} fills it.
  * @param {string} [nodeName] - Node the hostPath volume is pinned to.
- * @param {Object[]} [tolerations] - The taints of that node the pod tolerates.
+ * @param {{affinity?:Object, tolerations?:Object[]}} [scheduling] - The scheduling of the pod. The affinity
+ * counts for a provisioned volume only: a hostPath volume pins the pod itself.
  * @param {string} [storage] - Volume size.
  * @param {object} [compression] - Overrides for the compression policy.
  * @returns {string} Multi-document YAML.
@@ -444,9 +457,9 @@ ${[...statusLocations.values()].join('\n')}
  */
 const underpostGatewayManifestsFactory = ({
   namespace = 'default',
-  hostPath,
+  hostPath = '',
   nodeName = '',
-  tolerations,
+  scheduling: { affinity, tolerations } = {},
   storage = '1Gi',
   resolver,
   compression = {},
@@ -472,7 +485,9 @@ ${nginxConf
   .split('\n')
   .map((line) => (line.length > 0 ? `    ${line}` : ''))
   .join('\n')}
----
+${
+  hostPath
+    ? `---
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -505,7 +520,9 @@ spec:
   hostPath:
     path: ${hostPath}
     type: DirectoryOrCreate
----
+`
+    : ''
+}---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -514,8 +531,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: manual
-  volumeName: ${UNDERPOST_GATEWAY.volumeName}
+  storageClassName: ${hostPath ? `manual\n  volumeName: ${UNDERPOST_GATEWAY.volumeName}` : PROVISIONED_STORAGE_CLASS}
   resources:
     requests:
       storage: ${storage}
@@ -539,7 +555,7 @@ spec:
       annotations:
         underpost.net/nginx-conf-hash: '${configHash}'
     spec:
-${podSchedulingYaml({ tolerations }, 6)}      containers:
+${podSchedulingYaml(hostPath ? { tolerations } : { affinity, tolerations }, 6)}      containers:
         - name: nginx
           image: ${UNDERPOST_GATEWAY.image}
           ports:
@@ -568,8 +584,7 @@ ${podSchedulingYaml({ tolerations }, 6)}      containers:
               mountPath: /etc/nginx/nginx.conf
               subPath: nginx.conf
             - name: static-root
-              mountPath: ${UNDERPOST_GATEWAY.root}
-              readOnly: true
+              mountPath: ${UNDERPOST_GATEWAY.root}${hostPath ? '\n              readOnly: true' : ''}
       volumes:
         - name: nginx-conf
           configMap:
@@ -830,6 +845,38 @@ const writeHostInstanceRegistry = ({ confDir, host, instances = [] }) => {
   return true;
 };
 
+/** Replaces the entries of a directory with the archive on stdin: a file that the archive does not hold goes. */
+const REPLACE_TREE = [
+  'cd "$1"',
+  'rm -rf .next .previous',
+  'mkdir .next .previous',
+  'tar -xf - -C .next',
+  'for entry in *; do [ ! -e "$entry" ] || mv "$entry" .previous/; done',
+  'mv .next/* .',
+  'rm -rf .next .previous',
+].join(' && ');
+
+/**
+ * @method publishGatewayRoot
+ * @description Sends the static root of this host to the gateway of a further cluster, whose nodes do not mount it. The
+ * cluster of the environment mounts the directory itself, so there it does nothing.
+ * @param {string} hostRoot - The static root on this host.
+ * @param {string} [namespace] - Namespace holding the workload.
+ * @returns {boolean} True when the root was sent.
+ * @memberof UnderpostGateway
+ */
+const publishGatewayRoot = ({ hostRoot, namespace = 'default' }) => {
+  if (!Underpost.namespace.cluster().clusterId) return false;
+  const [root, target] = [hostRoot, UNDERPOST_GATEWAY.root].map(shellArgumentFactory);
+  shellExec(
+    `set -o pipefail; tar -C ${root} -cf - . | kubectl exec -i -n ${namespace} deploy/${UNDERPOST_GATEWAY.name} -- ` +
+      `sh -c ${shellArgumentFactory(REPLACE_TREE)} replace ${target}`,
+    { silent: true },
+  );
+  logger.info('Gateway root sent to the cluster', { hostRoot, namespace });
+  return true;
+};
+
 /**
  * @method installGatewayConf
  * @description Installs the built server blocks into the shared gateway and
@@ -868,8 +915,10 @@ const installGatewayConf = ({ hostRoot, confSourceDir, namespace = 'default' }) 
       if (content === null) removeHostPath(target, { reason: NODE_VOLUME });
       else writeToVolume(target, content);
     }
+    publishGatewayRoot({ hostRoot, namespace });
   };
   for (const name of blocks) placeInVolume(nodePath.join(confSourceDir, name), nodePath.join(confDir, name));
+  publishGatewayRoot({ hostRoot, namespace });
   const test = shellExec(`kubectl exec -n ${namespace} deploy/${UNDERPOST_GATEWAY.name} -- nginx -t 2>&1`, {
     stdout: true,
     silent: true,
@@ -1095,17 +1144,19 @@ const parseRawHttpResponse = (raw = '') => {
   return { status, body: raw.slice(separator).replace(/^\r?\n\r?\n/, '') };
 };
 
+/** The request of a fallback probe. `curl` writes the status, the headers and the body of an error response too. */
+const probeRequestFactory = ({ address, host, path }) =>
+  `curl -sS -i --noproxy '*' --max-time 10 -H 'Host: ${host}' http://${address}:${UNDERPOST_GATEWAY.port}${
+    path || '/'
+  } 2>/dev/null || true`;
+
 /**
  * @method gatewayPodFetch
  * @description One request against the gateway from inside its own pod, returning the
- * status and the body even when the status is an error.
+ * status and the body even when the status is an error. The image must hold `curl`.
  *
- * Written on the socket with `nc` rather than fetched with `wget`: the image ships
- * busybox, whose `wget` discards the body of any non-2xx response and exits — so a
- * fallback document, which is by definition delivered with an upstream-failure status,
- * could never be read through it. The probe that did so failed every attempt on a
- * correct edge and looked like a hang. HTTP/1.0 keeps the reply unchunked, so the body
- * is the document verbatim. Where `nc` is absent the `wget` pair still yields the status.
+ * The client keeps its connection open until the answer: a client that closes its side
+ * after the request, as busybox `nc` does, gets no page while nginx waits for the upstream.
  * @param {object} params
  * @param {string} params.namespace - Namespace the gateway runs in.
  * @param {string} params.host - Host header to present.
@@ -1113,28 +1164,19 @@ const parseRawHttpResponse = (raw = '') => {
  * @returns {{status: string, body: string}} What the gateway answered.
  * @memberof UnderpostGateway
  */
-const gatewayPodFetch = ({ namespace, host, path = '/' }) => {
-  const exec = (script) =>
+const gatewayPodFetch = ({ namespace, host, path = '/' }) =>
+  parseRawHttpResponse(
     `${
-      shellExec(`kubectl exec -n ${namespace} deploy/${UNDERPOST_GATEWAY.name} -- sh -c "${script}"`, {
-        stdout: true,
-        silent: true,
-        silentOnError: true,
-        disableLog: true,
-      }) ?? ''
-    }`;
-  const request = path || '/';
-  const raw = exec(
-    `printf 'GET ${request} HTTP/1.0\\r\\nHost: ${host}\\r\\n\\r\\n' | nc -w 10 127.0.0.1 ${UNDERPOST_GATEWAY.port} 2>/dev/null || true`,
+      shellExec(
+        `kubectl exec -n ${namespace} deploy/${UNDERPOST_GATEWAY.name} -- sh -c "${probeRequestFactory({
+          address: '127.0.0.1',
+          host,
+          path,
+        })}"`,
+        { stdout: true, silent: true, silentOnError: true, disableLog: true },
+      ) ?? ''
+    }`,
   );
-  const parsed = parseRawHttpResponse(raw);
-  if (parsed.status) return parsed;
-  const url = `http://127.0.0.1${request}`;
-  const headers = exec(`wget -S -O /dev/null -T 10 --header 'Host: ${host}' ${url} 2>&1 || true`);
-  const status = [...headers.matchAll(/HTTP\/[0-9.]+\s+([0-9]{3})/g)].pop()?.[1] || '';
-  const body = exec(`wget -q -O - -T 10 --header 'Host: ${host}' ${url} 2>/dev/null || true`);
-  return { status, body };
-};
 
 /**
  * @method gatewayFetch
@@ -1163,12 +1205,12 @@ const gatewayFetch = ({ namespace, host, path = '/' }) => {
   }`.trim();
   if (/^[0-9a-f.:]+$/i.test(clusterIp)) {
     const raw = `${
-      shellExec(
-        `curl -sS -i --noproxy '*' --max-time 10 -H 'Host: ${host}' http://${clusterIp}:${UNDERPOST_GATEWAY.port}${
-          path || '/'
-        } 2>/dev/null || true`,
-        { stdout: true, silent: true, silentOnError: true, disableLog: true },
-      ) ?? ''
+      shellExec(probeRequestFactory({ address: clusterIp, host, path }), {
+        stdout: true,
+        silent: true,
+        silentOnError: true,
+        disableLog: true,
+      }) ?? ''
     }`;
     const parsed = parseRawHttpResponse(raw);
     if (parsed.status) return { ...parsed, via: 'host' };
@@ -1196,11 +1238,18 @@ const gatewayFetch = ({ namespace, host, path = '/' }) => {
  * @param {object} options - Deploy/run options (namespace, dev, gatewayApi).
  * @param {string} label - Workflow name used in log lines and thrown messages.
  * @param {Function} [inspect] - Reports the data plane; {@link inspectGateway} by default.
+ * @param {number} [limitMs] - How long the probes poll together. Each one runs at least once.
  * @returns {Promise<Array<object>>} One result per probe.
  * @throws {Error} When the gateway is not operational, or any probe fails.
  * @memberof UnderpostGateway
  */
-const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = inspectGateway }) => {
+const gatewayFallbackProbeRunner = async ({
+  checks,
+  options,
+  label,
+  inspect = inspectGateway,
+  limitMs = PROBE_LIMIT_MS,
+}) => {
   if (!options.gatewayApi || checks.length === 0) return [];
   const namespace = Underpost.namespace.of('platform', { options });
   shellExec(`kubectl rollout status deployment/${UNDERPOST_GATEWAY.name} -n ${namespace} --timeout=5m`);
@@ -1210,6 +1259,9 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = in
     throw new Error(`[${label}] Gateway is not operational before application deployment`);
 
   const hostRoot = Underpost.deploy.underpostGatewayRootFactory(options);
+  // This host is no node of a further cluster: it reaches no ClusterIP there.
+  const fetchFallback = Underpost.namespace.cluster({ options }).clusterId ? gatewayPodFetch : gatewayFetch;
+  const deadline = Date.now() + limitMs;
   const failures = [];
   const results = [];
   for (const check of checks) {
@@ -1225,7 +1277,7 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = in
     // Gateway and HTTPRoute status can still show the previous generation for a
     // short reconciliation window. Poll the actual response until the intended
     // fallback is observable instead of racing the controller once.
-    for (attempts = 1; attempts <= 30; attempts++) {
+    for (attempts = 1; ; attempts++) {
       if (options.dev) {
         const url = `https://${check.host}${check.path || '/'}`;
         const curl = `curl -sSk --noproxy '*' --resolve ${check.host}:443:127.0.0.1`;
@@ -1235,13 +1287,13 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = in
           silent: true,
           silentOnError: true,
         }).trim();
-      } else ({ status, body } = gatewayFetch({ namespace, host: check.host, path: check.path }));
+      } else ({ status, body } = fetchFallback({ namespace, host: check.host, path: check.path }));
       actualHash = crypto
         .createHash('sha256')
         .update(body || '')
         .digest('hex');
       passed = /^50[234]$/.test(status) && !!expectedHash && actualHash === expectedHash;
-      if (passed) break;
+      if (passed || Date.now() >= deadline) break;
       // The first miss is reported as it happens: a probe that polls for minutes with
       // nothing on the console reads as a hang, and what it saw is the whole diagnosis.
       if (attempts === 1)
@@ -1253,7 +1305,7 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = in
           bodyMatchesConfiguredAsset: actualHash === expectedHash,
           expectedAsset: expectedHash ? check.assetPath : '(missing on disk)',
         });
-      if (attempts < 30) await delay(2000);
+      await delay(2000);
     }
     const result = {
       ...check,
@@ -1266,7 +1318,11 @@ const gatewayFallbackProbeRunner = async ({ checks, options, label, inspect = in
     if (!passed) failures.push(result);
   }
   logger.info(`[${label}] Pre-runtime fallback probes`, { results });
-  if (failures.length > 0) throw new Error(`[${label}] ${failures.length}/${checks.length} fallback probes failed`);
+  if (failures.length > 0)
+    throw new Error(
+      `[${label}] ${failures.length}/${checks.length} fallback probes failed` +
+        Underpost.monitor.podLogTail(`deployment/${UNDERPOST_GATEWAY.name}`, namespace),
+    );
   return results;
 };
 
@@ -1280,6 +1336,7 @@ export {
   hostInstanceRegistryPathFactory,
   hostServerConfFactory,
   installGatewayConf,
+  publishGatewayRoot,
   instanceFallbackChecksFactory,
   placeInstanceStaticAssets,
   pwaFallbackChecksFactory,

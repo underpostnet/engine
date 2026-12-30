@@ -49,7 +49,7 @@ cleanup and its boot key on the same day.
 6. **Storage policy.** The workflow names `{"selectionPolicy": "primary-internal-v1", "action": "wipe-and-install",
 "autoSelect": true, "onAmbiguous": "fail"}`, and the plan approval binds it. The signature of the plan is the
    destructive authorization: `install-approved` passes from it for the disk `disk-selected` recorded. The installer
-   selects again just before `wipefs` and refuses another result.
+   selects again just before it erases the disk and refuses another result.
 7. **Plan transfer.** The executor action `commission` of the MAAS controller node gives the controller key, takes a
    signed plan directory as a tar body (regular files of a plan only, a plan the trust anchor verifies, a record at
    `planned`) and returns the record. `--ipxe-build-iso` sends the plan; `--enroll` takes the record.

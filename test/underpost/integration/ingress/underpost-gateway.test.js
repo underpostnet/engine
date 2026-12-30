@@ -3,10 +3,14 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
+import nodePath from 'node:path';
+import { afterEach, beforeEach, vi } from 'vitest';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import {
   UNDERPOST_GATEWAY,
   hostServerConfFactory,
   kubernetesUpstreamFactory,
+  publishGatewayRoot,
   writeHostServerConf,
   underpostGatewayManifestsFactory,
   nginxConfFactory,
@@ -55,6 +59,53 @@ const configMapNginxConf = (docs) => {
     .map((line) => (line.length > 0 ? line.slice(4) : line))
     .join('\n')}\n`;
 };
+
+// The nodes of a further cluster do not mount a directory of this host: its gateway gets a copy.
+describe('the static root of a further cluster', () => {
+  let scratch;
+  beforeEach(() => {
+    scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-gateway-root-'));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.removeSync(scratch);
+  });
+
+  it('is a volume that the cluster provisions, on a node of the platform scheduling', () => {
+    const affinity = { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: {} } };
+    const docs = manifests({ hostPath: '', nodeName: '', scheduling: { affinity } });
+    expect(kind(docs, 'PersistentVolume')).to.equal(undefined);
+    expect(kind(docs, 'PersistentVolumeClaim')).to.match(/storageClassName: local-path\n(?!\s*volumeName)/);
+    expect(kind(docs, 'Deployment'))
+      .to.include('nodeAffinity')
+      .and.not.match(/static-root\n[^-]*readOnly/);
+    // The volume of this host pins the pod itself.
+    expect(kind(manifests({ scheduling: { affinity } }), 'Deployment')).to.not.include('nodeAffinity');
+  });
+
+  it('replaces the files of the pod with the ones of this host, and stays out of the cluster of the environment', () => {
+    const root = nodePath.join(scratch, 'pod');
+    // A `kubectl exec` that runs the command here, on a directory that stands for the volume of the pod.
+    const stub = `#!/bin/bash\necho "$*" > ${scratch}/call\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "\${@:1:$#-1}" ${root}\n`;
+    fs.outputFileSync(nodePath.join(scratch, 'bin/kubectl'), stub, { mode: 0o755 });
+    vi.stubEnv('PATH', `${nodePath.join(scratch, 'bin')}:${process.env.PATH}`);
+    fs.outputFileSync(nodePath.join(root, 'old.test/index.html'), 'old');
+    fs.outputFileSync(nodePath.join(root, 'app.test/index.html'), 'old');
+    const hostRoot = nodePath.join(scratch, 'host');
+    fs.outputFileSync(nodePath.join(hostRoot, 'app.test/index.html'), 'new');
+    fs.outputFileSync(nodePath.join(hostRoot, 'conf.d/app.test.conf'), 'server {}');
+    const cluster = vi.spyOn(Underpost.namespace, 'cluster').mockReturnValue({ clusterId: '' });
+    expect(publishGatewayRoot({ hostRoot, namespace: 'platform' })).to.equal(false);
+    cluster.mockReturnValue({ clusterId: 'lxd-a' });
+    expect(publishGatewayRoot({ hostRoot, namespace: 'platform' })).to.equal(true);
+    expect(fs.readFileSync(nodePath.join(scratch, 'call'), 'utf8')).to.include(
+      `exec -i -n platform deploy/${UNDERPOST_GATEWAY.name} -- sh -c`,
+    );
+    expect(fs.readdirSync(root).sort()).to.deep.equal(['app.test', 'conf.d']);
+    expect(fs.readFileSync(nodePath.join(root, 'app.test/index.html'), 'utf8')).to.equal('new');
+  });
+});
 
 describe('underpost gateway edge tier', () => {
   describe('view selection', () => {
@@ -198,6 +249,10 @@ describe('underpost gateway edge tier', () => {
       expect(conf()).to.include('error_page 404 @status_FOREST_404;');
       expect(conf()).to.include('try_files /server.fixture.test/FOREST/status-pages/404/index.html =404;');
       expect(conf()).to.include('try_files /server.fixture.test/root/status-pages/404/index.html =404;');
+    });
+
+    it('limits the wait for a dead upstream, so its status page comes before the route limit of Envoy', () => {
+      expect(conf()).to.include('  resolver_timeout 5s;\n  proxy_connect_timeout 5s;\n');
     });
 
     it('qualifies short Service names for the runtime DNS resolver', () => {
@@ -493,7 +548,11 @@ describe('underpost gateway edge tier', () => {
   // status page is answered by the shared default instead.
   describe('shell safety', () => {
     const applySites = () =>
-      ['packages/underpost-cli/src/cli/cluster.js', 'packages/underpost-cli/src/cli/deploy.js', 'packages/underpost-cli/src/server/ops/cluster-job.js'].flatMap((file) =>
+      [
+        'packages/underpost-cli/src/cli/cluster.js',
+        'packages/underpost-cli/src/cli/deploy.js',
+        'packages/underpost-cli/src/server/ops/cluster-job.js',
+      ].flatMap((file) =>
         fs
           .readFileSync(new URL(`../../../../${file}`, import.meta.url), 'utf8')
           .split('\n')
@@ -517,7 +576,10 @@ describe('underpost gateway edge tier', () => {
   });
 
   describe('traffic switch publication order', () => {
-    const deploySource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url), 'utf8');
+    const deploySource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url),
+      'utf8',
+    );
     const switchTraffic = deploySource.slice(
       deploySource.indexOf('    switchTraffic('),
       deploySource.indexOf('    resolveDeployNodes(', deploySource.indexOf('    switchTraffic(')),
@@ -565,7 +627,10 @@ describe('underpost gateway edge tier', () => {
   });
 
   describe('merged Gateway listener isolation', () => {
-    const ingressSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/ingress.js', import.meta.url), 'utf8');
+    const ingressSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/ingress.js', import.meta.url),
+      'utf8',
+    );
     const gatewayFactory = ingressSource.slice(
       ingressSource.indexOf('    gatewayYamlFactory('),
       ingressSource.indexOf('    gatewayNameFactory(', ingressSource.indexOf('    gatewayYamlFactory(')),

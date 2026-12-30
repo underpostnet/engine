@@ -21,8 +21,14 @@ import {
   verifyBackup,
   writeBackup,
 } from '../../../packages/underpost-runtime/src/backup.js';
-import { BackUp, publishBackupMetrics } from '../../../packages/underpost-cli/src/server/storage/backup.js';
+import {
+  BackUp,
+  backupPlan,
+  pruneBackupMetrics,
+  publishBackupMetrics,
+} from '../../../packages/underpost-cli/src/server/storage/backup.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 import { authorizeTestProcess } from '../support/authorized-process.js';
 
 authorizeTestProcess();
@@ -197,6 +203,8 @@ describe('the restore drill of a backup', () => {
     sent = [];
     pod = { name: 'underpost-db-drill-dd-test', namespace: 'data', remove: vi.fn() };
     start = vi.spyOn(Underpost.kubectl, 'startClientPod').mockResolvedValue(pod);
+    vi.spyOn(Underpost.db, 'providerPods').mockReturnValue([{ NAME: 'mongodb-0', NODE: 'node-a' }]);
+    vi.spyOn(Underpost.namespace, 'nodeScheduling').mockImplementation((nodes, mode) => ({ nodes, mode }));
     vi.spyOn(Underpost.kubectl, 'exec').mockImplementation((request) => {
       sent.push(request);
       return JSON.stringify({ namespaces: { 'app.users': { documents: 2, indexes: 1, valid: true } } });
@@ -228,7 +236,11 @@ describe('the restore drill of a backup', () => {
   it('restores into the scratch mongod of its own pod, with no credential and no address of production', async () => {
     expect(await drill(async () => {})).toMatchObject({ ok: true, namespaces: 1, defects: [] });
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start.mock.calls[0][0]).toMatchObject({ name: pod.name, namespace: 'data' });
+    expect(start.mock.calls[0][0]).toMatchObject({
+      name: pod.name,
+      namespace: 'data',
+      scheduling: { nodes: ['node-a'], mode: 'preferred' },
+    });
     expect(start.mock.calls[0][0]).not.toHaveProperty('secretEnv');
     expect(sent.map(({ command }) => command.match(/mongod |mongorestore|mongosh/)?.[0])).toEqual([
       'mongod ',
@@ -355,6 +367,39 @@ describe('backup metrics', () => {
       'underpost_backup_last_verification_ok{deploy_id="dd-test",profile="dr"} 0',
     );
   });
+
+  it('removes each file of a deployment the backup job does not run, and nothing else', () => {
+    for (const deployId of ['dd-core', 'dd-core-old', 'dd-retired'])
+      publishBackupMetrics({ deployId, profile: 'dr', kind: 'failure', directory: root });
+    const manifest = { totals: { bytes: 10, plainBytes: 30, parts: 2 }, durationMs: 4000 };
+    publishBackupMetrics({ deployId: 'dd-retired', profile: 'dr', kind: 'export', manifest, directory: root });
+    fs.writeFileSync(nodePath.join(root, 'vultr_bandwidth.prom'), 'vultr_bandwidth_used 1\n');
+    const harness = shellHarness();
+    try {
+      expect(pruneBackupMetrics({ deployIds: ['dd-core'], directory: root })).toEqual(['dd-core-old', 'dd-retired']);
+      expect(
+        harness.calls.map((call) => /^rm -rf -- .*\/([^/']+\.prom)'?$/.exec(privilegedCommand(call))?.[1]).sort(),
+      ).toEqual([
+        'underpost_backup_dd_core_old_dr_failure.prom',
+        'underpost_backup_dd_retired_dr_export.prom',
+        'underpost_backup_dd_retired_dr_failure.prom',
+      ]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('runs no command when every file belongs to the backup job, or the host has no collector', () => {
+    publishBackupMetrics({ deployId: 'dd-core', profile: 'dr', kind: 'failure', directory: root });
+    const harness = shellHarness();
+    try {
+      expect(pruneBackupMetrics({ deployIds: ['dd-core'], directory: root })).toEqual([]);
+      expect(pruneBackupMetrics({ deployIds: [], directory: nodePath.join(root, 'absent') })).toEqual([]);
+      expect(harness.calls).toHaveLength(0);
+    } finally {
+      harness.restore();
+    }
+  });
 });
 
 describe('scheduled backup job', () => {
@@ -380,8 +425,9 @@ describe('scheduled backup job', () => {
     const runner = vi.spyOn(Underpost.ssh, 'runRequest').mockImplementation(async ({ args }) => {
       if (args.argv.includes('dd-a')) throw new Error('unreachable');
     });
-    await expect(BackUp.callback('dd-a, dd-b,', { kind: true })).rejects.toThrow('[backup] dd-a failed: unreachable');
-    expect(argvOf(runner)).toEqual(['db dd-a --export --prune --kind', 'db dd-b --export --prune --kind']);
+    await expect(BackUp.callback('dd-a, dd-b,')).rejects.toThrow('[backup] dd-a failed: unreachable');
+    // No cluster flag: the deploy id selects the cluster on the control node.
+    expect(argvOf(runner)).toEqual(['db dd-a --export --prune', 'db dd-b --export --prune']);
     // The control node of the node documents, never an ambient DEFAULT_SSH_HOST.
     expect(Underpost.ssh.fleetTarget).toHaveBeenCalledWith('control');
     expect(runner.mock.calls[0][0]).toMatchObject({ action: 'cli', remote: true, host: '192.0.2.10', port: 22 });
@@ -405,18 +451,35 @@ describe('scheduled backup job', () => {
     expect(() => Underpost.ssh.fleetTarget('control')).toThrow('the node documents name 2 control nodes');
   });
 
-  it('names the cluster context it was given, and refuses an id that is no deployment', async () => {
+  it('refuses an id that is no deployment, and sends nothing', async () => {
     const runner = vi.spyOn(Underpost.ssh, 'runRequest').mockResolvedValue(undefined);
-    await BackUp.callback('dd-a', { k3s: true });
-    await BackUp.callback('dd-a', { kubeadm: true });
-    await BackUp.callback('dd-a');
-    expect(argvOf(runner)).toEqual([
-      'db dd-a --export --prune --k3s',
-      'db dd-a --export --prune --kubeadm',
-      'db dd-a --export --prune',
-    ]);
-    runner.mockClear();
     await expect(BackUp.callback('dd')).rejects.toThrow('"dd" is no deploy id');
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('plans each routed deployment that declares a database, also one of a further cluster, and says why it skips', () => {
+    const write = (path, value) => fs.outputJsonSync(nodePath.join(root, 'engine-private', path), value);
+    const conf = (id, route) => write(`conf/${id}/conf.server.json`, { 'www.example.com': { '/': route } });
+    fs.outputFileSync(nodePath.join(root, 'engine-private/deploy/dd.routes'), 'dd-a,dd-static,dd-lab,dd-lost');
+    write('deploy/conf.hypervisor.json', {
+      clusters: { 'lxd-a': { type: 'lxd-k3s', fingerprint: '7a1c2a3b-0000-4111-8222-000011112222' } },
+      hypervisors: { 'hv-a': { cluster: 'lxd-a', vmSubnet: '10.251.1.0/24' } },
+      machines: { 'k3s-control': { hypervisor: 'hv-a', role: 'server', address: '10.251.1.10' } },
+    });
+    write('deploy/conf.cluster.json', {
+      environments: { production: { profile: 'legacy', clusters: { 'lxd-a': { deployIds: ['dd-lab'] } } } },
+    });
+    conf('dd-a', { db: { provider: 'mongoose', name: 'a' } });
+    conf('dd-static', { runtime: 'static' });
+    conf('dd-lab', { db: { provider: 'mariadb', name: 'lab' } });
+    expect(Underpost.namespace.deployments()).not.toContain('dd-lab');
+    const reason = 'its server configuration declares no database';
+    expect(backupPlan()).toEqual([
+      { deployId: 'dd-a', skipped: '' },
+      { deployId: 'dd-static', skipped: reason },
+      { deployId: 'dd-lab', skipped: '' },
+      { deployId: 'dd-lost', skipped: '' },
+    ]);
+    expect(Underpost.cron.getRelatedDeployIdList('backup')).toBe('dd-a,dd-lab,dd-lost');
   });
 });

@@ -12,7 +12,7 @@ describe('gateway pod fetch', () => {
   beforeEach(() => {
     commands = [];
     answer = (command) =>
-      command.includes('| nc ') ? 'HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\n\r\n<h1>maintenance</h1>\n' : '';
+      command.includes('curl ') ? 'HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\n\r\n<h1>maintenance</h1>\n' : '';
     vi.spyOn(shell, 'exec').mockImplementation((command) => {
       commands.push(command);
       const stdout = answer(command);
@@ -22,23 +22,21 @@ describe('gateway pod fetch', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it('reads the status and the body of an error response off the socket', () => {
-    // Regression: busybox wget discards the body of any non-2xx answer, so the fallback
-    // document — delivered with an upstream-failure status by definition — never
-    // matched, and the probe polled every attempt against a correct edge.
-    const result = gatewayPodFetch({ namespace: 'default', host: 'www.bymyelectrics.com', path: '/' });
+  it('reads the status and the body of an error response with one request that waits for the answer', () => {
+    const result = gatewayPodFetch({ namespace: 'default', host: 'www.bymyelectrics.com', path: '/r1' });
     expect(result).to.deep.equal({ status: '502', body: '<h1>maintenance</h1>\n' });
-    expect(commands.length).to.equal(1);
-    expect(commands[0]).to.include(
-      "printf 'GET / HTTP/1.0\\r\\nHost: www.bymyelectrics.com\\r\\n\\r\\n' | nc -w 10 127.0.0.1 80",
-    );
+    expect(commands).to.deep.equal([
+      'kubectl exec -n default deploy/underpost-gateway -- sh -c ' +
+        "\"curl -sS -i --noproxy '*' --max-time 10 -H 'Host: www.bymyelectrics.com' http://127.0.0.1:80/r1 2>/dev/null || true\"",
+    ]);
   });
 
-  it('falls back to the wget pair for the status where nc is absent', () => {
-    answer = (command) => (command.includes('wget -S') ? 'HTTP/1.1 503 Service Unavailable\n' : '');
-    const result = gatewayPodFetch({ namespace: 'default', host: 'healthcare.nexodev.org' });
-    expect(result.status).to.equal('503');
-    expect(commands.length).to.equal(3);
+  it('names no status when the gateway does not answer', () => {
+    answer = () => '';
+    expect(gatewayPodFetch({ namespace: 'default', host: 'healthcare.nexodev.org' })).to.deep.equal({
+      status: '',
+      body: '',
+    });
   });
 
   it('parses a raw response byte for byte after the first blank line', () => {
@@ -83,7 +81,7 @@ describe('gateway fetch', () => {
     const { gatewayFetch } = await import('../../../packages/underpost-cli/src/server/network/underpost-gateway.js');
     mock((command) => {
       if (command.includes('kubectl get svc underpost-gateway-service')) return '10.96.151.82\n';
-      if (command.includes('| nc ')) return 'HTTP/1.1 503 Service Unavailable\r\n\r\nbody';
+      if (command.includes('kubectl exec')) return 'HTTP/1.1 503 Service Unavailable\r\n\r\nbody';
       return '';
     });
     expect(gatewayFetch({ namespace: 'default', host: 'healthcare.nexodev.org' })).to.deep.equal({

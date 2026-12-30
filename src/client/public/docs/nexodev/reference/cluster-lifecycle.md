@@ -254,7 +254,8 @@ Actual secret values are stored in per-deploy `.env.*` files (`./engine-private/
 
 ### Static sites
 
-`dd-static` serves static files with Caddy. Each route of its `conf.server.json` names one repository or one redirect:
+`dd-static` serves static files with Caddy. Each route of its `conf.server.json` names one repository, one client or one
+redirect ([ADR 0071](../../underpost/adr/0071-the-static-image-builds-a-client-and-holds-no-server.md)):
 
 ```json
 {
@@ -265,7 +266,8 @@ Actual secret values are stored in per-deploy `.env.*` files (`./engine-private/
       "repository": { "repo": "underpostnet/example-site", "ref": "main", "path": "dist", "fallback": "index.html" }
     }
   },
-  "example.com": { "/": { "client": null, "runtime": "static", "redirect": "https://www.example.com" } }
+  "example.com": { "/": { "client": null, "runtime": "static", "redirect": "https://www.example.com" } },
+  "app.example.com": { "/": { "client": "default", "runtime": "static", "apiBaseHost": "api.example.com" } }
 }
 ```
 
@@ -275,6 +277,11 @@ Actual secret values are stored in per-deploy `.env.*` files (`./engine-private/
 | `ref`      | A branch, or a full commit to pin; the default branch when absent                           |
 | `path`     | The directory of the repository to serve; its root when absent                              |
 | `fallback` | The file that answers a path with no file, for a single-page application; `404` when absent |
+
+The fields above are for a repository. `client` names a client of `conf.client.json` of the same deployment, and
+`apiBaseHost` the host of its API, which must have the static host in its `origins`. A field that needs a server, such as
+`apis`, `db` or `ws`, stops the plan. One stage of the image builds the clients. The final image has Caddy and the files
+only: no Node.js and no Express.
 
 To add or remove a site, change this file only. No environment key, ownership rule or catalog names a repository.
 
@@ -786,7 +793,9 @@ host configuration of the runtimes.
 | `kind`       | kind               | The pinned Kind release binary                                       |
 | `kubernetes` | kind, kubeadm      | Kubernetes repository, `kubelet`, `kubeadm`, `kubectl`               |
 | `helm`       | kind, kubeadm, k3s | The pinned Helm release binary                                       |
-| `snapd`      | kind, kubeadm, k3s | `snapd` and its socket                                               |
+
+No cluster runtime uses `snapd`. MAAS and LXD are snaps: `baremetal --control-server-install` and `lxd --install`
+install it on their hosts.
 
 `packages/underpost-cli/src/server/ops/host-tooling.js` holds the table. The Kubernetes and CRI-O repositories use one
 Kubernetes minor release. A release binary has a pinned version and a pinned SHA-256 for each
@@ -844,11 +853,14 @@ The kubeadm and K3s bring-up therefore pins the default interface's current IPv4
 ```bash
 node bin ip --static-ipv4 --dry-run   # print the plan
 node bin ip --static-ipv4             # pin the address, gateway and DNS
+node bin ip --remove-static-ipv4      # undo: go back to DHCP
 ```
 
 The step reads the live binding (address, gateway, DNS) with `nmcli` and writes it into the interface's NetworkManager profile with `ipv4.method manual`. `nmcli device reapply` changes the running interface without a link drop, so an SSH session survives.
 
 A transient timer, `underpost-ipv4-revert-<interface>`, restores the previous profile after 5 minutes. The step stops the timer only after verification: the profile and the live binding must match, and name resolution must still work if it worked before. A failed verification reverts at once. If the session dies during the change, the timer reverts it without console access.
+
+`--remove-static-ipv4` uses the same timer and the same verification, and it also needs a DHCP lease within 60 seconds. Without a lease the static profile comes back. The server can give another address, so do not use it on a control plane. A second run of either command changes nothing, and each one stops while a revert is pending.
 
 A pinned address stops renewing its DHCP lease, so the DHCP server can lease it to another device. Reserve the address for the interface's MAC address on the DHCP server, or remove it from the DHCP range.
 

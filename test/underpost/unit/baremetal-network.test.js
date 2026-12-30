@@ -2,16 +2,23 @@
 // that MAAS reserves, the MAAS inventory of the fleet and the network normalizer. MAAS is a stub: nothing here reads
 // or changes a real MAAS, host or node document.
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { syncInventory } from '../../../packages/underpost-cli/src/cli/commissioning.js';
+import {
+  controllerAction,
+  readDiagnostic,
+  syncInventory,
+} from '../../../packages/underpost-cli/src/cli/commissioning.js';
+import { EXECUTOR_ACTIONS } from '../../../packages/underpost-cli/src/server/auth/executor-actions.js';
+import { catalogDigest } from '../../../packages/underpost-cli/src/server/auth/operation-registry.js';
 import { readSchema, schemaProblems } from '../../../packages/underpost-cli/src/server/runtime/json-schema.js';
 import {
   BAREMETAL_CONF_EXAMPLE,
   SCHEMA_ROOT,
   deploymentProblems,
+  deploymentWith,
   nodeProvisioningProblems,
   profileProblems,
   readDeploymentConfig,
@@ -35,6 +42,11 @@ import {
   newDiscoveriesOf,
 } from '../../../packages/underpost-cli/src/server/provisioning/maas-inventory.js';
 import {
+  hardwareDifferences,
+  hardwareReportOf,
+  reportRequestOf,
+} from '../../../packages/underpost-cli/src/server/provisioning/maas-hardware.js';
+import {
   applicableChangesOf,
   convergedOf,
   networkPlanOf,
@@ -45,7 +57,20 @@ import {
   passStage,
   recordIntact,
 } from '../../../packages/underpost-cli/src/server/provisioning/commissioning-record.js';
-import { DEPLOYMENT, PROFILES, PROVISIONING } from '../support/provisioning-fixtures.js';
+import {
+  DEPLOYMENT,
+  FLEET,
+  NFS_ROOT_PROFILE,
+  NFS_ROOT_PROVISIONING,
+  NFS_TARGET_POLICY,
+  PROFILES,
+  PROVISIONING,
+  resolvedOf,
+  storagesOf,
+} from '../support/provisioning-fixtures.js';
+import { hardwareTextOf, machineOfReport } from '../support/maas-hardware.js';
+import { shellHarness } from '../../support/shell-harness.js';
+import { RUNTIME_IMAGE_BYTES } from '../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
 
 const MAC = '00:00:5e:00:53:01';
 const OTHER_MAC = '00:00:5e:00:53:02';
@@ -90,13 +115,20 @@ describe('the JSON schema of a bare-metal document', () => {
 
 describe('the layered bare-metal configuration', () => {
   it('loads the generic profiles of the package by file name, each valid for its type', () => {
-    expect(Object.keys(readWorkflowProfiles()).sort()).toEqual(['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs']);
+    const profiles = readWorkflowProfiles();
+    expect(Object.keys(profiles).sort()).toEqual([
+      'rocky9-amd64-chroot-nfs-uefi-pxe',
+      'rocky9-amd64-iso-ram',
+      NFS_ROOT_PROFILE,
+      'rocky9-arm64-iso-ram',
+    ]);
+    for (const [id, profile] of Object.entries(profiles)) expect(profileProblems(profile), id).toEqual([]);
     const amd64 = PROFILES['rocky9-amd64-iso-ram'];
     expect(profileProblems(amd64)).toEqual([]);
     const { storage, ...noStorage } = amd64;
     expect(profileProblems(noStorage).join()).toMatch(/names its storage policy/);
     expect(profileProblems({ ...amd64, unknown: true }).join()).toMatch(/unknown is not accepted/);
-    expect(profileProblems({ ...PROFILES['rocky9-arm64-chroot-nfs'], storage }).join()).toMatch(/installs no disk/);
+    expect(profileProblems({ ...PROFILES[NFS_ROOT_PROFILE], storage }).join()).toMatch(/installs no disk/);
   });
 
   it('validates the example deployment of the package without engine-private, and names it when none exists', () => {
@@ -163,7 +195,11 @@ describe('the layered bare-metal configuration', () => {
     const problems = (provisioning, fleet = []) =>
       nodeProvisioningProblems({ nodeId: 'a', provisioning, deployment: DEPLOYMENT, profiles: PROFILES, fleet }).join();
     expect(problems(PROVISIONING)).toBe('');
-    const disabled = { ...DEPLOYMENT, profiles: ['rocky9-arm64-chroot-nfs'] };
+    const onArm = { nodeId: 'a', architecture: 'arm64', provisioning: PROVISIONING };
+    expect(nodeProvisioningProblems({ ...onArm, deployment: DEPLOYMENT, profiles: PROFILES })).toEqual([
+      "a is arm64, its workflow 'rocky9-amd64-iso-ram' is amd64",
+    ]);
+    const disabled = { ...DEPLOYMENT, profiles: [NFS_ROOT_PROFILE] };
     expect(
       nodeProvisioningProblems({
         nodeId: 'a',
@@ -192,6 +228,227 @@ describe('the layered bare-metal configuration', () => {
     ).toThrow(/names no provisioning\.workflow profile/);
   });
 
+  it('keeps the hardware boot adapter out of the generic profiles, and pins the firmware of the RPi4 one', () => {
+    const generic = PROFILES['rocky9-arm64-iso-ram'];
+    expect(generic).toMatchObject({ type: 'iso-ram', architecture: 'arm64' });
+    expect(generic).not.toHaveProperty('boot');
+    expect(generic).not.toHaveProperty('rootfs');
+    expect(JSON.stringify(generic)).not.toMatch(/x86_64|pftf|RPi/i);
+    const { boot, rootfs } = PROFILES[NFS_ROOT_PROFILE];
+    expect(boot.adapter).toBe('pftf-rpi4-uefi');
+    const pin = (firmware) => profileProblems({ ...PROFILES[NFS_ROOT_PROFILE], boot: { ...boot, firmware } }).join();
+    expect(pin(boot.firmware)).toBe('');
+    expect(pin({ ...boot.firmware, sha256: '' })).toMatch(/firmware\.sha256/);
+    expect(pin({ ...boot.firmware, url: 'http://example.org/f.zip' })).toMatch(/firmware\.url/);
+    expect(profileProblems({ ...generic, boot }).join()).toMatch(/no boot adapter/);
+    expect(profileProblems({ ...PROFILES[NFS_ROOT_PROFILE], boot: undefined }).join()).toMatch(/boot is not object/);
+    expect(profileProblems({ ...PROFILES[NFS_ROOT_PROFILE], rootfs: { ...rootfs, server: 'x' } }).join()).toMatch(
+      /server is not accepted/,
+    );
+  });
+
+  it('changes a field of the policy by its path, and leaves the value it got', () => {
+    const { deployment, changes } = deploymentWith(DEPLOYMENT, {
+      'maas/controller': 'node-c',
+      'maas/bootstrapHttpServerPort': '9000',
+      'network/dnsServers': '["192.0.2.1"]',
+      'nfsTargets/node-x.lan': '{"/srv/nfs-root":{"exportRoot":"/srv/nfs-root/exports"}}',
+      'network/dynamicRange': '',
+      'network/gateway': DEPLOYMENT.network.gateway,
+    });
+    expect(deployment.maas).toMatchObject({ controller: 'node-c', bootstrapHttpServerPort: 9000 });
+    expect(deployment.network.dnsServers).toEqual(['192.0.2.1']);
+    expect(deployment.network).not.toHaveProperty('dynamicRange');
+    expect(deployment.nfsTargets['node-x.lan']).toEqual({ '/srv/nfs-root': { exportRoot: '/srv/nfs-root/exports' } });
+    expect(DEPLOYMENT.network).toHaveProperty('dynamicRange');
+    expect(changes.map(({ path }) => path)).not.toContain('network/gateway');
+    expect(changes).toContainEqual({ path: 'maas/controller', before: DEPLOYMENT.maas.controller, after: 'node-c' });
+    expect(changes).toContainEqual({
+      path: 'network/dynamicRange',
+      before: DEPLOYMENT.network.dynamicRange,
+      after: null,
+    });
+    for (const path of ['', 'maas//controller', '__proto__/x', 'maas/'])
+      expect(() => deploymentWith(DEPLOYMENT, { [path]: 'x' }), path).toThrow(/is no path of a field/);
+    expect(() => deploymentWith(DEPLOYMENT, { 'maas/controller/id': 'x' })).toThrow(/holds no fields/);
+  });
+
+  it('writes the policy only with --apply, and never one that is not valid', async () => {
+    const { default: Underpost } = await import('../../../packages/underpost-cli/src/index.js');
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-policy-'));
+    const file = nodePath.join(root, 'conf.baremetal.json');
+    const before = `${JSON.stringify(DEPLOYMENT, null, 2)}\n`;
+    fs.writeFileSync(file, before);
+    const log = console.log;
+    console.log = () => {};
+    const set = async (configSet, apply) =>
+      Underpost.baremetal.setDeploymentConfig({ configSet, apply, baremetalConfig: file });
+    try {
+      expect(await set({ 'maas/controller': 'node-c' })).toMatchObject({
+        written: false,
+        changes: [{ after: 'node-c' }],
+      });
+      await expect(set({ 'maas/controler': 'node-c' }, true)).rejects.toThrow(/would not be valid: .*controler/);
+      await expect(set({ 'network/dynamicRange': '' }, true)).rejects.toThrow(/needs network.dynamicRange/);
+      for (const limit of ['fast', '0'])
+        await expect(set({ 'network/downloadLimitMbit': limit }, true)).rejects.toThrow(/downloadLimitMbit/);
+      expect(await set({ 'network/downloadLimitMbit': '30' })).toMatchObject({ changes: [{ after: 30 }] });
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(await set({ 'maas/controller': 'node-c' }, true)).toMatchObject({ written: true });
+      expect(readDeploymentConfig({ file, profiles: PROFILES }).maas.controller).toBe('node-c');
+      expect(await set({ 'maas/controller': 'node-c' }, true)).toMatchObject({ written: false, changes: [] });
+      expect(fs.readdirSync(root)).toEqual(['conf.baremetal.json']);
+    } finally {
+      console.log = log;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the boot service and the NFS target of an NFS root as two endpoints, each with its source', () => {
+    const { config, sources } = resolvedOf({ provisioning: NFS_ROOT_PROVISIONING });
+    expect(config.controller.nodeId).toBe('node-p');
+    expect(config.boot.service).toEqual({ nodeId: 'node-p', address: '192.0.2.10' });
+    expect(config.rootfs.storage).toEqual({
+      kind: 'nfs',
+      nodeId: 'node-n',
+      address: '192.0.2.30',
+      runtimeBytes: RUNTIME_IMAGE_BYTES,
+      ...NFS_TARGET_POLICY,
+    });
+    expect(sources).toMatchObject({
+      'rootfs.storage.nodeId': 'node',
+      'rootfs.storage.address': 'topology',
+      'rootfs.storage.mountPoint': 'node',
+      'rootfs.storage.exportRoot': 'deployment',
+      'rootfs.storage.runtimeBytes': 'default',
+      'boot.service.nodeId': 'deployment',
+      'boot.service.address': 'topology',
+      'boot.networkMode': 'default',
+    });
+  });
+
+  it('takes the TFTP address of the policy before the address of its host, and warns about a workstation', () => {
+    const maas = { ...DEPLOYMENT.maas, tftpAddress: '192.0.2.77' };
+    const fleet = [{ ...FLEET[0], role: 'workstation', managementHost: '' }, FLEET[1]];
+    const { config, sources, warnings } = resolvedOf({
+      provisioning: NFS_ROOT_PROVISIONING,
+      deployment: { ...DEPLOYMENT, maas },
+      fleet,
+    });
+    expect(config.boot.service).toEqual({ nodeId: 'node-p', address: '192.0.2.77' });
+    expect(config.boot.tftpPrefix).toBe('underpost/node-w/');
+    expect(config.boot.staticNetwork).toBeNull();
+    expect(sources['boot.service.address']).toBe('deployment');
+    expect(warnings).toEqual([expect.stringMatching(/TFTP server is the workstation node-p .* only while it is on/)]);
+    expect(() => resolvedOf({ provisioning: NFS_ROOT_PROVISIONING, fleet })).toThrow(
+      /give conf\.baremetal\.maas\.tftpAddress/,
+    );
+  });
+
+  it('gives a static boot network the address of the node, and a gateway only for a TFTP server on another subnet', () => {
+    const { dynamicRange, ...network } = DEPLOYMENT.network;
+    const deployment = { ...DEPLOYMENT, network: { ...network, dhcpAuthority: 'external' } };
+    const provisioning = { ...NFS_ROOT_PROVISIONING, boot: { networkMode: 'static' } };
+    const { config, warnings } = resolvedOf({ provisioning, deployment });
+    expect(config.boot.staticNetwork).toEqual({ address: '192.0.2.50', netmask: '255.255.255.0', gateway: '' });
+    expect(warnings.join()).toMatch(/DHCP server of 192\.0\.2\.0\/24 is external/);
+    const away = { ...deployment, maas: { ...DEPLOYMENT.maas, tftpAddress: '198.51.100.7' } };
+    expect(resolvedOf({ provisioning, deployment: away }).config.boot.staticNetwork.gateway).toBe('192.0.2.1');
+    expect(() => resolvedOf({ provisioning })).toThrow(/static needs dhcpAuthority external/);
+    expect(() => resolvedOf({ provisioning: NFS_ROOT_PROVISIONING, deployment })).toThrow(
+      /dhcp needs dhcpAuthority maas/,
+    );
+  });
+
+  it('runs an AMD64 machine on the same NFS root engine, with no firmware, no EEPROM and no board model', () => {
+    const provisioning = {
+      ...NFS_ROOT_PROVISIONING,
+      workflow: 'rocky9-amd64-chroot-nfs-uefi-pxe',
+      machine: { macAddresses: [MAC] },
+    };
+    const deployment = { ...DEPLOYMENT, profiles: [provisioning.workflow] };
+    const { config } = resolvedOf({ provisioning, deployment });
+    expect(config).toMatchObject({ architecture: 'amd64', boot: { adapter: 'uefi-pxe', networkMode: 'dhcp' } });
+    expect(config.rootfs.storage).toEqual(resolvedOf({ provisioning: NFS_ROOT_PROVISIONING }).config.rootfs.storage);
+  });
+
+  it.each([
+    ['no target', { provisioning: { rootfs: undefined } }, /names its node in provisioning\.rootfs\.storage/],
+    ['a target the policy does not permit', { deployment: { nfsTargets: {} } }, /permits no NFS root on 'node-n'/],
+    [
+      'a storage the target does not have',
+      { provisioning: { rootfs: { storage: { kind: 'nfs', targetNode: 'node-n', mountPoint: '/srv/other' } } } },
+      /permits no NFS root on 'node-n' at \/srv\/other/,
+    ],
+    [
+      'no storage of its target',
+      { provisioning: { rootfs: { storage: { kind: 'nfs', targetNode: 'node-n' } } } },
+      /names its storage in .*mountPoint: declare it with --configure/,
+    ],
+    ['a target out of the fleet', { fleet: [FLEET[0]] }, /'node-n' is no node of the fleet/],
+    ['a target in commissioning', { target: { lifecycle: 'commissioning' } }, /is in commissioning, not in service/],
+    ['a control-plane target', { target: { role: 'control' } }, /node-n .*worker/],
+    ['a target with no capability', { target: { capabilities: [] } }, /holds no nfs-root-storage capability/],
+    ['a target with no address', { target: { managementHost: '' } }, /names no IPv4 managementHost/],
+    [
+      'no boot service',
+      { deployment: { maas: { controller: 'node-p', bootstrapHttpServerPort: 8888 } } },
+      /bootService/,
+    ],
+    ['a local disk', { provisioning: { disk: { byId: '/dev/disk/by-id/usb-fixture' } } }, /has no local disk/],
+    ['a boot service with no MAAS', { service: { capabilities: [] } }, /holds no baremetal-provisioning capability/],
+    ['another model', { provisioning: { machine: { macAddresses: [MAC], model: 'Raspberry Pi 5' } } }, /Pi 5/],
+    ['a node id over the EEPROM prefix', { nodeId: 'a-node-name-of-more-than-20' }, /takes 32: use a shorter node id/],
+  ])('refuses an NFS root with %s before a plan', (_, change, refusal) => {
+    const { nodeId = 'node-w', provisioning, deployment, fleet, target, service } = change;
+    const nodes = fleet ?? [
+      { ...FLEET[0], ...service },
+      { ...FLEET[1], ...target },
+    ];
+    expect(() =>
+      resolvedOf({
+        nodeId,
+        provisioning: JSON.parse(JSON.stringify({ ...NFS_ROOT_PROVISIONING, ...provisioning })),
+        deployment: { ...DEPLOYMENT, ...deployment },
+        fleet: nodes,
+      }),
+    ).toThrow(refusal);
+  });
+
+  const OTHER_STORAGE = {
+    ...NFS_TARGET_POLICY,
+    device: '/dev/disk/by-id/ata-Other',
+    serial: 'S2',
+    mountPoint: '/srv/nfs-root-2',
+    exportRoot: '/srv/nfs-root-2/exports',
+  };
+
+  it('binds each node to its own storage of one target', () => {
+    const deployment = { ...DEPLOYMENT, nfsTargets: { 'node-n': storagesOf(NFS_TARGET_POLICY, OTHER_STORAGE) } };
+    expect(deploymentProblems(deployment, PROFILES)).toEqual([]);
+    for (const storage of [NFS_TARGET_POLICY, OTHER_STORAGE]) {
+      const { mountPoint } = storage;
+      const provisioning = {
+        ...NFS_ROOT_PROVISIONING,
+        rootfs: { storage: { kind: 'nfs', targetNode: 'node-n', mountPoint } },
+      };
+      expect(resolvedOf({ provisioning, deployment }).config.rootfs.storage).toMatchObject(storage);
+    }
+  });
+
+  it.each([
+    ['an export root out of its mount', { exportRoot: '/home/exports' }, /is not on its mount/],
+    ['one device at two mounts', { device: NFS_TARGET_POLICY.device }, /name one device/],
+    [
+      'a mount below another one',
+      { mountPoint: '/srv/nfs-root/disk', exportRoot: '/srv/nfs-root/disk/exports' },
+      /is below the mount \/srv\/nfs-root/,
+    ],
+  ])('refuses %s of one target', (_, change, refusal) => {
+    const nfsTargets = { 'node-n': storagesOf(NFS_TARGET_POLICY, { ...OTHER_STORAGE, ...change }) };
+    expect(deploymentProblems({ ...DEPLOYMENT, nfsTargets }, PROFILES).join()).toMatch(refusal);
+  });
+
   it('gives the trust profile of the type and the isolation of the network', () => {
     expect(trustProfileOf('iso-ram', 'shared-lan')).toBe('signed-ipxe');
     expect(trustProfileOf('chroot-container', 'shared-lan')).toBe('restricted-lan-ip-filtered');
@@ -218,6 +475,18 @@ describe('the management address of a node', () => {
       source: 'maas-observed',
     });
     expect(pick({})).toMatchObject({ address: '192.0.2.50', source: 'maas-free' });
+  });
+
+  it('refuses an address where MAAS observed another machine, also with its own reservation', () => {
+    const facts = factsOf({
+      reserved: [{ id: 7, ip: '192.0.2.70', mac_address: MAC }],
+      discoveries: [{ ip: '192.0.2.70', mac_address: OTHER_MAC, last_seen: '2026-12-25' }],
+    });
+    const node = { facts, network, nodeId: 'node-w', macAddress: MAC, address: '192.0.2.70' };
+    expect(reservationOf(node).problems.join()).toMatch(
+      /observed \S+ at 192\.0\.2\.70 \(2026-12-25\): another machine/,
+    );
+    expect(reservationOf({ ...node, live: true }).problems).toEqual([]);
   });
 
   it('takes the next free address of the pool when the first one belongs to another node', () => {
@@ -315,15 +584,15 @@ describe('the management address of a node', () => {
     const off = structuredClone(reserved);
     off.subnets[0].vlan.dhcp_on = false;
     expect(verifyManagementAddress({ maas: maasOf(off), ...args }).problems).toEqual([]);
-    expect(verifyManagementAddress({ maas: maasOf(off), ...args, firmwareBoot: true }).problems.join()).toMatch(
+    expect(verifyManagementAddress({ maas: maasOf(off), ...args, networkMode: 'dhcp' }).problems.join()).toMatch(
       /MAAS DHCP is off/,
     );
     const external = { ...args, network: { ...network, dhcpAuthority: 'external' } };
     expect(verifyManagementAddress({ maas: maasOf(off), ...external }).problems).toEqual([]);
-    expect(verifyManagementAddress({ maas: maasOf(reserved), ...external, firmwareBoot: true }).problems).toEqual([
-      'the DHCP authority of 192.0.2.0/24 is external: a firmware network boot needs dhcpAuthority maas, on a VLAN ' +
-        'where MAAS is the only DHCP server',
+    expect(verifyManagementAddress({ maas: maasOf(reserved), ...external, networkMode: 'dhcp' }).problems).toEqual([
+      'the boot network mode dhcp needs dhcpAuthority maas, and the DHCP authority of 192.0.2.0/24 is external',
     ]);
+    expect(verifyManagementAddress({ maas: maasOf(off), ...external, networkMode: 'static' }).problems).toEqual([]);
   });
 
   it('gives the static configuration of the address from the management network', () => {
@@ -462,8 +731,8 @@ describe('the MAAS inventory of the fleet', () => {
         profiles: PROFILES,
         fleet,
       });
-    const created = (option) => [
-      'machine delete old001',
+    const created = (option, deletion = '') => [
+      `machine delete old001${deletion}`,
       `machines create architecture=amd64/generic mac_addresses=${HP_MAC} hostname=hp power_type=manual ${option}`,
     ];
     for (const status of ['New', 'Ready'])
@@ -473,7 +742,7 @@ describe('the MAAS inventory of the fleet', () => {
         reservation: { action: 'unchanged' },
         commands: created('deployed=true'),
       });
-    expect(planOf('commission', 'Deployed').commands).toEqual(created('commission=false'));
+    expect(planOf('commission', 'Deployed').commands).toEqual(created('commission=false', ' force=true'));
     expect(planOf('commission', 'New').commands).toEqual([]);
     expect(planOf('onboard', 'Deployed').commands).toEqual([]);
     for (const status of ['Testing', 'Broken'])
@@ -486,6 +755,55 @@ describe('the MAAS inventory of the fleet', () => {
       commands: [],
       problems: [expect.stringMatching(/names MAAS machine oth001, which has no MAC/)],
     });
+  });
+
+  it('gives the record and the reservation of a node to commission the corrected MAC of its document', () => {
+    const [, node] = entries;
+    const record = {
+      system_id: 'new001',
+      hostname: 'new',
+      status_name: 'New',
+      boot_interface: { mac_address: OTHER_MAC },
+    };
+    const reserved = { id: 5, ip: '192.0.2.50', mac_address: OTHER_MAC, comment: 'underpost:new' };
+    const planOf = ({ mode = 'commission', maasSystemId = 'new001', machines = [record], held = [reserved] } = {}) =>
+      inventoryPlanOf({
+        entry: { ...node, maasSystemId },
+        mode,
+        facts: factsOf({ reserved: held }),
+        machines,
+        deployment: DEPLOYMENT,
+        profiles: PROFILES,
+        fleet,
+      });
+    const create = `machines create architecture=amd64/generic mac_addresses=${MAC} hostname=new power_type=manual commission=false`;
+    const reserve = `reserved-ips create ip=192.0.2.50 mac_address=${MAC} subnet=1 comment=underpost:new`;
+    expect(planOf()).toMatchObject({
+      problems: [],
+      machine: { action: 'replace', systemId: 'new001' },
+      reservation: { action: 'replace' },
+      commands: ['machine delete new001 force=true', create, 'reserved-ip delete 5', reserve],
+    });
+
+    // Each step of a stopped run continues.
+    expect(planOf({ machines: [] }).commands).toEqual([create, 'reserved-ip delete 5', reserve]);
+    const corrected = { ...record, system_id: 'new002', boot_interface: { mac_address: MAC } };
+    expect(planOf({ machines: [corrected] }).commands).toEqual(['reserved-ip delete 5', reserve]);
+    expect(planOf({ machines: [corrected], held: [] }).commands).toEqual([reserve]);
+    const done = { machines: [corrected], held: [{ ...reserved, id: 6, mac_address: MAC }] };
+    expect(planOf(done)).toMatchObject({ problems: [], commands: [] });
+
+    // A record or a reservation that is not of this node stays, and so does each one of a live node.
+    for (const [change, problem] of [
+      [{ maasSystemId: '' }, /'new' \(new001\) has no MAC/],
+      [{ machines: [{ ...record, status_name: 'Deploying' }] }, /'new' \(new001\) has no MAC/],
+      [{ held: [{ ...reserved, comment: '' }] }, new RegExp(`MAAS reserves 192\\.0\\.2\\.50 for ${OTHER_MAC}`)],
+      [{ mode: 'onboard' }, new RegExp(`MAAS reserves 192\\.0\\.2\\.50 for ${OTHER_MAC}`)],
+    ]) {
+      const plan = planOf(change);
+      expect(plan.problems.join()).toMatch(problem);
+      expect(plan.commands).toEqual([]);
+    }
   });
 
   it('takes the MAC of the document, refuses a changed MAC, and asks for one when MAAS saw several', () => {
@@ -574,7 +892,7 @@ describe('the MAAS inventory of the fleet', () => {
     expect(plan({ ...cp, nodeId: 'cp.localdomain' })).toMatchObject({ commands: [] });
     expect(plan({ ...cp, nodeId: 'cp.localdomain' }).problems.join()).toMatch(/no MAAS hostname: .* Rename the node/);
     expect(plan({ ...cp, architecture: '' }).problems).toEqual([
-      'cp names no architecture: give provisioning.machine.architecture or a workflow profile',
+      'cp names no architecture: its node document or its workflow profile gives it',
     ]);
     expect(plan({ ...hp, architecture: 'arm64', macAddresses: [MAC] }).problems[0]).toMatch(
       /hp is arm64, its workflow profile rocky9-amd64-iso-ram is amd64/,
@@ -695,6 +1013,73 @@ describe('the MAAS inventory of the fleet', () => {
   });
 });
 
+describe('the hardware of a live node in MAAS', () => {
+  const card = { macAddress: MAC, address: '192.0.2.91' };
+  const report = hardwareReportOf({ text: hardwareTextOf(card), ...card });
+
+  it('reports the processor, the memory, the physical disks and the management interface only', () => {
+    expect(report.resources.cpu).toMatchObject({ total: 4, sockets: [{ frequency_turbo: 3100 }] });
+    expect(report.resources.cpu.sockets[0].cores[0].threads.map(({ id }) => id)).toEqual([0, 1, 2, 3]);
+    expect(report.resources.memory.total).toBe(8 * 1024 ** 3);
+    expect(report.resources.storage.disks).toMatchObject([{ id: 'sda', serial: 'S1', rpm: 1 }]);
+    expect(Object.keys(report.networks)).toEqual(['eno1']);
+    expect(report.networks.eno1.addresses).toEqual([
+      { family: 'inet', address: '192.0.2.91', netmask: '24', scope: 'global' },
+    ]);
+  });
+
+  it('refuses the data of another machine and an answer with no hardware', () => {
+    const other = { ...card, macAddress: OTHER_MAC };
+    expect(() => hardwareReportOf({ text: hardwareTextOf(card), ...other })).toThrow(/has no interface/);
+    expect(() => hardwareReportOf({ text: 'os Rocky Linux\n', ...card })).toThrow(/gave no processor/);
+  });
+
+  it('names each difference between MAAS and the node', () => {
+    const machine = machineOfReport(report);
+    expect(hardwareDifferences({ machine, report })).toEqual([]);
+    expect(hardwareDifferences({ report })).toEqual(['machine']);
+    for (const [name, change] of Object.entries({
+      processors: { cpu_count: 0 },
+      memory: { memory: 4096 },
+      OS: { distro_series: '9.8' },
+      address: { ip_addresses: [] },
+      disks: { physicalblockdevice_set: [] },
+    }))
+      expect(hardwareDifferences({ machine: { ...machine, ...change }, report })).toEqual([name]);
+  });
+
+  it('reads nodes at the same time, each with its own host keys, and refuses another node at the address', async () => {
+    const connect = ({ nodeId, scratch }) => {
+      const knownHosts = nodePath.join(scratch, 'known_hosts');
+      fs.writeFileSync(knownHosts, nodeId);
+      return { knownHosts };
+    };
+    const send = async ({ connection, action, args, expect: check }) => {
+      expect(EXECUTOR_ACTIONS[action].args(args)).toEqual([]);
+      await new Promise((resolve) => setImmediate(resolve));
+      const held = fs.readFileSync(connection.knownHosts, 'utf8');
+      check({ nodeId: held === 'node-x' ? 'node-y' : held, catalog: catalogDigest() });
+      return { ok: true, stdout: held, stderr: '' };
+    };
+    const readOf = (nodeId) => readDiagnostic({ nodeId, name: 'hardware', connect, send });
+    expect(await Promise.all(['node-a', 'node-b'].map(readOf))).toEqual(['node-a', 'node-b']);
+    await expect(readOf('node-x')).rejects.toThrow(/the address of node-x is node node-y/);
+  });
+
+  it('signs the report as the machine, with the secret encoded', () => {
+    const token = { consumer_key: 'ckey', token_key: 'tkey', token_secret: 's+/t' };
+    const { headers, body } = reportRequestOf({ report, token });
+    expect(headers.Authorization).toContain('oauth_signature="%26s%252B%252Ft"');
+    expect([...body.keys()]).toEqual([
+      'op',
+      'status',
+      'exit_status',
+      '50-maas-01-commissioning',
+      '50-maas-01-commissioning.out',
+    ]);
+  });
+});
+
 describe('the normalizer of the management network', () => {
   const host = {
     addresses: [{ ifname: 'eno1', address: '192.0.2.10', prefix: 24, dynamic: false }],
@@ -782,6 +1167,15 @@ describe('the normalizer of the management network', () => {
     ]);
     const lost = plan({ host: { ...host, routes: [{ dst: 'default', gateway: '192.0.2.10', dev: 'eno1' }] } });
     expect(lost.blockers).toEqual([{ gate: 'G6', scope: 'all', problem: expect.stringMatching(/no default gateway/) }]);
+  });
+
+  it('lets a controller on an isolated segment keep its default route on the LAN, with a warning', () => {
+    const lan = [{ dst: 'default', gateway: '198.51.100.1', dev: 'eno2' }];
+    const isolated = plan({ network: { ...network, isolation: 'isolated' }, host: { ...host, routes: lan } });
+    expect(isolated.blockers).toEqual([]);
+    expect(isolated.warnings.join()).toMatch(/192\.0\.2\.1 is no default gateway of this host: check that it routes/);
+    const shared = plan({ network: { ...network, isolation: 'shared-lan' }, host: { ...host, routes: lan } });
+    expect(shared.blockers.map(({ gate }) => gate)).toEqual(['G6']);
   });
 
   describe('with the DHCP authority external', () => {
@@ -937,7 +1331,7 @@ describe('the network normalization of a fleet', () => {
       gateway_ip: null,
       vlan: { ...factsOf().subnets[0].vlan, dhcp_on: false, external_dhcp: '192.0.2.1' },
     };
-    const state = { ranges: [], reserved: [], machines: [], ran: [], deleted: 0 };
+    const state = { ranges: [], reserved: [], machines: [], ran: [], deleted: 0, power: {}, powerRan: [] };
     const values = (command) =>
       Object.fromEntries(
         command
@@ -962,18 +1356,31 @@ describe('the network normalization of a fleet', () => {
         },
       ],
       'machines read': () => state.machines,
+      'boot-resources read': () => [{ id: 7, name: 'ubuntu/noble', architecture: 'amd64/generic' }],
+      'boot-resource read 7': () => ({ sets: { 20261201: { complete: true } } }),
     };
     const maasCliExec = (command) => {
       if (answers[command]) return answers[command]();
-      state.ran.push(command);
       const v = values(command);
+      const [, verb, systemId] = command.split(' ');
+      if (verb === 'power-parameters') return state.power[systemId] ?? {};
+      if (verb === 'query-power-state') return { state: systemId.startsWith('cp') ? 'unknown' : 'on' };
+      if (v.power_type === 'webhook') {
+        state.powerRan.push(command);
+        state.machines.find(({ system_id: id }) => id === systemId).power_type = v.power_type;
+        state.power[systemId] = Object.fromEntries(
+          Object.entries(v).map(([name, value]) => [name.replace('power_parameters_', ''), value]),
+        );
+        return null;
+      }
+      state.ran.push(command);
       if (command.startsWith('ipranges create'))
         return state.ranges.push({ id: 3, type: 'dynamic', start_ip: v.start_ip, end_ip: v.end_ip, subnet: { id: 1 } });
       if (command.startsWith('subnet update'))
         return Object.assign(subnet, v.gateway_ip ? { gateway_ip: v.gateway_ip } : {});
       if (command.startsWith('machine delete')) {
         state.deleted += 1;
-        state.machines = state.machines.filter(({ system_id: id }) => id !== command.split(' ').at(-1));
+        state.machines = state.machines.filter(({ system_id: id }) => id !== command.split(' ')[2]);
         return null;
       }
       if (command.startsWith('machines create'))
@@ -982,15 +1389,30 @@ describe('the network normalization of a fleet', () => {
           hostname: v.hostname,
           status_name: v.deployed === 'true' ? 'Deployed' : 'New',
           boot_interface: { mac_address: v.mac_addresses },
+          power_type: v.power_type,
         });
       if (command.startsWith('reserved-ips create'))
         return state.reserved.push({ id: 31, ip: v.ip, mac_address: v.mac_address });
       throw new Error(`unexpected MAAS command ${command}`);
     };
     const saved = { ...Underpost.baremetal };
+    const reports = [];
+    const powerServed = [];
     Object.assign(Underpost.baremetal, {
       maasCliExec,
       assertMaasController: () => {},
+      servePowerState: (params) => powerServed.push(params),
+      readHardware: async (nodeId) => {
+        if (nodeId === 'cp') throw new Error('No route to host');
+        return hardwareTextOf({ macAddress: 'a0:00:5e:00:53:91', address: '192.0.2.91' });
+      },
+      sendMachineReport: async ({ systemId, report }) => {
+        const first = !reports.includes(systemId);
+        reports.push(systemId);
+        const machine = state.machines.find(({ system_id: id }) => id === systemId);
+        // MAAS drops the address of the first report of a machine.
+        Object.assign(machine, machineOfReport(report), first ? { ip_addresses: [] } : {});
+      },
       hostNetworkFacts: () => ({
         addresses: [{ ifname: 'eno1', address: '192.0.2.10', prefix: 24, dynamic: true }],
         routes: [{ dst: 'default', gateway: '192.0.2.1', dev: 'eno1' }],
@@ -1039,6 +1461,22 @@ describe('the network normalization of a fleet', () => {
       const second = await Underpost.baremetal.normalizeNetwork({ apply: true });
       expect(state.ran).toHaveLength(3);
       expect(second).toMatchObject({ results: [], converged: true, onboarded: [{ unchanged: true }] });
+      expect([first.hardware, second.hardware]).toEqual([
+        [{ nodeId: 'hp', state: 'recorded' }],
+        [{ nodeId: 'hp', state: 'unchanged' }],
+      ]);
+      expect(reports).toEqual(['hpx7k2', 'hpx7k2']);
+      // MAAS reads the power state from this host; a second run changes no machine.
+      expect([first.power, second.power]).toEqual([
+        [{ nodeId: 'hp', state: 'on', changed: true }],
+        [{ nodeId: 'hp', state: 'on', changed: false }],
+      ]);
+      expect(state.powerRan).toHaveLength(1);
+      expect(powerServed.at(-1)).toMatchObject({
+        server: '192.0.2.10',
+        nodes: [{ nodeId: 'hp', address: '192.0.2.91' }],
+      });
+      expect(second.warnings.join()).not.toMatch(/power state/);
 
       // A live node without a provisioning section goes in with --onboard.
       const bare = { role: 'control', hubHost: '198.51.100.1', peerId: 'peer-cp', kubernetesNodeName: 'cp' };
@@ -1059,13 +1497,32 @@ describe('the network normalization of a fleet', () => {
         'reserved-ips create ip=192.0.2.85 mac_address=a0:00:5e:00:53:85 subnet=1 comment=underpost:cp',
       ]);
       expect(third).toMatchObject({ blockers: [], converged: true });
-      expect(JSON.parse(fs.readFileSync(file, 'utf8')).provisioning).toEqual({
-        machine: { macAddresses: ['a0:00:5e:00:53:85'], maasSystemId: 'cpx7k2', architecture: 'amd64' },
+      // A node that does not answer stops no other node, and the report names it.
+      expect(third.hardware).toEqual([
+        { nodeId: 'cp', state: 'failed', problem: 'No route to host' },
+        { nodeId: 'hp', state: 'unchanged' },
+      ]);
+      expect(third.warnings.join()).toMatch(/MAAS has no hardware data of cp/);
+      expect(third.power).toEqual([
+        { nodeId: 'cp', state: 'unknown', changed: true, problem: 'cp does not reply to this host' },
+        { nodeId: 'hp', state: 'on', changed: false },
+      ]);
+      const { architecture, provisioning } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(architecture).toBe('amd64');
+      expect(provisioning).toEqual({
+        machine: { macAddresses: ['a0:00:5e:00:53:85'], maasSystemId: 'cpx7k2' },
         disk: {},
         network: { managementAddress: '192.0.2.85' },
       });
 
       // One node follows the lifecycle of its document: out of service, then in service again.
+      const { controller } = DEPLOYMENT.maas;
+      for (const name of [controller, 'node-a'])
+        fs.writeFileSync(
+          nodePath.join(deploy, `nodes/${name}.json`),
+          JSON.stringify({ role: 'workstation', hubHost: '198.51.100.1', peerId: `peer-${name}` }),
+        );
+      const hostname = vi.spyOn(os, 'hostname').mockReturnValue(controller);
       const hpFile = nodePath.join(deploy, 'nodes/hp.json');
       const document = () => JSON.parse(fs.readFileSync(hpFile, 'utf8'));
       const inMaas = () => state.machines.find(({ hostname }) => hostname === 'hp');
@@ -1085,17 +1542,128 @@ describe('the network normalization of a fleet', () => {
       }
       expect(state.reserved).toHaveLength(2);
 
+      // From another host the same plan runs on the controller through a typed request, and this host records it.
+      const requests = [];
+      const remote = Underpost.baremetal.remoteInventory;
+      Underpost.baremetal.remoteInventory = async ({ controller, options: _, ...request }) => {
+        requests.push({ controller, ...request });
+        const stage = request.apply ? 'inventory-apply' : 'inventory-status';
+        const args = { stage, nodeId: request.nodeId, planId: '', machine: request.machine };
+        expect(EXECUTOR_ACTIONS.commission.args(args)).toEqual([]);
+        return JSON.parse(JSON.stringify(await controllerAction({ args })));
+      };
+      hostname.mockReturnValue('node-a');
+      fs.writeFileSync(hpFile, JSON.stringify({ ...document(), lifecycle: 'commissioning' }));
+      const shownMachine = inMaas().system_id;
+      expect(await Underpost.baremetal.reconcileNode('hp', {})).toMatchObject({ machine: { action: 'replace' } });
+      expect(document().provisioning.machine.maasSystemId).toBe(shownMachine);
+      await syncInventory('hp');
+      expect(inMaas()).toMatchObject({ status_name: 'New' });
+      expect(document().provisioning.machine.maasSystemId).toBe(inMaas().system_id);
+      expect(requests.map(({ controller, apply }) => [controller, apply])).toEqual([
+        [controller, false],
+        [controller, true],
+      ]);
+      Underpost.baremetal.remoteInventory = remote;
+      await expect(
+        Underpost.baremetal.reconcileNode('hp', { baremetalConfig: `${deploy}/conf.baremetal.json` }),
+      ).rejects.toThrow(/is a file of this host, and node-p reads its own policy/);
+      hostname.mockReturnValue(controller);
+
       // MAAS is inventory: a refused change stops no enrollment.
+      const { lifecycle: _, ...served } = document();
+      fs.writeFileSync(hpFile, JSON.stringify(served));
+      await syncInventory('hp');
       inMaas().status_name = 'Broken';
       await expect(syncInventory('hp')).resolves.toBeUndefined();
-      expect(inMaas().system_id).toBe('hpx7k4');
+      expect(inMaas().system_id).toBe('hpx7k6');
     } finally {
       console.log = log;
       process.chdir(previous.cwd);
       if (previous.state === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = previous.state;
       Object.assign(Underpost.baremetal, saved);
+      vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('MAAS holds an image of the architecture before it takes a machine', () => {
+  const ARM = 'arm64/generic';
+  const amdOnly = { id: 1, os: 'ubuntu', release: 'noble', arches: ['amd64'] };
+  let Underpost;
+  let saved;
+  beforeAll(async () => {
+    ({ default: Underpost } = await import('../../../packages/underpost-cli/src/index.js'));
+    saved = { ...Underpost.baremetal };
+  });
+  afterEach(() => Object.assign(Underpost.baremetal, saved));
+
+  /** A MAAS with an AMD64 image and an ARM64 boot loader. `steps`: the progress of the ARM64 image, one for each read. */
+  const maasOf = ({ selections = [amdOnly], importing = false, steps = [] } = {}) => {
+    const ran = [];
+    const left = [...steps];
+    const answers = {
+      'boot-resources read': () => [
+        { id: 1, name: 'ubuntu/noble', architecture: 'amd64/ga-24.04', subarches: 'generic,ga-24.04' },
+        { id: 2, name: 'grub-efi-signed/uefi', architecture: ARM },
+        ...(left.length && left[0] !== null
+          ? [{ id: 3, name: 'ubuntu/noble', architecture: 'arm64/ga-24.04', subarches: 'generic,ga-24.04' }]
+          : (left.shift(), [])),
+      ],
+      'boot-resource read 3': () => {
+        const progress = left.length > 1 ? left.shift() : left[0];
+        return { sets: { 20261201: progress === 100 ? { complete: true } : { complete: false, progress } } };
+      },
+      'boot-sources read': () => [{ id: 4 }],
+      'boot-source-selections read 4': () => selections,
+      'boot-resources is-importing': () => `${importing}`,
+    };
+    Underpost.baremetal.maasCliExec = (command) => (answers[command] ? answers[command]() : void ran.push(command));
+    return ran;
+  };
+  const converge = (options) => Underpost.baremetal.convergeImages({ architecture: ARM, intervalMs: 0, ...options });
+  const IMPORT = ['boot-source-selection update 4 1 arches=amd64 arches=arm64', 'boot-resources import'];
+
+  it('adds the architecture to the selection that exists, imports it and waits for the complete image', async () => {
+    let ran = maasOf();
+    expect(await converge({ apply: false })).toEqual({ problems: [], commands: IMPORT });
+    expect(ran).toEqual([]);
+    ran = maasOf({ steps: [null, null, 0, 42.7, 100] });
+    expect((await converge({ apply: true })).commands).toEqual(IMPORT);
+    expect(ran).toEqual(IMPORT);
+  });
+
+  it('changes nothing when MAAS holds the image, and does not start a running import again', async () => {
+    const selections = [{ ...amdOnly, arches: ['amd64', 'arm64'] }];
+    let ran = maasOf({ steps: [100] });
+    expect(await converge({ apply: true })).toEqual({ problems: [], commands: [] });
+    expect(ran).toEqual([]);
+    ran = maasOf({ selections, importing: true, steps: [10, 60, 100] });
+    expect((await converge({ apply: true })).commands).toEqual([]);
+    expect(ran).toEqual([]);
+    maasOf({ selections });
+    expect((await converge({ apply: false })).commands).toEqual(['boot-resources import']);
+  });
+
+  it('stops a wait that is too long, and names a MAAS that selects no Ubuntu image', async () => {
+    maasOf({ steps: [5] });
+    await expect(converge({ apply: true, timeoutMs: 0 })).rejects.toThrow(/is at 5 % .* run the same command again/);
+    const ran = maasOf({ selections: [] });
+    expect((await converge({ apply: true })).problems.join()).toMatch(/selects no Ubuntu image/);
+    expect(ran).toEqual([]);
+  });
+
+  it('shows the answer of MAAS when MAAS refuses a command', () => {
+    const answer = `{"architecture": ["'arm64/generic' is not a valid architecture."]}`;
+    const harness = shellHarness([{ match: 'machines create', code: 2, stdout: answer }]);
+    try {
+      expect(() => Underpost.baremetal.maasCliExec('machines create architecture=arm64/generic')).toThrow(
+        /exit=2.*MAAS answered .*'arm64\/generic' is not a valid architecture/,
+      );
+    } finally {
+      harness.restore();
     }
   });
 });

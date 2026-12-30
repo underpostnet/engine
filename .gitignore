@@ -57,6 +57,9 @@ gitleaks-report.json
 /underpost-cli.tgz
 /src/runtime/engine-cyberia/underpost-cli.tgz
 
+# Boot bundles that `underpost baremetal --eeprom-config` writes for an operator.
+/artifacts/
+
 # graphify: share only the engine report and its stamp.
 /docs/graphify-out/*
 !/docs/graphify-out/GRAPH_REPORT.md

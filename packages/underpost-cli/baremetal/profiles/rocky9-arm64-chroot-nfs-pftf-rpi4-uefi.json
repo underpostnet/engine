@@ -16,13 +16,25 @@
   },
   "rootfs": {
     "image": "quay.io/rockylinux/rockylinux:9.9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4",
-    "tftpPrefix": "rpi4mb",
     "menuentry": "UNDERPOST.NET Rocky Linux 9 NFS root (ARM64)",
-    "interface": "eth0",
+    "interface": "eth0"
+  },
+  "boot": {
+    "adapter": "pftf-rpi4-uefi",
+    "hardware": ["Raspberry Pi 4 Model B"],
     "firmware": {
-      "url": "https://github.com/pftf/RPi4/releases/download/v1.41/RPi4_UEFI_Firmware_v1.41.zip",
-      "sha256": "d2a97e36665920dbb5a6aea200e48fc59b1e26cf94a478db7f57833118c2b64a"
-    }
+      "url": "https://github.com/pftf/RPi4/releases/download/v1.53/RPi4_UEFI_Firmware_v1.53.zip",
+      "sha256": "ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88"
+    },
+    "files": [
+      "RPI_EFI.fd",
+      "bcm2711-rpi-4-b.dtb",
+      "config.txt",
+      "fixup4.dat",
+      "overlays/miniuart-bt.dtbo",
+      "overlays/upstream-pi4.dtbo",
+      "start4.elf"
+    ]
   },
   "system": {
     "timezone": "UTC",

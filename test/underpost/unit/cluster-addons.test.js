@@ -57,6 +57,19 @@ describe('cluster add-ons', () => {
     expect(harness.calls.some((command) => command.includes('docker'))).to.equal(false);
   });
 
+  it('keeps the newer Gateway API of the cluster, and never installs an older one', () => {
+    const cases = { '': 'v1.5.1', 'v1.4.0': 'v1.5.1', 'v1.5.1': 'v1.5.1', 'v1.7.0': 'v1.7.0' };
+    for (const [served, release] of Object.entries(cases)) {
+      harness.calls.length = 0;
+      harness.route({ match: 'kubectl get crd gateways.gateway.networking.k8s.io', stdout: served });
+      expect(Underpost.cluster.installEnvoyGateway('gateway-system')).to.equal(release);
+      const [, gatewayApi, envoyCrds, envoy] = harness.calls;
+      expect(gatewayApi).to.include(`/download/${release}/standard-install.yaml`).and.to.include('--server-side');
+      expect(envoyCrds).to.include('crds.gatewayAPI.enabled=false').and.to.include('| kubectl apply --server-side');
+      expect(envoy).to.include('--namespace gateway-system').and.to.include('--skip-crds');
+    }
+  });
+
   it('installs the GPU and Spark operators as Helm releases that a rerun upgrades in place', () => {
     Underpost.cluster.installGpuOperator();
     Underpost.cluster.installSparkOperator({ underpostRoot: ROOT, options: { namespace: 'default' } });

@@ -12,54 +12,37 @@ import nodePath from 'node:path';
 import { gitOutput } from '@underpostnet/runtime/git';
 import { installToolchainOf } from '../build/evidence.js';
 import { canonicalJson } from '../runtime/canonical-json.js';
-import { runCommandSync } from '../runtime/process.js';
 import { materializeSource } from './image-build.js';
 
 /** The stage lives in the Git directory: it shares the file system of the checkout, and no clean or mirror reads it. */
 const STAGE_DIRECTORY = 'underpost-core-environment';
 
+/** Installs the locked packages of a checkout, or links a complete tree of the same inputs: every install of a node. */
+const CORE_INSTALL_SCRIPT = 'packages/underpost-cli/scripts/core-install.sh';
+
+/** What {@link CORE_INSTALL_SCRIPT} writes into a complete tree: the inputs of the install and the tree npm recorded. */
+const INSTALL_MARK = 'node_modules/.underpost-install';
+
 const digestOf = (value) =>
   crypto
     .createHash('sha256')
-    .update(typeof value === 'string' || Buffer.isBuffer(value) ? value : canonicalJson(value))
+    .update(typeof value === 'string' ? value : canonicalJson(value))
     .digest('hex');
 
-const fileDigest = (file) => (fs.existsSync(file) ? digestOf(fs.readFileSync(file)) : null);
-
-/** The directories of a checkout that can hold a dependency tree: its root and each workspace. */
-const packageDirectories = (root) => ['.', ...(fs.readJsonSync(nodePath.join(root, 'package.json')).workspaces ?? [])];
-
+/** The dependency trees of a checkout: the one of its root and of each workspace. */
 const dependencyTrees = (root) =>
-  packageDirectories(root)
+  ['.', ...(fs.readJsonSync(nodePath.join(root, 'package.json')).workspaces ?? [])]
     .map((directory) => nodePath.join(directory, 'node_modules'))
     .filter((tree) => fs.existsSync(nodePath.join(root, tree)));
 
-/** The digest of the dependency tree npm recorded in a checkout; null when npm installed none. */
-const treeDigest = (root) => fileDigest(nodePath.join(root, 'node_modules/.package-lock.json'));
-
-/** What a Core install depends on: each manifest, the lockfile, the npm configuration and the toolchain. */
-const dependencyInputs = ({ root, env }) => ({
-  manifests: Object.fromEntries(
-    packageDirectories(root).map((directory) => {
-      const file = nodePath.join(directory, 'package.json');
-      return [file, fileDigest(nodePath.join(root, file))];
-    }),
-  ),
-  lockfile: fileDigest(nodePath.join(root, 'package-lock.json')),
-  configuration: fileDigest(nodePath.join(root, '.npmrc')),
-  ...installToolchainOf({ env }),
-});
-
 /**
- * Stages the Core environment of a source pair whose commits both checkouts hold, and installs its dependencies there.
- * An active tree of the same inputs is linked instead of installed, so an unchanged lockfile needs no registry.
- * @param {{engineRoot: string, commits: {engine: string, enginePrivate: string}, active?: object|null, env?: object,
- *   install: (root: string) => Promise<void>}} params - `active`: the record of the active environment
- *   ({@link sealCoreEnvironment}); `install`: runs `npm ci` in the staged root.
- * @returns {Promise<{root: string, inputs: object, reused: boolean, discard: () => void}>}
+ * Stages the Core environment of a source pair whose commits both checkouts hold, with its dependencies.
+ * @param {{engineRoot: string, commits: {engine: string, enginePrivate: string},
+ *   install: (root: string) => Promise<void>}} params - `install`: runs {@link CORE_INSTALL_SCRIPT} for the staged root.
+ * @returns {Promise<{root: string, discard: () => void}>}
  * @memberof CoreEnvironment
  */
-const stageCoreEnvironment = async ({ engineRoot, commits, active = null, env, install }) => {
+const stageCoreEnvironment = async ({ engineRoot, commits, install }) => {
   const gitDir = nodePath.resolve(engineRoot, gitOutput(['rev-parse', '--git-common-dir'], { cwd: engineRoot }));
   const stage = nodePath.join(gitDir, STAGE_DIRECTORY);
   const root = nodePath.join(stage, 'root');
@@ -74,16 +57,10 @@ const stageCoreEnvironment = async ({ engineRoot, commits, active = null, env, i
       checkout: nodePath.join(engineRoot, 'engine-private'),
       target: nodePath.join(root, 'engine-private'),
     });
-    const inputs = dependencyInputs({ root, env });
-    const reused = active?.dependencies === digestOf(inputs) && active.tree === treeDigest(engineRoot);
-    if (reused)
-      for (const tree of dependencyTrees(engineRoot))
-        runCommandSync('cp', ['-al', nodePath.join(engineRoot, tree), nodePath.join(root, tree)], {
-          disableLog: true,
-        });
-    else await install(root);
-    if (!treeDigest(root)) throw new Error('the Core install recorded no dependency tree');
-    return { root, inputs, reused, discard };
+    await install(root);
+    if (!fs.existsSync(nodePath.join(root, INSTALL_MARK)))
+      throw new Error('the Core install recorded no dependency tree');
+    return { root, discard };
   } catch (error) {
     discard();
     throw error;
@@ -92,24 +69,19 @@ const stageCoreEnvironment = async ({ engineRoot, commits, active = null, env, i
 
 /**
  * The record of a checked environment: what it was made from and its digest.
- * @param {{stage: object, commits: object, catalog: string, policy: {revision: number, digest: string}}} params
- * @returns {{engine: string, enginePrivate: string, manifest: string, lockfile: string, node: string, npm: string,
- *   platform: string, catalog: string, policy: object, dependencies: string, tree: string, digest: string}}
+ * @param {{stage: {root: string}, commits: object, catalog: string, policy: {revision: number, digest: string},
+ *   env?: object}} params
+ * @returns {{engine: string, enginePrivate: string, node: string, npm: string, platform: string, catalog: string,
+ *   policy: object, dependencies: string, digest: string}} `dependencies`: the digest of {@link INSTALL_MARK}.
  * @memberof CoreEnvironment
  */
-const sealCoreEnvironment = ({ stage: { root, inputs }, commits, catalog, policy }) => {
-  const { manifests, lockfile, node, npm, platform } = inputs;
+const sealCoreEnvironment = ({ stage: { root }, commits, catalog, policy, env }) => {
   const environment = {
     ...commits,
-    manifest: manifests['package.json'],
-    lockfile,
-    node,
-    npm,
-    platform,
+    ...installToolchainOf({ env }),
     catalog,
     policy,
-    dependencies: digestOf(inputs),
-    tree: treeDigest(root),
+    dependencies: digestOf(fs.readFileSync(nodePath.join(root, INSTALL_MARK), 'utf8')),
   };
   return { ...environment, digest: digestOf(environment) };
 };
@@ -143,4 +115,4 @@ const activateCoreEnvironment = ({ engineRoot, stage: { root }, switchSources, r
   }
 };
 
-export { activateCoreEnvironment, sealCoreEnvironment, stageCoreEnvironment };
+export { CORE_INSTALL_SCRIPT, INSTALL_MARK, activateCoreEnvironment, sealCoreEnvironment, stageCoreEnvironment };

@@ -5,8 +5,11 @@
  */
 
 import { kindResetRefusal } from '../server/cluster/kind-target.js';
+import { compareVersions } from '../server/cluster/lifecycle-step.js';
+import { clusterAccessOf, readTopologyConf } from '../server/hypervisor/topology.js';
 import { clusterTypeFactory, resolveReplicaCount } from '../server/runtime/conf.js';
-import { deployEnvFactory, HOST_VOLUME_ROOT, resourceRootFactory } from '../server/runtime/environment.js';
+import { CLI_ROOT, deployEnvFactory, HOST_VOLUME_ROOT, resourceRootFactory } from '../server/runtime/environment.js';
+import { K3S_VERSION } from '../server/hypervisor/hypervisor-profile.js';
 import { HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import {
@@ -41,7 +44,7 @@ import ContainerStorageService, {
   localPathConfigCommandFactory,
   localPathRootsFactory,
 } from '../server/security/container-storage.js';
-import { UNDERPOST_GATEWAY, seedDefaultStatusPage } from '../server/network/underpost-gateway.js';
+import { UNDERPOST_GATEWAY, publishGatewayRoot, seedDefaultStatusPage } from '../server/network/underpost-gateway.js';
 import {
   UNDERPOST_INGRESS,
   ingressBackendFactory,
@@ -85,6 +88,50 @@ const GATEWAY_API_RELEASE = 'v1.5.1';
 /** The kubeconfig each cluster type writes for its administrator. */
 const KUBECONFIG_SOURCES = Object.freeze({ kubeadm: '/etc/kubernetes/admin.conf', k3s: '/etc/rancher/k3s/k3s.yaml' });
 
+const refusal = (message) => Object.assign(new Error(`[cluster] ${message}`), { expected: true });
+
+/** kubectl whose output holds a credential: the log keeps no line of it. */
+const kubectl = (args, env) => runCommand('kubectl', args, { disableLog: true, env: { ...process.env, ...env } });
+
+/** Runs `work` with the path of a private file that holds a kubeconfig. */
+const withKubeconfig = async (text, work) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-kubeconfig-'));
+  try {
+    const staged = path.join(directory, 'config');
+    fs.writeFileSync(staged, text, { mode: 0o600 });
+    return await work(staged);
+  } finally {
+    fs.removeSync(directory);
+  }
+};
+
+/**
+ * Merges the contexts of a staged kubeconfig into the one of an account. Its other contexts and its current context
+ * stay.
+ * @param {{staged: string, owner: {uid: number, gid: number, home: string}}} params
+ * @returns {Promise<string>} The file, which belongs to the account with mode 0600.
+ */
+const mergeKubeconfig = async ({ staged, owner }) => {
+  const target = path.join(owner.home, '.kube', 'config');
+  const existed = fs.existsSync(target);
+  const current = existed
+    ? (await kubectl(['config', 'current-context', '--kubeconfig', target]).catch(() => ({ stdout: '' }))).stdout.trim()
+    : '';
+  const merged = await kubectl(['config', 'view', '--flatten', '--raw'], {
+    KUBECONFIG: [staged, ...(existed ? [target] : [])].join(':'),
+  });
+  fs.ensureDirSync(path.dirname(target), { mode: 0o700 });
+  fs.writeFileSync(`${target}.tmp`, merged.stdout, { mode: 0o600 });
+  if (current) await kubectl(['config', 'use-context', current, '--kubeconfig', `${target}.tmp`]);
+  if (process.getuid() === 0) {
+    fs.chownSync(path.dirname(target), owner.uid, owner.gid);
+    fs.chownSync(`${target}.tmp`, owner.uid, owner.gid);
+  }
+  fs.renameSync(`${target}.tmp`, target);
+  logger.info(`Merged the cluster access into ${target}`, { currentContext: current || 'the one of the cluster' });
+  return target;
+};
+
 const ENVOY_GATEWAY_VERSION = 'v1.8.3';
 const GPU_OPERATOR_VERSION = 'v25.3.1';
 const SPARK_IMAGE = 'spark:3.5.5';
@@ -123,6 +170,8 @@ const kindNodes = () =>
 /** Turns swap off now and at boot, as Kubernetes requires. */
 const disableSwap = () => {
   shellExec('swapoff -a', { privileged: 'turns the swap of the host off' });
+  // An NFS root has no fstab.
+  if (!fs.existsSync('/etc/fstab')) return;
   writeHostFile({
     target: '/etc/fstab',
     content: fs
@@ -163,7 +212,11 @@ export const ensureInotifyLimits = () => {
   shellExec(`sysctl -q -p ${INOTIFY_SYSCTL_PATH}`, { privileged: 'applies the inotify limits of the host' });
 };
 
-/** The sysctl file of a K3s host. */
+/** The one K3s install, as a command of this host. */
+const k3sNodeSetupCommand = (...args) =>
+  ['bash', path.join(CLI_ROOT, 'scripts', 'k3s-node-setup.sh'), ...args].map(shellArgumentFactory).join(' ');
+
+/** The sysctl file that `k3s-node-setup.sh` writes. */
 const K3S_SYSCTL_PATH = '/etc/sysctl.d/99-k3s.conf';
 
 /** The host configuration files of the cluster runtimes, which `--uninstall-host` removes. */
@@ -225,6 +278,7 @@ class UnderpostCluster {
      * @param {boolean} [options.uninstallHost=false] - Uninstall all host components.
      * @param {boolean} [options.config=false] - Apply general host configuration (SELinux, containerd, sysctl, firewalld).
      * @param {boolean} [options.chown=false] - Set up kubectl configuration for the current user.
+     * @param {string} [options.access=''] - See {@link UnderpostCluster.installAccess}.
      * @param {boolean} [options.removeVolumeHostPaths=false] - Remove data from host paths used by Persistent Volumes.
      * @param {string} [options.replicas] - Set the number of replicas for certain deployments.
      * @param {boolean} [options.nodePort=false] - Expose enabled ready services (e.g. MongoDB 4.4, Valkey)
@@ -269,6 +323,7 @@ class UnderpostCluster {
         uninstallHost: false,
         config: false,
         chown: false,
+        access: '',
         removeVolumeHostPaths: false,
         replicas: '',
         nodePort: false,
@@ -289,6 +344,8 @@ class UnderpostCluster {
       if (options.config) return options.k3s ? Underpost.cluster.configMinimalK3s() : Underpost.cluster.config();
 
       if (options.chown) return await Underpost.cluster.chown(clusterTypeFactory(options));
+
+      if (options.access) return await Underpost.cluster.installAccess(options.access);
       const serviceHostInput = `${options.serviceHost || ''}`.trim();
       const serviceHost = Underpost.cluster.resolveServiceHost(options);
 
@@ -345,6 +402,9 @@ class UnderpostCluster {
       // inspecting nodes rather than probing add-on pods. See detectClusterRuntime.
       const runtime = Underpost.cluster.detectClusterRuntime();
       const alreadyCluster = runtime.type !== null;
+      // The nodes of a further cluster are VMs of a hypervisor: this command makes none and prepares none.
+      const { clusterId } = Underpost.namespace.cluster({ options });
+      if (clusterId && !alreadyCluster) throw refusal(`${clusterId} does not answer: read baremetal --topology-show`);
       if (alreadyCluster) {
         logger.info(
           `Detected existing ${runtime.type} cluster (${runtime.ready ? 'Ready' : 'NotReady'}); skipping initialization.`,
@@ -354,7 +414,7 @@ class UnderpostCluster {
         // a full relabel or a directory recreated by kubelet resets them to the policy default.
         // Re-asserting it costs a `semanage` lookup and a `restorecon` pass, mutates no workload,
         // and never changes SELinux mode.
-        Underpost.cluster.ensureContainerStorageContexts();
+        if (!clusterId) Underpost.cluster.ensureContainerStorageContexts();
       }
 
       // --- Kubeadm/Kind/K3s Cluster Initialization ---
@@ -367,24 +427,8 @@ class UnderpostCluster {
           // K3s is self-contained (bundles containerd, kubelet, CNI, CoreDNS).
           // Apply ONLY minimal host config — see configMinimalK3s.
           Underpost.cluster.configMinimalK3s();
-          logger.info('Initializing K3s control plane...');
-          // Install K3s
-          logger.info('Installing K3s...');
-          // Disable the bundled traefik ingress and servicelb (Klipper) load
-          // balancer. The platform exposes services explicitly via Project
-          // Contour / Envoy and NodePort services (see --node-port); leaving the
-          // K3s built-ins enabled would bind the same host ports and conflict.
-          const installer = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-k3s-')), 'install.sh');
-          try {
-            shellExec(`curl -sfL -o ${shellArgumentFactory(installer)} https://get.k3s.io`);
-            shellExec(
-              `sh ${shellArgumentFactory(installer)} $(if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then printf '%s' '--selinux'; fi) --disable=traefik --disable=servicelb`,
-              { privileged: 'installs K3s' },
-            );
-          } finally {
-            fs.removeSync(path.dirname(installer));
-          }
-          logger.info('K3s installation completed.');
+          logger.info('Installing the K3s control plane...', { version: K3S_VERSION });
+          shellExec(k3sNodeSetupCommand('server', `--version=${K3S_VERSION}`), { privileged: 'installs K3s' });
           runSELinuxCommands([selinuxRestoreconCommandFactory(K3S_SELINUX_PATHS)], { execute: shellExec });
 
           Underpost.namespace.pin({
@@ -393,10 +437,6 @@ class UnderpostCluster {
             source: 'the new cluster',
             runtime: 'k3s',
           });
-
-          logger.info('Waiting for K3s to be ready...');
-          shellExec(`systemctl is-active --wait k3s || systemctl wait --for=active k3s.service`);
-          logger.info('K3s service is active.');
           // K3s manages its own CNI (flannel) and iptables rules. nat-iptables.sh
           // is neither needed nor desirable for a single K3s node in a VM.
         } else if (options.kubeadm) {
@@ -568,7 +608,7 @@ class UnderpostCluster {
         }
       } else if (options.mongodb) {
         const namespace = await placed('mongodb');
-        const clusterType = clusterTypeFactory(options);
+        const clusterType = clusterId ? 'k3s' : clusterTypeFactory(options);
         await MongoBootstrap.initReplicaSet({
           namespace,
           environment: Underpost.namespace.resolve({ resource: 'mongodb', options }).environment,
@@ -580,6 +620,7 @@ class UnderpostCluster {
           clusterType,
           underpostRoot,
           scheduling: scheduling('mongodb'),
+          provisioned: Boolean(clusterId),
         });
         if (serviceHost)
           Underpost.cluster.syncServiceConnectionEnv({
@@ -661,13 +702,7 @@ class UnderpostCluster {
             namespace: Underpost.namespace.of('contour'),
             ports: [80, 443],
           });
-        shellExec(
-          `kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_RELEASE}/standard-install.yaml`,
-        );
-        shellExec(
-          `helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version ${ENVOY_GATEWAY_VERSION} ` +
-            `--namespace ${ns('envoyGateway')} --create-namespace`,
-        );
+        const gatewayApiRelease = Underpost.cluster.installEnvoyGateway(ns('envoyGateway'));
         // The GatewayClass is rejected while the webhook is still coming up.
         shellExec(
           `kubectl wait --namespace ${ns('envoyGateway')} --for=condition=Available --timeout=5m deployment/envoy-gateway`,
@@ -680,7 +715,7 @@ class UnderpostCluster {
         // pointing at an EnvoyProxy that never applied.
         const gatewayClassYaml = Underpost.ingress.gatewayClassYamlFactory({
           env,
-          options: { ...options, sharedIngress },
+          options: { ...options, sharedIngress: sharedIngress || Boolean(clusterId) },
         });
         shellExec(`kubectl apply --dry-run=server -f - <<'EOF'
 ${gatewayClassYaml}
@@ -703,24 +738,29 @@ EOF
         // with the shared default.
         const underpostGatewayYaml = Underpost.deploy.underpostGatewayYamlFactory(options);
         const platform = await placed('platform');
-        Underpost.kubectl.claimVolume({
-          volume: UNDERPOST_GATEWAY.volumeName,
-          namespace: platform,
-          claim: UNDERPOST_GATEWAY.claimName,
-        });
+        if (!clusterId)
+          Underpost.kubectl.claimVolume({
+            volume: UNDERPOST_GATEWAY.volumeName,
+            namespace: platform,
+            claim: UNDERPOST_GATEWAY.claimName,
+          });
         shellExec(`kubectl apply -f - -n ${platform} <<'EOF'
 ${underpostGatewayYaml}
 EOF
 `);
         const underpostGatewayRoot = Underpost.deploy.underpostGatewayRootFactory(options);
         seedDefaultStatusPage(underpostGatewayRoot);
+        if (clusterId) {
+          shellExec(`kubectl rollout status deployment/${UNDERPOST_GATEWAY.name} -n ${platform} --timeout=5m`);
+          publishGatewayRoot({ hostRoot: underpostGatewayRoot, namespace: platform });
+        }
         logger.info('Gateway static utility applied', {
           name: UNDERPOST_GATEWAY.name,
           root: underpostGatewayRoot,
         });
 
         logger.info('Gateway API control plane installed', {
-          gatewayApiRelease: GATEWAY_API_RELEASE,
+          gatewayApiRelease,
           envoyGateway: ENVOY_GATEWAY_VERSION,
           gatewayClass: Underpost.ingress.gatewayApiConfigFactory(options).gatewayClassName,
           env,
@@ -1020,6 +1060,37 @@ EOF
           privileged: CRICTL_PRIVILEGE,
         });
       }
+    },
+
+    /**
+     * @method installEnvoyGateway
+     * @description Installs the Gateway API CRDs and Envoy Gateway. A cluster can bring its own Gateway API, as K3s
+     * does: the newer release stays, because the API refuses an older one. The chart of Envoy Gateway holds the Gateway
+     * API of its own release, so its CRDs come from their separate chart. Idempotent.
+     * @param {string} namespace - The namespace of Envoy Gateway.
+     * @returns {string} The Gateway API release of the cluster.
+     * @memberof UnderpostCluster
+     */
+    installEnvoyGateway(namespace) {
+      const served = `${shellExec(
+        'kubectl get crd gateways.gateway.networking.k8s.io --ignore-not-found ' +
+          `-o jsonpath='{.metadata.annotations.gateway\\.networking\\.k8s\\.io/bundle-version}'`,
+        { stdout: true, silent: true },
+      )}`.trim();
+      const release = compareVersions(served, GATEWAY_API_RELEASE) > 0 ? served : GATEWAY_API_RELEASE;
+      const apply = 'kubectl apply --server-side --force-conflicts -f';
+      shellExec(
+        `${apply} https://github.com/kubernetes-sigs/gateway-api/releases/download/${release}/standard-install.yaml`,
+      );
+      shellExec(
+        `helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm --version ${ENVOY_GATEWAY_VERSION} ` +
+          `--set crds.gatewayAPI.enabled=false --set crds.envoyGateway.enabled=true | ${apply} -`,
+      );
+      shellExec(
+        `helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version ${ENVOY_GATEWAY_VERSION} ` +
+          `--namespace ${namespace} --create-namespace --skip-crds`,
+      );
+      return release;
     },
 
     /**
@@ -1333,7 +1404,8 @@ EOF
      * Every path that publishes a route therefore ends here.
      *
      * A no-op when the ingress is not installed, which is the single-stack case:
-     * there is no table to keep, because the one data plane owns the ports.
+     * there is no table to keep, because the one data plane owns the ports. A further
+     * cluster always gets the ingress: it holds ports 80 and 443 of its platform node.
      * The rendered config is unchanged by a blue/green promotion — the table is
      * host to stack, not host to colour — so an ordinary deploy re-applies the
      * same bytes and nothing restarts.
@@ -1351,7 +1423,12 @@ EOF
           silentOnError: true,
         }) || ''
       }`.trim();
-      if (!installed) return false;
+      if (!installed) {
+        if (!Underpost.namespace.cluster({ options }).clusterId) return false;
+        // Envoy Gateway makes the Service of its data plane after the first Gateway.
+        const envoy = `kubectl get svc -n ${Underpost.namespace.of('envoyGateway', { options })} -l app.kubernetes.io/name=envoy -o name`;
+        shellExec(`timeout 120 sh -c 'until ${envoy} | grep -q .; do sleep 3; done'`, { silent: true });
+      }
       return Underpost.cluster.installUnderpostIngress({ namespace, options });
     },
 
@@ -1723,52 +1800,18 @@ EOF
 
     /**
      * @method configMinimalK3s
-     * @description Minimal host configuration for a K3s node. K3s is fully
-     * self-contained — it ships its own containerd, kubelet, CNI (flannel),
-     * CoreDNS and traefik. It therefore needs NONE of the Docker /
-     * standalone-containerd / standalone-kubelet setup that `config()` applies
-     * for kind and kubeadm. In a fresh LXD VM those packages do not exist, so
-     * `config()` there is both redundant and a source of errors.
-     *
-     * This applies only what K3s genuinely requires, and every step is guarded
-     * so it is a no-op when the relevant tooling is absent (e.g. minimal images
-     * without SELinux userspace):
-     *   - SELinux remains Enforcing.
-     *   - swap off (Kubernetes best practice).
-     *   - br_netfilter + bridge/forward sysctls (pod networking).
-     *   - inotify limits.
+     * @description The host configuration of a K3s node: SELinux in Enforcing mode with labeled storage, then the
+     * `prepare` step of `k3s-node-setup.sh`. K3s brings its own containerd, kubelet, CNI and CoreDNS, so a K3s node
+     * takes nothing of `config()`.
      * @memberof UnderpostCluster
      */
     configMinimalK3s() {
-      console.log('Applying minimal K3s host configuration (firewalld, SELinux, swap, sysctl).');
-
-      // Disable firewalld. K3s manages its own iptables rules; firewalld
-      // closes 6443/tcp (supervisor + API) and 8472/udp (flannel VXLAN) by
-      // default on RHEL/Rocky, which makes k3s-agent hang on `systemctl start`
-      // forever (the upstream unit ships TimeoutStartSec=0).
-      if (shellExec('systemctl is-active --quiet firewalld', { silent: true, silentOnError: true }).code === 0)
-        controlHostService('disable --now', 'firewalld');
-
       // Storage labeling precedes the Enforcing flip, so the mode is never activated over trees
       // that still carry the policy default.
       ensureSELinuxTooling();
       Underpost.cluster.ensureContainerStorageContexts();
       enforceSELinux(K3S_SELINUX_PATHS);
-
-      disableSwap();
-
-      // Pod networking: K3s and flannel need br_netfilter and the bridge and forward sysctls. A minimal
-      // image without the module keeps going.
-      if (!/^br_netfilter /m.test(fs.readFileSync('/proc/modules', 'utf8')))
-        shellExec('modprobe br_netfilter', { silentOnError: true, privileged: 'loads the br_netfilter kernel module' });
-      writeHostFile({
-        target: K3S_SYSCTL_PATH,
-        content:
-          'net.bridge.bridge-nf-call-iptables = 1\nnet.bridge.bridge-nf-call-ip6tables = 1\nnet.ipv4.ip_forward = 1\n',
-      });
-      shellExec('sysctl --system', { privileged: 'applies the sysctl settings of the host' });
-
-      ensureInotifyLimits();
+      shellExec(k3sNodeSetupCommand('prepare'), { privileged: 'prepares the host for K3s' });
     },
 
     /**
@@ -1891,14 +1934,9 @@ EOF
             });
       const owners = [invokingUser()];
       if (process.getuid() === 0 && owners[0].uid !== 0) owners.push({ ...os.userInfo(), home: os.userInfo().homedir });
-      const staged = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-kubeconfig-')), 'config');
-      fs.writeFileSync(staged, source.stdout, { mode: 0o600 });
-      const kubectl = (args, env) => runCommand('kubectl', args, { disableLog: true, env: { ...process.env, ...env } });
       const written = [];
       const skipped = [];
-      let context = '';
-      try {
-        context = (await kubectl(['config', 'current-context', '--kubeconfig', staged])).stdout.trim();
+      const context = await withKubeconfig(source.stdout, async (staged) => {
         for (const owner of owners) {
           if (clusterType !== 'kind' && owner.uid !== 0) {
             skipped.push(owner.name ?? owner.username);
@@ -1910,33 +1948,35 @@ EOF
             );
             continue;
           }
-          const target = path.join(owner.home, '.kube', 'config');
-          const existed = fs.existsSync(target);
-          const current = existed
-            ? (
-                await kubectl(['config', 'current-context', '--kubeconfig', target]).catch(() => ({ stdout: '' }))
-              ).stdout.trim()
-            : '';
-          const merged = await kubectl(['config', 'view', '--flatten', '--raw'], {
-            KUBECONFIG: [staged, ...(existed ? [target] : [])].join(':'),
-          });
-          fs.ensureDirSync(path.dirname(target), { mode: 0o700 });
-          fs.writeFileSync(`${target}.tmp`, merged.stdout, { mode: 0o600 });
-          if (current) await kubectl(['config', 'use-context', current, '--kubeconfig', `${target}.tmp`]);
-          if (process.getuid() === 0) {
-            fs.chownSync(path.dirname(target), owner.uid, owner.gid);
-            fs.chownSync(`${target}.tmp`, owner.uid, owner.gid);
-          }
-          fs.renameSync(`${target}.tmp`, target);
-          written.push(target);
-          logger.info(`Merged the ${clusterType} context into ${target}`, {
-            currentContext: current || 'the cluster context',
-          });
+          written.push(await mergeKubeconfig({ staged, owner }));
         }
-      } finally {
-        fs.removeSync(path.dirname(staged));
-      }
+        return (await kubectl(['config', 'current-context', '--kubeconfig', staged])).stdout.trim();
+      });
       return { context, written, skipped };
+    },
+
+    /**
+     * @method installAccess
+     * @description Merges the access to a further cluster of `conf.hypervisor.json` into the kubeconfig of this
+     * account. The current context stays. The cluster must answer with the fingerprint of the topology first.
+     * @param {string} file - The kubeconfig of `accessKubeconfigOf` as JSON; `-` reads stdin.
+     * @returns {Promise<{context: string, written: string}>}
+     * @memberof UnderpostCluster
+     */
+    async installAccess(file) {
+      const { context, text } = clusterAccessOf(fs.readFileSync(file === '-' ? 0 : file, 'utf8'));
+      const fingerprint = readTopologyConf().clusters[context]?.fingerprint;
+      if (!fingerprint)
+        throw refusal(`conf.hypervisor.json of this checkout has no fingerprint of ${context}: sync it`);
+      const user = { ...os.userInfo(), home: os.userInfo().homedir };
+      const written = await withKubeconfig(text, async (staged) => {
+        const read = ['--request-timeout=20s', 'get', '--raw', '/api/v1/namespaces/kube-system'];
+        const { stdout } = await kubectl(['--kubeconfig', staged, '--context', context, ...read]);
+        const { uid } = JSON.parse(stdout).metadata;
+        if (uid !== fingerprint) throw refusal(`${context} answers as ${uid}, not ${fingerprint}`);
+        return mergeKubeconfig({ staged, owner: user });
+      });
+      return { context, written };
     },
 
     // Shared reset helpers of safeResetKubeadm and safeResetK3s.

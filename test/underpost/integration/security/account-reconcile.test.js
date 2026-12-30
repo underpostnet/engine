@@ -66,8 +66,12 @@ describe('the account of a binding', () => {
     expect(made()).toEqual(['useradd --create-home --system --shell /bin/sh underpost-event']);
   });
 
-  it('makes no account of a revoked binding, and gives a person a shell', () => {
-    expect(reconcile({ keys: [] })).toMatchObject({ ok: false, error: 'account underpost-event does not exist' });
+  it('makes no account of a revoked binding and takes its sudoers file, and gives a person a shell', () => {
+    fs.writeFileSync(nodePath.join(root, 'sudoers'), 'underpost-event ALL=(ALL) ALL\n');
+    expect(reconcile({ keys: [], dryRun: true })).toMatchObject({ ok: true, managed: 0, changed: false });
+    expect(fs.existsSync(nodePath.join(root, 'sudoers'))).toBe(true);
+    expect(reconcile({ keys: [] })).toMatchObject({ ok: true, managed: 0, changed: false });
+    expect(fs.existsSync(nodePath.join(root, 'sudoers'))).toBe(false);
     expect(made()).toEqual([]);
     expect(accountCommandOf({ principalId: 'user:alice', user: 'alice' })).toBe(
       "useradd --create-home --shell /bin/bash 'alice'",

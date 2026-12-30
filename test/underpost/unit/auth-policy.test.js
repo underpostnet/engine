@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import {
   bindingOf,
+  hostAccountsOf,
   machineDigestOf,
   policyDigest,
   policyProblems,
@@ -22,6 +23,7 @@ import {
   signerDecision,
 } from '../../../packages/underpost-cli/src/server/auth/authorization.js';
 import {
+  OPERATIONS,
   catalogDigest,
   freshnessOf,
   operationsOf,
@@ -274,6 +276,50 @@ describe('the authorization policy', () => {
     const previous = { revision: 4, digest: policyDigest(applied), revoked: revokedOf(applied) };
     expect(policyProblems(policyOf([alice()], 3), { previous }).join()).toMatch(/older than the applied revision 4/);
     expect(policyProblems(policyOf([alice()], 5), { previous }).join()).toMatch(/stays revoked/);
+  });
+});
+
+describe('the person accounts the policy declares for its nodes', () => {
+  const problemsOf = (hostAccounts) => policyProblems({ ...policyOf([alice()]), hostAccounts }).join();
+
+  it('takes the console and the retired accounts of every node, and the ones of a node', () => {
+    expect(problemsOf(undefined)).toBe('');
+    expect(problemsOf({ console: ['admin'], retired: ['maas'] })).toBe('');
+    expect(problemsOf({ console: [], retired: [], nodes: { 'node-a': { console: ['maas'], retired: [] } } })).toBe('');
+  });
+
+  it('lets the section of a node win over the fleet, and an active binding over both', () => {
+    const { nodeId, unixUsername } = alice().accounts[0];
+    const accounts = { console: ['admin', unixUsername], retired: ['maas'] };
+    const policy = {
+      ...policyOf([alice()]),
+      hostAccounts: { ...accounts, nodes: { [nodeId]: { console: ['maas'], retired: ['admin'] } } },
+    };
+    expect(hostAccountsOf(policy, nodeId)).toEqual({ console: ['maas'], retired: ['admin'] });
+    expect(hostAccountsOf(policy, 'another-node')).toEqual({ console: ['admin', unixUsername], retired: ['maas'] });
+    expect(hostAccountsOf(policy, policy.authority.nodeId)).toEqual({ console: [], retired: [] });
+    policy.principals[0].accounts[0].status = 'revoked';
+    expect(hostAccountsOf(policy, nodeId).console).toEqual([unixUsername, 'maas'].sort());
+  });
+
+  it('refuses root, a user in two places, the authority node and any other field', () => {
+    const none = { console: [], retired: [] };
+    expect(problemsOf({ console: ['root'], retired: [] })).toMatch(/host account root is no user name of a person/);
+    expect(problemsOf({ console: ['Admin;'], retired: [] })).toMatch(/is no user name of a person/);
+    expect(problemsOf({ console: ['admin'], retired: ['admin'] })).toMatch(/admin is named twice/);
+    const { nodeId } = policyOf([alice()]).authority;
+    expect(problemsOf({ ...none, nodes: { [nodeId]: none } })).toMatch(/is the authority node/);
+    const other = { console: 'admin', retired: [] };
+    for (const section of [
+      null,
+      {},
+      { console: [] },
+      other,
+      { ...none, password: 'x' },
+      { ...none, nodes: { a: other } },
+      { ...none, nodes: null },
+    ])
+      expect(problemsOf(section)).toMatch(/hostAccounts holds the console and the retired users of every node/);
   });
 });
 
@@ -1019,6 +1065,47 @@ describe('the decision of an operation', () => {
     expect(operationsOfRole('private-release-deployer')).toContain('private-release.prune');
   });
 
+  it('stores an NFS root only on a worker its document assigns the storage, for its own role', () => {
+    const authority = { kind: 'authority', principalId: 'authority', reasons: [] };
+    expect(operationsOfRole('nfs-root-operator')).toEqual([
+      'nfs-root.publish',
+      'nfs-root.read',
+      'nfs-root.service',
+      'nfs-root.storage',
+      'nfs-root.storage-format',
+    ]);
+    expect(OPERATIONS['nfs-root.storage-format']).toMatchObject({ risk: 'destructive', confirmation: true });
+    expect(operationsOfRole('fleet-sync-operator')).not.toContain('nfs-root.storage-format');
+    expect(operationsOfRole('baremetal-operator')).not.toContain('nfs-root.publish');
+    expect(operationsOfRole('fleet-sync-operator')).toContain('nfs-root.service');
+    expect(operationsOfRole('fleet-sync-operator')).not.toContain('nfs-root.publish');
+    const reasons = (executor) =>
+      decide({ operation: 'nfs-root.publish', scope: {}, actor: authority, executor }).reasons;
+    expect(reasons({ nodeRole: 'worker' })).toEqual(['node role worker lacks nfs-root-storage']);
+    expect(reasons({ nodeRole: 'control', capabilities: ['nfs-root-storage'] })).toHaveLength(1);
+    expect(reasons({ nodeRole: 'worker', capabilities: ['nfs-root-storage'] })).toEqual([]);
+  });
+
+  it('gives each --apply of baremetal the operation of what it changes', () => {
+    const ids = (options, args = []) =>
+      operationsOf({ path: 'baremetal', args, options, node: 'node-1' }).map(({ operation }) => operation);
+    expect(ids({ configure: true, workflow: 'p', nfsTarget: 'n' })).toEqual(['baremetal.read']);
+    expect(ids({ configure: true, apply: true })).toContain('baremetal.policy');
+    expect(ids({ infraReconcile: true })).toEqual(['baremetal.read']);
+    expect(ids({ infraReconcile: true, apply: true })).toContain('baremetal.enroll');
+    expect(ids({ storagePrepare: true, apply: true })).toContain('baremetal.enroll');
+    expect(ids({ storageInspect: true }, ['node-1'])).toEqual(['baremetal.read']);
+    expect(ids({ storageInspect: true })).toEqual(['nfs-root.read']);
+    expect(ids({ storageFormat: 'S1' })).toEqual(['baremetal.enroll']);
+    expect(ids({ eepromConfig: true })).toEqual(['baremetal.boot']);
+    expect(ids({ networkNormalize: true, apply: true })).toEqual(['baremetal.read', 'baremetal.network']);
+    expect(ids({ maasReconcile: true, apply: true }, ['node-2'])).toEqual(['baremetal.read', 'baremetal.commission']);
+    expect(ids({ configSet: { 'maas/controller': 'node-2' } })).toEqual(['baremetal.policy']);
+    expect(ids({ configSet: { 'maas/controller': 'node-2' }, apply: true })).toEqual(['baremetal.policy']);
+    for (const role of ['baremetal-commissioner', 'baremetal-operator', 'nfs-root-operator'])
+      expect(operationsOfRole(role), role).not.toContain('baremetal.policy');
+  });
+
   it('scopes a run to each environment it names: a cluster-viewer reads traffic, a workload-operator stops', () => {
     const scopeOf = (args, options) => operationsOf({ path: 'run', args, options, node: 'control-1' })[0].scope;
     expect(scopeOf(['get-traffic'], { env: 'development,production' }).environments).toEqual([
@@ -1052,14 +1139,10 @@ describe('the decision of an operation', () => {
     const authority = { kind: 'authority', principalId: 'authority', reasons: [] };
     expect(operationsOfRole('private-release-operator')).toContain('private-release.transfer');
     expect(operationsOfRole('private-release-importer')).toEqual(['private-release.import']);
-    expect(
-      decide({
-        operation: 'private-release.import',
-        scope: {},
-        actor: authority,
-        executor: { nodeRole: 'workstation' },
-      }).reasons,
-    ).toEqual(['node role workstation lacks kubernetes-node']);
+    const importReasons = (nodeRole) =>
+      decide({ operation: 'private-release.import', scope: {}, actor: authority, executor: { nodeRole } }).reasons;
+    expect(['control', 'worker', 'hypervisor'].flatMap(importReasons)).toEqual([]);
+    expect(importReasons('workstation')).toEqual(['node role workstation lacks release-import']);
     const { decision, reasons } = decide({
       operation: 'private-release.recover',
       scope: {},
@@ -1237,7 +1320,7 @@ describe('a request assertion', () => {
       'argv holds a word that is empty, too long or not text',
     ]);
     expect(EXECUTOR_ACTIONS.diagnose.args({ name: 'rm -rf /' })).toEqual([
-      'name is not cpu, memory, disk, network, access',
+      'name is not cpu, memory, disk, network, access, hardware',
     ]);
     expect(EXECUTOR_ACTIONS.diagnose.operations({ name: 'access' }, { nodeId: 'n' })[0].operation).toBe(
       'host.access.read',

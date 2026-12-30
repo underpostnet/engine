@@ -1,10 +1,12 @@
 /**
- * The commissioning commands of `underpost baremetal`. Three parties keep apart:
+ * The commissioning commands of `underpost baremetal`. The parties keep apart:
  * - the authority (the workstation of the operator) checks the policy, the cluster and the MAAS address, signs the
  *   plan, builds the boot medium or the NFS root release, starts the session and enrolls the node;
- * - the MAAS provisioning controller that the node document names serves the boot, watches MAAS and runs the
- *   controller stages. It is this host or a fleet node, reached through the `commission` executor action; the
- *   controller of an NFS root is this host;
+ * - the MAAS provisioning controller that the node document names watches MAAS, and for an install it serves the boot
+ *   and runs the controller stages. It is this host or a fleet node, reached through the `commission` executor action;
+ * - for an NFS root, the boot service of the deployment policy serves the boot files (`commission`), and the NFS
+ *   target of the node document holds and exports the releases and the state of the node (`nfs-root`). A stage of this
+ *   host runs in this process, after the same decision;
  * - the Kubernetes control plane issues the join token through its own typed actions.
  * It reads the documents that own each fact and gives them to the provisioning modules, which hold the rules.
  * @module packages/underpost-cli/src/cli/commissioning.js
@@ -30,14 +32,17 @@ import {
   readNodeConfigs,
   readNodeIdentity,
   readTopology,
+  wireguardClientConfFactory,
   writeNodeIdentity,
 } from './wireguard.js';
 import { authorityReasons, decide } from '../server/auth/authorization.js';
-import { bindingOf } from '../server/auth/policy.js';
+import { bindingOf, hostAccountsOf } from '../server/auth/policy.js';
+import { loginsOf } from '../server/auth/host-accounts.js';
+import { EXECUTOR_ACTIONS } from '../server/auth/executor-actions.js';
 import { catalogDigest } from '../server/auth/operation-registry.js';
 import { requestStatus, sendRequest } from '../server/auth/request-client.js';
 import { ensureIptablesRule } from '../server/ops/host-tooling.js';
-import { sourceBundles } from '../server/git/source-bundle.js';
+import { commitHolds, mirrorOf, sourceBundles } from '../server/git/source-bundle.js';
 import {
   administratorsOf,
   provisioningSpecOf,
@@ -63,16 +68,18 @@ import {
 } from '../server/provisioning/commissioning-record.js';
 import {
   CONTROLLER_STAGES,
+  commissionSession,
   controllerKeyOf,
+  plansOf,
   receivedPlanOf,
   runControllerStages,
-  runNfsRootControllerStages,
 } from '../server/provisioning/commissioning-controller.js';
 import { cidrContains, verifyManagementAddress } from '../server/provisioning/management-address.js';
 import {
   readDeploymentConfig,
   readWorkflowProfiles,
   resolveNodeConfig,
+  withFleetDeclaration,
 } from '../server/provisioning/baremetal-config.js';
 import {
   AUTHORITY_STAGES,
@@ -91,17 +98,27 @@ import {
   stageIpxeBoot,
 } from '../server/provisioning/commissioning-medium.js';
 import {
+  BOOT_ARTIFACTS,
+  TFTP_FILES,
   latestReleaseOf,
-  nfsExportRoot,
-  nfsRootPathsOf,
   releaseIdOf,
+  rootfsBuildPathsOf,
   rootfsManifestDigest,
   rootfsManifestOf,
   rootfsManifestProblems,
 } from '../server/provisioning/nfs-root.js';
+import { BOOT_ADAPTERS } from '../server/provisioning/boot-adapters.js';
+import { bootSession } from '../server/provisioning/nfs-root-boot.js';
+import { runNfsRootSession } from '../server/provisioning/nfs-root-session.js';
+import { nfsRootSession } from '../server/provisioning/nfs-root-storage.js';
+import { EEPROM_FILES, eepromBundleOf, writeEepromBundle } from '../server/provisioning/rpi-eeprom.js';
 import { canonicalJson } from '../server/runtime/canonical-json.js';
+import { CORE_INSTALL_SCRIPT } from '../server/release/core-environment.js';
+import { hostLockName, withHostLock } from '../server/runtime/host-lock.js';
+import { transferProgress, withOutputStatus } from '../server/runtime/progress.js';
 import { bulkScratch, removeScratch } from '../server/runtime/scratch.js';
 import { startBootServer } from '../server/provisioning/boot-server.js';
+import { hypervisorSession } from '../server/hypervisor/topology-host.js';
 
 const logger = loggerFactory(import.meta);
 const scriptsRoot = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../../scripts');
@@ -124,23 +141,57 @@ const requireAuthority = (context) => {
 };
 
 /**
- * The MAAS provisioning controller of a node document: the fleet node that `provisioning.controller.id` names, with
- * the `baremetal-provisioning` capability its own document assigns. No role and no other node stands in for it.
+ * The fleet node that a document names for one part of a commissioning, with the capability its own document assigns.
+ * No role and no other node stands in for it.
  * @param {string} nodeId
- * @param {Function} [nodes] - {@link fleetNodes}.
+ * @param {{nodes?: Function, source?: string, capability?: string}} [part] - `nodes`: {@link fleetNodes}; `source`:
+ *   the field that names the node. The MAAS provisioning controller by default.
  * @returns {object} The fleet node.
  * @memberof UnderpostCommissioning
  */
-const controllerNodeOf = (nodeId, nodes = fleetNodes) => {
+const controllerNodeOf = (
+  nodeId,
+  { nodes = fleetNodes, source = 'provisioning.controller.id', capability = 'baremetal-provisioning' } = {},
+) => {
   const node = nodes().find(({ nodeName }) => nodeName === nodeId);
-  if (!node) throw refusal(`provisioning.controller.id '${nodeId || ''}' names no fleet node`);
-  if (!node.capabilities.includes('baremetal-provisioning'))
-    throw refusal(`${nodeId} holds no baremetal-provisioning capability: its node document must assign it`);
+  if (!node) throw refusal(`${source} '${nodeId || ''}' names no fleet node`);
+  if (!node.capabilities.includes(capability))
+    throw refusal(`${nodeId} holds no ${capability} capability: its node document must assign it`);
   return node;
 };
 
+/** The three hosts of an NFS root: its MAAS controller, its boot service and its NFS target. */
+const nfsRootHostsOf = (config, { nodes = fleetNodes } = {}) => ({
+  controller: controllerNodeOf(config.controller.nodeId, { nodes }),
+  bootService: controllerNodeOf(config.boot.service.nodeId, { nodes, source: 'the boot service' }),
+  nfsTarget: controllerNodeOf(config.rootfs.storage.nodeId, {
+    nodes,
+    source: 'provisioning.rootfs.storage.targetNode',
+    capability: 'nfs-root-storage',
+  }),
+});
+
 /** Whether a node is this host: its controller stages then run here, with no executor request. */
 const isThisNode = (nodeId) => readNodeIdentity().nodeName === nodeId;
+
+/**
+ * The nodes that a provisioning configuration is checked against: each one with its document and the management
+ * address of its peer.
+ * @param {{nodes?: Function, documents?: Function}} [sources]
+ * @returns {import('../server/provisioning/baremetal-config.js').FleetEntry[]}
+ * @memberof UnderpostCommissioning
+ */
+const provisioningFleetOf = ({ nodes = fleetNodes, documents = readNodeConfigs } = {}) => {
+  const provisioning = new Map(documents().map((node) => [node.nodeName, node.provisioning]));
+  return nodes().map(({ nodeName, role, lifecycle, capabilities, host }) => ({
+    nodeId: nodeName,
+    role,
+    lifecycle,
+    capabilities,
+    managementHost: host,
+    provisioning: provisioning.get(nodeName),
+  }));
+};
 
 /**
  * The resolved bare-metal configuration of a node: its workflow profile, the deployment policy of
@@ -158,8 +209,9 @@ const resolvedNodeOf = (nodeId, { baremetalConfig } = {}) => {
     throw refusal(`${nodeId} has no provisioning section: record it with wireguard --peer-add --provisioning-workflow`);
   const profiles = readWorkflowProfiles();
   const deployment = readDeploymentConfig({ ...(baremetalConfig ? { file: baremetalConfig } : {}), profiles });
-  const fleet = readNodeConfigs().map(({ nodeName, provisioning }) => ({ nodeId: nodeName, provisioning }));
-  const resolved = resolveNodeConfig({ nodeId, provisioning: node.provisioning, deployment, profiles, fleet });
+  const fleet = provisioningFleetOf();
+  const { architecture, provisioning } = node;
+  const resolved = resolveNodeConfig({ nodeId, architecture, provisioning, deployment, profiles, fleet });
   return { node, deployment, resolved };
 };
 
@@ -235,53 +287,180 @@ const sameCatalog = (status) => {
     throw refusal(`node ${status.nodeId} runs catalog ${status.catalog}, not ${catalogDigest()}: upgrade it first`);
 };
 
+/** The check of an executor status: the node itself, with the operation catalog of this host. */
+const isNode = (nodeName) => (status) => {
+  sameCatalog(status);
+  if (status.nodeId !== nodeName) throw refusal(`the address of ${nodeName} is node ${status.nodeId}`);
+};
+
 /**
- * One `commission` request to a MAAS provisioning controller node: its controller key, the management network of a
- * target, a plan archive in the body, the start of the controller stages (streamed), or the record of a plan.
- * @param {{controller: object, stage: string, nodeId?: string, planId?: string, macAddresses?: string[],
- *   address?: string, firmwareBoot?: boolean, body?: string, stream?: boolean, scratch: string, send?: Function,
- *   connect?: Function}} params
- * @returns {Promise<object>} The answer of the controller node.
+ * The output of one fixed diagnostic of a node, over its management address. Reads of different nodes can run at the same
+ * time: each one has its own pinned host keys.
+ * @param {{nodeId: string, name: string, send?: Function, connect?: Function}} params - `name`: a diagnostic of the
+ *   executor.
+ * @returns {Promise<string>}
  * @memberof UnderpostCommissioning
  */
-const controllerSession = async ({
-  controller,
+const readDiagnostic = async ({ nodeId, name, send = sendRequest, connect = rootConnectionOf }) => {
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-diagnose-'));
+  try {
+    const connection = connect({ nodeId, scratch });
+    const request = { connection, action: 'diagnose', args: { name }, expect: isNode(nodeId) };
+    const { ok, stdout, stderr } = await send(request);
+    if (!ok) throw refusal(`diagnose ${name} on ${nodeId} failed: ${`${stderr}`.trim().slice(-400)}`);
+    return stdout;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+/** The stages of each action that run the CLI itself: MAAS, the session of an installer and the packages of an NFS server. */
+const CLI_STAGES = Object.freeze({
+  commission: [
+    ...['start', 'network', 'discover'],
+    ...['inventory-status', 'inventory-apply', 'vm-host-status', 'vm-host-register', 'vm-host-refresh'],
+  ],
+  'nfs-root': ['service'],
+  hypervisor: [],
+});
+
+/**
+ * One stage of the `commission`, the `nfs-root` or the `hypervisor` action on the host that owns it. The caller
+ * authorized it: the executor for a signed request, {@link stageRequest} for a stage of this host.
+ * @param {{action: string, args: object, body?: AsyncIterable<Buffer>, authorityKey: string, self: string,
+ *   write?: Function, signal?: AbortSignal, run?: Function}} params - `self`: the node id of this host; `write`: takes
+ *   the output of a stage that streams, and `signal` ends that stage.
+ * @returns {Promise<object>} The answer.
+ * @memberof UnderpostCommissioning
+ */
+const hostStage = async ({
+  action,
+  args,
+  body = [],
+  authorityKey,
+  self,
+  write = (name, text) => process[name].write(text),
+  signal,
+  run,
+}) => {
+  if (CLI_STAGES[action].includes(args.stage)) return controllerAction({ args });
+  const session = { args, body, root: commissioningRoot(), authorityKey, self };
+  if (action === 'nfs-root') return nfsRootSession(session);
+  if (action === 'hypervisor') return hypervisorSession({ ...session, tunnelFileOf: wireguardClientConfFactory, run });
+  return args.stage.startsWith('boot-')
+    ? bootSession({ ...session, write, signal })
+    : commissionSession({ ...session, run });
+};
+
+/** The bytes of files, one after the other. */
+async function* fileChunks(files) {
+  for (const file of files) yield* fs.createReadStream(file);
+}
+
+/**
+ * Why the authority cannot run a stage on this host in process: its operation decided for the authority, on the
+ * capabilities of the node document. No executor action and no WireGuard call is involved.
+ * @param {object} node - A fleet node.
+ * @param {string} [operation]
+ * @returns {string[]}
+ * @memberof UnderpostCommissioning
+ */
+const localStageProblems = (node, operation = 'baremetal.session') => {
+  const { decision, reasons } = decide({
+    operation,
+    scope: { nodeIds: [node.nodeName] },
+    actor: { kind: 'authority', principalId: 'authority', reasons: [] },
+    executor: { nodeRole: node.role, capabilities: node.capabilities },
+  });
+  return decision === 'allow' ? [] : [`${operation} on ${node.nodeName}: ${reasons.join('; ')}`];
+};
+
+/** The time between two status lines of a stage that sends no file: it can wait for a person or for a machine. */
+const WAIT_STATUS_MS = 60 * 1000;
+
+/**
+ * One commissioning stage on the node that owns it: `commission` on a MAAS provisioning controller or a boot service,
+ * `nfs-root` on an NFS target. A stage of another node is a signed request, with a status line while it is quiet; one of
+ * this host runs here.
+ * @param {{node: object, action?: string, stage: string, nodeId?: string, planId?: string, body?: string|string[],
+ *   stream?: boolean|Function, log?: (text: string) => void, signal?: AbortSignal, quiet?: boolean, scratch: string,
+ *   send?: Function, connect?: Function, here?: Function}} params - `node`: the fleet node that owns the stage;
+ *   `stream`: copies its output, to a function when it is one, in the place of an answer; `log`: takes the standard
+ *   error of another node as it arrives, beside the answer; `signal`: ends the stage; `quiet`: the caller shows the
+ *   status line; `here`: {@link isThisNode}; each other field is an argument of the stage.
+ * @returns {Promise<object>} The answer of the node.
+ * @memberof UnderpostCommissioning
+ */
+const stageRequest = async ({
+  node,
+  action = 'commission',
   stage,
   nodeId = '',
   planId = '',
   body = '',
   stream = false,
+  log = null,
+  signal,
+  quiet = false,
   scratch,
   send = sendRequest,
   connect = rootConnectionOf,
-  ...network
+  here = isThisNode,
+  ...fields
 }) => {
-  const result = await send({
-    connection: connect({ nodeId: controller.nodeName, scratch }),
-    action: 'commission',
-    args: { stage, nodeId, planId, ...network },
-    body,
-    stream,
-    expect: (status) => {
-      sameCatalog(status);
-      if (status.nodeId !== controller.nodeName)
-        throw refusal(`${controller.host} is node ${status.nodeId}, not the controller ${controller.nodeName}`);
-    },
+  const args = { stage, nodeId, planId, ...fields };
+  if (here(node.nodeName)) {
+    const contract = EXECUTOR_ACTIONS[action];
+    const problems = contract.args(args);
+    if (!problems.length) problems.push(...localStageProblems(node, contract.operations(args, node)[0].operation));
+    if (problems.length) throw refusal(`${action} ${stage} is refused here: ${problems.join('; ')}`);
+    return hostStage({
+      action,
+      args,
+      body: fileChunks([body].flat().filter(Boolean)),
+      authorityKey: verifiedAuthority().authorityKey,
+      self: node.nodeName,
+      ...(typeof stream === 'function' ? { write: stream } : {}),
+      signal,
+    });
+  }
+  const bytes = [body]
+    .flat()
+    .filter(Boolean)
+    .reduce((sum, file) => sum + fs.statSync(file).size, 0);
+  const { sent, state } = transferProgress({ bytes, receiver: node.nodeName });
+  const shown = quiet ? ({ work }) => work(stream) : withOutputStatus;
+  const result = await shown({
+    label: `${action} ${stage} on ${node.nodeName}`,
+    state,
+    ...(bytes ? {} : { everyMs: WAIT_STATUS_MS }),
+    ...(log ? { write: (_name, text) => log(text) } : {}),
+    work: (write) =>
+      send({
+        connection: { ...connect({ nodeId: node.nodeName, scratch }), keepAlive: true },
+        action,
+        args,
+        body,
+        stream: log ? (name, text) => name === 'stderr' && write(name, text) : stream && write,
+        sent,
+        signal,
+        expect: isNode(node.nodeName),
+      }),
   });
   if (!result.ok)
-    throw refusal(`commission ${stage} on ${controller.nodeName} failed: ${`${result.stderr}`.trim().slice(-400)}`);
+    throw refusal(`${action} ${stage} on ${node.nodeName} failed: ${`${result.stderr}`.trim().slice(-400)}`);
   return stream ? {} : JSON.parse(`${result.stdout}`.trim().split('\n').at(-1));
 };
 
 /**
- * Sends a signed plan directory to the MAAS controller node: the plan, its artifacts, its record and its iPXE boot
- * files. The controller node verifies the signature before it keeps them.
- * @param {{directory: string, plan: object, scratch: string, session: Function}} params - `session`: a
- *   {@link controllerSession} of the controller of the plan.
- * @returns {Promise<object>} The receipt of the controller node.
+ * Sends a signed plan directory to a node that serves the plan: the plan, its artifacts, its record and its iPXE boot
+ * files. The node verifies the signature before it keeps them.
+ * @param {{directory: string, plan: object, scratch: string, session: Function, stage?: string}} params - `session`:
+ *   a {@link stageRequest} of that node; `stage`: its stage that takes a plan.
+ * @returns {Promise<object>} The receipt of the node.
  * @memberof UnderpostCommissioning
  */
-const sendPlan = async ({ directory, plan, scratch, session }) => {
+const sendPlan = async ({ directory, plan, scratch, session, stage = 'receive' }) => {
   const names = [
     PLAN_FILES.plan,
     PLAN_FILES.signature,
@@ -296,7 +475,7 @@ const sendPlan = async ({ directory, plan, scratch, session }) => {
     quiet,
   );
   if (packed.code !== 0) throw refusal(`tar did not pack the plan: ${`${packed.stderr}`.trim()}`);
-  return session({ stage: 'receive', nodeId: plan.nodeId, planId: plan.planId, body: archive, scratch });
+  return session({ stage, nodeId: plan.nodeId, planId: plan.planId, body: archive, scratch });
 };
 
 /**
@@ -350,6 +529,12 @@ const clusterOperationsOf = ({
       const request = { connection: via(nodeId), action: 'cluster-join', args, stream: true, expect: sameCatalog };
       const result = await confirmed(nodeId, () => send(request));
       if (!result.ok) throw refusal(`the reset of ${nodeId} failed: ${`${result.stderr}`.trim().slice(-400)}`);
+    },
+    prepare: async ({ nodeId, topology, nodeName, kubernetesVersion, crioVersion }) => {
+      const args = { operation: 'prepare-member', topology, nodeName, kubernetesVersion, crioVersion };
+      const request = { connection: via(nodeId), action: 'cluster-join', args, stream: true, expect: sameCatalog };
+      const result = await confirmed(nodeId, () => send(request));
+      if (!result.ok) throw refusal(`the preparation of ${nodeId} failed: ${`${result.stderr}`.trim().slice(-400)}`);
     },
     join: async ({ nodeId, operation, topology, nodeName, endpoint, kubernetesVersion, crioVersion, token }) => {
       const secretFile = nodePath.join(scratch, 'join.secret');
@@ -409,37 +594,28 @@ const grantProblems = ({ policy, node, action, operation }) => {
 };
 
 /**
- * Why the authority cannot run the session of a controller on this host: the operation decided for the authority, on
- * the capabilities of the controller document. No executor action and no WireGuard call is involved.
- * @param {object} controller - A fleet node.
- * @returns {string[]}
- * @memberof UnderpostCommissioning
- */
-const localSessionProblems = (controller) => {
-  const { decision, reasons } = decide({
-    operation: 'baremetal.session',
-    scope: { nodeIds: [controller.nodeName] },
-    actor: { kind: 'authority', principalId: 'authority', reasons: [] },
-    executor: { nodeRole: controller.role, capabilities: controller.capabilities },
-  });
-  return decision === 'allow' ? [] : [`baremetal.session on ${controller.nodeName}: ${reasons.join('; ')}`];
-};
-
-/**
- * The parties of a plan and the grants each needs: the provisioning controller runs the session; for a join, the
+ * The parties of a plan and the grants each needs: the provisioning controller runs the session; for an NFS root, the
+ * boot service publishes the boot files and the NFS target stores and exports the release; for a join, the
  * control plane issues the token, the node joins, and the event dispatcher repairs it in service. No party holds the
- * grant of another.
- * @param {{policy: object, spec: object, controller: object, local: boolean, nodes?: Function}} params - `local`:
- *   this host is the controller, so the authority runs its session in process.
+ * grant of another. A party that is this host needs the decision for the authority in place of a grant.
+ * @param {{policy: object, spec: object, nodes?: Function, here?: Function}} params - `here`: {@link isThisNode}.
  * @returns {string[]}
  * @memberof UnderpostCommissioning
  */
-const partyProblems = ({ policy, spec, controller, local, nodes = fleetNodes }) => {
+const partyProblems = ({ policy, spec, nodes = fleetNodes, here = isThisNode }) => {
   const node = (nodeId) =>
     nodes().find(({ nodeName }) => nodeName === nodeId) ?? { nodeName: nodeId, capabilities: [] };
-  const problems = local
-    ? localSessionProblems(controller)
-    : grantProblems({ policy, node: controller, action: 'commission', operation: 'baremetal.session' });
+  const sessionOn = (party) =>
+    here(party.nodeName)
+      ? localStageProblems(party)
+      : grantProblems({ policy, node: party, action: 'commission', operation: 'baremetal.session' });
+  const controller = controllerNodeOf(spec.controller.nodeId, { nodes });
+  const problems = sessionOn(controller);
+  if (spec.boot) {
+    const { bootService, nfsTarget } = nfsRootHostsOf(spec, { nodes });
+    if (bootService.nodeName !== controller.nodeName) problems.push(...sessionOn(bootService));
+    problems.push(...grantProblems({ policy, node: nfsTarget, action: 'nfs-root', operation: 'nfs-root.publish' }));
+  }
   if (spec.cluster.operation.startsWith('join-')) {
     const controlPlane = node(spec.cluster.controlPlane);
     problems.push(
@@ -486,31 +662,127 @@ const clusterPreflight = async ({ spec, cluster }) => {
 };
 
 /**
+ * Why the hosts of an NFS root cannot take a release now: the NFS target with its storage, its NFS service and its
+ * Kubernetes membership, and the boot service with its boot loaders. It changes nothing.
+ * @param {{spec: object, cluster: object, session: Function, nodes?: Function, controlPlane: string,
+ *   clusterFingerprint: string, kubernetesNodeName: string}} params - `session`: a {@link stageRequest};
+ *   `controlPlane`: the control-plane node that reads the membership; `kubernetesNodeName`: the name of the target
+ *   in the cluster.
+ * @returns {Promise<string[]>}
+ * @memberof UnderpostCommissioning
+ */
+const nfsRootPreflight = async ({
+  spec,
+  cluster,
+  session,
+  nodes = fleetNodes,
+  controlPlane,
+  clusterFingerprint,
+  kubernetesNodeName,
+}) => {
+  const { nodeId } = spec.identity;
+  const { bootService, nfsTarget } = nfsRootHostsOf(spec, { nodes });
+  const target = await session({ node: nfsTarget, ...targetStatusRequestOf(spec) });
+  const boot = await session({ node: bootService, ...bootStatusRequestOf(spec) });
+  const problems = [
+    ...target.problems.map((problem) => `NFS target ${nfsTarget.nodeName}: ${problem}`),
+    ...boot.problems.map((problem) => `boot service ${bootService.nodeName}: ${problem}`),
+  ];
+  if (!controlPlane || !kubernetesNodeName)
+    problems.push(`NFS target ${nfsTarget.nodeName}: conf.cluster.json names no cluster that it is a worker of`);
+  else {
+    const { ready, message } = await cluster.membership({
+      via: controlPlane,
+      nodeName: kubernetesNodeName,
+      clusterFingerprint,
+    });
+    if (!ready)
+      problems.push(`NFS target ${nfsTarget.nodeName} is not Ready in the cluster: ${message || 'no member'}`);
+  }
+  return problems;
+};
+
+/** The storage policy of an NFS target, as its requests take it. */
+const storageArgsOf = ({ exportRoot, mountPoint, device, serial, primaryDisk, minFreeBytes, address }) => ({
+  exportRoot,
+  mountPoint,
+  device,
+  serial,
+  primaryDisk,
+  minFreeBytes,
+  address,
+});
+
+/** The `status` request of the NFS target of a spec. */
+const targetStatusRequestOf = ({ identity, network, rootfs }) => ({
+  action: 'nfs-root',
+  stage: 'status',
+  nodeId: identity.nodeId,
+  address: network.address,
+  storage: storageArgsOf(rootfs.storage),
+});
+
+/** The `boot-status` request of the boot service of a spec. */
+const bootStatusRequestOf = ({ identity, hardware, boot }) => ({
+  stage: 'boot-status',
+  nodeId: identity.nodeId,
+  architecture: hardware.architecture,
+  address: boot.service.address,
+});
+
+/**
+ * The newest signed release and the newest signed plan of a node on this authority, by their ids and digests.
+ * @param {string} nodeId
+ * @returns {{release: object|null, plan: object|null}}
+ * @memberof UnderpostCommissioning
+ */
+const signedReleaseOf = (nodeId) => {
+  const root = commissioningRoot();
+  const { base } = rootfsBuildPathsOf({ root, nodeId });
+  const releaseId = latestReleaseOf(fs.existsSync(base) ? fs.readdirSync(base) : []);
+  const file = releaseId ? rootfsBuildPathsOf({ root, nodeId, releaseId }).manifest : '';
+  const newest = plansOf({ root, nodeId }).at(-1);
+  if (!newest && !fs.existsSync(`${file}.sig`)) return { release: null, plan: null };
+  const { authorityKey } = verifiedAuthority();
+  const signed = newest && readCommissioningPlan({ directory: newest.directory, authorityKey, now: new Date(0) });
+  return {
+    release: fs.existsSync(`${file}.sig`)
+      ? { releaseId, manifestDigest: rootfsManifestDigest(readSignedDocument({ file, authorityKey })) }
+      : null,
+    plan: signed ? { planId: signed.plan.planId, digest: signed.digest, expiresAt: signed.plan.expiresAt } : null,
+  };
+};
+
+/**
  * The artifact of the plan of an NFS root: the signed manifest of a release. With `build`, it builds and signs a new
- * release; else it takes the newest signed release of the node.
- * @param {{spec: object, server: string, build: boolean, signingKey: string, authorityKey: string, scratch: string}}
- *   params - `server`: the management address of the provisioning controller.
+ * release on this host; else it takes the last signed build of the node here.
+ * @param {{spec: object, build: boolean, logins: Array<{user: string, hash: string}>, signingKey: string,
+ *   authorityKey: string}} params - `logins`: the console logins of a new release.
  * @returns {object} The manifest.
  * @memberof UnderpostCommissioning
  */
-const rootfsReleaseOf = ({ spec, server, build, signingKey, authorityKey, scratch }) => {
+const rootfsReleaseOf = async ({ spec, build, logins, signingKey, authorityKey }) => {
   const { nodeId } = spec.identity;
-  const exportRoot = nfsExportRoot();
+  const root = commissioningRoot();
   if (!build) {
-    const { releases } = nfsRootPathsOf({ exportRoot, nodeId });
-    const releaseId = latestReleaseOf(fs.existsSync(releases) ? fs.readdirSync(releases) : []);
-    if (!releaseId) throw refusal(`${nodeId} has no signed NFS root release: build one with --nfs-build`);
-    return readSignedDocument({ file: nfsRootPathsOf({ exportRoot, nodeId, releaseId }).manifest, authorityKey });
+    const { base } = rootfsBuildPathsOf({ root, nodeId });
+    const releaseId = latestReleaseOf(fs.existsSync(base) ? fs.readdirSync(base) : []);
+    const file = rootfsBuildPathsOf({ root, nodeId, releaseId }).manifest;
+    if (!releaseId || !fs.existsSync(`${file}.sig`))
+      throw refusal(`${nodeId} has no signed NFS root release here: build one with --nfs-build`);
+    return readSignedDocument({ file, authorityKey });
   }
   const releaseId = releaseIdOf();
   logger.info(`[commissioning] ${nodeId}: building release ${releaseId} of its NFS root`);
-  const built = Underpost.baremetal.buildNfsRoot({ spec, releaseId, server });
-  const manifest = rootfsManifestOf({ spec, releaseId, server, ...built, builtAt: new Date().toISOString() });
+  const built = await Underpost.baremetal.buildNfsRoot({ spec, releaseId, logins });
+  const manifest = rootfsManifestOf({ spec, releaseId, ...built, builtAt: new Date().toISOString() });
   const problems = rootfsManifestProblems(manifest, spec);
   if (problems.length) throw refusal(`the release ${releaseId} is not valid: ${problems.join('; ')}`);
-  const file = nodePath.join(scratch, 'manifest.json');
-  writeSignedDocument({ file, document: manifest, key: signingKey });
-  Underpost.baremetal.storeRootfsManifest({ nodeId, releaseId, file });
+  writeSignedDocument({
+    file: rootfsBuildPathsOf({ root, nodeId, releaseId }).manifest,
+    document: manifest,
+    key: signingKey,
+  });
   return manifest;
 };
 
@@ -521,7 +793,7 @@ const PASSWORD_MIN_LENGTH = 12;
 const NEW_PASSWORD_SCRIPT = `set -euo pipefail
 exec < /dev/tty 2> /dev/tty
 for _ in 1 2 3; do
-  read -rsp "New password of $1 (at least $2 characters): " first; echo >&2
+  read -rsp "New password of $1, on its '$3' keyboard (at least $2 characters): " first; echo >&2
   read -rsp "The same password again: " second; echo >&2
   if [ "\${#first}" -lt "$2" ]; then echo 'The password is too short.' >&2
   elif [ "$first" != "$second" ]; then echo 'The passwords are not equal.' >&2
@@ -531,40 +803,71 @@ exit 1`;
 
 /**
  * The password hash of an administrator of a node, which the operator types at the terminal.
- * @param {{user: string, nodeId: string, run?: Function}} params
+ * @param {{user: string, nodeId: string, keyboard: string, run?: Function}} params - `keyboard`: the layout of the
+ *   console of the node, which takes the password at a login.
  * @returns {string} A SHA-512 crypt hash.
  * @memberof UnderpostCommissioning
  */
-const newPasswordHash = ({ user, nodeId, run = runCommandSync }) => {
-  const args = ['--norc', '-c', NEW_PASSWORD_SCRIPT, 'new-password', `${user} on ${nodeId}`, `${PASSWORD_MIN_LENGTH}`];
+const newPasswordHash = ({ user, nodeId, keyboard, run = runCommandSync }) => {
+  const values = [`${user} on ${nodeId}`, `${PASSWORD_MIN_LENGTH}`, keyboard];
+  const args = ['--norc', '-c', NEW_PASSWORD_SCRIPT, 'new-password', ...values];
   const { code, stdout } = run('bash', args, { silentOnError: true, disableLog: true });
   if (code !== 0) throw refusal(`no password of ${user} on ${nodeId}: type it on a terminal`);
   return `${stdout}`.trim();
 };
 
 /**
- * The console login of `--console-account`: a user with no privilege and no account of the policy.
- * @param {string} file - One `<user>:<SHA-512 crypt hash>` line.
- * @param {object} spec
- * @returns {{user: string, hash: string}}
+ * The console logins of a node: each administrator of the policy, and each other user of `--console-account`, who has no
+ * privilege. An administrator that the file does not name types a new password at the terminal.
+ * @param {{file: string, spec: object, consoleUsers?: string[], password?: Function}} params - `file`: the password file,
+ *   or empty; `consoleUsers`: the console accounts of the policy; `password`: {@link newPasswordHash}.
+ * @returns {Array<{user: string, hash: string}>}
  * @memberof UnderpostCommissioning
  */
-const consoleAccountOf = (file, spec) => {
-  const [, user, hash] = /^([a-z_][a-z0-9_-]{0,31}):(\$6\$[^\s:]+)$/.exec(fs.readFileSync(file, 'utf8').trim()) ?? [];
-  if (!user || user === 'root')
-    throw refusal('--console-account holds no <user>:<SHA-512 crypt hash> line of a user other than root');
-  if (spec.auth.bindings.some(({ unixUsername }) => unixUsername === user))
-    throw refusal(`--console-account names ${user}, an account of the policy on ${spec.identity.nodeId}`);
-  return { user, hash };
+const consoleLoginsOf = ({ file, spec, consoleUsers = [], password = newPasswordHash }) => {
+  const { nodeId } = spec.identity;
+  const given = file ? loginsOf(fs.readFileSync(file, 'utf8')) : [];
+  const administrators = administratorsOf(spec);
+  const others = given.filter(({ user }) => !administrators.includes(user));
+  for (const { user } of others) {
+    if (spec.auth.bindings.some(({ unixUsername }) => unixUsername === user))
+      throw refusal(`--console-account names ${user}, a service account of the policy on ${nodeId}`);
+    if (consoleUsers.length && !consoleUsers.includes(user))
+      throw refusal(`--console-account names ${user}: the policy declares ${consoleUsers.join(', ')} on ${nodeId}`);
+  }
+  return [
+    ...administrators.map(
+      (user) =>
+        given.find((login) => login.user === user) ?? {
+          user,
+          hash: password({ user, nodeId, keyboard: spec.system.keyboard }),
+        },
+    ),
+    ...others,
+  ];
+};
+
+/**
+ * Refuses an engine commit that holds no {@link CORE_INSTALL_SCRIPT}: the enrollment script of this checkout runs it.
+ * @param {{repository: string, branch: string, commit: string}} engine - The engine source of the plan.
+ * @param {{mirror?: Function}} [params] - {@link mirrorOf}.
+ * @memberof UnderpostCommissioning
+ */
+const assertInstaller = (engine, { mirror = mirrorOf } = {}) => {
+  if (!commitHolds({ gitDir: mirror(engine), commit: engine.commit, path: CORE_INSTALL_SCRIPT }))
+    throw refusal(
+      `the fleet runs engine ${engine.commit.slice(0, 12)}, which is older than this checkout: publish the control ` +
+        'plane and run node bin wireguard --sync first',
+    );
 };
 
 /**
  * Signs the commissioning plan of a node, as the authority. Before any MAAS read it checks the spec, resolves the MAAS
  * provisioning controller of the node document, and checks the grants of each party and the cluster of a join. Then
- * it checks the management address in MAAS, which reserves a fixed address. An `iso-ram` plan holds the install
- * artifacts with the console password of each administrator, which the operator types. Its controller key comes from
- * the controller unless `controllerKey` names it. A `chroot-container` plan holds the signed manifest of a release of
- * the NFS root, which this host serves: it is the provisioning controller of the node.
+ * it checks the management address in MAAS, which reserves a fixed address. An `iso-ram` plan holds the console logins
+ * ({@link consoleLoginsOf}) with the install artifacts, and a build puts them in the release. The controller key of an
+ * install comes from the controller unless `controllerKey` names it. A `chroot-container` plan holds the signed manifest of a release of the NFS root: the hosts that will store and serve it are checked before the build
+ * ({@link nfsRootPreflight}).
  * @param {string} nodeId
  * @param {object} options - `withoutCluster` (an OS and network test), `controllerKey` (a public key line),
  *   `controllerAddress`, `authorityAddress`, `bootstrapHttpServerPort`, `baremetalConfig`,
@@ -596,73 +899,74 @@ const createPlan = async (nodeId, options = {}) => {
   const install = spec.workflow.type === 'iso-ram';
   const hours = options.planLifetime ? Number(options.planLifetime) : 24;
   if (!(hours > 0) || hours * 3600 * 1000 > PLAN_MAX_LIFETIME_MS) throw refusal('--plan-lifetime is 1 to 168 hours');
-  if (!install && options.consoleAccount) throw refusal('an NFS root has no console account');
-  const consoleAccounts = options.consoleAccount ? [consoleAccountOf(options.consoleAccount, spec)] : [];
+  const build = options.build === true;
+  if (!install && !build && options.consoleAccount)
+    throw refusal('the release of an NFS root holds its console logins: give --console-account with --nfs-build');
   const authority =
     options.authorityAddress || fleetNodes().find(({ nodeName }) => nodeName === context.identity.nodeId)?.host;
   if (!authority) throw refusal('this node has no management address: give --authority-address <ip>');
   const controller = controllerNodeOf(spec.controller.nodeId);
   const local = isThisNode(controller.nodeName);
-  if (!install && !local)
-    throw refusal(
-      `${controller.nodeName} is the provisioning controller of ${nodeId}: an NFS root is built and served on its ` +
-        'controller, so run --nfs-build there',
-    );
   const { subnet } = deployment.network;
   const address =
     options.controllerAddress ||
     (cidrContains(subnet, controller.host) ? controller.host : '') ||
     (local ? localAddressIn(subnet) : '');
-  if (!cidrContains(subnet, address))
+  if (install && !cidrContains(subnet, address))
     throw refusal(`the controller ${controller.nodeName} has no one address in ${subnet}: give --controller-address`);
   const taken = fleetNodes().find(({ nodeName, host }) => nodeName !== nodeId && host && host === spec.network.address);
   if (taken) throw refusal(`${spec.network.address} is the management address of ${taken.nodeName}`);
-  const grants = partyProblems({ policy: context.verified.policy, spec, controller, local });
+  const grants = partyProblems({ policy: context.verified.policy, spec });
   if (grants.length) throw refusal(`the policy does not let the parties of the plan act: ${grants.join('; ')}`);
   // The enrollment sends this pair after the install: a pair that no node may receive stops the plan here.
   (await sourceBundles({ set: spec.sources })).cleanup();
+  assertInstaller(spec.sources.engine);
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-plan-'));
   try {
-    const facts = await clusterPreflight({ spec, cluster: clusterOperationsOf({ plan: null, scratch }) });
-    const session = (params) => controllerSession({ controller, scratch, ...params });
-    const reserved = local
-      ? verifyManagementAddress({
-          maas: (command) => Underpost.baremetal.maasCliExec(command),
-          nodeId,
-          network: deployment.network,
-          macAddress: spec.network.macAddress,
-          address: spec.network.address,
-          firmwareBoot: !install,
-        })
-      : await session({
-          stage: 'network',
-          nodeId,
-          macAddresses: [spec.network.macAddress],
-          address: spec.network.address,
-          firmwareBoot: !install,
-        });
+    const cluster = clusterOperationsOf({ plan: null, scratch });
+    const facts = await clusterPreflight({ spec, cluster });
+    const session = (params) => stageRequest({ node: controller, scratch, ...params });
+    const reserved = await session({
+      stage: 'network',
+      nodeId,
+      macAddresses: [spec.network.macAddress],
+      address: spec.network.address,
+      networkMode: spec.boot?.networkMode ?? '',
+    });
     if (reserved.problems.length)
       throw refusal(`MAAS holds no management address for ${nodeId}: ${reserved.problems.join('; ')}`);
     const { network } = reserved;
+    if (!install) {
+      const target = readNodeConfig(spec.rootfs.storage.nodeId);
+      const unfit = await nfsRootPreflight({
+        spec,
+        cluster,
+        session: (params) => stageRequest({ scratch, ...params }),
+        controlPlane: production?.groups?.control?.[0] ?? '',
+        clusterFingerprint: production?.cluster?.fingerprint ?? '',
+        kubernetesNodeName: target.kubernetesNodeName ?? '',
+      });
+      if (unfit.length) throw refusal(`no host can serve the NFS root of ${nodeId}: ${unfit.join('; ')}`);
+    }
     const signingKey = masterKeyOf(context.verified.paths, options);
-    let party = { nodeId: controller.nodeName, address };
+    let party = { nodeId: controller.nodeName };
     let artifacts;
-    let logins = [];
     let manifest = null;
+    const { console: consoleUsers } = hostAccountsOf(context.verified.policy, nodeId);
+    const logins = install || build ? consoleLoginsOf({ file: options.consoleAccount, spec, consoleUsers }) : [];
+    if (logins.length)
+      logger.info(`[commissioning] ${nodeId}: the users that log in at its console, and the keyboard it expects`, {
+        users: logins.map(({ user }) => user),
+        keyboard: spec.system.keyboard,
+      });
     if (install) {
-      logins = [
-        ...administratorsOf(spec).map((user) => ({ user, hash: newPasswordHash({ user, nodeId }) })),
-        ...consoleAccounts,
-      ];
       const publicKey =
         typeof options.controllerKey === 'string' && options.controllerKey
           ? options.controllerKey
-          : local
-            ? controllerKeyOf({ root: commissioningRoot() }).publicKey
-            : (await session({ stage: 'controller-key' })).publicKey;
+          : (await session({ stage: 'controller-key' })).publicKey;
       const port = Number(options.bootstrapHttpServerPort) || resolved.config.controller.bootstrapHttpServerPort;
       const bootUrl = `http://${address}:${port}/${nodeId}`;
-      party = { ...party, bootUrl, publicKey };
+      party = { ...party, address, bootUrl, publicKey };
       artifacts = {
         kickstart: Underpost.kickstart.kickstartFactory({
           lang: 'en_US.UTF-8',
@@ -686,14 +990,7 @@ const createPlan = async (nodeId, options = {}) => {
         commission: fs.readFileSync(nodePath.join(scriptsRoot, 'node-commission.sh'), 'utf8'),
       };
     } else {
-      manifest = rootfsReleaseOf({
-        spec,
-        server: address,
-        build: options.build === true,
-        signingKey,
-        authorityKey,
-        scratch,
-      });
+      manifest = await rootfsReleaseOf({ spec, build, logins, signingKey, authorityKey });
       artifacts = { rootfs: canonicalJson(manifest) };
     }
     const result = createCommissioningPlan({
@@ -713,7 +1010,9 @@ const createPlan = async (nodeId, options = {}) => {
       directory: result.directory,
       controller: controller.nodeName,
       network,
-      ...(install ? { storage: spec.storage } : { rootfs: manifest.releaseId }),
+      ...(install
+        ? { storage: spec.storage }
+        : { rootfs: manifest.releaseId, bootService: manifest.endpoints.boot, nfsTarget: manifest.endpoints.nfs }),
       cluster: facts ? { endpoint: facts.endpoint, versions: facts.versions } : spec.cluster.operation,
     });
     return manifest ? { ...result, manifest } : result;
@@ -723,8 +1022,8 @@ const createPlan = async (nodeId, options = {}) => {
 };
 
 /**
- * Builds and signs a new release of the NFS root of a node, as the authority on the provisioning controller of the
- * node, and signs the plan that serves it. It changes no published release.
+ * Builds and signs a new release of the NFS root of a node, as the authority, and signs the plan that brings it to its
+ * NFS target and boot service. It publishes nothing.
  * @param {string} nodeId
  * @param {object} options - The options of {@link createPlan}.
  * @returns {Promise<object>} The plan and the signed manifest.
@@ -733,13 +1032,17 @@ const createPlan = async (nodeId, options = {}) => {
 const buildRootfs = async (nodeId, options = {}) => {
   const made = await createPlan(nodeId, { ...options, build: true });
   const { manifest } = made;
-  logger.info('[commissioning] NFS root release built and signed: start the session, then power on the node', {
+  const { boot, nfs, state } = manifest.endpoints;
+  logger.info('[commissioning] NFS root release built and signed: run the session next', {
     node: manifest.nodeId,
     releaseId: manifest.releaseId,
     manifestDigest: rootfsManifestDigest(manifest),
     image: manifest.image,
     tree: manifest.tree,
     boot: manifest.boot,
+    bootService: boot,
+    nfsTarget: nfs,
+    state,
     plan: made.directory,
     next: `node bin baremetal ${nodeId} --commission`,
   });
@@ -762,7 +1065,7 @@ const deliverPlan = async ({ directory, plan }) => {
   if (isThisNode(controller.nodeName)) return { received: false, directory, planId: plan.planId };
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-plan-'));
   try {
-    const session = (params) => controllerSession({ controller, scratch, ...params });
+    const session = (params) => stageRequest({ node: controller, scratch, ...params });
     const receipt = await sendPlan({ directory, plan, scratch, session });
     logger.info(`[commissioning] the provisioning controller ${controller.nodeName} holds the plan`, receipt);
     return receipt;
@@ -843,27 +1146,9 @@ const buildMedium = async (directory, options = {}) => {
   return medium;
 };
 
-/**
- * Runs the controller stages of a plan on this host, its provisioning controller. It refuses a plan of another
- * controller before it reads MAAS. For an `iso-ram` plan it serves the boot files of an iPXE plan until the run ends;
- * for a `chroot-container` plan it checks and publishes the release of the plan. It removes the stale MAAS
- * discoveries of the machine of the plan, and waits for MAAS to observe it at its management address. A run continues
- * a stopped one from its record.
- * @param {{directory: string, discover?: Function, clear?: Function, serve?: Function, discoveryTimeoutMs?: number}}
- *   params - `discover`: the MAAS discovery of a MAC address of the plan at an address; `clear`: the removal of its
- *   discoveries.
- * @returns {Promise<object>} The record.
- * @memberof UnderpostCommissioning
- */
-const runSession = async ({
-  directory,
-  discoveryTimeoutMs = 30 * 60 * 1000,
-  discover = (machine) => Underpost.baremetal.discoverMachine({ ...machine, timeoutMs: discoveryTimeoutMs }),
-  clear = (macAddresses) => Underpost.baremetal.clearDiscoveries({ macAddresses }),
-  serve = startBootServer,
-}) => {
+/** A plan this host holds as its MAAS provisioning controller, and the key of its authority. */
+const controllerPlanOf = (directory) => {
   const { authorityKey } = verifiedAuthority();
-  const root = commissioningRoot();
   const { plan, digest } = readCommissioningPlan({ directory, authorityKey });
   const self = readNodeIdentity();
   if (self.nodeName !== plan.controller.nodeId)
@@ -871,41 +1156,48 @@ const runSession = async ({
       `this host is ${self.nodeName || '(no node)'}, not ${plan.controller.nodeId}, the controller of the plan`,
     );
   assertNodeCapability({ node: self, capability: 'baremetal-provisioning', operation: 'a commissioning session' });
+  return { plan, digest, authorityKey };
+};
+
+/**
+ * The MAAS discovery of the machine of a plan at its management address. An install takes no earlier discovery. An NFS
+ * root takes the one MAAS holds: the mount of its release proves the boot, and MAAS reports a known address again only
+ * once in 10 minutes.
+ * @param {{plan: object}} params
+ * @returns {Promise<object>} The {@link UnderpostBaremetal.discoverMachine} output.
+ * @memberof UnderpostCommissioning
+ */
+const discoverPlanMachine = ({ plan }) => {
+  const { macAddresses } = plan.spec.hardware;
+  if (plan.workflowType === 'iso-ram') Underpost.baremetal.clearDiscoveries({ macAddresses });
+  return Underpost.baremetal.discoverMachine({ macAddresses, address: plan.network.address });
+};
+
+/** Logs the end of a session with what the operator does next, and gives its record. */
+const sessionResult = ({ plan, directory, record }) => {
+  const { next, reason, action } = recoveryStatus(record);
+  logger.info(`[commissioning] ${plan.nodeId} is ${record.state}: ${reason || action}`, {
+    next: recoveryCommandOf({ plan, record, directory }) || next,
+  });
+  return record;
+};
+
+/**
+ * Runs the controller stages of an install plan on this host, its provisioning controller. It refuses a plan of another
+ * controller before it reads MAAS. It serves the boot files of an iPXE plan until the run ends. It removes the stale
+ * MAAS discoveries of the machine of the plan, and waits for MAAS to observe it at its management address. A run
+ * continues a stopped one from its record.
+ * @param {{directory: string, discover?: Function, serve?: Function}} params - `discover`:
+ *   {@link discoverPlanMachine}.
+ * @returns {Promise<object>} The record.
+ * @memberof UnderpostCommissioning
+ */
+const runSession = async ({ directory, discover = discoverPlanMachine, serve = startBootServer }) => {
+  const root = commissioningRoot();
+  const { plan, digest, authorityKey } = controllerPlanOf(directory);
+  if (plan.workflowType !== 'iso-ram') throw refusal(`${plan.planId} is of an NFS root: the authority drives it`);
   const record = readCommissioningRecord(nodePath.join(directory, PLAN_FILES.record), { ...plan, digest });
-  if (!CONTROLLER_STAGES[plan.workflowType].includes(nextStage(record))) return record;
-  const observe = (macAddresses) => {
-    clear(macAddresses);
-    return discover({ macAddresses, address: plan.network.address });
-  };
-  const report = (done) => {
-    const status = recoveryStatus(done);
-    const enrollNext = status.next === AUTHORITY_STAGES[plan.workflowType][0];
-    logger.info(`[commissioning] ${plan.nodeId} is ${done.state}: ${status.reason || status.action}`, {
-      next: enrollNext ? `node bin baremetal --enroll ${directory}` : status.next,
-    });
-    return done;
-  };
-  if (plan.workflowType === 'chroot-container') {
-    const { token } = commissioningPathsOf({ root, nodeId: plan.nodeId, planId: plan.planId });
-    if (!fs.existsSync(token)) throw refusal(`${directory} has no session token beside it: sign a new plan`);
-    const done = await runNfsRootControllerStages({
-      directory,
-      authorityKey,
-      leaseRoot: root,
-      host: {
-        observe: (manifest) => Underpost.baremetal.observeNfsRoot(manifest),
-        publish: (params) =>
-          Underpost.baremetal.publishNfsRoot({ ...params, directory, token: fs.readFileSync(token, 'utf8').trim() }),
-        connections: (address) => Underpost.baremetal.nfsConnections(address),
-      },
-      discover: (macAddresses) => {
-        logger.info(`[commissioning] ${plan.nodeId}: the release is served: power on the node now`);
-        return observe(macAddresses);
-      },
-      log: (stage) => logger.info(`[commissioning] ${plan.nodeId}: ${stage} passed`),
-    });
-    return report(done);
-  }
+  if (!CONTROLLER_STAGES.includes(nextStage(record))) return record;
   let server = null;
   let httpRoot = '';
   try {
@@ -941,55 +1233,277 @@ const runSession = async ({
       directory,
       authorityKey,
       controllerKey: controllerKeyOf({ root }),
-      discover: observe,
+      discover: () => discover({ plan }),
+      servedAt: server?.servedAt,
       leaseRoot: root,
       log: (stage) => logger.info(`[commissioning] ${plan.nodeId}: ${stage} passed`),
       waiting: (reason) => logger.info(`[commissioning] ${plan.nodeId}: ${reason}`),
     });
-    return report(done);
+    return sessionResult({ plan, directory, record: done });
   } finally {
     await server?.close();
     if (httpRoot) removeScratch(httpRoot);
   }
 };
 
+/** The directory of the working directory that takes the files an operator carries to a node. */
+const ARTIFACTS_DIRECTORY = 'artifacts';
+
+/**
+ * Writes the EEPROM bundle of a node: the configuration of its bootloader, with the scripts that apply and check it from
+ * an SD card. The operator does it one time for a node: a new release changes nothing in it.
+ * @param {{nodeId: string, boot: object, model: string, plan?: {planId: string, digest: string}|null,
+ *   directory?: string}} params - `boot`: the boot section of a signed plan, or of a resolved configuration.
+ * @returns {Promise<object|null>} What the EEPROM holds and where the bundle and its zip are; null for a boot adapter with
+ *   no EEPROM.
+ * @memberof UnderpostCommissioning
+ */
+const prepareEeprom = async ({ nodeId, boot, model, plan = null, directory = ARTIFACTS_DIRECTORY }) => {
+  const { eepromBoard: board } = BOOT_ADAPTERS[boot.adapter];
+  if (!board) return null;
+  const { adapter, service, tftpPrefix, networkMode, staticNetwork } = boot;
+  const bundle = eepromBundleOf({
+    nodeId,
+    adapter,
+    board,
+    model,
+    service,
+    tftpPrefix,
+    networkMode,
+    staticNetwork,
+    plan,
+  });
+  const written = await writeEepromBundle({ directory, bundle });
+  const { network, tftp, config: file } = bundle.manifest;
+  return { ...written, board, network, tftp, configSha256: file.sha256, plan };
+};
+
+/**
+ * `--eeprom-config`: the EEPROM bundle of a node from its newest signed plan, else from its configuration.
+ * @param {string} nodeId
+ * @param {{eepromConfig: string|boolean, baremetalConfig?: string}} options - `eepromConfig`: the parent directory.
+ * @returns {Promise<object>} The {@link prepareEeprom} output.
+ * @memberof UnderpostCommissioning
+ */
+const eepromConfig = async (nodeId, options) => {
+  const newest = plansOf({ root: commissioningRoot(), nodeId }).at(-1);
+  const { config } = resolvedNodeOf(nodeId, options).resolved;
+  let source = { boot: config.boot, model: config.machine.model };
+  if (newest) {
+    const { authorityKey } = verifiedAuthority();
+    const { plan, digest } = readCommissioningPlan({ directory: newest.directory, authorityKey, now: new Date(0) });
+    source = { boot: plan.spec.boot, model: plan.spec.hardware.model, plan: { planId: plan.planId, digest } };
+  } else logger.warn(`[commissioning] ${nodeId} has no signed plan here: the bundle takes its configuration`);
+  if (!source.boot) throw refusal(`${nodeId} installs a disk: it has no EEPROM configuration`);
+  const written = await prepareEeprom({
+    nodeId,
+    ...source,
+    ...(typeof options.eepromConfig === 'string' ? { directory: options.eepromConfig } : {}),
+  });
+  if (!written) throw refusal(`the boot adapter ${source.boot.adapter} has no EEPROM`);
+  console.log(fs.readFileSync(nodePath.join(written.directory, EEPROM_FILES.config), 'utf8'));
+  logger.info(`[commissioning] ${nodeId}: follow ${EEPROM_FILES.readme} of the bundle one time`, written);
+  return written;
+};
+
+/**
+ * The session of an NFS root from this authority, which holds the session token of the plan: each stage is a typed
+ * request to the NFS target, the boot service or the MAAS controller of the plan. The transfer archive goes when the
+ * target verified it.
+ * @param {{directory: string, plan: object, digest: string, token: string, authorityKey: string, root: string,
+ *   scratch: string, nodes?: Function, request?: Function, eeprom?: Function}} params - `digest`: of the plan; `token`: the
+ *   session token; `root`: the commissioning root of this authority; `request`: {@link stageRequest}; `eeprom`:
+ *   {@link prepareEeprom}.
+ * @returns {Promise<object>} The record.
+ * @memberof UnderpostCommissioning
+ */
+const runRemoteRootfs = async ({
+  directory,
+  plan,
+  digest,
+  token,
+  authorityKey,
+  root,
+  scratch,
+  nodes,
+  request = stageRequest,
+  eeprom = prepareEeprom,
+}) => {
+  const { nodeId, planId, spec, rootfs } = plan;
+  const { controller, bootService, nfsTarget } = nfsRootHostsOf(spec, { nodes });
+  const { archive, boot } = rootfsBuildPathsOf({ root, nodeId, releaseId: rootfs.releaseId });
+  const session = (node, action) => (params) => request({ node, action, nodeId, planId, scratch, ...params });
+  const target = session(nfsTarget, 'nfs-root');
+  const service = session(bootService);
+  const maas = session(controller);
+  const planHolders = new Set();
+  /** Sends the plan to a node once in a run. */
+  const sendOnce = async (node, stage, send) => {
+    if (planHolders.has(node.nodeName)) return;
+    await sendPlan({ directory, plan, scratch, session: send, stage });
+    planHolders.add(node.nodeName);
+  };
+  const log = (stage) => logger.info(`[commissioning] ${nodeId}: ${stage} passed`);
+  /** Runs a wait for the node, and shows each request it sends to its boot service. */
+  const whileItBoots = (wait) =>
+    withOutputStatus({
+      label: `waits for ${nodeId}`,
+      state: () => `no boot request of ${nodeId} yet`,
+      everyMs: WAIT_STATUS_MS,
+      work: async (write) => {
+        const stop = new AbortController();
+        const requests = service({
+          stage: 'boot-requests',
+          planId: '',
+          macAddresses: spec.hardware.macAddresses,
+          address: spec.network.address,
+          stream: write,
+          signal: stop.signal,
+          quiet: true,
+        }).catch(({ message }) => {
+          if (!stop.signal.aborted) write('stderr', `[boot] ${bootService.nodeName} shows no requests: ${message}\n`);
+        });
+        try {
+          return await wait();
+        } finally {
+          stop.abort();
+          await requests;
+        }
+      },
+    });
+  return runNfsRootSession({
+    directory,
+    authorityKey,
+    leaseRoot: root,
+    log,
+    hosts: {
+      transfer: async () => {
+        logger.info(
+          `[commissioning] ${nodeId}: sends ${rootfs.releaseId} to ${nfsTarget.nodeName}. After Ctrl-C, the same command sends it again`,
+        );
+        await sendPlan({ directory, plan, scratch, session: target, stage: 'plan' });
+        const evidence = await target({ stage: 'receive', body: fs.existsSync(archive) ? archive : '' });
+        fs.rmSync(archive, { force: true });
+        return evidence;
+      },
+      reservation: async () => {
+        const { problems } = await maas({
+          stage: 'network',
+          planId: '',
+          macAddresses: [spec.network.macAddress],
+          address: spec.network.address,
+          networkMode: spec.boot.networkMode,
+        });
+        return problems;
+      },
+      exportRelease: () => {
+        const file = nodePath.join(scratch, 'session.token');
+        fs.writeFileSync(file, token, { mode: 0o600 });
+        const tokenSha256 = crypto.createHash('sha256').update(token).digest('hex');
+        return target({ stage: 'export', tokenSha256, body: file }).finally(() => fs.rmSync(file, { force: true }));
+      },
+      publish: async () => {
+        await sendOnce(bootService, 'receive', service);
+        const files = Object.keys(TFTP_FILES).map((name) => nodePath.join(boot, BOOT_ARTIFACTS[name]));
+        return service({ stage: 'boot-publish', body: files });
+      },
+      eeprom: async () => {
+        const evidence = await eeprom({
+          nodeId,
+          boot: spec.boot,
+          model: spec.hardware.model,
+          plan: { planId, digest },
+        });
+        if (!evidence) return { skipped: `the boot adapter ${spec.boot.adapter} has no EEPROM` };
+        logger.info(
+          `[commissioning] ${nodeId}: ${evidence.changed ? 'apply this EEPROM bundle one time, before the node boots' : 'the EEPROM configuration did not change'}`,
+          { bundle: evidence.directory, archive: evidence.archive, configSha256: evidence.configSha256 },
+        );
+        return { evidence };
+      },
+      discover: async () => {
+        await sendOnce(controller, 'receive', maas);
+        logger.info(`[commissioning] ${nodeId}: the release is served: power on the node now`);
+        return whileItBoots(() => maas({ stage: 'discover', quiet: true }));
+      },
+      mounted: async () => {
+        const { firmware } = await service({ stage: 'boot-activate', planId: '', releaseId: rootfs.releaseId });
+        if (firmware?.changed.length)
+          logger.info(
+            `[commissioning] ${nodeId}: ${bootService.nodeName} now serves the pinned firmware to it`,
+            firmware,
+          );
+        logger.info(
+          `[commissioning] ${nodeId}: waits for the mount of ${rootfs.releaseId}. Turn the node off and on if it did not boot`,
+        );
+        return whileItBoots(() => target({ stage: 'mounted', quiet: true }));
+      },
+    },
+  });
+};
+
 /**
  * Starts the commissioning session of the newest plan of a node, or of `plan`, from the workstation of the
- * operator: on this host when it is the provisioning controller of the plan, else through the `commission` action of
- * that controller, whose output streams here. The record of the controller comes back into the plan directory.
+ * operator. For an install: on this host when it is the provisioning controller of the plan, else through the
+ * `commission` action of that controller, whose output streams here, and whose record comes back into the plan
+ * directory. For an NFS root: {@link runRemoteRootfs}.
  * @param {string} nodeId
  * @param {{plan?: string}} [options]
  * @returns {Promise<object>} The record.
  * @memberof UnderpostCommissioning
  */
-const commission = async (nodeId, options = {}) => {
+const commission = (nodeId, options = {}) => singleSession(() => driveSession(nodeId, options));
+
+/** Runs the one commissioning session of this host: a second one is refused, also for another node. */
+const singleSession = (work) =>
+  withHostLock(
+    {
+      name: hostLockName('commission', commissioningRoot()),
+      label: 'this host runs one commissioning session at a time',
+      wait: false,
+    },
+    work,
+  );
+
+/** Refuses a plan of another MAC than the node document has: its boot files are of another machine. */
+const assertPlanMachine = ({ planId, nodeId, workflowType, spec }, node) => {
+  const signed = spec.hardware.macAddresses.join(', ');
+  const declared = (node.provisioning?.machine?.macAddresses ?? []).join(', ');
+  if (signed !== declared)
+    throw refusal(
+      `${planId} is for the MAC ${signed}, and the node document of ${nodeId} has ${declared || 'none'}: make a new ` +
+        `plan with ${workflowType === 'iso-ram' ? '--ipxe-build-iso' : '--nfs-build'}`,
+    );
+};
+
+const driveSession = async (nodeId, options) => {
   const { authorityKey } = verifiedAuthority();
   const root = commissioningRoot();
   const directory = options.plan || receivedPlanOf({ root, nodeId, authorityKey });
   const { plan, digest } = readCommissioningPlan({ directory, authorityKey });
   if (plan.nodeId !== nodeId) throw refusal(`the plan is for ${plan.nodeId}, not ${nodeId}`);
+  assertPlanMachine(plan, readNodeConfig(nodeId));
   const controller = controllerNodeOf(plan.controller.nodeId);
-  if (isThisNode(controller.nodeName)) return runSession({ directory });
-  if (plan.workflowType === 'chroot-container')
-    throw refusal(`${controller.nodeName} serves the NFS root of ${plan.nodeId}: run --commission there`);
+  if (plan.workflowType === 'iso-ram' && isThisNode(controller.nodeName)) return runSession({ directory });
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-session-'));
   try {
-    const session = (params) => controllerSession({ controller, scratch, ...params });
+    if (plan.workflowType === 'chroot-container') {
+      const { token } = sessionOf(directory);
+      const record = await runRemoteRootfs({ directory, plan, digest, token, authorityKey, root, scratch });
+      return sessionResult({ plan, directory, record });
+    }
+    const session = (params) => stageRequest({ node: controller, scratch, ...params });
     logger.info(`[commissioning] ${plan.nodeId}: the session runs on ${controller.nodeName}`, { planId: plan.planId });
     await session({ stage: 'start', nodeId: plan.nodeId, planId: plan.planId, stream: true });
     const record = await syncControllerRecord({ directory, plan, digest, scratch, session });
-    const status = recoveryStatus(record);
-    logger.info(`[commissioning] ${plan.nodeId} is ${record.state}: ${status.reason || status.action}`, {
-      next: status.next === 'first-boot-verified' ? `node bin baremetal --enroll ${directory}` : status.next,
-    });
-    return record;
+    return sessionResult({ plan, directory, record });
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 };
 
 /**
- * One `start` or `network` request of the `commission` executor action, on the provisioning controller.
+ * One stage of {@link CLI_STAGES}: `service` on an NFS target, each other one on the provisioning controller.
  * @param {{args: object}} params
  * @returns {Promise<object>} The answer.
  * @memberof UnderpostCommissioning
@@ -1004,11 +1518,28 @@ const controllerAction = async ({ args }) => {
       network: readDeploymentConfig().network,
       macAddress: args.macAddresses[0],
       address: args.address,
-      firmwareBoot: args.firmwareBoot === true,
+      networkMode: args.networkMode,
     });
   }
+  if (args.stage === 'service') return Underpost.baremetal.setupNfsTarget();
+  if (args.stage === 'vm-host-register')
+    return Underpost.baremetal.registerVmHost({
+      name: args.nodeId,
+      address: args.address,
+      subnet: readDeploymentConfig().network.subnet,
+      vms: args.vms,
+    });
+  if (args.stage.startsWith('vm-host-'))
+    return Underpost.baremetal.vmHostState({ address: args.address, refresh: args.stage === 'vm-host-refresh' });
+  if (args.stage.startsWith('inventory-'))
+    return Underpost.baremetal.convergeInventory({
+      nodeId: args.nodeId,
+      machine: args.machine,
+      apply: args.stage === 'inventory-apply',
+    });
   const directory = commissioningPathsOf({ root: commissioningRoot(), nodeId: args.nodeId, planId: args.planId }).plan;
-  const record = await runSession({ directory });
+  if (args.stage === 'discover') return discoverPlanMachine(controllerPlanOf(directory));
+  const record = await singleSession(() => runSession({ directory }));
   return { state: record.state, next: nextStage(record) };
 };
 
@@ -1016,14 +1547,14 @@ const controllerAction = async ({ args }) => {
  * Takes the record of the MAAS controller node into a plan directory of the authority when the controller stages
  * continue the record held here.
  * @param {{directory: string, plan: object, digest: string, scratch: string, session: Function}} params - `session`:
- *   a {@link controllerSession} of the controller of the plan.
+ *   a {@link stageRequest} of the controller of the plan.
  * @returns {Promise<object>} The record.
  * @memberof UnderpostCommissioning
  */
 const syncControllerRecord = async ({ directory, plan, digest, scratch, session }) => {
   const file = nodePath.join(directory, PLAN_FILES.record);
   const local = readCommissioningRecord(file, { ...plan, digest });
-  if (!CONTROLLER_STAGES[plan.workflowType].includes(nextStage(local))) return local;
+  if (!CONTROLLER_STAGES.includes(nextStage(local))) return local;
   const { record } = await session({ stage: 'record', nodeId: plan.nodeId, planId: plan.planId, scratch });
   const copy = nodePath.join(scratch, PLAN_FILES.record);
   writeCommissioningRecord(copy, record);
@@ -1035,9 +1566,9 @@ const syncControllerRecord = async ({ directory, plan, digest, scratch, session 
 };
 
 /**
- * Puts a node in service: its document leaves commissioning, then its control plane gives a worker its role. A cluster
- * node that the event dispatcher cannot repair is refused: it would stop each sync of the control node. The role
- * is for display, so a refusal is a warning: the next `--enroll` asks again.
+ * Puts a node in service: its control plane gives a worker its role and lets workloads on it, then its document
+ * leaves commissioning. A cluster node that the event dispatcher cannot repair is refused: it would stop each sync of
+ * the control node. A refusal leaves the node closed for workloads, and the next `--enroll` asks again.
  * @param {{nodeId: string, spec: object, policy: object, cluster: object, write?: Function}} params - `cluster`:
  *   {@link clusterOperationsOf}; `write` takes the node out of commissioning in its document.
  * @returns {Promise<void>}
@@ -1050,21 +1581,90 @@ const putInService = async ({
   cluster,
   write = () => writeNodeIdentity({ ...readNodeConfig(nodeId), lifecycle: '' }),
 }) => {
-  const problems = spec.cluster.operation.startsWith('join-')
-    ? Underpost.event.bindingProblems({ policy, nodeId })
-    : [];
+  const { operation, controlPlane: via, kubernetesNodeName: nodeName, fingerprint: clusterFingerprint } = spec.cluster;
+  const problems = operation.startsWith('join-') ? Underpost.event.bindingProblems({ policy, nodeId }) : [];
   if (problems.length)
     throw refusal(`${nodeId} is ready, but the fleet cannot take it in service: ${problems.join('; ')}`);
+  if (operation === 'join-worker') {
+    try {
+      await cluster.assignRole({ via, nodeName, clusterFingerprint });
+    } catch (error) {
+      throw refusal(
+        `${nodeId} is ready, but ${via} did not open it for workloads: run --enroll again. The reason: ${error.message}`,
+      );
+    }
+    logger.info(`[commissioning] ${nodeId}: ${via} gave it the role worker and opened it for workloads`);
+  }
   write();
-  const { operation, controlPlane: via, kubernetesNodeName: nodeName, fingerprint: clusterFingerprint } = spec.cluster;
-  if (operation !== 'join-worker') return;
-  try {
-    await cluster.assignRole({ via, nodeName, clusterFingerprint });
-    logger.info(`[commissioning] ${nodeId}: ${via} gave it the role worker`);
-  } catch (error) {
-    logger.warn(
-      `[commissioning] ${nodeId} has no role yet: sync ${via}, then run --enroll again. The reason: ${error.message}`,
+};
+
+/**
+ * Makes the release of a ready plan the active one on its NFS target. The release before it stays for a rollback.
+ * @param {{plan: object, scratch: string, nodes?: Function, request?: Function}} params
+ * @returns {Promise<object>} The releases of the node on the target.
+ * @memberof UnderpostCommissioning
+ */
+const settleRootfs = async ({ plan, scratch, nodes, request = stageRequest }) => {
+  const { nfsTarget: node } = nfsRootHostsOf(plan.spec, { nodes });
+  const { nodeId, planId } = plan;
+  const settled = await request({ node, action: 'nfs-root', stage: 'settle', nodeId, planId, scratch });
+  logger.info(`[commissioning] ${nodeId}: ${node.nodeName} holds ${settled.active} as its active release`, {
+    previous: settled.previous,
+    removed: settled.removed,
+  });
+  return settled;
+};
+
+/**
+ * Brings a node back to a retained release: its NFS target exports the release again, then the boot service boots it.
+ * It changes no file of a release and nothing of the state, and restarts nothing. A second run changes nothing.
+ * @param {{nodeId: string, config: object, releaseId: string, scratch: string, nodes?: Function,
+ *   request?: Function}} params - `config`: the resolved configuration of the node; `request`: {@link stageRequest}.
+ * @returns {Promise<{target: object, boot: object, mounted: string[]}>} `mounted`: the releases the node runs now.
+ * @memberof UnderpostCommissioning
+ */
+const restoreRootfs = async ({ nodeId, config, releaseId, scratch, nodes, request = stageRequest }) => {
+  const { bootService, nfsTarget } = nfsRootHostsOf(config, { nodes });
+  const session = (params) => request({ scratch, nodeId, ...params });
+  const { network, rootfs } = config;
+  const held = await session({
+    node: nfsTarget,
+    ...targetStatusRequestOf({ identity: { nodeId }, network, rootfs }),
+  });
+  const { planId } = held.releases[releaseId] ?? {};
+  if (!planId)
+    throw refusal(
+      `${nfsTarget.nodeName} holds no release ${releaseId} of ${nodeId}: it holds ` +
+        `${Object.keys(held.releases).join(', ') || 'none'}`,
     );
+  const target = await session({ node: nfsTarget, action: 'nfs-root', stage: 'restore', planId });
+  const boot = await session({ node: bootService, stage: 'boot-activate', releaseId });
+  return { target, boot, mounted: held.mounted.releases };
+};
+
+/**
+ * `--nfs-rollback`: {@link restoreRootfs} as the authority. The operator restarts the node after it.
+ * @param {string} nodeId
+ * @param {{nfsRollback: string, baremetalConfig?: string}} options - `nfsRollback`: the release id.
+ * @returns {Promise<object>} The state of the NFS target and of the boot service.
+ * @memberof UnderpostCommissioning
+ */
+const rollbackRootfs = async (nodeId, options) => {
+  const { context } = verifiedAuthority();
+  requireAuthority(context);
+  const releaseId = `${options.nfsRollback}`;
+  const { config } = resolvedNodeOf(nodeId, options).resolved;
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-rollback-'));
+  try {
+    const restored = await restoreRootfs({ nodeId, config, releaseId, scratch });
+    logger.info(`[commissioning] ${nodeId} boots ${releaseId} at its next start: restart the node now`, {
+      nfsTarget: restored.target.target,
+      bootService: restored.boot.service,
+      mounted: restored.mounted,
+    });
+    return restored;
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 };
 
@@ -1078,28 +1678,65 @@ const putInService = async ({
 const syncInventory = async (nodeId) => {
   logger.info(`[commissioning] ${nodeId}: comparing its MAAS record with its lifecycle`);
   try {
-    const { problems, machine } = await Underpost.baremetal.reconcileNode(nodeId, { apply: true });
+    const { problems, machine } = await withFleetDeclaration(() =>
+      Underpost.baremetal.reconcileNode(nodeId, { apply: true }),
+    );
     if (problems.length) throw new Error(problems.join('; '));
     logger.info(`[commissioning] ${nodeId}: MAAS holds it as ${machine.status} (${machine.systemId})`);
   } catch (error) {
     logger.warn(
-      `[commissioning] ${nodeId}: its MAAS record is not converged. On the MAAS controller, run: node bin baremetal ` +
-        `${nodeId} --maas-reconcile --apply. The reason: ${error.message}`,
+      `[commissioning] ${nodeId}: its MAAS record is not converged. Run: node bin baremetal ${nodeId} ` +
+        `--maas-reconcile --apply. The reason: ${error.message}`,
     );
   }
 };
 
+/** Why an NFS-root node does not answer: the reason its state script left on its NFS target, else what to do. */
+const stateFailureOf = async ({ spec, scratch }) => {
+  const { nfsTarget } = nfsRootHostsOf(spec);
+  const { stateFailure } = await stageRequest({ node: nfsTarget, scratch, ...targetStatusRequestOf(spec) });
+  return stateFailure || 'it starts now, or it has no power';
+};
+
 /**
- * Enrolls the node of a plan directory, as the authority. It takes the record of the controller stages
+ * The plan directory an option names, or the newest plan of a node when the option has no value.
+ * @param {string} nodeId
+ * @param {string|boolean} value - The option value.
+ * @returns {string}
+ * @memberof UnderpostCommissioning
+ */
+const planDirectoryOf = (nodeId, value) => {
+  if (typeof value === 'string') return value;
+  if (!nodeId) throw refusal('name a node or a plan directory');
+  const newest = plansOf({ root: commissioningRoot(), nodeId }).at(-1);
+  if (!newest) throw refusal(`${nodeId} has no plan here: build one with --nfs-build or --ipxe-build-iso`);
+  return newest.directory;
+};
+
+/**
+ * Enrolls the node of a plan directory, as the authority. For an install, it takes the record of the controller stages
  * from the MAAS controller node first. With `approveHubChange`, it writes the WireGuard key the node made to its peer
- * in `conf.wireguard.json`. Each run continues from the record and the live state of the node.
+ * in `conf.wireguard.json`. Each run continues from the record and the live state of the node. One run at a time enrolls a
+ * node: the node ends what an earlier run left there.
  * @param {string} directory - The plan directory.
  * @param {object} options - `masterKey`, `approveHubChange` and the source pins of {@link sourceSetOf}: `sources-synced` checks that the node holds that pair, the pair of
  *   the last fleet sync by default.
  * @returns {Promise<{record: object, waiting: string}>}
  * @memberof UnderpostCommissioning
  */
-const enroll = async (directory, options = {}) => {
+const enroll = (directory, options = {}) =>
+  withHostLock(
+    {
+      // The directory of a node holds its plans.
+      name: hostLockName('enroll', nodePath.dirname(nodePath.resolve(directory))),
+      label: 'one enrollment of a node runs at a time',
+      wait: false,
+    },
+    () => runEnrollment(directory, options),
+  );
+
+/** The enrollment of {@link enroll}, under its lock. */
+const runEnrollment = async (directory, options) => {
   const { context, authorityKey } = verifiedAuthority();
   requireAuthority(context);
   const { plan, digest } = readCommissioningPlan({ directory, authorityKey, now: new Date(0) });
@@ -1108,16 +1745,13 @@ const enroll = async (directory, options = {}) => {
   const paths = commissioningPathsOf({ root: commissioningRoot(), nodeId, planId: plan.planId });
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-enroll-'));
   const cluster = clusterOperationsOf({ plan, scratch });
+  const hypervisor = spec.identity.role === 'hypervisor';
   try {
-    const controller = controllerNodeOf(plan.controller.nodeId);
-    if (!isThisNode(controller.nodeName))
-      await syncControllerRecord({
-        directory,
-        plan,
-        digest,
-        scratch,
-        session: (params) => controllerSession({ controller, scratch, ...params }),
-      });
+    if (plan.workflowType === 'iso-ram') {
+      const controller = controllerNodeOf(plan.controller.nodeId);
+      const session = (params) => stageRequest({ node: controller, scratch, ...params });
+      if (!isThisNode(controller.nodeName)) await syncControllerRecord({ directory, plan, digest, scratch, session });
+    }
     const result = await runAuthorityStages({
       directory,
       authorityKey,
@@ -1126,20 +1760,28 @@ const enroll = async (directory, options = {}) => {
       bootTokenFile: paths.token,
       pinHostKeys: (sshHostKeys) => writeNodeIdentity({ ...readNodeConfig(nodeId), sshHostKeys }),
       markInService: async () => {
+        // The topology of a hypervisor puts it in service.
+        if (hypervisor) return;
         await putInService({ nodeId, spec, policy: context.verified.policy, cluster });
+        if (plan.workflowType === 'chroot-container') await settleRootfs({ plan, scratch });
         await syncInventory(nodeId);
       },
+      ...(plan.workflowType === 'chroot-container'
+        ? { stateFailure: async () => stateFailureOf({ spec, scratch }) }
+        : {}),
       executorStatus: () => requestStatus({ connection: rootConnectionOf({ nodeId, scratch }) }),
       bundles: () => sourceBundles({ set: spec.sources }),
       peerWireguardKey: peer?.publicKey ?? '',
       registerPeer: options.approveHubChange
         ? (publicKey) =>
-            Underpost.wireguard.peerAdd({
-              peerAdd: spec.wireguard.peerId,
-              hubHost: spec.wireguard.hubHost,
-              publicKey,
-              buildConf: true,
-            })
+            withFleetDeclaration(() =>
+              Underpost.wireguard.peerAdd({
+                peerAdd: spec.wireguard.peerId,
+                hubHost: spec.wireguard.hubHost,
+                publicKey,
+                buildConf: true,
+              }),
+            )
         : null,
       expectedPair: () => {
         const { engine, enginePrivate, policy } = sourceSetOf(options);
@@ -1154,6 +1796,8 @@ const enroll = async (directory, options = {}) => {
       logger.info(
         `[commissioning] ${nodeId} is ready without cluster: it stays in commissioning; report.json holds the report`,
       );
+    else if (hypervisor)
+      logger.info(`[commissioning] ${nodeId}: its operating system is ready, and its topology comes next`);
     else
       logger.info(
         `[commissioning] ${nodeId} is ready and in service: report.json holds the signed final report. Commit and ` +
@@ -1188,7 +1832,7 @@ const unenroll = async (directory) => {
     logger.info(
       `[commissioning] ${nodeId} ${result.removed ? 'left the cluster' : 'was no member of the cluster'}: its ` +
         `kubeadm state is reset. Commit and push engine-private, so that the fleet leaves the node out. Join it ` +
-        `again with: node bin baremetal --enroll ${directory}`,
+        `again with: node bin baremetal ${nodeId} --enroll ${directory}`,
     );
     return result;
   } finally {
@@ -1203,58 +1847,149 @@ const printControllerKey = () => {
   return publicKey;
 };
 
+/** The NFS root part of a status: its hosts, the evidence of each one, and the releases they hold now. */
+const rootfsStatusOf = async ({ plan, manifest, record, nodes, request = stageRequest }) => {
+  const { releaseId, endpoints } = manifest;
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-status-'));
+  // A host that does not answer is part of the status, never a reason to give none.
+  const live = async (read) => {
+    try {
+      return await read();
+    } catch (error) {
+      return { unreachable: error.message };
+    }
+  };
+  try {
+    const hosts = (name) => nfsRootHostsOf(plan.spec, { nodes })[name];
+    return {
+      releaseId,
+      manifestDigest: rootfsManifestDigest(manifest),
+      nfsTarget: endpoints.nfs,
+      bootService: endpoints.boot,
+      state: endpoints.state,
+      evidence: {
+        transfer: stageEvidence(record, 'rootfs-verified') ?? null,
+        export: stageEvidence(record, 'nfs-exported') ?? null,
+        boot: stageEvidence(record, 'tftp-published') ?? null,
+        eeprom: stageEvidence(record, 'eeprom-config-prepared') ?? null,
+        mount: stageEvidence(record, 'nfs-root-mounted') ?? null,
+      },
+      live: {
+        nfsTarget: await live(() =>
+          request({ node: hosts('nfsTarget'), scratch, ...targetStatusRequestOf(plan.spec) }),
+        ),
+        bootService: await live(() =>
+          request({ node: hosts('bootService'), scratch, ...bootStatusRequestOf(plan.spec) }),
+        ),
+      },
+    };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
 /**
- * Prints the recovery status of the record of a plan directory: the last complete stage, whether a disk write began,
- * and what the operator does next.
- * @param {string} directory
- * @returns {object}
+ * The command that repeats or continues the stage a record waits for; empty for a ready or a stopped record. It names the
+ * plan only when the node has a newer one.
+ */
+const recoveryCommandOf = ({ plan, record, directory }) => {
+  const stage = nextStage(record);
+  if (record.state === 'recovery-required' || !stage) return '';
+  const newest = plansOf({ root: commissioningRoot(), nodeId: plan.nodeId }).at(-1)?.planId ?? plan.planId;
+  const older = newest !== plan.planId;
+  const command = `node bin baremetal ${plan.nodeId}`;
+  if (AUTHORITY_STAGES[plan.workflowType].includes(stage)) return `${command} --enroll${older ? ` ${directory}` : ''}`;
+  return `${command} --commission${older ? ` --plan ${directory}` : ''}`;
+};
+
+/**
+ * The recovery status of the record of a plan directory: the last complete stage, the host that owns the next one,
+ * whether a disk write began, and the command that continues. For an NFS root also its NFS target, its boot service,
+ * the evidence of each one and the releases they hold now.
+ * @param {{directory: string, authorityKey: string, nodes?: Function, request?: Function}} params
+ * @returns {Promise<object>}
  * @memberof UnderpostCommissioning
  */
-const status = (directory) => {
-  const { authorityKey } = verifiedAuthority();
+const commissioningStatusOf = async ({ directory, authorityKey, nodes, request }) => {
   // An expired plan still has a status: only its signature and digests are checked here.
   const { plan, digest, artifacts } = readCommissioningPlan({ directory, authorityKey, now: new Date(0) });
   const record = readCommissioningRecord(nodePath.join(directory, PLAN_FILES.record), { ...plan, digest });
-  const answer = {
+  return {
     planId: plan.planId,
     nodeId: plan.nodeId,
     workflowType: plan.workflowType,
     planDigest: digest,
     artifacts: plan.artifacts,
     artifactsPresent: Object.keys(artifacts).filter((name) => artifacts[name]),
-    ...(plan.workflowType === 'iso-ram' ? { storage: plan.spec.storage } : { rootfs: plan.rootfs }),
+    ...(plan.workflowType === 'iso-ram'
+      ? { storage: plan.spec.storage }
+      : { rootfs: await rootfsStatusOf({ plan, manifest: JSON.parse(artifacts.rootfs), record, nodes, request }) }),
     ...recoveryStatus(record),
+    command: recoveryCommandOf({ plan, record, directory }),
   };
+};
+
+/**
+ * `--commissioning-status`: prints {@link commissioningStatusOf} of a plan directory.
+ * @param {string} directory
+ * @returns {Promise<object>}
+ * @memberof UnderpostCommissioning
+ */
+const status = async (directory) => {
+  const { authorityKey } = verifiedAuthority();
+  const answer = await commissioningStatusOf({ directory, authorityKey });
   console.log(JSON.stringify(answer, null, 2));
   return answer;
 };
 
 export {
-  consoleAccountOf,
+  bootStatusRequestOf,
+  assertInstaller,
+  assertPlanMachine,
+  consoleLoginsOf,
   buildBoot,
   buildMedium,
   buildRootfs,
   clusterOperationsOf,
   clusterPreflight,
   commission,
+  commissioningStatusOf,
   controllerAction,
   controllerNodeOf,
-  controllerSession,
   createPlan,
+  discoverPlanMachine,
+  eepromConfig,
   enroll,
   grantProblems,
+  hostStage,
   newPasswordHash,
+  nfsRootHostsOf,
+  nfsRootPreflight,
+  provisioningFleetOf,
   resolvedNodeOf,
+  restoreRootfs,
+  rollbackRootfs,
   partyProblems,
+  planDirectoryOf,
+  prepareEeprom,
   printControllerKey,
   putInService,
+  readDiagnostic,
   rootConnectionOf,
+  runRemoteRootfs,
   runSession,
   sameCatalog,
+  settleRootfs,
+  signedReleaseOf,
   sourceSetOf,
   sendPlan,
+  requireAuthority,
+  stageRequest,
   status,
+  storageArgsOf,
   syncInventory,
   syncControllerRecord,
+  targetStatusRequestOf,
   unenroll,
+  verifiedAuthority,
 };

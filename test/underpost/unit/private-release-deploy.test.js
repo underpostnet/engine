@@ -67,8 +67,9 @@ describe('the arguments of a private release deploy', () => {
 describe('the images of a private release', () => {
   it('builds the engine image alone for a deploy with no conf.instances.json', async () => {
     const components = await componentsOf('dd-fixture-no-instances', []);
-    expect(components.map(({ component, source }) => ({ component, source }))).toEqual([
-      { component: 'engine', source: 'workload' },
+    // The published configuration is an input of the build: the image holds the client.
+    expect(components.map(({ component, source, with: carried }) => ({ component, source, carried }))).toEqual([
+      { component: 'engine', source: 'workload', carried: ['workloadConfig'] },
     ]);
     await expect(componentsOf('dd-fixture-no-instances', ['mmo-server'])).rejects.toThrow(
       'dd-fixture-no-instances declares no instance family mmo-server',

@@ -185,26 +185,6 @@ describe('the immutable configuration of a deployment', () => {
     expect(git(remote, 'rev-parse', 'main')).to.equal(before);
   });
 
-  it('refuses a bundle for an image that holds its client, before it fetches', () => {
-    const fetch = () => {
-      throw new Error('fetched');
-    };
-    expect(() =>
-      materializeConfiguration({
-        deployId: 'dd-x',
-        env: 'production',
-        namespace: 'apps',
-        config: { repository: SLUG, url: 'unused', commit: 'a'.repeat(40) },
-        engine: { root: 'unused', commit: 'b'.repeat(40) },
-        bundle: `v1-abc/client-1@sha256:${'d'.repeat(64)}`,
-        client: 'image',
-        scratch: 'unused',
-        secrets: {},
-        fetch,
-      }),
-    ).to.throw('The image of dd-x holds its client: record no bundle');
-  });
-
   it('materializes the configuration at an exact commit into immutable objects, by stdin only', async () => {
     await publishWorkloadConfig('dd-x', { owner: OWNER, metadata: live() });
     const created = [];
@@ -233,14 +213,12 @@ describe('the immutable configuration of a deployment', () => {
           ? { 'conf__dd-x__.env.production': `DB_PASSWORD=${SECRET_VALUE}\n` }
           : { 'conf__dd-x__.env.production': `JWT_SECRET=${SECRET_VALUE}\n` },
     };
-    const bundle = `v1-abc/client-1@sha256:${'d'.repeat(64)}`;
     const section = materializeConfiguration({
       deployId: 'dd-x',
       env: 'production',
       namespace: 'apps',
       config: { repository: SLUG, url: remote, commit: git(remote, 'rev-parse', 'main') },
       engine: { root: enginePrivate, commit: git(enginePrivate, 'rev-parse', 'HEAD') },
-      bundle,
       releaseNamespace: 'releases',
       scratch: nodePath.join(root, 'scratch'),
       secrets,
@@ -256,7 +234,6 @@ describe('the immutable configuration of a deployment', () => {
     expect(section.configMap.uid).to.equal('uid-ConfigMap');
     expect(section.secret).to.include({ uid: 'uid-Secret', revision: 'e'.repeat(40), store: 'sops' });
     expect(section.secret.recipients).to.deep.equal({ path: 'secrets/.sops.yaml', revision: 'f'.repeat(40) });
-    expect(section.files.map(({ path }) => path)).to.include('conf/dd-x/client-bundle.json');
     expect(created.map(({ manifest }) => [manifest.kind, manifest.metadata.name, manifest.immutable])).to.deep.equal([
       ['Secret', `dd-x-production-env-${'e'.repeat(16)}`, true],
       ['ConfigMap', section.configMap.name, true],

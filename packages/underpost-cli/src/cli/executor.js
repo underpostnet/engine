@@ -14,8 +14,9 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { headRevision, remoteUrlFactory, runGit } from '@underpostnet/runtime/git';
+import { routeLogsToStderr } from '@underpostnet/runtime/logging';
 import { runCommand, runCommandSync } from '../server/runtime/process.js';
-import { authPaths } from '../server/auth/auth-paths.js';
+import { EXECUTOR_SEARCH_PATH, authPaths } from '../server/auth/auth-paths.js';
 import {
   DELEGATION_TTL_MS,
   appendDecision,
@@ -45,13 +46,13 @@ import {
 import { instanceTargetsOf } from '../server/release/deployment-target.js';
 import { receiveImage } from '../server/release/image-import.js';
 import {
+  CORE_INSTALL_SCRIPT,
   activateCoreEnvironment,
   sealCoreEnvironment,
   stageCoreEnvironment,
 } from '../server/release/core-environment.js';
-import { acquireHostLock, hostLockName } from '../server/runtime/host-lock.js';
-import { commissionSession } from '../server/provisioning/commissioning-controller.js';
-import { commissioningRoot } from '../server/provisioning/commissioning-plan.js';
+import { readBody } from '../server/auth/request-body.js';
+import { acquireHostLock, hostLockName, withHostLock } from '../server/runtime/host-lock.js';
 import { fetchFromBundle, receiveSourceBundles } from '../server/git/source-bundle.js';
 import { readEdgeContext, readNodeIdentity } from './wireguard.js';
 import { UNDERPOST_EDGE } from '@underpostnet/runtime/edge';
@@ -67,6 +68,10 @@ import {
 import { lifecycleAction } from '../server/cluster/lifecycle-node.js';
 
 const refusal = (message, code = 3) => Object.assign(new Error(`[executor] ${message}`), { expected: true, code });
+
+/** The text of an error that is no refusal: its stack, then the last output of the command that failed. */
+const failureText = (error) =>
+  [`[executor] ${error.stack || error}`, `${error.stderr ?? ''}`.trim().slice(-300)].filter(Boolean).join('\n');
 
 /** The longest request line the executor reads. */
 const REQUEST_LIMIT = 1024 * 1024;
@@ -108,23 +113,36 @@ const readRequest = (input) => {
 
 /** The environment of a program the executor starts: fixed values and the delegation of the request. */
 const childEnv = (requestId) => ({
-  PATH: `${nodePath.dirname(process.execPath)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+  PATH: `${nodePath.dirname(process.execPath)}:${EXECUTOR_SEARCH_PATH}`,
   HOME: os.userInfo().homedir,
   LANG: 'C.UTF-8',
   ...(requestId ? { UNDERPOST_AUTH_REQUEST: requestId } : {}),
 });
 
-/** Starts a program with an argument vector through the process boundary; its output is the output of the request. */
-const startProgram = async ({ command, args, cwd, env }) => {
+/** The most bytes the stdin of a CLI invocation takes. */
+const STDIN_LIMIT = 4 * 1024;
+
+/**
+ * Starts a program with an argument vector through the process boundary; its output is the output of the request, and
+ * `input` is its stdin.
+ */
+const startProgram = async ({ command, args, cwd, env, input }) => {
   try {
-    await runCommand(command, args, { cwd, env, inherit: true, disableLog: true });
+    await runCommand(command, args, { cwd, env, input, inherit: true, disableLog: true });
   } catch (error) {
     throw refusal(`${command} ${args[0] ?? ''} failed: ${error.message}`, 1);
   }
 };
 
-/** The WireGuard key, latest handshake, addresses and peers of this node; empty fields when its tunnel is down. */
+/**
+ * The WireGuard key, latest handshake, addresses and peers of this node; empty fields when its tunnel is down. The key of
+ * a tunnel that is down is the one of its key file.
+ */
 const wireguardOf = (run = runCommandSync) => {
+  const publicKeyFile = (name) => {
+    const file = nodePath.join(UNDERPOST_EDGE.wireguardDir, `${name}.pub`);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
+  };
   let name = UNDERPOST_EDGE.interfaceName;
   try {
     name = readEdgeContext().interfaceName || name;
@@ -155,7 +173,7 @@ const wireguardOf = (run = runCommandSync) => {
   }
   return {
     interface: name,
-    publicKey: read(['public-key']) || null,
+    publicKey: read(['public-key']) || publicKeyFile(name) || null,
     latestHandshake: latest ? new Date(latest * 1000).toISOString() : null,
     addresses,
     peers: read(['allowed-ips'])
@@ -279,13 +297,18 @@ const deploymentSet = async ({ args, body, requestId, engineRoot, paths, start, 
     const stage = await stageCoreEnvironment({
       engineRoot,
       commits,
-      active: activeSetOf(paths)?.environment,
-      env: childEnv(),
-      install: (root) => start({ command: 'npm', args: ['ci', '--no-audit', '--no-fund'], cwd: root, env: childEnv() }),
+      install: (root) =>
+        start({
+          command: 'bash',
+          args: [nodePath.join(engineRoot, CORE_INSTALL_SCRIPT), engineRoot, root],
+          cwd: root,
+          env: childEnv(),
+        }),
     });
     try {
       checkStagedPair({ root: stage.root, args });
-      const environment = sealCoreEnvironment({ stage, commits, catalog: args.catalog, policy: args.policy });
+      const { catalog, policy } = args;
+      const environment = sealCoreEnvironment({ stage, commits, catalog, policy, env: childEnv() });
       activateCoreEnvironment({
         engineRoot,
         stage,
@@ -456,17 +479,23 @@ const runExecutor = async ({
 
     if (request.action === 'confirm') {
       write.stdout(`${JSON.stringify(confirmPolicyState({ verified, policy: args.policy, now }))}\n`);
-    } else if (request.action === 'commission') {
-      // The session start and the MAAS address check run the controller code of the CLI; it loads on demand.
-      const answer = ['start', 'network'].includes(args.stage)
-        ? await (await import('./commissioning.js')).controllerAction({ args })
-        : await commissionSession({
-            args,
-            body,
-            root: commissioningRoot(),
-            authorityKey: verified.policy.authority.credential.publicKey,
-            run,
-          });
+    } else if (['commission', 'nfs-root', 'hypervisor'].includes(request.action)) {
+      if (request.action === 'hypervisor') {
+        // The caller reads the log of a stage from stderr while it runs: stdout has the answer only.
+        routeLogsToStderr();
+        // A stage completes when its caller is gone: a stop in a package install can break a VM.
+        for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});
+      }
+      // The commissioning modules load on demand.
+      const { hostStage } = await import('./commissioning.js');
+      const answer = await hostStage({
+        action: request.action,
+        args,
+        body,
+        authorityKey: verified.policy.authority.credential.publicKey,
+        self: identity.nodeName,
+        run,
+      });
       write.stdout(`${JSON.stringify(answer)}\n`);
     } else if (request.action === 'image-import') {
       const receipt = await importImage({ args, body, requestId: assertion.requestId, nodeId: identity.nodeName });
@@ -542,10 +571,15 @@ const runExecutor = async ({
           const confirmationFile = scratch ? nodePath.join(scratch, 'confirmation.json') : '';
           try {
             if (confirmationFile) fs.writeJsonSync(confirmationFile, args.confirmation, { mode: 0o600 });
+            const { stdinSha256: sha256 } = args;
+            const input = sha256
+              ? `${await readBody({ body, sha256, limit: STDIN_LIMIT, label: 'the stdin' })}`
+              : undefined;
             await start({
               command: process.execPath,
               args: ['bin', ...args.argv],
               cwd: engineRoot,
+              input,
               env: {
                 ...childEnv(assertion.requestId),
                 ...(confirmationFile ? { [CONFIRMATION_ENV]: confirmationFile } : {}),
@@ -592,10 +626,17 @@ const runExecutor = async ({
             env: childEnv(assertion.requestId),
           });
         } else if (request.action === 'cluster-join') {
-          if (args.operation === 'leave-worker') {
-            const { default: UnderpostCluster } = await import('./cluster.js');
-            await leaveCluster({ reset: () => UnderpostCluster.API.safeResetKubeadm() });
-          } else await runMembershipOperation({ args, body, engineRoot, start, env: childEnv(assertion.requestId) });
+          // A request whose connection ended can still install packages: the next one waits for it.
+          await withHostLock(
+            { name: hostLockName('cluster-join', engineRoot), label: 'the membership operation of this node' },
+            async () => {
+              if (args.operation === 'leave-worker') {
+                const { default: UnderpostCluster } = await import('./cluster.js');
+                await leaveCluster({ reset: () => UnderpostCluster.API.safeResetKubeadm() });
+              } else
+                await runMembershipOperation({ args, body, engineRoot, start, env: childEnv(assertion.requestId) });
+            },
+          );
         } else if (request.action === 'deploy-instance')
           await start({
             command: 'bash',
@@ -632,7 +673,7 @@ const runExecutor = async ({
     return 0;
   } catch (error) {
     if (journal) appendDecision(paths, { at: new Date().toISOString(), ...journal, outcome: 'failed' }, { run });
-    write.stderr(`${error.expected ? error.message : `[executor] ${error.stack || error}`}\n`);
+    write.stderr(`${error.expected ? error.message : failureText(error)}\n`);
     return error.expected ? (error.code ?? 3) : 1;
   }
 };

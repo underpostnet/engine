@@ -4,6 +4,9 @@
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$LIB_DIR/config.sh"
 
+# Bash gives an EXIT trap no failure status for a signal: this gives it one, so the trap records the end of the run.
+trap 'exit 143' TERM
+
 # The engine source repository of a deploy id on a source channel: `engine-<id>` on public,
 # `engine-<id>-private` on private. Pure shell: the repository it names is the one that makes the CLI runnable.
 #
@@ -26,7 +29,8 @@ source_repository() {
 }
 
 # The placement of ${DEPLOY_ENV:-production} from engine-private/deploy/conf.cluster.json, read once
-# from the CLI resolver: UNDERPOST_KUBECONFIG pins its context, UNDERPOST_NAMESPACE_<RESOURCE> names
+# from the CLI resolver: UNDERPOST_KUBECONFIG pins its context, UNDERPOST_CLUSTER_ID names the further cluster that
+# runs ${DEPLOY_ID}, empty for the one of the environment, UNDERPOST_NAMESPACE_<RESOURCE> names
 # the namespace of each resource, for ${DEPLOY_ID} when the script sets it, so a migration that moves
 # that deployment alone places it, and UNDERPOST_NODES_<CATEGORY> the nodes of its node group, separated by spaces.
 # Call it in the shell that reads the variables, never inside a
@@ -42,6 +46,14 @@ cluster_placement() {
         UNDERPOST_KUBECONFIG=*) eval "$placement" ;;
         *) echo "The CLI printed no placement: $placement" >&2; return 1 ;;
     esac
+}
+
+# The cluster type flag of the commands that act on ${DEPLOY_ID}: a further cluster of an environment is K3s.
+#
+# Usage: cluster_flag
+cluster_flag() {
+    cluster_placement || return 1
+    if [ -n "${UNDERPOST_CLUSTER_ID:-}" ]; then printf -- '--k3s'; else printf -- '--kubeadm'; fi
 }
 
 # Stops the script when the state of ${DEPLOY_ID} in ${DEPLOY_ENV:-production} does not take the operation: `--init`
@@ -63,7 +75,8 @@ require_deploy_state() {
 # Usage: rollout_flags
 rollout_flags() {
     local env="${DEPLOY_ENV:-production}"
-    local flags="--deploy-id $DEPLOY_ID --env $env --kubeadm"
+    local flags
+    flags="--deploy-id $DEPLOY_ID --env $env $(cluster_flag)" || return 1
 
     flags="$flags${REPLICAS:+ --replicas $REPLICAS}${DEPLOY_SSH_KEY_PATH:+ --ssh-key-path $DEPLOY_SSH_KEY_PATH}"
     if [ "$env" != production ]; then
@@ -90,6 +103,22 @@ serving_colour() {
     cluster_kubectl get endpointslice -n "$UNDERPOST_NAMESPACE_WORKLOADS" \
         -l "kubernetes.io/service-name=${DEPLOY_ID}-${DEPLOY_ENV}-${colour}-service" \
         -o jsonpath='{.items[*].endpoints[*].conditions.ready}' 2>/dev/null | grep -qw true && echo "$colour"
+}
+
+# Whether the rollout of DEPLOYMENT_ID moved traffic: one that closed before its promotion moved none. A signal ends a
+# rollout before it closes its record: the cluster then says where it stopped. The caller defines `deployment`.
+moved_traffic() {
+    local state
+    state="$(deployment show --field state | tail -n 1)"
+    case "$state" in
+        configured | applied | ready)
+            deployment recover > /dev/null || true
+            state="$(deployment show --field state | tail -n 1)"
+            ;;
+    esac
+    case "$state" in
+        failed-before-*) echo "$DEPLOYMENT_ID moved no traffic: nothing to route back" >&2; return 1 ;;
+    esac
 }
 
 # Polls a URL until it answers 2xx or 3xx, or the timeout passes.

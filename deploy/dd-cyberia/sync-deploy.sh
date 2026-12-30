@@ -36,8 +36,8 @@ RELEASE_GROUP="${RELEASE_GROUP:-}"
 # The step of the release group this run began and did not end: a failure records it failed.
 GROUP_STEP_OPEN=""
 
-# Where a pod finds its client. Production: its image built it from the locked sources (`client: 'image'` in the
-# catalog), so the host builds no bundle and a pod only runs. Another environment: BUNDLE_MODE=1 has the host build one
+# Where a pod finds its client. Production: its image built it from the locked sources, so the host builds no bundle
+# and a pod only runs. Another environment: BUNDLE_MODE=1 has the host build one
 # immutable bundle, TypeDoc included, that every pod restores; BUNDLE_MODE=0 has the pod build from source.
 if [ "$DEPLOY_ENV" = production ]; then BUNDLE_MODE="${BUNDLE_MODE:-0}"; else BUNDLE_MODE="${BUNDLE_MODE:-1}"; fi
 BUNDLE_SPLIT="${BUNDLE_SPLIT:-8}"
@@ -381,14 +381,12 @@ stage_promotion() {
         engine_shell "cd $ENGINE_ROOT && node bin source-release prune $CONTENT_RELEASE_ID"
 }
 
-# Keeps the bundles both colours restore, this deploy's among them, and the newest published ones.
+# Keeps the bundle of this deploy and the newest published ones.
 stage_bundle_retention() {
     [ "$BUNDLE_MODE" = "1" ] || return 0
-    local keep
-    keep="$(deployed_client_bundles)"
     deploy_step "Prune client bundles" \
         engine_shell \
-        "cd $ENGINE_ROOT && node bin pwa bundle prune --deploy-id $DEPLOY_ID --bundle ${CLIENT_BUNDLE}${keep:+,$keep}"
+        "cd $ENGINE_ROOT && node bin pwa bundle prune --deploy-id $DEPLOY_ID --bundle $CLIENT_BUNDLE"
 }
 
 # ── Finish ────────────────────────────────────────────────────────────────────────────────
@@ -434,6 +432,7 @@ record_rollback() {
 # Usage: revert_release <exit-status>
 revert_release() {
     local failed=0
+    moved_traffic || return 0
     [ -z "$PREVIOUS_COLOUR" ] || record_rollback rollback-started --error "'exit $1 during $RELEASE_STATE'"
     if [ "$RELEASE_STATE" = promoting ] && [ -n "$PREVIOUS_RELEASE" ] &&
         [ "$PREVIOUS_RELEASE" != "$CONTENT_RELEASE_ID" ]; then

@@ -1,13 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Underpost node document",
-  "description": "engine-private/deploy/nodes/<node-id>.json: the identity of one machine. Its provisioning section is the physical identity, the selected workflow profile, the disk authorization and the MAAS-reserved management address.",
+  "description": "engine-private/deploy/nodes/<node-id>.json: the identity of one machine. Its provisioning section is the physical identity, the selected workflow profile, the disk authorization of an install or the NFS target and boot mode of an NFS root, and the reserved management address.",
   "type": "object",
-  "required": ["role"],
+  "required": ["role", "architecture"],
   "additionalProperties": false,
   "properties": {
     "role": {
-      "enum": ["hub", "control", "worker", "workstation"]
+      "enum": ["hub", "control", "worker", "hypervisor", "workstation"]
+    },
+    "architecture": {
+      "description": "The CPU architecture of the machine. A VM has the one of its hypervisor. The placement gives a node only images of its architecture.",
+      "enum": ["amd64", "arm64"]
     },
     "lifecycle": {
       "description": "commissioning: the fleet probes, repairs, syncs and places the node only when a command names it. Without it the node is in service.",
@@ -41,7 +45,7 @@
     },
     "provisioning": {
       "type": "object",
-      "required": ["machine", "disk", "network"],
+      "required": ["machine", "network"],
       "additionalProperties": false,
       "properties": {
         "workflow": {
@@ -65,13 +69,14 @@
               "type": "string",
               "pattern": "^[a-z0-9]{4,16}$"
             },
-            "architecture": {
-              "description": "The CPU architecture MAAS records for a node that runs no workflow profile, such as a live control plane.",
-              "enum": ["amd64", "arm64"]
+            "model": {
+              "description": "The hardware model of the machine. A profile with a boot adapter boots only the models it names.",
+              "$ref": "workflow-profile.schema.json#/$defs/model"
             }
           }
         },
         "disk": {
+          "description": "The disk of an iso-ram install, with the explicit approval to wipe it. An NFS root has no disk.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -81,6 +86,41 @@
             },
             "action": {
               "const": "wipe-and-install"
+            }
+          }
+        },
+        "rootfs": {
+          "description": "The network root of a chroot-container node: the fleet node that stores and exports it, with the persistent state of the node.",
+          "type": "object",
+          "required": ["storage"],
+          "additionalProperties": false,
+          "properties": {
+            "storage": {
+              "type": "object",
+              "required": ["kind", "targetNode"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "nfs"
+                },
+                "targetNode": {
+                  "$ref": "deployment.schema.json#/$defs/nodeId"
+                },
+                "mountPoint": {
+                  "description": "The storage of the target that holds the root and the state of the node.",
+                  "$ref": "deployment.schema.json#/$defs/path"
+                }
+              }
+            }
+          }
+        },
+        "boot": {
+          "description": "How the firmware of a chroot-container node gets its address: from the DHCP server of the network, or static from its EEPROM.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "networkMode": {
+              "enum": ["dhcp", "static"]
             }
           }
         },

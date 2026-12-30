@@ -95,8 +95,8 @@ exec "$@"
       `#!/usr/bin/env bash
 verb="$1"; kind="$2"
 if [[ "$verb" == "get" && "$kind" == "pods" ]]; then
-  printf 'NAME READY STATUS RESTARTS AGE\\n'
-  printf '%s 1/1 %s 0 1m\\n' "$POD_NAME" "\${FAKE_POD_STATUS:-Running}"
+  printf 'NAME   READY   STATUS   RESTARTS   AGE\\n'
+  printf '%s   1/1   %s   0   1m\\n' "$POD_NAME" "\${FAKE_POD_STATUS:-Running}"
   exit 0
 fi
 if [[ "$verb" == "logs" ]]; then

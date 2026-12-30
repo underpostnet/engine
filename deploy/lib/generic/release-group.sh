@@ -25,7 +25,6 @@ REPLICAS="${REPLICAS:-}"
 READINESS_TIMEOUT="${READINESS_TIMEOUT:-300}"
 # The image is built on the control host and exists only in the node runtimes: it is never pulled.
 IMAGE_PULL_POLICY=Never
-ROUTING_FLAGS="--kubeadm"
 RELEASE_GROUP=""
 DEPLOYMENT_ID=""
 # The step this run began and did not end: a failure records it failed.
@@ -69,10 +68,12 @@ group_step() {
     esac
 }
 
-# Every public URL of the deploy: one per host and path of its server configuration.
+# Every public URL the deploy serves: one per host and path of its server configuration. A single-replica path has its
+# own deployment.
 public_routes() {
     (cd "$ENGINE_ROOT" && node -p "Object.entries(require('./engine-private/conf/$DEPLOY_ID/conf.server.json'))
-      .flatMap(([host, paths]) => Object.keys(paths).map((path) => 'https://' + host + path)).join('\n')")
+      .flatMap(([host, paths]) => Object.entries(paths).filter(([, { singleReplica }]) => !singleReplica)
+        .map(([path]) => 'https://' + host + path)).join('\n')")
 }
 
 stage_plan() {
@@ -123,7 +124,7 @@ stage_rollout() {
     RELEASE_STATE=switched
     deploy_step "Sync $DEPLOY_ID cluster" \
         cli run sync --deploy-id "$DEPLOY_ID" --deployment "$DEPLOYMENT_ID" ${REPLICAS:+--replicas "$REPLICAS"} \
-        $ROUTING_FLAGS --deploy-id-cron-jobs none ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path "$DEPLOY_SSH_KEY_PATH"} \
+        "$(cluster_flag)" --deploy-id-cron-jobs none ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path "$DEPLOY_SSH_KEY_PATH"} \
         --image-pull-policy "$IMAGE_PULL_POLICY" --skip-full-build "${start[@]}"
     group_step engine.candidate-ready done
 }
@@ -150,12 +151,9 @@ record_rollback() {
 }
 
 # Routes back to the colour that served: its pods still run the previous deployment. With no previous colour, or no
-# verified deployment that proves its pods, there is no route to restore, and an operator closes the record. A deployment
-# that closed before its promotion moved no traffic.
+# verified deployment that proves its pods, there is no route to restore, and an operator closes the record.
 revert_release() {
-    case "$(deployment show --field state | tail -n 1)" in
-        failed-before-*) echo "$DEPLOYMENT_ID moved no traffic: nothing to route back" >&2; return 0 ;;
-    esac
+    moved_traffic || return 0
     if [ -z "$PREVIOUS_COLOUR" ] || ! deployment show --field previous.deploymentId > /dev/null; then
         echo "No verified deployment served before $DEPLOYMENT_ID: its colour stays, and an operator closes the record" >&2
         deployment recover || true
@@ -163,7 +161,7 @@ revert_release() {
     fi
     record_rollback rollback-started --error "'exit $1 after the traffic switch'"
     if deploy_step "Route $DEPLOY_ID back to $PREVIOUS_COLOUR" \
-        cli run promote --deployment "$DEPLOYMENT_ID" --rollback --recover $ROUTING_FLAGS; then
+        cli run promote --deployment "$DEPLOYMENT_ID" --rollback --recover "$(cluster_flag)"; then
         record_rollback rolled-back
     else
         echo "Traffic revert failed: route $DEPLOY_ID to $PREVIOUS_COLOUR by hand" >&2

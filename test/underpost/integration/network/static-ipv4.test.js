@@ -22,15 +22,16 @@ const STATIC_PROFILE =
 const binding = (profile = {}) => ({
   device: DEVICE,
   connection: DEVICE,
-  live: { addresses: ['192.168.1.85/24'], gateway: '192.168.1.1', dns: ['198.51.100.130', '198.51.100.129'] },
+  live: { addresses: ['192.168.1.85/24'], gateway: '192.168.1.1', dns: ['198.51.100.130', '198.51.100.129'], lease: true },
   profile: { method: 'auto', addresses: [], gateway: '', dns: [], ...profile },
 });
-const PINNED = binding({
+const STATIC = binding({
   method: 'manual',
   addresses: ['192.168.1.85/24'],
   gateway: '192.168.1.1',
   dns: ['198.51.100.130', '198.51.100.129'],
 });
+const PINNED = { ...STATIC, live: { ...STATIC.live, lease: false } };
 
 describe('static IPv4 binding', () => {
   let harness;
@@ -48,6 +49,14 @@ describe('static IPv4 binding', () => {
         { match: 'connection show', stdout: STATIC_PROFILE.split('\n').reverse().join('\n') },
       ]);
       expect(Ip.readIpv4Binding(DEVICE)).to.deep.equal(PINNED);
+    });
+
+    it('reads the DHCP lease of the interface', () => {
+      harness = shellHarness([
+        { match: 'device show', stdout: `${DEVICE_OUTPUT}\nDHCP4.OPTION[1]:dhcp_lease_time = 28800\n` },
+        { match: 'connection show', stdout: DHCP_PROFILE },
+      ]);
+      expect(Ip.readIpv4Binding(DEVICE)).to.deep.equal(binding());
     });
 
     it('reports no connection for an interface NetworkManager does not manage', () => {
@@ -94,19 +103,20 @@ describe('static IPv4 binding', () => {
     });
   });
 
+  const pending = (code) => ({ match: `is-active --quiet ${UNIT}.timer`, code });
+  const reads = (...bindings) => {
+    const spy = vi.spyOn(Ip, 'readIpv4Binding');
+    for (const entry of bindings) spy.mockReturnValueOnce(entry);
+    return spy;
+  };
+  const ONLY_THE_TIMER_READ = [`systemctl is-active --quiet ${UNIT}.timer`];
+
+  beforeEach(() => {
+    vi.spyOn(Ip, 'isInternetConnection').mockResolvedValue(true);
+    vi.spyOn(Ip, 'getMainInterfaceMac').mockReturnValue('aa:bb:cc:dd:ee:ff');
+  });
+
   describe('ensureStaticIpv4', () => {
-    const pending = (code) => ({ match: `is-active --quiet ${UNIT}.timer`, code });
-    const reads = (...bindings) => {
-      const spy = vi.spyOn(Ip, 'readIpv4Binding');
-      for (const entry of bindings) spy.mockReturnValueOnce(entry);
-      return spy;
-    };
-
-    beforeEach(() => {
-      vi.spyOn(Ip, 'isInternetConnection').mockResolvedValue(true);
-      vi.spyOn(Ip, 'getMainInterfaceMac').mockReturnValue('aa:bb:cc:dd:ee:ff');
-    });
-
     it('arms the revert, pins the binding, verifies it and disarms the revert', async () => {
       harness = shellHarness([pending(3)]);
       reads(binding(), PINNED);
@@ -161,17 +171,79 @@ describe('static IPv4 binding', () => {
     });
 
     it('leaves a pinned or unmanaged interface alone', async () => {
-      harness = shellHarness();
+      harness = shellHarness([pending(3)]);
       reads(PINNED, { ...binding(), connection: '' });
       expect((await Ip.ensureStaticIpv4()).changed).to.equal(false);
       expect((await Ip.ensureStaticIpv4()).supported).to.equal(false);
-      expect(harness.calls).to.deep.equal([]);
+      expect(harness.calls).to.deep.equal(ONLY_THE_TIMER_READ);
+    });
+
+    it('does not call a pinned interface done while its revert is pending', async () => {
+      harness = shellHarness([pending(0)]);
+      reads(PINNED);
+      await expect(Ip.ensureStaticIpv4()).rejects.toThrow('is pending');
     });
 
     it('is reached through the ip command', async () => {
       const ensure = vi.spyOn(Ip, 'ensureStaticIpv4').mockResolvedValue({ supported: false });
       await Ip.callback('', { staticIpv4: true, dryRun: true });
       expect(ensure.mock.calls[0][0]).to.deep.equal({ dryRun: true });
+    });
+  });
+
+  describe('removeStaticIpv4', () => {
+    const applied = () => harness.calls.filter((command) => command.startsWith('sudo sh -c'));
+
+    it('returns a pinned interface to DHCP under the revert timer, and a second run changes nothing', async () => {
+      harness = shellHarness([pending(3)]);
+      reads(PINNED, binding(), binding());
+      expect((await Ip.removeStaticIpv4({ timeoutMs: 0 })).changed).to.equal(true);
+      expect(applied()).to.have.length(1);
+      expect(applied()[0]).to.include(
+        "ipv4.method auto ipv4.addresses '\\'''\\'' ipv4.gateway '\\'''\\'' ipv4.dns '\\'''\\''",
+      );
+      const armed = harness.calls.findIndex((command) => command.includes('systemd-run'));
+      expect(harness.calls[armed]).to.include("ipv4.method manual ipv4.addresses '\\''192.168.1.85/24'\\''");
+      expect(armed).to.be.lessThan(harness.calls.indexOf(applied()[0]));
+      expect(harness.calls.at(-1)).to.equal(`sudo systemctl stop ${UNIT}.timer`);
+
+      harness.calls.length = 0;
+      expect((await Ip.removeStaticIpv4()).changed).to.equal(false);
+      expect(harness.calls).to.deep.equal(ONLY_THE_TIMER_READ);
+    });
+
+    it('restores the static profile when the DHCP server gives no lease', async () => {
+      harness = shellHarness([pending(3)]);
+      reads(PINNED, { ...binding(), live: PINNED.live });
+      await expect(Ip.removeStaticIpv4({ timeoutMs: 0 })).rejects.toThrow('the DHCP server gave no lease');
+      expect(applied().pop()).to.include("ipv4.method manual ipv4.addresses '\\''192.168.1.85/24'\\''");
+      expect(harness.ran(`stop ${UNIT}.timer`)).to.equal(true);
+    });
+
+    it('completes a DHCP profile that holds no lease, and keeps its own DNS servers', () => {
+      const plan = Ip.dhcpIpv4PlanFactory({ ...binding({ dns: ['192.0.2.53'] }), live: PINNED.live });
+      expect(plan.changed).to.equal(true);
+      expect(plan.target).to.deep.equal(plan.previous);
+      expect(plan.commands.apply).to.include("ipv4.dns '\\''192.0.2.53'\\''");
+    });
+
+    it('leaves an interface with no static address alone', () => {
+      expect(Ip.dhcpIpv4PlanFactory({ ...binding(), connection: '' })).to.include({ supported: false });
+      expect(Ip.dhcpIpv4PlanFactory(binding({ method: 'shared' })).reason).to.include('the IPv4 method shared');
+    });
+
+    it('prints the commands and touches nothing under a dry run', async () => {
+      harness = shellHarness();
+      reads(PINNED);
+      await Ip.removeStaticIpv4({ dryRun: true });
+      expect(harness.calls).to.deep.equal([]);
+    });
+
+    it('is reached through the ip command, and never together with the pin', async () => {
+      const remove = vi.spyOn(Ip, 'removeStaticIpv4').mockResolvedValue({ supported: false });
+      await Ip.callback('', { removeStaticIpv4: true, dryRun: true });
+      expect(remove.mock.calls[0][0]).to.deep.equal({ dryRun: true });
+      await expect(Ip.callback('', { staticIpv4: true, removeStaticIpv4: true })).rejects.toThrow('not both');
     });
   });
 });

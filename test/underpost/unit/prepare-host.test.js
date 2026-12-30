@@ -98,6 +98,29 @@ describe.skipIf(!shipsDeployIds)('every deploy ships a package script for its ow
   });
 });
 
+describe('moved_traffic reads from the record whether a failed rollout has a route to restore', () => {
+  /** `states` are the states the record answers, in order: a recover moves it to the next one. */
+  const run = (...states) => {
+    const script = `source "${hostLib}"
+DEPLOYMENT_ID=dep-1 STATES=(${states.join(' ')}) RECOVERED="$(mktemp -u)"
+deployment() { case "$1" in recover) touch "$RECOVERED" ;; *) [ -e "$RECOVERED" ] && echo "\${STATES[1]}" || echo "\${STATES[0]}" ;; esac; }
+moved_traffic 2>/dev/null && echo moved || echo held
+[ ! -e "$RECOVERED" ] || { rm "$RECOVERED"; echo recovered; }`;
+    return execFileSync('bash', ['-c', script], { encoding: 'utf8' }).trim().split('\n');
+  };
+
+  it('holds none after a stop before the promotion, and one after it', () => {
+    expect(run('failed-before-promotion')).to.deep.equal(['held']);
+    for (const state of ['promoted', 'rollback-started', 'recovery-required'])
+      expect(run(state)).to.deep.equal(['moved']);
+  });
+
+  it('closes a rollout that a signal ended before it decides', () => {
+    expect(run('ready', 'failed-before-promotion')).to.deep.equal(['held', 'recovered']);
+    expect(run('applied', 'rollback-started')).to.deep.equal(['moved', 'recovered']);
+  });
+});
+
 describe('node bootstrap installs a runtime a unit can execute', () => {
   // Regression: both scripts said "home-directory runtimes cannot be used by hardened systemd
   // services under SELinux" and then gated on `command -v node`, which an nvm runtime under $HOME
@@ -105,7 +128,7 @@ describe('node bootstrap installs a runtime a unit can execute', () => {
   // and every supervised service failed 203/EXEC with nothing able to repair it.
   const scripts = [
     'packages/underpost-cli/scripts/kubeadm-node-setup.sh',
-    'packages/underpost-cli/scripts/k3s-node-setup.sh',
+    'packages/underpost-cli/scripts/lxd-vm-engine-setup.sh',
   ];
 
   it('decides on a system path rather than on whatever is on PATH', () => {
@@ -580,7 +603,7 @@ describe('the generic rollout scripts hold no value of a deployment', () => {
   afterEach(() => fs.removeSync(store));
 
   const run = (env, script) =>
-    execFileSync('bash', ['-c', `${STUB} source "${hostLib}"; ${STUB} ${script}`], {
+    execFileSync('bash', ['-c', `source "${hostLib}"; ${STUB} cluster_placement() { :; }; ${script}`], {
       encoding: 'utf8',
       env: { PATH: process.env.PATH, HOME: store, UNDERPOST_CONFIG_DIR: store, ...env },
     });
@@ -591,6 +614,14 @@ describe('the generic rollout scripts hold no value of a deployment', () => {
       'rollout_flags',
     );
     expect(flags).to.equal('--deploy-id dd-shop --env production --kubeadm --ssh-key-path /keys/k');
+  });
+
+  it('names K3s for a deployment of a further cluster', () => {
+    const flags = run(
+      { DEPLOY_ID: 'dd-shop', DEPLOY_ENV: 'production', UNDERPOST_CLUSTER_ID: 'shop-k3s', DEPLOY_SSH_KEY_PATH: '/k' },
+      'rollout_flags',
+    );
+    expect(flags).to.equal('--deploy-id dd-shop --env production --k3s --ssh-key-path /k');
   });
 
   it('passes a pod count only when the operator names one', () => {

@@ -237,6 +237,16 @@ const mirrorOf = ({
 };
 
 /**
+ * Whether a commit of a mirror holds a file.
+ * @param {{gitDir: string, commit: string, path: string}} params
+ * @returns {boolean}
+ * @memberof SourceBundle
+ */
+const commitHolds = ({ gitDir, commit, path }) =>
+  runGit([`--git-dir=${gitDir}`, 'cat-file', '-e', `${commit}:${path}`], { env: isolatedEnv(), allowFailure: true })
+    .code === 0;
+
+/**
  * The basis of a thin bundle: the commit the node holds when the mirror holds it as an ancestor of the pinned commit.
  * A node that holds the pinned commit takes its first parent, so the bundle is never empty. A merge of an older fork
  * needs more commits than the basis, which a node without history lacks: it has no basis.
@@ -437,6 +447,7 @@ export {
   SOURCE_BUNDLE_ROOT,
   bundleBasis,
   bundleCredentials,
+  commitHolds,
   credentialFiles,
   fetchFromBundle,
   githubTokensOf,

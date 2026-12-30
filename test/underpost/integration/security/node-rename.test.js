@@ -27,7 +27,7 @@ vi.mock('../../../../packages/underpost-cli/src/cli/wireguard.js', async (import
 
 const { createAuthSandbox, hostProcess } = await import('../../../support/auth-sandbox.js');
 const { readAuthPolicy } = await import('../../../../packages/underpost-cli/src/server/auth/auth-store.js');
-const { bindingOf } = await import('../../../../packages/underpost-cli/src/server/auth/policy.js');
+const { bindingOf, hostAccountsOf } = await import('../../../../packages/underpost-cli/src/server/auth/policy.js');
 const {
   lifecycleDirectoryOf,
   lifecyclePlanIdOf,
@@ -167,6 +167,7 @@ describe('the configuration of a control-plane rename', () => {
   };
 
   it('gives the new name each binding, scope and the node document in one revision, and then changes nothing', () => {
+    Underpost.auth.accountsRetire('maas', { node: FROM });
     const { revision } = policyOf();
     expect(prepare({ dryRun: true })).toMatchObject({
       policy: { revision: revision + 1 },
@@ -199,6 +200,8 @@ describe('the configuration of a control-plane rename', () => {
     expect(bindingOf(policy, { nodeId: 'worker-01', unixUsername: 'root' }).grants[0].scope.nodeIds).toEqual(
       [TO, FROM, 'worker-01'].sort(),
     );
+    expect(Object.keys(policy.hostAccounts.nodes)).toEqual([FROM, TO]);
+    expect(hostAccountsOf(policy, TO).retired).toEqual(['maas']);
     expect(fs.readJsonSync(documentOf(TO))).toEqual({
       ...fs.readJsonSync(documentOf(FROM)),
       kubernetesNodeName: TO,
@@ -220,6 +223,7 @@ describe('the configuration of a control-plane rename', () => {
   });
 
   it('finishes only a complete plan: the old name leaves the policy, the groups and the node documents', () => {
+    Underpost.auth.accountsRetire('maas', { node: FROM });
     prepare();
     const { revision } = policyOf();
     const finish = (planId, options = {}) => Underpost.lifecycle.finish(planId, { options });
@@ -242,6 +246,7 @@ describe('the configuration of a control-plane rename', () => {
     expect(groupsOf()).toEqual({ control: [TO], workers: ['worker-01', TO] });
     const policy = policyOf();
     expect(bindingOf(policy, { nodeId: FROM, unixUsername: 'root' }).status).toBe('revoked');
+    expect(Object.keys(policy.hostAccounts.nodes)).toEqual([TO]);
     expect(bindingOf(policy, { nodeId: TO, unixUsername: 'root' }).status).toBeUndefined();
     expect(bindingOf(policy, { nodeId: 'worker-01', unixUsername: 'root' }).grants[0].scope.nodeIds).toEqual(
       [TO, 'worker-01'].sort(),

@@ -222,11 +222,3 @@ wait_for_client_bundle() {
         sleep 5
     done
 }
-
-# The client bundles the colours of $DEPLOY_ID restore, comma-separated: what a prune must keep.
-deployed_client_bundles() {
-    cluster_placement
-    cluster_kubectl get deployments -n "$UNDERPOST_NAMESPACE_WORKLOADS" -l "deploy-id=${DEPLOY_ID}-${DEPLOY_ENV}" \
-        -o jsonpath='{range .items[*]}{.spec.template.spec.containers[0].command[2]}{"\n"}{end}' \
-        | { grep -o -- '--bundle [^ ,]*' || true; } | cut -d' ' -f2 | sort -u | paste -sd, -
-}

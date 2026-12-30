@@ -39,6 +39,8 @@ export default {
       image: 'underpost/express-workload',
       dockerfile: 'src/runtime/express/Dockerfile.staged',
       sources: [],
+      // TypeDoc of a documented client peaks at 2.4 GB RSS: its container share of a 5 GiB limit holds that and a margin.
+      resources: { engine: { memory: '5g' } },
       // The hosts the staged build reads: the base image, the OS packages, the pinned Node archive and the npm lockfile.
       endpoints: [
         { host: 'registry-1.docker.io', category: 'oci-registry' },

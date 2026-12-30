@@ -1,12 +1,10 @@
 /**
- * The controller side of a commissioning. For an `iso-ram` plan: from the booted ephemeral environment to the
+ * The controller side of the commissioning of an `iso-ram` plan: from the booted ephemeral environment to the
  * installed disk. It takes the reserved address of the machine MAAS discovered and reaches the ephemeral environment
  * over SSH with the controller key. The first answer of that address pins its host key; the install evidence carries the
  * proof of the boot medium, which the authority checks before it trusts the node. The one disk write is the install
- * of the disk the selector of the plan selected, under the storage policy the authority signed. For a
- * `chroot-container` plan: the release of the NFS root against its signed manifest, the boot files and the export of
- * the node, the MAAS discovery and the NFS mount from the management address. It passes each stage only with what it
- * read.
+ * of the disk the selector of the plan selected, under the storage policy the authority signed. It passes each stage
+ * only with what it read. Each host that serves a plan takes it with {@link receivePlan}.
  * @module packages/underpost-cli/src/server/provisioning/commissioning-controller.js
  * @namespace CommissioningController
  */
@@ -20,7 +18,6 @@ import { PLAN_ARTIFACTS, PLAN_FILES, commissioningPathsOf, readCommissioningPlan
 import { cidrContains } from './management-address.js';
 import { BOOT_DIRECTORY, BOOT_FILES } from './commissioning-medium.js';
 import {
-  blockStage,
   failStage,
   nextStage,
   passStage,
@@ -30,28 +27,18 @@ import {
   writeCommissioningRecord,
 } from './commissioning-record.js';
 import { acquireLease, markLeaseInstalling, releaseLease } from './commissioning-lease.js';
-import { releaseProblems, rootfsManifestDigest } from './nfs-root.js';
 
-/** The stages the controller passes for each workflow type, in order. */
-const CONTROLLER_STAGES = Object.freeze({
-  'iso-ram': Object.freeze([
-    'maas-discovered',
-    'management-address-observed',
-    'underpost-installer-booted',
-    'installer-ssh-authenticated',
-    'disk-selected',
-    'install-approved',
-    'installing',
-    'installed',
-  ]),
-  'chroot-container': Object.freeze([
-    'rootfs-verified',
-    'tftp-published',
-    'maas-discovered',
-    'management-address-observed',
-    'nfs-root-mounted',
-  ]),
-});
+/** The stages the controller passes for an `iso-ram` plan, in order. The authority drives the stages of an NFS root. */
+const CONTROLLER_STAGES = Object.freeze([
+  'maas-discovered',
+  'management-address-observed',
+  'underpost-installer-booted',
+  'installer-ssh-authenticated',
+  'disk-selected',
+  'install-approved',
+  'installing',
+  'installed',
+]);
 
 const refusal = (message) => Object.assign(new Error(`[commissioning] ${message}`), { expected: true });
 
@@ -165,8 +152,8 @@ const controllerKeyOf = ({ root, run = runCommandSync }) => {
 
 /**
  * Takes the signed plan directory of a tar archive into the commissioning root: regular files of a plan only, a plan
- * the authority signed for the named node and plan id, and its record at `planned`. A second copy of the same plan
- * keeps the record the controller holds.
+ * the authority signed for the named node and plan id, and for an `iso-ram` plan its record at `planned`. A second
+ * copy of the same plan keeps the record the controller holds.
  * @param {{root: string, archive: string, nodeId: string, planId: string, authorityKey: string, run?: Function}}
  *   params
  * @returns {{received: boolean, directory: string, planId: string, digest: string}}
@@ -203,9 +190,11 @@ const receivePlan = ({ root, archive, nodeId, planId, authorityKey, run = runCom
     const { plan, digest } = readCommissioningPlan({ directory: staging, authorityKey, run });
     if (plan.nodeId !== nodeId || plan.planId !== planId)
       throw refusal(`the archive holds plan ${plan.planId} of ${plan.nodeId}, not ${planId} of ${nodeId}`);
-    const record = readCommissioningRecord(nodePath.join(staging, PLAN_FILES.record), { ...plan, digest });
-    if (nextStage(record) !== CONTROLLER_STAGES[plan.workflowType][0])
-      throw refusal('the archive holds no record at the first stage of the controller');
+    if (plan.workflowType === 'iso-ram') {
+      const record = readCommissioningRecord(nodePath.join(staging, PLAN_FILES.record), { ...plan, digest });
+      if (nextStage(record) !== CONTROLLER_STAGES[0])
+        throw refusal('the archive holds no record at the first stage of the controller');
+    }
     const target = commissioningPathsOf({ root, nodeId, planId }).plan;
     if (fs.existsSync(target)) {
       if (readCommissioningPlan({ directory: target, authorityKey, run, now: new Date(0) }).digest !== digest)
@@ -221,6 +210,48 @@ const receivePlan = ({ root, archive, nodeId, planId, authorityKey, run = runCom
 };
 
 /**
+ * Takes the plan archive of a request body, up to {@link PLAN_ARCHIVE_MAX_BYTES}, with {@link receivePlan}.
+ * @param {{body: AsyncIterable<Buffer>, root: string, nodeId: string, planId: string, authorityKey: string,
+ *   run?: Function}} params
+ * @returns {Promise<{received: boolean, directory: string, planId: string, digest: string}>}
+ * @memberof CommissioningController
+ */
+const receivePlanBody = async ({ body, root, nodeId, planId, authorityKey, run = runCommandSync }) => {
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-plan-'));
+  try {
+    const archive = nodePath.join(scratch, 'plan.tar');
+    const handle = fs.openSync(archive, 'wx', 0o600);
+    try {
+      let size = 0;
+      for await (const chunk of body) {
+        size += chunk.length;
+        if (size > PLAN_ARCHIVE_MAX_BYTES) throw refusal(`the plan archive exceeds ${PLAN_ARCHIVE_MAX_BYTES} bytes`);
+        fs.writeSync(handle, chunk);
+      }
+    } finally {
+      fs.closeSync(handle);
+    }
+    return receivePlan({ root, archive, nodeId, planId, authorityKey, run });
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+/**
+ * The plans of a node in a commissioning root, the newest one last. It checks no signature: a plan is read with
+ * `readCommissioningPlan`.
+ * @param {{root: string, nodeId: string}} params
+ * @returns {Array<{planId: string, directory: string}>}
+ * @memberof CommissioningController
+ */
+const plansOf = ({ root, nodeId }) => {
+  const base = nodePath.join(root, nodeId);
+  return (fs.existsSync(base) && fs.statSync(base).isDirectory() ? fs.readdirSync(base).sort() : [])
+    .map((planId) => ({ planId, directory: commissioningPathsOf({ root, nodeId, planId }).plan }))
+    .filter(({ directory }) => fs.existsSync(nodePath.join(directory, PLAN_FILES.plan)));
+};
+
+/**
  * The newest received plan of a node that a controller run can take: signed by the authority, valid now, and
  * neither ready nor in recovery.
  * @param {{root: string, nodeId: string, authorityKey: string, now?: Date, run?: Function}} params
@@ -229,10 +260,7 @@ const receivePlan = ({ root, archive, nodeId, planId, authorityKey, run = runCom
  */
 const receivedPlanOf = ({ root, nodeId, authorityKey, now = new Date(), run }) => {
   const usable = [];
-  const base = nodePath.join(root, nodeId);
-  for (const planId of fs.existsSync(base) && fs.statSync(base).isDirectory() ? fs.readdirSync(base) : []) {
-    const directory = commissioningPathsOf({ root, nodeId, planId }).plan;
-    if (!fs.existsSync(nodePath.join(directory, PLAN_FILES.plan))) continue;
+  for (const { planId, directory } of plansOf({ root, nodeId })) {
     try {
       const { plan, digest } = readCommissioningPlan({ directory, authorityKey, now, ...(run ? { run } : {}) });
       const { state } = readCommissioningRecord(nodePath.join(directory, PLAN_FILES.record), { ...plan, digest });
@@ -241,7 +269,7 @@ const receivedPlanOf = ({ root, nodeId, authorityKey, now = new Date(), run }) =
       // An expired or foreign plan is no plan of this run.
     }
   }
-  const newest = usable.sort((a, b) => a.planId.localeCompare(b.planId)).at(-1);
+  const newest = usable.at(-1);
   if (!newest)
     throw refusal(`no valid plan of ${nodeId} is here: the authority makes it with --ipxe-build-iso or --nfs-build`);
   return newest.directory;
@@ -266,24 +294,7 @@ const commissionSession = async ({ args, body = [], root, authorityKey, run = ru
     const { plan, digest } = readCommissioningPlan({ directory, authorityKey, run, now: new Date(0) });
     return { record: readCommissioningRecord(nodePath.join(directory, PLAN_FILES.record), { ...plan, digest }) };
   }
-  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-plan-'));
-  try {
-    const archive = nodePath.join(scratch, 'plan.tar');
-    const handle = fs.openSync(archive, 'wx', 0o600);
-    try {
-      let size = 0;
-      for await (const chunk of body) {
-        size += chunk.length;
-        if (size > PLAN_ARCHIVE_MAX_BYTES) throw refusal(`the plan archive exceeds ${PLAN_ARCHIVE_MAX_BYTES} bytes`);
-        fs.writeSync(handle, chunk);
-      }
-    } finally {
-      fs.closeSync(handle);
-    }
-    return receivePlan({ root, archive, nodeId, planId, authorityKey, run });
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
-  }
+  return receivePlanBody({ body, root, nodeId, planId, authorityKey, run });
 };
 
 /** The `ssh` of one key to root: key only, the pinned host keys only, no agent. */
@@ -381,7 +392,9 @@ const installedProblems = (evidence, { digest, spec, approved }) => {
  * @param {Function} [params.log]
  * @param {(reason: string) => void} [params.waiting] - Takes what the run waits for.
  * @param {Function} [params.now]
- * @param {number} [params.bootTimeoutMs] - How long the machine can take from its address to its SSH host key.
+ * @param {() => number} [params.servedAt] - When the machine last took bytes of a boot file, in epoch milliseconds.
+ * @param {number} [params.bootTimeoutMs] - How long the machine can take from its address, or from the last byte of its
+ *   boot files, to its SSH host key.
  * @param {number} [params.installTimeoutMs]
  * @param {number} [params.pollMs]
  * @returns {Promise<object>} The record.
@@ -398,6 +411,7 @@ const runControllerStages = async ({
   log = () => {},
   waiting = () => {},
   now = () => new Date(),
+  servedAt = () => 0,
   bootTimeoutMs = 30 * 60 * 1000,
   installTimeoutMs = 90 * 60 * 1000,
   pollMs = 15000,
@@ -408,7 +422,7 @@ const runControllerStages = async ({
     throw refusal(
       `the plan names controller key ${plan.controller.fingerprint}; this controller holds ${controllerKey.fingerprint}`,
     );
-  const stages = CONTROLLER_STAGES['iso-ram'];
+  const stages = CONTROLLER_STAGES;
   const file = nodePath.join(directory, PLAN_FILES.record);
   let record = readCommissioningRecord(file, { ...plan, digest });
   if (['ready', 'recovery-required'].includes(record.state))
@@ -457,11 +471,11 @@ const runControllerStages = async ({
               fingerprint: '',
             };
         const at = `${target.host}:${target.port}`;
-        const deadline = Date.now() + bootTimeoutMs;
+        const began = Date.now();
         // The boot firmware holds the address minutes before the installer answers.
         let scanned = await scan({ host: target.host, port: target.port });
         if (!scanned) waiting(`waits for SSH at ${at}: the machine loads the installer from this session`);
-        while (!scanned && Date.now() < deadline) {
+        while (!scanned && Date.now() < Math.max(began, servedAt()) + bootTimeoutMs) {
           await sleep(pollMs);
           scanned = await scan({ host: target.host, port: target.port });
         }
@@ -549,128 +563,22 @@ const runControllerStages = async ({
   }
 };
 
-/**
- * Runs the controller stages of an NFS-root plan from the stage its record waits for, on the host that serves the
- * NFS root. It holds the lease of the machine for the whole run. A publication that would replace the release of a
- * running node waits; a release that differs from its signed manifest fails before any publication.
- * @param {object} params
- * @param {string} params.directory - The plan directory.
- * @param {string} params.authorityKey - The public key of the trust anchor.
- * @param {string} params.leaseRoot - The directory of the machine leases.
- * @param {{observe: Function, publish: Function, connections: Function}} params.host - The host operations:
- *   `observe(manifest)` reads the tree and boot digests of the release; `publish({plan, digest, manifest})` serves
- *   the release to the node and answers `{evidence}`, or `{waiting}` with the reason it cannot yet;
- *   `connections(address)` lists the NFS connections from an address.
- * @param {(macAddresses: string[]) => Promise<object>} params.discover - The MAAS discovery of the machine.
- * @param {Function} [params.log]
- * @param {Function} [params.now]
- * @param {number} [params.mountTimeoutMs]
- * @param {number} [params.pollMs]
- * @returns {Promise<object>} The record.
- * @memberof CommissioningController
- */
-const runNfsRootControllerStages = async ({
-  directory,
-  authorityKey,
-  leaseRoot,
-  host,
-  discover,
-  log = () => {},
-  now = () => new Date(),
-  mountTimeoutMs = 30 * 60 * 1000,
-  pollMs = 5000,
-}) => {
-  const { plan, digest, artifacts } = readCommissioningPlan({ directory, authorityKey, now: now() });
-  if (plan.workflowType !== 'chroot-container') throw refusal(`${plan.planId} is no plan of an NFS root`);
-  const { spec } = plan;
-  const stages = CONTROLLER_STAGES[plan.workflowType];
-  const manifest = JSON.parse(artifacts.rootfs);
-  const file = nodePath.join(directory, PLAN_FILES.record);
-  let record = readCommissioningRecord(file, { ...plan, digest });
-  if (['ready', 'recovery-required'].includes(record.state))
-    throw refusal(`the record of ${plan.planId} is ${record.state}: ${recoveryStatus(record).action}`);
-  if (['planned', 'rootfs-built'].includes(nextStage(record)))
-    throw refusal('the record holds no built release: the authority builds it with --nfs-build');
-  if (!stages.includes(nextStage(record))) return record;
-  const machine = spec.network.macAddress;
-  const lease = acquireLease({ root: leaseRoot, machine, planId: plan.planId, expiresAt: plan.expiresAt, now: now() });
-  const write = (next) => {
-    record = next;
-    writeCommissioningRecord(file, record);
-  };
-  const pass = (stage, evidence) => {
-    write(passStage(record, stage, evidence, { actor: 'controller', now: now() }));
-    log(stage, evidence);
-  };
-  const block = (stage, reason) => {
-    write(blockStage(record, stage, reason, { actor: 'controller', now: now() }));
-    return record;
-  };
-  const fail = (stage, reason) => {
-    write(failStage(record, stage, reason, { actor: 'controller', now: now() }));
-    releaseLease({ root: leaseRoot, machine, planId: plan.planId });
-    return refusal(`${stage}: ${reason}`);
-  };
-  while (stages.includes(nextStage(record))) {
-    const stage = nextStage(record);
-    if (stage === 'rootfs-verified') {
-      const observed = host.observe(manifest);
-      const problems = releaseProblems(manifest, observed);
-      if (problems.length) throw fail(stage, problems.join('; '));
-      pass(stage, { releaseId: manifest.releaseId, manifestDigest: rootfsManifestDigest(manifest), ...observed });
-    } else if (stage === 'tftp-published') {
-      const published = host.publish({ plan, digest, manifest });
-      if (published.waiting) return block(stage, published.waiting);
-      pass(stage, published.evidence);
-    } else if (stage === 'maas-discovered') {
-      const discovered = await discover(spec.hardware.macAddresses);
-      const found = `${discovered?.macAddress ?? ''}`.toLowerCase();
-      if (!spec.hardware.macAddresses.includes(found))
-        throw fail(stage, `the discovered machine ${found || '(none)'} is not a machine of the plan`);
-      pass(stage, discoveryEvidence({ machine: found, discovered, lease }));
-    } else if (stage === 'management-address-observed') {
-      const discovered = stageEvidence(record, 'maas-discovered');
-      const problems = addressProblems(plan.network, discovered.address);
-      if (problems.length) throw fail(stage, problems.join('; '));
-      pass(
-        stage,
-        addressEvidence({
-          network: plan.network,
-          address: discovered.address,
-          machine: discovered.macAddress,
-          source: discovered.source,
-        }),
-      );
-    } else {
-      const address = stageEvidence(record, 'management-address-observed').address;
-      const deadline = now().getTime() + mountTimeoutMs;
-      let connections = host.connections(address);
-      while (!connections.length && now().getTime() < deadline) {
-        await sleep(pollMs);
-        connections = host.connections(address);
-      }
-      if (!connections.length)
-        return block(stage, `${address} holds no NFS connection: power on ${plan.nodeId}, then run --commission again`);
-      pass(stage, { address, releaseId: manifest.releaseId, connections });
-      releaseLease({ root: leaseRoot, machine, planId: plan.planId });
-    }
-  }
-  return record;
-};
-
 export {
   CONTROLLER_STAGES,
   PLAN_ARCHIVE_MAX_BYTES,
+  addressEvidence,
   addressProblems,
   commissionSession,
   controllerKeyOf,
+  discoveryEvidence,
   installedProblems,
   inventoryProblems,
   pinnedSsh,
+  plansOf,
   receivedPlanOf,
   receivePlan,
+  receivePlanBody,
   runControllerStages,
-  runNfsRootControllerStages,
   scanHostKey,
   selectionProblems,
 };

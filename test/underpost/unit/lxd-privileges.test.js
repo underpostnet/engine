@@ -3,9 +3,13 @@
 // root in the guest, so guest commands carry no sudo. The shell harness stands in for every command and for
 // the LXD daemon.
 
+import os from 'node:os';
+import fs from 'fs-extra';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UnderpostLxd from '../../../packages/underpost-cli/src/cli/lxd.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { ensureTrusted } from '../../../packages/underpost-cli/src/server/hypervisor/lxd-provider.js';
+import { K3S_VERSION } from '../../../packages/underpost-cli/src/server/hypervisor/hypervisor-profile.js';
 import { CLI_ROOT } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 import { authorizeTestProcess } from '../support/authorized-process.js';
@@ -40,12 +44,24 @@ describe('the LXD host', () => {
   it('installs the snap as root, and nothing elevates again in a root process', async () => {
     harness = shellHarness([{ match: /^snap list$/, stdout: 'Name  Version\ncore  16\n' }]);
     await lxd('', { install: true });
-    expect(hostChanges()).toEqual(['snap install lxd']);
+    const changes = [
+      "dnf -y install 'epel-release'",
+      "dnf -y install 'snapd'",
+      "systemctl enable --now 'snapd.socket'",
+      'snap wait system seed.loaded',
+      'snap install lxd',
+    ];
+    expect(hostChanges()).toEqual(changes);
     harness.restore();
 
     harness = shellHarness([{ match: /^snap list$/, stdout: 'Name  Version\ncore  16\n' }], { uid: 0 });
     await lxd('', { install: true });
-    expect(harness.calls).toEqual(['snap list', 'snap install lxd']);
+    expect(harness.calls.filter((call) => call !== 'snap list')).toEqual(changes);
+    harness.restore();
+
+    harness = shellHarness([{ match: /^snap list$/, stdout: 'Name  Version\nlxd  5.21\n' }]);
+    await lxd('', { install: true });
+    expect(hostChanges()).toEqual([]);
   });
 
   it('starts the daemon as root, reads its status and initializes it as the user', async () => {
@@ -123,6 +139,28 @@ describe('the LXD client', () => {
     expect(hostChanges()).toEqual([]);
   });
 
+  it('uses the project of the topology on a hypervisor, and the current one on another host', async () => {
+    const isDocument = (path) => `${path}`.endsWith('/deploy/nodes/hv-0.json');
+    const { existsSync, readFileSync } = fs;
+    let role;
+    vi.spyOn(os, 'hostname').mockReturnValue('hv-0');
+    vi.spyOn(fs, 'existsSync').mockImplementation((path) => isDocument(path) || existsSync(path));
+    vi.spyOn(fs, 'readFileSync').mockImplementation((path, ...rest) =>
+      isDocument(path) ? JSON.stringify(role) : readFileSync(path, ...rest),
+    );
+    harness = shellHarness([lists('vm1', instance('vm1'))]);
+    for (const [identity, prefix] of [
+      [{ role: 'hypervisor', capabilities: ['lxd-vm-host'], peerId: 'hv-0' }, 'lxc --project underpost-k3s '],
+      [{ role: 'worker', peerId: 'hv-0' }, "lxc '"],
+    ]) {
+      role = { hubHost: '203.0.113.10', ...identity };
+      harness.calls.length = 0;
+      await lxd('vm1', { vmInfo: true });
+      expect(lxcCalls().length).toBe(4);
+      expect(lxcCalls().every((call) => call.startsWith(prefix))).toBe(true);
+    }
+  });
+
   it('refuses a project or an instance name that is not an LXD name', async () => {
     harness = shellHarness();
     await expect(lxd('vm1;reboot', { vmInfo: true })).rejects.toThrow("Invalid LXD instance name: 'vm1;reboot'");
@@ -141,18 +179,23 @@ describe('the LXD client', () => {
     harness = shellHarness([
       lists('worker', instance('worker')),
       lists('control', instance('control')),
-      { match: /'exec' 'control' '--' 'cat' '\/var\/lib\/rancher\/k3s\/server\/node-token'/, stdout: 'K10token\n' },
+      { match: /^lxc exec control .* k3s-node-setup\.sh token /s, stdout: 'K10ca::abcdef.0123456789abcdef\n' },
       { match: /'exec' 'control' '--' 'ip' '-4' '-o' 'route'/, stdout: 'default via 10.250.250.1 dev eth0\n' },
       { match: /'exec' 'control' '--' 'ip' '-4' '-o' 'addr'/, stdout: '2: eth0    inet 10.250.250.21/24 brd x\n' },
     ]);
     await lxd('', { joinNode: 'worker,control' });
     expect(harness.ran('sudo')).toBe(false);
-    expect(lxcCalls()).toContain(
-      "lxc 'exec' 'worker' '--' 'bash' '-s' '--' '--engine-root=/home/dd/engine' '--worker' " +
-        `'--control-ip=10.250.250.21' '--token=K10token' < '${CLI_ROOT}/scripts/k3s-node-setup.sh'`,
+    const guest = (vm, action) =>
+      harness.calls.findIndex((call) => call.startsWith(`lxc exec ${vm} -- bash -c `) && call.includes(action));
+    const join = guest(
+      'worker',
+      `k3s-node-setup.sh agent --version=${K3S_VERSION} --server=https://10.250.250.21:6443`,
     );
-    const label = lxcCalls().find((call) => call.includes('kubectl label node worker'));
-    expect(label).toMatch(/^lxc 'exec' 'control' '--' 'bash' '-c' 'for i in/);
+    expect(guest('control', 'k3s-node-setup.sh token --agent=worker')).toBeLessThan(join);
+    // The token is the standard input, never an argument.
+    expect(harness.inputs[join]).toBe('K10ca::abcdef.0123456789abcdef');
+    expect(harness.calls.join()).not.toContain('0123456789abcdef');
+    expect(harness.ran('lxc exec control -- k3s kubectl label node worker')).toBe(true);
   });
 });
 
@@ -193,12 +236,12 @@ describe('the bridge firewall', () => {
 
   it('binds the bridge to the trusted zone once, as root, and fails when firewalld refuses', () => {
     harness = shellHarness([{ match: /--query-interface/, code: 0 }]);
-    UnderpostLxd._ensureBridgeInTrustedZone('lxdbr0');
+    ensureTrusted('interface', 'lxdbr0');
     expect(hostChanges()).toEqual(["firewall-cmd --permanent --zone=trusted --query-interface='lxdbr0'"]);
     harness.restore();
 
     harness = shellHarness([{ match: /--query-interface/, code: 1 }]);
-    UnderpostLxd._ensureBridgeInTrustedZone('lxdbr0');
+    ensureTrusted('interface', 'lxdbr0');
     expect(hostChanges().slice(1)).toEqual([
       "firewall-cmd --permanent --zone=trusted --add-interface='lxdbr0'",
       'firewall-cmd --reload',
@@ -209,12 +252,12 @@ describe('the bridge firewall', () => {
       { match: /--query-interface/, code: 1 },
       { match: /--add-interface/, code: 252, stderr: 'FirewallD is not running' },
     ]);
-    expect(() => UnderpostLxd._ensureBridgeInTrustedZone('lxdbr0')).toThrow(/exit=252/);
+    expect(() => ensureTrusted('interface', 'lxdbr0')).toThrow(/exit=252/);
     expect(harness.ran('--reload')).toBe(false);
     harness.restore();
 
     harness = shellHarness([{ match: 'command -v firewall-cmd', code: 1 }]);
-    UnderpostLxd._ensureBridgeInTrustedZone('lxdbr0');
+    ensureTrusted('interface', 'lxdbr0');
     expect(harness.ran('--query-interface')).toBe(false);
   });
 });

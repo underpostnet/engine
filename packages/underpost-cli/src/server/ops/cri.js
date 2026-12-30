@@ -103,9 +103,9 @@ const crictlArgvFactory = (args, options = {}) => {
  */
 const imageImportArgvFactory = (criSocket, archive, repository = '') => {
   if (criSocket === CRI_SOCKETS.crio) return ['podman', 'load', '-i', archive];
-  if (criSocket === CRI_SOCKETS.k3s) return ['k3s', 'ctr', 'images', 'import', archive];
   const named = repository ? ['--local', '--base-name', repository] : [];
-  return ['ctr', '-n', 'k8s.io', 'images', 'import', ...named, '--digests', archive];
+  const ctr = criSocket === CRI_SOCKETS.k3s ? ['k3s', 'ctr'] : ['ctr'];
+  return [...ctr, '-n', 'k8s.io', 'images', 'import', ...named, '--digests', archive];
 };
 
 export {

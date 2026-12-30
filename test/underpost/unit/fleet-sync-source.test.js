@@ -2,6 +2,7 @@
 
 import { expect } from 'chai';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -137,6 +138,32 @@ describe('wireguard sync converges remote nodes only, the canary first', () => {
     const dispatched = stub([{ nodeName: 'control', user: '', host: '', via: 'local' }, remote]);
     await Underpost.wireguard.sync({ cmd: 'auth status' });
     expect(dispatched.map(({ host }) => host)).to.deep.equal(['203.0.113.10']);
+  });
+
+  it('names each node in commissioning that it leaves out', async () => {
+    const nodes = nodePath.join(state, 'engine-private', 'deploy', 'nodes');
+    fs.mkdirSync(nodes, { recursive: true });
+    for (const [name, lifecycle] of [
+      ['node-new', { lifecycle: 'commissioning' }],
+      ['node-old', {}],
+    ])
+      fs.writeFileSync(nodePath.join(nodes, `${name}.json`), JSON.stringify({ role: 'worker', ...lifecycle }));
+    stub([remote]);
+    const cwd = process.cwd();
+    let output = '';
+    const write = vi.spyOn(console._stdout, 'write').mockImplementation((chunk) => Boolean((output += `${chunk}`)));
+    try {
+      process.chdir(state);
+      await Underpost.wireguard.sync({ cmd: 'auth status' });
+      expect(output).to.match(/node-new is left out: it is in commissioning, and only --nodes node-new selects it/);
+      expect(output).not.to.include('node-old is left out');
+      output = '';
+      await Underpost.wireguard.sync({ cmd: 'auth status', nodes: 'vultr' });
+      expect(output).not.to.include('left out');
+    } finally {
+      process.chdir(cwd);
+      write.mockRestore();
+    }
   });
 
   it('sends --cmd as one CLI argument vector that keeps its commas, with no deployment set', async () => {
@@ -325,6 +352,7 @@ describe('the steps of a node after its deployment set', () => {
     const steps = Underpost.wireguard.syncSteps({ role: 'hub', units: ['underpost-forward-proxy.service'] });
     expect(steps.map(({ args }) => args.argv)).to.deep.equal([
       ['wireguard', '--wireguard-setup'],
+      ['wireguard', '--haproxy-sync'],
       ['wireguard', '--forward-proxy-server'],
     ]);
     expect(steps.every(({ action }) => action === 'cli')).to.equal(true);
@@ -334,6 +362,26 @@ describe('the steps of a node after its deployment set', () => {
     for (const role of ['control', 'worker', 'hub', 'workstation']) {
       const steps = Underpost.wireguard.syncSteps({ role, units: ['underpost-forward-proxy.service'], token: 'x' });
       expect(JSON.stringify(steps)).not.to.match(/GITHUB_TOKEN|GH_TOKEN|"x"/);
+    }
+  });
+
+  it('sends the password file as the body of one step, and no hash in an argument', () => {
+    const file = nodePath.join(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-console-')), 'logins');
+    fs.writeFileSync(file, 'admin:$6$salt$hash\n');
+    try {
+      const [step, ...others] = Underpost.wireguard.syncSteps({ role: 'worker', consoleAccount: file });
+      expect(others).to.deep.equal([]);
+      expect(step).to.deep.equal({
+        action: 'cli',
+        args: {
+          argv: ['auth', 'accounts', 'password', '--console-account', '-'],
+          stdinSha256: crypto.createHash('sha256').update('admin:$6$salt$hash\n').digest('hex'),
+        },
+        body: [file],
+        label: 'auth accounts password',
+      });
+    } finally {
+      fs.rmSync(nodePath.dirname(file), { recursive: true });
     }
   });
 

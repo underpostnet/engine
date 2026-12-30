@@ -138,9 +138,12 @@ A MongoDB dump never runs in the `mongod` container. The export starts a dedicat
 `underpost-db-client-<deploy-id>`:
 
 - Its image is the exact image (by digest) the replica set runs, so `mongodump` matches the server.
+- It prefers the node of a MongoDB pod, which already holds that image. On another node it has 10 minutes to
+  download the image and start.
 - It has its own CPU and memory limits (`UNDERPOST_DB_CLIENT_CPU`, `UNDERPOST_DB_CLIENT_MEMORY`).
 - Its credentials are in a Secret applied from stdin. No command line holds them.
-- Its name is the lock: a second export of the same deployment refuses to start while it runs.
+- Its name is the lock: a second export of the same deployment refuses to start while the process that started
+  the pod runs. The next run replaces the pod of a process that ended.
 - It ends after `activeDeadlineSeconds` (6 h) whatever happens, and the export removes it.
 
 `mongodump --archive --gzip` writes to the stdout of an exec stream. The stream goes straight to
@@ -491,6 +494,9 @@ A backup is overdue when
 `time() - underpost_backup_last_success_timestamp_seconds > 2 * 86400`; it is unverified when
 `underpost_backup_last_verification_ok == 0`.
 
+`cron --setup-start --apply` removes the files of each deployment that the backup job does not run, such as an id that
+left `dd.routes`. Each `wireguard --sync` runs it on the control node. An alert of that deployment then ends.
+
 ### RPO and RTO
 
 - **RPO** is the interval of the backup cron job: with the daily job, at most 24 h of writes.
@@ -511,9 +517,13 @@ own configuration: no credential travels in the command. See
 
 ### Another run holds the client pod
 
-`Client pod underpost-db-client-<deploy-id> is Running: another run holds it` means an export or an
-import of the same deployment runs. Wait for it. A pod a stopped run left is removed once it ended
-or outlived its deadline.
+`Client pod underpost-db-client-<deploy-id> works for process <pid> of <host>` means an export or an import of
+the same deployment runs there. Wait until it ends. The next run removes the pod that a stopped run left.
+
+### The client pod does not start
+
+`Client pod underpost-db-client-<deploy-id> did not start:` gives the last events of the pod. `Pulling` means its
+node still downloads the image. `FailedScheduling` means no node has the free CPU or memory it requests.
 
 ### A backup reads as failed
 

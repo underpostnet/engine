@@ -21,6 +21,10 @@ import { TEST_FOOTPRINTS, TEST_PROJECTS, testDomainNames } from '../server/build
 import { EXECUTION_PROFILES, profileFromOptionsFactory, setExecutionProfile } from '../server/build/execution.js';
 import { SEVERITIES } from '../server/security/socketsecurity.js';
 import { runtimeOf } from './namespace.js';
+import { DEPLOY_ID_PATTERN } from '../server/network/router.js';
+import { readDescriptor, workloadOf } from '../server/release/deployment-descriptor.js';
+import { findReleaseDirectory } from '../server/release/private-release.js';
+import { readGroup } from '../server/release/release-group.js';
 
 import Underpost from '../index.js';
 import UnderpostPermissions from './permissions.js';
@@ -245,6 +249,35 @@ const moveEnvironmentArgument = (command) => {
   command.processedArgs = ['', args[0]];
 };
 
+/** What a lifecycle id deploys, by its prefix: a deployment, a release or a release group. */
+const LIFECYCLE_DEPLOY_IDS = Object.freeze({
+  'dep-': (id) => workloadOf(readDescriptor(id)),
+  'rel-': (id) => nodePath.basename(nodePath.dirname(findReleaseDirectory(id))),
+  'grp-': (id) => readGroup(id).deployId,
+});
+
+/** The deployment of a lifecycle id; none for an id that this host does not hold, which its command reports. */
+const lifecycleDeployIdOf = (word) => {
+  try {
+    return LIFECYCLE_DEPLOY_IDS[word.slice(0, 4)]?.(word) ?? [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * The deployments a command names: in its arguments, in `--deploy-id` or `--deploy-list`, in the pairs of `--args`, or
+ * through a lifecycle id.
+ */
+const deployIdsOf = (command) => {
+  const { deployId, deployList, deployment, args } = command.opts();
+  const words = [...command.processedArgs, deployId, deployList, deployment, args]
+    .flat()
+    .flatMap((value) => (typeof value === 'string' ? value.split(',') : []))
+    .map((word) => word.split('=').at(-1).trim());
+  return [...new Set([...words.filter((word) => DEPLOY_ID_PATTERN.test(word)), ...words.flatMap(lifecycleDeployIdOf)])];
+};
+
 program.hook('preAction', (command, actionCommand) => {
   moveEnvironmentArgument(actionCommand);
   if (resolving) {
@@ -257,7 +290,7 @@ program.hook('preAction', (command, actionCommand) => {
   }
   const options = actionCommand.optsWithGlobals();
   // A document, a value or a list on stdout is for another program: every log line goes to stderr.
-  if (options.json || options.field || options.ls || options.list) routeLogsToStderr();
+  if (options.json || options.field || options.ls || options.list || options.storageInspect) routeLogsToStderr();
   const profile = profileFromOptionsFactory(options);
   if (profile) setExecutionProfile(profile);
   const path = commandPathOf(actionCommand);
@@ -277,6 +310,7 @@ program.hook('preAction', (command, actionCommand) => {
       environment: envArgument < 0 ? '' : actionCommand.processedArgs[envArgument],
       options,
       runtime: actionCommand.name() === 'image' ? '' : runtimeOf(options),
+      deployIds: deployIdsOf(actionCommand),
     });
   } catch (error) {
     console.error(error.message);
@@ -304,7 +338,11 @@ const newCommand = program
   .option('--build', 'Build the deployment to pwa-microservices-template (requires --deploy-id)')
   .option('--clean-template', 'Clean the build directory (pwa-microservices-template)')
   .option('--sync-conf', 'Sync configuration to private repositories (requires --deploy-id)')
-  .option('--purge', 'Remove deploy ID conf and all related repositories (requires --deploy-id)')
+  .option(
+    '--purge',
+    'Remove the deploy ID from dd.routes, with its conf, its workflows and its repositories beside the engine ' +
+      '(requires --deploy-id). Stop its workloads first: it reads no cluster.',
+  )
   .option('--dev', 'Sets the development cli context')
   .option(
     '--default-conf',
@@ -449,10 +487,6 @@ program
   .option(
     '--pull-bundle',
     'Restores the client bundle the deployment conf names instead of building the client (pwa bundle pull).',
-  )
-  .option(
-    '--bundle <reference>',
-    'Restores this exact client bundle instead of building the client: <release-id>/<build-id>@sha256:<digest>.',
   )
   .addOption(
     new Option(
@@ -884,7 +918,12 @@ program
     "Pins the default interface's current IPv4 address, gateway and DNS as a static NetworkManager profile. " +
       'A timer restores the previous profile after 5 minutes unless the new binding is verified.',
   )
-  .option('--dry-run', 'With --static-ipv4, prints the commands without applying them.')
+  .option(
+    '--remove-static-ipv4',
+    'Returns the default interface from a static NetworkManager profile to DHCP: the undo of --static-ipv4. ' +
+      'The previous profile comes back when the DHCP server gives no lease. A second run changes nothing.',
+  )
+  .option('--dry-run', 'With --static-ipv4 or --remove-static-ipv4, prints the commands without applying them.')
   .description('Displays the current public machine IP addresses.')
   .action(Underpost.ip.callback);
 
@@ -987,6 +1026,11 @@ const clusterCommand = Underpost.namespace
   .option('--uninstall-host', 'Uninstalls all host components installed by init-host.')
   .option('--config', 'Sets the base Kubernetes node configuration.')
   .option('--chown', 'Sets the appropriate ownership for Kubernetes kubeconfig files.')
+  .option(
+    '--access <file>',
+    'Merges the access to a further cluster into the kubeconfig of this account; - reads stdin. The current context ' +
+      'stays. baremetal --cluster-access sends it to a node.',
+  )
   .option('--k3s', 'Initializes the cluster using K3s (Lightweight Kubernetes).')
   .option('--remove-volume-host-paths', 'Removes specified volume host paths after execution.')
   .option(
@@ -1263,13 +1307,19 @@ program
   .option('--namespace <namespace>', 'Kubernetes namespace for image operations (defaults to "default").')
   .option('--kind', 'Set kind cluster env image context management.')
   .option('--kubeadm', 'Set kubeadm cluster env image context management.')
-  .option('--k3s', 'Set k3s cluster env image context management.')
+  .option('--k3s', 'Set k3s cluster env image context management. On a hypervisor: the K3s of each of its VMs.')
   .option('--docker-compose', 'Load the built image tar into the local Docker store for Docker Compose availability.')
   .option(
     '--nodes <node-names>',
     'Comma-separated Kubernetes nodes that --ls, --prune, --rm, --pull-dockerhub, --digest, --release and --import-tar ' +
-      'act on, reached through their node identity in engine-private/deploy/nodes. A service key runs the first three ' +
-      'as signed requests. Empty acts on this host, or on kind-worker with --kind.',
+      'act on, reached through their node identity in engine-private/deploy/nodes, or for a VM through its hypervisor. ' +
+      'A service key runs the first three as signed requests. Empty, with no --deploy-id, acts on this host, on ' +
+      'kind-worker with --kind, or on the VMs of a hypervisor with --k3s.',
+  )
+  .option(
+    '--deploy-id <deploy-id>',
+    'Selects the nodes that run the pods of this deployment, as conf.cluster.json places them; --nodes keeps the ' +
+      'named ones. It filters nodes, not images.',
   )
   .option('--ssh-key-path <path>', 'Replaces the registered SSH key of each --nodes peer.')
   .option('--reset', 'Performs a build without using the cache.')
@@ -1844,7 +1894,8 @@ const edgeCommandFactory = (name, description) =>
     .option(
       '--node-capabilities <list>',
       'For --node-config: the capabilities the node document assigns, which no role holds: baremetal-provisioning ' +
-        'makes the machine a MAAS provisioning controller; none removes them.',
+        'makes the machine a MAAS provisioning controller or a boot service, nfs-root-storage makes a worker an NFS ' +
+        'target of network-root nodes; none removes them.',
     )
     .option(
       '--provisioning-workflow <profile-id>',
@@ -1861,6 +1912,25 @@ const edgeCommandFactory = (name, description) =>
       '--provisioning-disk-action <action>',
       'With --provisioning-workflow of an iso-ram profile: wipe-and-install, the explicit approval to wipe and ' +
         'install the disk the plan selects.',
+    )
+    .option(
+      '--provisioning-model <model>',
+      'With --provisioning-workflow of a chroot-container profile: the hardware model of the machine, one that the ' +
+        'boot adapter of the profile supports.',
+    )
+    .option(
+      '--provisioning-nfs-target <node-id>',
+      'With --provisioning-workflow of a chroot-container profile: the worker that stores and exports the NFS root. ' +
+        'nfsTargets of conf.baremetal.json must permit it.',
+    )
+    .option(
+      '--provisioning-nfs-mount-point <path>',
+      'With --provisioning-nfs-target: the mount point of the storage of that worker.',
+    )
+    .option(
+      '--provisioning-network-mode <mode>',
+      'With --provisioning-workflow of a chroot-container profile: how the boot firmware gets its address, dhcp ' +
+        '(default) or static.',
     )
     .option('--public-key <key>', 'Public key used by off-host topology authoring or --peer-add.')
     .option(
@@ -1924,6 +1994,11 @@ const edgeCommandFactory = (name, description) =>
         'the confirmation is fresh enough for the operation (1h sensitive, 24h write, 7d read).',
     )
     .option('--canary <node-name>', 'The node --sync converges first; the others follow only when it succeeds.')
+    .option(
+      '--console-account <file>',
+      'With --sync: gives the console account of the policy, and each administrator the file names, its password on ' +
+        'every selected node. One <user>:<SHA-512 crypt hash> line for each account.',
+    )
     .option(
       '--nodes <node-names>',
       'Comma-separated node documents --sync, --cmd, --node-exporter and --connect-uri act on. ' +
@@ -2065,8 +2140,8 @@ Underpost.namespace
       'resolve: the namespace, node, context and source of each placed resource; env: shell assignments for deploy ' +
       'scripts; profile list, profile show ' +
       '<profile>: the placement profiles; nodes, nodes audit: the node groups against the node records and the ' +
-      'cluster; nodes identify <record>: record the Kubernetes node of a node record; nodes assign <record>, ' +
-      'nodes unassign <record>: add a node record to the --group of the environment, or take it out; ' +
+      'cluster; nodes identify <record>: record the Kubernetes node and the architecture of a node record; ' +
+      'nodes assign <record>, nodes unassign <record>: add a node record to the --group of the environment, or take it out; ' +
       'audit: compare the cluster and the deployment endpoints with the placement (exit 3 on an error); ' +
       'capture: save a read-only, sanitized record of the live cluster; adopt: the placement a capture observes, ' +
       'written with --write-config; plan: plan the migration from a capture to --target; migrate: recreate each unit ' +
@@ -2563,7 +2638,11 @@ program
   )
   .option(
     '--restore',
-    'Symmetric to --shutdown: starts the LXD daemon, waits for it to be responsive, then starts every VM. VMs created via admin-profile have boot.autostart=false, so this is the explicit "bring the lab back up" command.',
+    'Symmetric to --shutdown: starts the LXD daemon, waits for it to be responsive, then starts every VM, or on a hypervisor only the VMs of its topology plan. VMs created via admin-profile have boot.autostart=false, so this is the explicit command that brings them back up.',
+  )
+  .option(
+    '--topology-sync',
+    'On a hypervisor: brings the VM network and the WireGuard tunnel of each running VM to the synced documents, and reports the VMs that differ from the topology plan. It makes, starts and deletes no VM. A fleet sync runs it.',
   )
   .option('--install', 'Installs the LXD snap.')
   .option('--dev', 'Use local paths instead of the global npm installation.')
@@ -2579,7 +2658,7 @@ program
   )
   .option(
     '--vm-init',
-    'Bring the command argument [vm-id] up as a K3s node end-to-end: OS base setup, mirror /home/dd/engine into the VM, then K3s role install via the local engine (use with --control or --worker).',
+    'Bring the command argument [vm-id] up as a K3s node end-to-end: OS base setup, mirror /home/dd/engine into the VM, then the K3s install of its role (use with --control or --worker).',
   )
   .option('--vm-info', 'Display full configuration and status for the command argument [vm-id].')
   .option('--vm-test', 'Run connectivity and health checks on the command argument [vm-id].')
@@ -2606,11 +2685,11 @@ program
   .option('--namespace <namespace>', 'Kubernetes namespace context (defaults to "default").')
   .option(
     '--maas-project <project>',
-    'LXD project managed by MAAS (e.g. "k3s-cluster"). When set, all lxc commands target this project so MAAS enumerates the VMs in its machines UI.',
+    'The LXD project of all lxc commands. The default is underpost-k3s on a hypervisor, else the current project of the client.',
   )
   .option(
     '--move-to-project',
-    'Stop the [vm-id] VM in the default project, move it to --maas-project, then start it so MAAS picks it up. Requires --maas-project.',
+    'Stop the [vm-id] VM in the default project, move it to --maas-project, then start it. When MAAS tracks that project, its next refresh commissions the VM, and the deletion of its MAAS machine deletes the VM. Requires --maas-project.',
   )
   .description('Manages LXD virtual machines as K3s nodes (control plane or workers).')
   .action((vmId, options) => Underpost.lxd.callback(vmId, options));
@@ -2662,10 +2741,153 @@ program
   )
   .option(
     '--apply',
-    'With --network-normalize or --maas-reconcile, on the MAAS controller: reads the state again and runs each ' +
-      'change no blocker stops. A live node goes in as a deployed MAAS machine with its reservation, its node ' +
-      'document and an onboarding record. A machine record with the status of another lifecycle is replaced. It ' +
-      'changes no host, router or firewall.',
+    'With --network-normalize on the MAAS controller, or with --maas-reconcile: reads the state again and runs each ' +
+      'change no blocker stops. A live node goes in as a deployed MAAS machine with its reservation, its hardware, ' +
+      'its power state, its node document and an onboarding record. A machine record with the status of another ' +
+      'lifecycle is replaced. It changes no node, router or firewall; the MAAS controller gets the service that reads ' +
+      'the power state. With --config-set or --configure: writes the documents. With ' +
+      '--storage-prepare or --infra-reconcile: runs the steps that they show.',
+  )
+  .option(
+    '--configure',
+    'As the root-workstation authority: declares a node one time. It derives the deployment policy, the peer and ' +
+      'the document of the node, the capabilities of its hosts, its cluster group and the missing grants. It shows ' +
+      'the changes; --apply writes them. A second run changes nothing.',
+  )
+  .option(
+    '--workflow <profile>',
+    'With --configure: the workflow profile of the node. An iso-ram profile installs a disk, a chroot-container ' +
+      'profile gives an NFS root.',
+  )
+  .option(
+    '--host-profile <profile>',
+    'With --configure: kubeadm-worker (the default) makes the host a node of the kubeadm cluster. lxd-vms-k3s makes ' +
+      'it a hypervisor, whose LXD VMs are the nodes of a K3s cluster and which joins no cluster itself. A second run ' +
+      'keeps the profile of the node.',
+  )
+  .option(
+    '--cluster-id <cluster-id>',
+    'With --configure of a hypervisor: the K3s cluster of the VMs, production-lxd-k3s by default. The first ' +
+      'hypervisor of a cluster gets one server VM, and each other one gets one agent VM that joins it.',
+  )
+  .option(
+    '--vm-role <roles>',
+    'With --configure of a hypervisor: the VMs that it has at least, as server and agent, comma-separated: agent for ' +
+      'one agent, agent,agent for two. A VM that is declared counts.',
+  )
+  .option(
+    '--vm-remove <names>',
+    'With --configure of a hypervisor: takes these agent VMs and their WireGuard peers out of the declaration, ' +
+      'separated by commas. A VM that runs stays until --topology-remove names it.',
+  )
+  .option(
+    '--vm-resources <vm=cpus,memoryMiB,diskGiB>',
+    'With --configure of a hypervisor: the resources of a VM, separated by a semicolon for more than one: ' +
+      '"k3s-worker=4,8192,80". They count for a VM that does not exist yet.',
+  )
+  .option(
+    '--topology-show',
+    'For a hypervisor: the declared cluster, network and VMs, the state of its newest signed topology plan with the ' +
+      'file of its run log, how the live VMs differ, the nodes of its cluster, and its MAAS VM host. It changes nothing.',
+  )
+  .option(
+    '--topology-plan',
+    'For a hypervisor, as the root-workstation authority: checks the declared topology and the capacity of the live ' +
+      'host, pins the digest of the VM image, and signs the plan. A plan that holds the topology stays.',
+  )
+  .option(
+    '--topology-reconcile',
+    'For a hypervisor: prints --topology-show. --apply runs the stages of the signed plan from the next one of its ' +
+      'record: LXD, the VM network, the VMs with their identities, and the K3s cluster. It works in the LXD project ' +
+      'underpost-k3s only, changes no VM that exists, and gives MAAS the hypervisor and its VMs to read. The run log ' +
+      'keeps the output of each stage. --enroll runs it after the operating system is ready.',
+  )
+  .option(
+    '--cluster-access <node>',
+    'For a hypervisor, as the root-workstation authority: gives root of this node the administrator access to the K3s ' +
+      'cluster of the hypervisor, over the WireGuard tunnel. The kubeconfig context has the id of the cluster. Run it ' +
+      'again once a year: K3s renews its certificate.',
+  )
+  .option(
+    '--topology-remove <names>',
+    'With --topology-reconcile --apply: first deletes these VMs and unused volumes of the LXD project underpost-k3s, ' +
+      'separated by commas. A declared VM is then made again and joins its cluster. The server VM of a live cluster ' +
+      'is refused.',
+  )
+  .option(
+    '--disk-action <action>',
+    'With --configure of an iso-ram profile: wipe-and-install, the explicit approval to erase the internal disk.',
+  )
+  .option(
+    '--disk-by-id <path>',
+    'With --configure of an iso-ram profile: the /dev/disk/by-id name of the disk to install, for a machine with more ' +
+      'than one internal disk. Without it, the installer takes the only internal disk, or it stops.',
+  )
+  .option(
+    '--model <model>',
+    'With --configure of an NFS root: the hardware model of the machine, one that the boot adapter supports.',
+  )
+  .option(
+    '--boot-service <node-id>',
+    'With --configure of an NFS root: the node that serves TFTP. The policy keeps its present one by default.',
+  )
+  .option(
+    '--tftp-address <ip>',
+    'With --configure: the LAN address of the TFTP server, when it is not the management address of its node.',
+  )
+  .option('--nfs-target <node-id>', 'With --configure: the worker that stores the NFS root and the state of the node.')
+  .option(
+    '--nfs-primary-disk-mount',
+    'With --configure, for the first node of an NFS target: stores the root in /srv/nfs-root on the primary disk of ' +
+      'the target, which stays in use. It reads the device and the serial number from the target, and formats nothing.',
+  )
+  .option(
+    '--nfs-device <path>',
+    'With --configure and no --nfs-primary-disk-mount: the device of the NFS storage, by a /dev/disk/by-id or ' +
+      '/dev/disk/by-uuid name that --storage-inspect shows. Another node of one target gives the storage it has.',
+  )
+  .option('--nfs-serial <serial>', 'With --nfs-device: the serial number of that disk. The target checks it.')
+  .option(
+    '--nfs-mount-point <path>',
+    'With --nfs-device, or --storage-prepare and --storage-format: the mount point of one storage of the target.',
+  )
+  .option(
+    '--values-file <file>',
+    'With --configure --apply: writes NODE, NODE_ADDRESS and MAC to a file of shell variables, and for an NFS root ' +
+      'also TARGET, DEVICE, SERIAL, NFS_MOUNT and NFS_NODE_DIRECTORY. Its other lines stay. It refuses the file of ' +
+      'another node.',
+  )
+  .option(
+    '--network-mode <mode>',
+    'With --configure: how the boot firmware gets its address, dhcp or static. static needs an external DHCP authority.',
+  )
+  .option('--peer-id <peer-id>', 'With --configure: the WireGuard peer of a new node; its node id by default.')
+  .option(
+    '--infra-reconcile',
+    'For a node with an NFS root: reads the storage and the NFS service of its target, its TFTP server, its network ' +
+      'boot and its reserved address, in this order. --apply converges each step and stops at the first one that ' +
+      'needs a person. It formats no disk and starts no DHCP server.',
+  )
+  .option(
+    '--storage-inspect',
+    'For an NFS target: lists its block devices with their stable names, model, serial number, size, file system, ' +
+      'mounts and /etc/fstab entry. With no node: those of this host.',
+  )
+  .option(
+    '--storage-prepare',
+    'For an NFS target: shows the steps that put the file system, the mount and the directories of its policy in ' +
+      'place. --apply runs them. It formats no disk.',
+  )
+  .option(
+    '--storage-format <serial>',
+    'For an NFS target with a disk of its own: --storage-prepare --apply that also formats that disk. The serial ' +
+      'number of the disk is the authorization: another value is refused. It erases the disk.',
+  )
+  .option(
+    '--eeprom-config [directory]',
+    'For a node whose boot adapter has an EEPROM: writes <node-id>/eeprom-bootstrap in the directory (./artifacts) ' +
+      'with the boot configuration of its newest signed plan, the scripts that apply and verify it on Raspberry Pi ' +
+      'OS, a manifest and the steps for the operator, and one zip of them all. The machine needs it one time.',
   )
   .option(
     '--onboard <node-id=architecture>',
@@ -2677,24 +2899,35 @@ program
     'For a node: plans its MAAS machine (deployed=true in service, commission=false in commissioning) and the ' +
       'reservation of its management address. --enroll and --unenroll run it with --apply. The MAC ' +
       'comes from its node document, --provisioning-mac, or the one new MAC MAAS observes while the machine boots ' +
-      'from the network. --apply runs the plan and records the MAC, the system id and the address.',
+      'from the network. --apply runs the plan and records the MAC, the system id and the address in the node ' +
+      'document here. A MAAS controller that is another node takes a typed request of the authority.',
   )
   .option(
     '--provisioning-mac <mac>',
-    'With --maas-reconcile: the MAC of the management NIC, when MAAS observes more than one new MAC.',
+    'With --configure or --maas-reconcile: the MAC of the wired NIC of the machine. After a start with the network ' +
+      'cable, MAAS shows it in Machines → Discovered.',
   )
   .option(
     '--config-show',
-    'Prints the resolved configuration of a node with the source of each value and its digests; with no node, ' +
-      'the problems of each node document with a provisioning section.',
+    'Prints the resolved plan of a node with the source of each value and its digests, and for an NFS root also its ' +
+      'paths, its newest signed release and the grants that are missing; with no node, the problems of each node ' +
+      'document with a provisioning section.',
   )
   .option('--baremetal-config <file>', 'The deployment policy in place of engine-private/deploy/conf.baremetal.json.')
   .option(
+    '--config-set <path=value>',
+    'Changes a field of the deployment policy, for example maas/controller=<node-id>; repeat for each field. The ' +
+      'path has / between its keys. The value is JSON or plain text, and an empty one removes the field. It refuses ' +
+      'a policy that is not valid, and prints the changes; --apply writes them.',
+    keyValueOption,
+  )
+  .option(
     '--commission',
-    'From the workstation: starts the session of the newest plan of the node on its provisioning controller. ' +
-      'For an iso-ram node it streams the session and takes back its record. For a chroot-container node, ' +
-      'on this host: checks the release against its signed manifest, serves it to the one management address of ' +
-      'the node over TFTP and NFS, and waits for the MAAS discovery and the NFS mount of the node.',
+    'From the workstation: starts the session of the newest plan of the node. For an iso-ram node it runs on the ' +
+      'provisioning controller: the output streams here and the record comes back. For a chroot-container node it ' +
+      'sends the release to the NFS target, which checks and exports it to the one management address of the node, ' +
+      'sends the boot files to the boot service, and waits for the MAAS discovery and the NFS mount. Run it again ' +
+      'after a stop: it continues.',
   )
   .option(
     '--commissioning-plan <node-id>',
@@ -2720,8 +2953,8 @@ program
   .option('--plan <directory>', 'With --commission: the signed plan directory; the newest plan of the node by default.')
   .option(
     '--management-ip <ip>',
-    'With --maas-reconcile: the management address to reserve for the node, in the reservation pool of ' +
-      'conf.baremetal.json. Without it, MAAS gives the first free address of the pool.',
+    'With --configure or --maas-reconcile: the management address to reserve for the node, in the reservation pool ' +
+      'of conf.baremetal.json. Without it, MAAS gives the first free address of the pool.',
   )
   .option(
     '--without-cluster',
@@ -2729,14 +2962,15 @@ program
       'report is ready-without-cluster, never a worker.',
   )
   .option(
-    '--commissioning-status <directory>',
-    'Prints the recovery status of a plan directory: the last complete stage, whether a disk write began, the next ' +
-      'action.',
+    '--commissioning-status [directory]',
+    'Prints the recovery status of the newest plan of a node, or of a plan directory: the last complete stage, the ' +
+      'host and the request of the next one, whether a retry is safe, and the command that continues. For an NFS root ' +
+      'also its NFS target, its boot service, its state, and the evidence and the releases of each one.',
   )
   .option(
     '--console-account <file>',
-    'With --commissioning-plan or --ipxe-build-iso: a file with one <user>:<SHA-512 crypt hash> line, for one more ' +
-      'console login, with no privilege.',
+    'With --commissioning-plan, --ipxe-build-iso or --nfs-build: a file with one <user>:<SHA-512 crypt hash> line for ' +
+      'each console login. An administrator of the node in it needs no password prompt; another user has no privilege.',
   )
   .option(
     '--controller-address <ip>',
@@ -2753,24 +2987,25 @@ program
     'With --commissioning-plan, --ipxe-build-iso or --nfs-build: the hours the plan is valid (24, at most 168).',
   )
   .option(
-    '--enroll <directory>',
-    'As the root-workstation authority: enrolls the node of a plan directory. It takes the record of the MAAS ' +
+    '--enroll [directory]',
+    'As the root-workstation authority: enrolls a node with its newest plan, or with a plan directory. It takes the record of the MAAS ' +
       'controller node, passes each authority stage of the workflow type, and stops at the first one that waits. Run ' +
       'it again at any time: it continues from the live state of the node.',
   )
   .option(
-    '--unenroll <directory>',
-    'As the root-workstation authority: takes the worker of a plan directory out of its cluster and resets its ' +
-      'kubeadm state, only when it runs no workload. --enroll with the same directory joins it again.',
+    '--unenroll [directory]',
+    'As the root-workstation authority: takes the worker of the newest plan of a node, or of a plan directory, out of ' +
+      'its cluster and resets its kubeadm state, only when it runs no workload. --enroll joins it again.',
   )
   .option(
     '--approve-hub-change',
-    'With --enroll: writes the WireGuard key the node made to its peer in conf.wireguard.json.',
+    'With --enroll or --topology-reconcile --apply: writes the WireGuard key that the node or each VM made to its peer ' +
+      'in conf.wireguard.json.',
   )
   .option(
     '--master-key <file>',
-    'With --commissioning-plan, --ipxe-build-iso, --nfs-build or --enroll: the master key that signs the plan, the ' +
-      'release manifest or the final report.',
+    'With --commissioning-plan, --ipxe-build-iso, --nfs-build, --topology-plan, --topology-reconcile or --enroll: the ' +
+      'master key that signs the plan, the release manifest or the final report.',
   )
   .option('--repo-engine <repo>', 'With --commissioning-plan or --enroll: the private control-plane source.')
   .option('--repo-engine-private <repo>', 'With --commissioning-plan or --enroll: the private configuration.')
@@ -2796,19 +3031,33 @@ program
   )
   .option(
     '--nfs-build',
-    'For a node of a chroot-container profile, as the root-workstation authority on its provisioning controller: ' +
-      'checks the grants of each party, the cluster of a join and the MAAS reservation of its address, builds a new ' +
-      'release of the NFS root of the node from the pinned image and repositories, through QEMU on another ' +
-      'architecture, signs its manifest and signs the plan that serves it. It changes no published release.',
+    'For a node of a chroot-container profile, as the root-workstation authority: checks the grants of each party, ' +
+      'the cluster of a join, the MAAS reservation of its address, its NFS target and its boot service, asks for the ' +
+      'console password of each administrator, builds a new ' +
+      'release of the NFS root of the node here from the pinned image and repositories, through QEMU on another ' +
+      'architecture, and signs its manifest and the plan that brings it to its hosts. It publishes nothing.',
+  )
+  .option(
+    '--nfs-rollback <release-id>',
+    'For a node of a chroot-container profile, as the root-workstation authority: exports a release its NFS target ' +
+      'retains and makes the boot service boot it. The state of the node stays, and a release that needs another ' +
+      'state layout is refused. Restart the node after it. ' +
+      '--commissioning-status shows the retained releases.',
+  )
+  .option(
+    '--nfs-target-setup',
+    'On a node with the nfs-root-storage capability: installs the NFS server and its NFSv3 configuration, and starts ' +
+      'it at boot. It exports nothing. The fleet sync of the node runs it.',
   )
   .option(
     '--nfs-sh',
-    'For a node of a chroot-container profile: copies the chroot command of its newest release to the clipboard.',
+    'For a node of a chroot-container profile: copies the chroot command of its last release build on this host to ' +
+      'the clipboard.',
   )
   .option(
     '--rocky-tools-test',
-    'For a node of a chroot-container profile: prints what its newest release holds. A change to a release ' +
-      'breaks its signed tree digest: build a new release.',
+    'For a node of a chroot-container profile: prints what its last release build on this host holds. A change to it ' +
+      'changes no published release: build a new one.',
   )
   .option('--logs <log-id>', 'Displays the logs of the MAAS DHCP server: dhcp, dhcp-lease or dhcp-lan.')
   .option('--dev', 'Sets the development context environment for baremetal operations.')
@@ -2817,7 +3066,7 @@ program
     'Manages the MAAS control server of this host, its management network and MAAS inventory, and the nodes of ' +
       'two Rocky Linux 9 workflow profiles, both through the signed commissioning lifecycle that enrolls the node ' +
       'as a WireGuard peer and a kubeadm worker: iso-ram installs a disk; chroot-container boots a node-specific ' +
-      'NFS root over TFTP, with its identity on a local state volume.',
+      'NFS root over TFTP, with its identity and data on the NFS target and no local disk.',
   )
   .action(Underpost.baremetal.callback);
 
@@ -3230,7 +3479,10 @@ program
   )
   .option('--image <reference>', 'For record: the image reference with its digest, <name>@sha256:<hex>.')
   .option('--node-digests <list>', 'For record: the digest each workload node holds, <node>=sha256:<hex>,...')
-  .option('--bundle <reference>', 'For record: the client bundle reference the pods restore.')
+  .option(
+    '--bundle <reference>',
+    'For record: the client bundle reference the pods of a development deployment restore.',
+  )
   .option('--content-release <id>', 'For record: the content release the deployment promotes.')
   .option('--colour <colour>', 'For record and verify: the candidate colour.')
   .option('--previous-colour <colour>', 'For record: the colour that served before the deployment.')
@@ -3243,7 +3495,6 @@ program
     '--intent <kind>',
     'For record: the side effect about to start, distribute or configure; its completing state records its result.',
   )
-  .option('--config-commit <commit>', 'For configure: the configuration repository commit; its default head otherwise.')
   .option('--except <deployment-id>', 'For rollback-target: a deployment that is not its own target.')
   .option('--field <path>', 'For show and group-show: print one value, e.g. sources.workload.commit.')
   .option(
@@ -3618,6 +3869,53 @@ policyChangeOptions(
 )
   .description('Replaces the login key of a binding in one revision; the old key is revoked when no binding uses it.')
   .action((principal, options) => Underpost.auth.usersRotateKey(principal, options));
+
+const authAccounts = authCommand
+  .command('accounts')
+  .description('The Unix accounts of a node: the ones of the principals, the console accounts and the retired ones.');
+
+authAccounts
+  .command('list')
+  .option('--json', 'Prints one JSON document.')
+  .option('--field <names>', 'Prints only these fields, with no head, for example node,user. uid is one more field.')
+  .description(
+    'Lists the Unix accounts of this node and how each one differs from the policy. For the fleet: wireguard --cmd ' +
+      '"auth accounts list".',
+  )
+  .action((options) => Underpost.auth.accountsList(options));
+
+policyChangeOptions(
+  authAccounts
+    .command('add')
+    .argument('<user>', 'The Unix user.')
+    .option('--node <node>', 'The node that gets it; every node but the authority without this option.'),
+)
+  .description(
+    'Declares an account for a login at the machine, with no privilege and no SSH, in one signed revision. The next ' +
+      'wireguard --sync of the node makes it. For a login with a key: auth users add.',
+  )
+  .action((user, options) => Underpost.auth.accountsAdd(user, options));
+
+policyChangeOptions(
+  authAccounts
+    .command('retire')
+    .argument('<user>', 'The Unix user.')
+    .option('--node <node>', 'The node that removes it; every node but the authority without this option.'),
+)
+  .description(
+    'Declares an account that has to go, in one signed revision. The next wireguard --sync of the node removes it. Its ' +
+      'home stays, owned by root.',
+  )
+  .action((user, options) => Underpost.auth.accountsRetire(user, options));
+
+authAccounts
+  .command('password')
+  .option(
+    '--console-account <file>',
+    'A file with one <user>:<SHA-512 crypt hash> line for each account; - reads stdin.',
+  )
+  .description('Gives the console accounts and the administrators of this node their passwords, as root.')
+  .action((options) => Underpost.auth.accountsPassword(options));
 
 const authRoles = authCommand.command('roles').description('The roles and the operations each grants.');
 authRoles

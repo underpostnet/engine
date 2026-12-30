@@ -214,6 +214,25 @@ const runtimeScrapeJobsFactory = (workloads = [], env = 'production') =>
         target_label: pod`;
   });
 
+/**
+ * @method unscrapedDeploymentsFactory
+ * @description The deployments with a pod that declares no internal port: Prometheus discovers no target there.
+ * @param {Array<object>} [pods] - Pod objects with the label `deploy-id`.
+ * @returns {string[]} Distinct values of the label, sorted.
+ * @memberof UnderpostMonitoring
+ */
+const unscrapedDeploymentsFactory = (pods = []) =>
+  [
+    ...new Set(
+      pods
+        .filter(
+          ({ spec }) =>
+            !spec.containers.some(({ ports = [] }) => ports.some(({ name }) => name === INTERNAL_PORT_NAME)),
+        )
+        .map(({ metadata }) => metadata.labels['deploy-id']),
+    ),
+  ].sort();
+
 const yamlList = (values = []) => `[${values.map((value) => `'${value}'`).join(', ')}]`;
 
 /** Escapes a literal for a fully anchored Prometheus relabel regex. */
@@ -947,6 +966,16 @@ const timeSeriesPanel = ({ id, title, unit = 'short', gridPos, targets, override
   targets: targets.map((target, index) => ({ refId: String.fromCharCode(65 + index), ...target })),
 });
 
+/** A title line that separates groups of panels. */
+const rowPanel = ({ id, title, y }) => ({
+  id,
+  type: 'row',
+  title,
+  collapsed: false,
+  gridPos: { h: 1, w: 24, x: 0, y },
+  panels: [],
+});
+
 /** Threshold steps of a panel: `limits` separate the colours, in ascending order. No limit gives no colour. */
 const thresholdSteps = (colors, limits) =>
   limits.every(Number.isFinite)
@@ -1129,9 +1158,10 @@ const subjectStatPanel = ({ steps, noValue = 'NO DATA', ...panel }) =>
   });
 
 /** A label-values variable, so dozens of targets can be narrowed to the one under investigation. */
-const dashboardVariableFactory = ({ name, label, query }) => ({
+const dashboardVariableFactory = ({ name, label, query, hidden = false }) => ({
   name,
   label,
+  ...(hidden ? { hide: 2 } : {}),
   type: 'query',
   datasource: { type: 'prometheus', uid: 'underpost-prometheus' },
   definition: query,
@@ -1339,6 +1369,301 @@ const staticDashboardFactory = () =>
     2,
   )}\n`;
 
+/** The series of the Express processes, narrowed to the deployments the dashboard selects. */
+const EXPRESS_SERIES = `job="${runtimeJobName('express')}",deploy_id=~"$deploy_id"`;
+
+/** The labels of the scraped pod: a panel joins the pods of a deployment. */
+const POD_LABELS = 'job, instance, pod';
+
+/** The selector of one Express metric; `matchers` narrow it. */
+const expressSeries = (metric, ...matchers) => `${metric}{${[EXPRESS_SERIES, ...matchers].join(',')}}`;
+
+/** The rate of an Express counter for each value of the labels. */
+const expressRate = (labels, metric, ...matchers) =>
+  `sum by (${labels}) (rate(${expressSeries(metric, ...matchers)}[5m]))`;
+
+/** The p95 of an Express histogram for each value of the labels. */
+const expressP95 = (labels, metric) => `histogram_quantile(0.95, ${expressRate(`le, ${labels}`, `${metric}_bucket`)})`;
+
+/** The highest value of an Express gauge in the pods of each deployment. */
+const expressPeak = (metric) => `max by (deploy_id) (${expressSeries(metric)})`;
+
+/**
+ * The metrics that a product registers in its Express process. No product name is here: a hidden variable lists the
+ * metrics of each kind, and Grafana repeats the panel for each one. An empty variable selects no series.
+ */
+const APPLICATION_METRICS = Object.freeze([
+  {
+    kind: 'counter',
+    names: '.+_total',
+    title: '$counter',
+    unit: 'ops',
+    expr: (series) => `sum without (${POD_LABELS}) (rate(${series}[5m]))`,
+  },
+  {
+    kind: 'histogram',
+    names: '.+_seconds_bucket',
+    title: '$histogram · p95',
+    unit: 's',
+    expr: (series) => `histogram_quantile(0.95, sum without (${POD_LABELS}) (rate(${series}[5m])))`,
+  },
+  {
+    kind: 'timestamp',
+    names: '.+_timestamp_seconds',
+    title: 'Time since $timestamp',
+    unit: 's',
+    expr: (series) => `time() - max without (${POD_LABELS}) (${series})`,
+  },
+  {
+    kind: 'gauge',
+    names: '.+',
+    excluded: ['.+_(total|bucket|sum|count|timestamp_seconds)'],
+    title: '$gauge',
+    unit: 'short',
+    expr: (series) => `max without (${POD_LABELS}) (${series})`,
+  },
+]);
+
+/**
+ * @method expressDashboardFactory
+ * @description The Express dashboard: requests, cache, guest sessions and the Node.js process of each deployment, then
+ * each metric that a product adds.
+ * @returns {string} Dashboard JSON.
+ * @memberof UnderpostMonitoring
+ */
+const expressDashboardFactory = () => {
+  const requests = (labels, ...matchers) =>
+    expressRate(labels, 'underpost_http_requests_total', 'host=~"$host"', ...matchers);
+  const cache = (labels, ...matchers) => expressRate(labels, 'underpost_cache_operations_total', ...matchers);
+  const panels = [
+    availabilityStatPanel({
+      id: 1,
+      title: 'Pods',
+      description: 'NO DATA: no pod of the deployment declares the port `internal`. Release the deployment.',
+      gridPos: { h: 4, w: 6, x: 0, y: 0 },
+      targets: [{ expr: expressSeries('up'), legendFormat: '{{deploy_id}} · {{pod}}', instant: true }],
+    }),
+    statPanel({
+      id: 2,
+      title: 'Uptime',
+      unit: 's',
+      gridPos: { h: 4, w: 6, x: 6, y: 0 },
+      targets: [
+        { expr: `time() - ${expressSeries('process_start_time_seconds')}`, legendFormat: '{{deploy_id}} · {{pod}}' },
+      ],
+    }),
+    statPanel({
+      id: 3,
+      title: 'Requests',
+      unit: 'reqps',
+      gridPos: { h: 4, w: 6, x: 12, y: 0 },
+      targets: [{ expr: requests(''), legendFormat: 'requests' }],
+    }),
+    statPanel({
+      id: 4,
+      title: 'Server error share',
+      unit: 'percentunit',
+      gridPos: { h: 4, w: 6, x: 18, y: 0 },
+      defaults: {
+        color: { mode: 'thresholds' },
+        thresholds: { mode: 'absolute', steps: thresholdSteps(['green', 'orange', 'red'], [0.01, 0.05]) },
+      },
+      targets: [
+        { expr: `(${requests('', 'status_code=~"5.."')} or vector(0)) / ${requests('')}`, legendFormat: '5xx' },
+      ],
+    }),
+    rowPanel({ id: 5, title: 'HTTP', y: 4 }),
+    timeSeriesPanel({
+      id: 6,
+      title: 'Requests by site',
+      unit: 'reqps',
+      gridPos: { h: 8, w: 12, x: 0, y: 5 },
+      targets: [{ expr: requests('deploy_id, host, path'), legendFormat: '{{deploy_id}} · {{host}}{{path}}' }],
+    }),
+    timeSeriesPanel({
+      id: 7,
+      title: 'Responses by status code',
+      unit: 'reqps',
+      gridPos: { h: 8, w: 12, x: 12, y: 5 },
+      targets: [{ expr: requests('status_code'), legendFormat: '{{status_code}}' }],
+    }),
+    timeSeriesPanel({
+      id: 8,
+      title: 'Server errors by site',
+      unit: 'reqps',
+      gridPos: { h: 8, w: 12, x: 0, y: 13 },
+      targets: [
+        {
+          expr: requests('host, path, status_code', 'status_code=~"5.."'),
+          legendFormat: '{{host}}{{path}} · {{status_code}}',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 9,
+      title: 'Requests by method',
+      unit: 'reqps',
+      gridPos: { h: 8, w: 12, x: 12, y: 13 },
+      targets: [{ expr: requests('method'), legendFormat: '{{method}}' }],
+    }),
+    rowPanel({ id: 10, title: 'Cache and sessions', y: 21 }),
+    timeSeriesPanel({
+      id: 11,
+      title: 'Cache hit share by namespace',
+      unit: 'percentunit',
+      gridPos: { h: 8, w: 12, x: 0, y: 22 },
+      targets: [
+        {
+          expr:
+            `(${cache('namespace', 'result="hit"')} or 0 * ${cache('namespace', 'result="miss"')}) / ` +
+            cache('namespace', 'result=~"hit|miss"'),
+          legendFormat: '{{namespace}}',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 12,
+      title: 'Cache operations by result',
+      unit: 'ops',
+      gridPos: { h: 8, w: 12, x: 12, y: 22 },
+      targets: [{ expr: cache('deploy_id, result'), legendFormat: '{{deploy_id}} · {{result}}' }],
+    }),
+    timeSeriesPanel({
+      id: 13,
+      title: 'Cache load time · p95',
+      unit: 's',
+      gridPos: { h: 8, w: 8, x: 0, y: 30 },
+      targets: [{ expr: expressP95('namespace', 'underpost_cache_load_seconds'), legendFormat: '{{namespace}}' }],
+    }),
+    timeSeriesPanel({
+      id: 14,
+      title: 'Cache write time · p95',
+      unit: 's',
+      gridPos: { h: 8, w: 8, x: 8, y: 30 },
+      targets: [{ expr: expressP95('namespace', 'underpost_cache_write_seconds'), legendFormat: '{{namespace}}' }],
+    }),
+    timeSeriesPanel({
+      id: 15,
+      title: 'Guest sessions by event',
+      unit: 'ops',
+      gridPos: { h: 8, w: 8, x: 16, y: 30 },
+      targets: [
+        {
+          expr: expressRate('deploy_id, event', 'underpost_guest_sessions_total'),
+          legendFormat: '{{deploy_id}} · {{event}}',
+        },
+      ],
+    }),
+    rowPanel({ id: 16, title: 'Node.js process', y: 38 }),
+    timeSeriesPanel({
+      id: 17,
+      title: 'CPU',
+      unit: 'percentunit',
+      gridPos: { h: 8, w: 12, x: 0, y: 39 },
+      targets: [
+        { expr: expressRate('deploy_id, pod', 'process_cpu_seconds_total'), legendFormat: '{{deploy_id}} · {{pod}}' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 18,
+      title: 'Memory',
+      unit: 'bytes',
+      gridPos: { h: 8, w: 12, x: 12, y: 39 },
+      targets: [
+        { expr: expressPeak('process_resident_memory_bytes'), legendFormat: '{{deploy_id}} · resident' },
+        { expr: expressPeak('nodejs_heap_size_used_bytes'), legendFormat: '{{deploy_id}} · heap used' },
+        { expr: expressPeak('nodejs_heap_size_total_bytes'), legendFormat: '{{deploy_id}} · heap total' },
+        { expr: expressPeak('nodejs_external_memory_bytes'), legendFormat: '{{deploy_id}} · external' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 19,
+      title: 'Event loop lag',
+      unit: 's',
+      gridPos: { h: 8, w: 8, x: 0, y: 47 },
+      targets: [
+        { expr: expressPeak('nodejs_eventloop_lag_p50_seconds'), legendFormat: '{{deploy_id}} · p50' },
+        { expr: expressPeak('nodejs_eventloop_lag_p99_seconds'), legendFormat: '{{deploy_id}} · p99' },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 20,
+      title: 'Garbage collection time',
+      unit: 'percentunit',
+      gridPos: { h: 8, w: 8, x: 8, y: 47 },
+      targets: [
+        {
+          expr: expressRate('deploy_id, kind', 'nodejs_gc_duration_seconds_sum'),
+          legendFormat: '{{deploy_id}} · {{kind}}',
+        },
+      ],
+    }),
+    timeSeriesPanel({
+      id: 21,
+      title: 'Open files and active resources',
+      gridPos: { h: 8, w: 8, x: 16, y: 47 },
+      targets: [
+        { expr: expressPeak('process_open_fds'), legendFormat: '{{deploy_id}} · open files' },
+        { expr: expressPeak('nodejs_active_resources_total'), legendFormat: '{{deploy_id}} · resources' },
+      ],
+    }),
+    rowPanel({ id: 22, title: 'Application metrics', y: 55 }),
+  ];
+  const drawn = new Set(
+    panels.flatMap(({ targets = [] }) => targets.flatMap(({ expr }) => expr.match(/\bunderpost_\w+/g) ?? [])),
+  );
+  const repeated = APPLICATION_METRICS.map(({ kind, title, unit, expr }, index) => ({
+    ...timeSeriesPanel({
+      id: 23 + index,
+      title,
+      unit,
+      gridPos: { h: 8, w: 12, x: 0, y: 56 + 8 * index },
+      targets: [{ expr: expr(`{__name__="$${kind}",${EXPRESS_SERIES}}`) }],
+    }),
+    repeat: kind,
+    repeatDirection: 'h',
+    maxPerRow: 2,
+  }));
+  return `${JSON.stringify(
+    {
+      uid: 'underpost-express',
+      title: 'Underpost · Express',
+      tags: ['underpost', 'express'],
+      timezone: 'browser',
+      schemaVersion: 39,
+      refresh: '30s',
+      time: { from: 'now-6h', to: 'now' },
+      templating: {
+        list: [
+          dashboardVariableFactory({
+            name: 'deploy_id',
+            label: 'Deployment',
+            query: `label_values(up{job="${runtimeJobName('express')}"}, deploy_id)`,
+          }),
+          dashboardVariableFactory({
+            name: 'host',
+            label: 'Host',
+            query: `label_values(underpost_http_requests_total{${EXPRESS_SERIES}}, host)`,
+          }),
+          ...APPLICATION_METRICS.map(({ kind, names, excluded = [] }) =>
+            dashboardVariableFactory({
+              name: kind,
+              label: kind,
+              hidden: true,
+              query:
+                `label_values({${EXPRESS_SERIES},__name__=~"${names}",` +
+                `__name__!~"${['up', '(scrape|process|nodejs)_.+', ...drawn, ...excluded].join('|')}"}, __name__)`,
+            }),
+          ),
+        ],
+      },
+      panels: [...panels, ...repeated],
+    },
+    null,
+    2,
+  )}\n`;
+};
+
 /** Series the availability panels read, narrowed by the dashboard's own variables. */
 const PROBE_SELECTOR = 'probe_success{underpost_event=~"$event"}';
 const TARGET_SELECTOR = 'up{job=~"$job"}';
@@ -1356,7 +1681,7 @@ const timelineExpr = (selector) => `min_over_time(${selector}[$__rate_interval])
 /**
  * @method eventsDashboardFactory
  * @description The event/probe dashboard: what each registered event's probes
- * report, the certificates and the backups, and what the Express runtimes are serving.
+ * report, the certificates and the backups.
  *
  * Availability is boolean, and the dashboard is laid out the way an operator
  * reads one: the top row answers "is anything broken right now, and how much
@@ -1455,25 +1780,11 @@ const eventsDashboardFactory = (events = []) => {
           id: 2,
           title: 'Probe duration',
           unit: 's',
-          gridPos: { h: 8, w: 12, x: 0, y: 32 },
+          gridPos: { h: 8, w: 24, x: 0, y: 32 },
           targets: [
             {
               expr: 'probe_duration_seconds{underpost_event=~"$event"}',
               legendFormat: '{{underpost_event}} · {{instance}}',
-            },
-          ],
-        }),
-        timeSeriesPanel({
-          id: 3,
-          title: 'Express HTTP requests',
-          unit: 'reqps',
-          gridPos: { h: 8, w: 12, x: 12, y: 32 },
-          targets: [
-            {
-              expr:
-                `sum by (deploy_id, host, path) ` +
-                `(rate(underpost_http_requests_total{job="${runtimeJobName('express')}"}[5m]))`,
-              legendFormat: '{{deploy_id}} · {{host}}{{path}}',
             },
           ],
         }),
@@ -2002,6 +2313,8 @@ data:
 ${indentBlock(envoyDashboardFactory(), 4)}
   underpost-events.json: |
 ${indentBlock(eventsDashboardFactory(events), 4)}
+  underpost-express.json: |
+${indentBlock(expressDashboardFactory(), 4)}
   underpost-static.json: |
 ${indentBlock(staticDashboardFactory(), 4)}
   underpost-node-metrics.json: |
@@ -2049,6 +2362,7 @@ export {
   dispatcherReportFactory,
   envoyDashboardFactory,
   eventsDashboardFactory,
+  expressDashboardFactory,
   nodeExporterManifestFactory,
   nodeExporterServiceFactory,
   nodeExporterServiceScriptFactory,
@@ -2071,5 +2385,6 @@ export {
   serviceDnsFactory,
   staleSeriesMatchersFactory,
   staticDashboardFactory,
+  unscrapedDeploymentsFactory,
   webhookSecretFactory,
 };

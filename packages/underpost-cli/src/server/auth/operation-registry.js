@@ -61,6 +61,10 @@ const ROLES = Object.freeze({
   'baremetal-commissioner': 'the MAAS controller host: its services, machine images, machine records and boot files',
   'baremetal-operator':
     'the commissioning sessions of signed plans on a MAAS provisioning controller: delivery, address, start, records',
+  'nfs-root-operator':
+    'on the NFS target of network-root nodes: stores, exports, activates and restores their releases',
+  'lxd-host-operator':
+    'on a hypervisor: its LXD host, the VMs of its signed topology plan, and the join tokens of its K3s server VM',
   'private-release-operator': 'plans, acquires, builds, transfers and verifies private releases',
   'private-release-importer': 'imports the verified images of a private release into the runtime of a workload node',
   'private-release-build-agent':
@@ -168,7 +172,9 @@ const BUILD_AGENT = ['private-release-build-agent'];
 const DEPLOYER = ['private-release-deployer'];
 const BAREMETAL = ['baremetal-commissioner'];
 const OPERATOR = ['baremetal-operator'];
+const NFS_ROOT = ['nfs-root-operator'];
 const FLEET = ['fleet-sync-operator'];
+const HYPERVISOR = ['lxd-host-operator'];
 const ISSUER = ['cluster-membership-issuer'];
 const JOINER = ['cluster-membership-joiner'];
 const LIFECYCLE = ['cluster-lifecycle-operator'];
@@ -185,6 +191,13 @@ const workloadWrite = (extra = {}) => ({
   provider: 'kubernetes',
   scopes: ['deployIds', 'environments'],
   ...extra,
+});
+/** A credential of a K3s cluster that the host of its server VM gives. */
+const HYPERVISOR_CREDENTIAL = hostWrite(HYPERVISOR, {
+  effect: 'credential-change',
+  provider: 'lxd',
+  risk: 'credential',
+  capabilities: ['lxd-vm-host'],
 });
 /** A write to one instance family of a deployment: a grant of its deployment alone does not hold a sibling. */
 const instanceWrite = (extra = {}) => workloadWrite({ scopes: ['deployIds', 'instanceIds', 'environments'], ...extra });
@@ -390,6 +403,8 @@ const OPERATIONS = Object.freeze({
   'cluster.observability': guarded('cluster', [...INFRA, ...OBSERVABILITY], clusterWrite()),
   // The cluster admin credential: no role hands it to another account.
   'cluster.credentials': authorityOnly('cluster', { provider: 'kubernetes' }),
+  // The authority gives the root of a node the access to a further cluster.
+  'cluster.access': guarded('cluster', FLEET, hostWrite(FLEET, { effect: 'credential-change', risk: 'credential' })),
   'run.cluster': guarded('cluster', INFRA, clusterWrite({ risk: 'production', confirmation: true })),
   'namespace.read': viewer('cluster', { scopes: ['environments'], roles: [VIEWER, ...DEPLOYER] }),
   'namespace.change': guarded('cluster', INFRA, {
@@ -422,7 +437,17 @@ const OPERATIONS = Object.freeze({
   'ingress.hosts': guarded('ingress', [...INFRA, ...NETWORK], hostWrite(INFRA)),
   'lxd.read': viewer('lxd', { effect: 'host-read', provider: 'lxd' }),
   'lxd.change': guarded('lxd', INFRA, hostWrite(INFRA, { provider: 'lxd' })),
+  'lxd.power': guarded('lxd', [...INFRA, ...HYPERVISOR], hostWrite(INFRA, { provider: 'lxd' })),
   'lxd.destroy': guarded('lxd', INFRA, hostWrite(INFRA, { provider: 'lxd', risk: 'destructive', confirmation: true })),
+  // The LXD host and the VMs of a signed topology plan, on the hypervisor that the plan names.
+  'hypervisor.read': viewer('lxd', { effect: 'host-read', provider: 'lxd', roles: [VIEWER, ...HYPERVISOR] }),
+  'hypervisor.reconcile': guarded(
+    'lxd',
+    HYPERVISOR,
+    hostWrite(HYPERVISOR, { provider: 'lxd', risk: 'production', capabilities: ['lxd-vm-host'] }),
+  ),
+  'hypervisor.join-token': guarded('lxd', HYPERVISOR, HYPERVISOR_CREDENTIAL),
+  'hypervisor.cluster-access': guarded('lxd', HYPERVISOR, HYPERVISOR_CREDENTIAL),
   'image.cluster-load': guarded('image', INFRA, clusterWrite({ effect: 'host-write' })),
   'image.node-runtime': guarded('image', [...INFRA, ...RELEASE], hostWrite(INFRA, { provider: 'openssh' })),
   'image.cluster-read': viewer('image'),
@@ -503,8 +528,17 @@ const OPERATIONS = Object.freeze({
   }),
   'host.config.change': guarded('host', HOST, hostWrite(HOST, { effect: 'credential-change', risk: 'credential' })),
   'host.config.read': viewer('host', { effect: 'host-read', provider: 'unix' }),
-  'host.diagnose': viewer('host', { effect: 'host-read', provider: 'unix', roles: [VIEWER, ...OBSERVABILITY] }),
+  'host.diagnose': viewer('host', {
+    effect: 'host-read',
+    provider: 'unix',
+    roles: [VIEWER, ...OBSERVABILITY, ...FLEET],
+  }),
   'host.access.read': viewer('host', { effect: 'host-read', provider: 'unix', roles: FLEET }),
+  'host.accounts.password': guarded(
+    'host',
+    FLEET,
+    hostWrite(FLEET, { effect: 'credential-change', provider: 'unix', risk: 'credential' }),
+  ),
   'host.permissions.change': guarded('host', HOST, hostWrite(HOST)),
   'state.read': viewer('observability', { scopes: ['environments'] }),
   'state.change': guarded('observability', OBSERVABILITY, {
@@ -606,7 +640,7 @@ const OPERATIONS = Object.freeze({
     hostWrite(NETWORK, { effect: 'local-write', provider: 'wireguard' }),
   ),
   'wireguard.peers': guarded('network', NETWORK, hostWrite(NETWORK, { provider: 'wireguard' })),
-  'haproxy.change': guarded('network', NETWORK, hostWrite(NETWORK, { provider: 'haproxy' })),
+  'haproxy.change': guarded('network', [...NETWORK, ...FLEET], hostWrite(NETWORK, { provider: 'haproxy' })),
   'forward-proxy.change': guarded('network', [...NETWORK, ...FLEET], hostWrite(NETWORK, { provider: 'systemd' })),
   // The listener the unit of `forward-proxy.change` runs: it changes nothing, and the root-owned unit decides it runs.
   'forward-proxy.serve': provided('network', 'systemd', { effect: 'host-read', risk: 'read' }),
@@ -717,7 +751,38 @@ const OPERATIONS = Object.freeze({
     OPERATOR,
     hostWrite(OPERATOR, { provider: 'maas', risk: 'production', capabilities: ['baremetal-provisioning'] }),
   ),
+  // The releases of network-root nodes on their NFS target. A signed plan of the authority names each one.
+  // The fleet sync reads the disks of a worker before the policy makes it an NFS target.
+  'nfs-root.read': viewer('baremetal', {
+    effect: 'host-read',
+    provider: 'nfs',
+    roles: [VIEWER, ...NFS_ROOT, ...FLEET],
+  }),
+  'nfs-root.publish': guarded(
+    'baremetal',
+    NFS_ROOT,
+    hostWrite(NFS_ROOT, { provider: 'nfs', risk: 'production', capabilities: ['nfs-root-storage'] }),
+  ),
+  // The file system, the mount and the directories of an NFS target. Only the serial number of the disk of its policy
+  // authorizes a format.
+  'nfs-root.storage': guarded(
+    'baremetal',
+    NFS_ROOT,
+    hostWrite(NFS_ROOT, { risk: 'production', capabilities: ['nfs-root-storage'] }),
+  ),
+  'nfs-root.storage-format': guarded(
+    'baremetal',
+    NFS_ROOT,
+    hostWrite(NFS_ROOT, { risk: 'destructive', confirmation: true, capabilities: ['nfs-root-storage'] }),
+  ),
+  'nfs-root.service': guarded(
+    'baremetal',
+    [...NFS_ROOT, ...FLEET],
+    hostWrite(NFS_ROOT, { provider: 'systemd', capabilities: ['nfs-root-storage'] }),
+  ),
   'baremetal.boot': guarded('baremetal', BAREMETAL, hostWrite(BAREMETAL, { provider: 'unix' })),
+  // The deployment policy of conf.baremetal.json, which the fleet takes with its next sync.
+  'baremetal.policy': authorityOnly('baremetal', { effect: 'local-write', risk: 'production' }),
   // The authority signs a plan, whose storage policy approves the disk write, and builds its medium; the
   // enrollment sends the first pair.
   'baremetal.plan': authorityOnly('baremetal', { effect: 'local-write', risk: 'destructive' }),
@@ -859,7 +924,7 @@ const OPERATIONS = Object.freeze({
     effect: 'host-write',
     provider: 'unix',
     scopes: ['deployIds', 'nodeIds'],
-    capabilities: ['kubernetes-node'],
+    capabilities: ['release-import'],
   }),
   'private-release.build-report': guarded('release', BUILD_AGENT, {
     effect: 'local-read',
@@ -978,6 +1043,14 @@ const clusterLoad = choose(['image.cluster-load'], ({ options }) =>
 const databasePrune = choose(['db.prune', 'db.retain'], ({ options }) =>
   options.keep === undefined ? 'db.retain' : 'db.prune',
 );
+
+/** The nodes an `image` invocation selects: this host reads and removes the images of its own VMs. */
+const imageNodes = choose(['image.local', 'image.node-runtime'], ({ options, node, resolve }) => {
+  const vms = resolve.hostedMachines?.(node) ?? [];
+  const inside =
+    managesImages(options) && vms.length && resolve.selectNodes(options).every((name) => vms.includes(name));
+  return inside ? 'image.local' : 'image.node-runtime';
+});
 
 /** The deploy ids a `[deploy-list]` argument or `--all` selects; none when the invocation gives neither. */
 const selectedDeployIds = ({ args: [deployList], options: { all }, resolve }) =>
@@ -1134,12 +1207,17 @@ const edgeRoute = {
     'provisioningWorkflow',
     'provisioningMac',
     'provisioningDiskAction',
+    'provisioningModel',
+    'provisioningNfsTarget',
+    'provisioningNfsMountPoint',
+    'provisioningNetworkMode',
     'default',
     'forwardProxyServerHost',
     'forwardProxyServerPort',
     'nodes',
     'copy',
     'canary',
+    'consoleAccount',
     'nodeExporterHost',
     'repoEngine',
     'repoEnginePrivate',
@@ -1194,7 +1272,6 @@ const ROUTES = Object.freeze({
       'skipPullPrivateRepo',
       'skipFullBuild',
       'pullBundle',
-      'bundle',
       'channel',
     ],
   },
@@ -1274,6 +1351,7 @@ const ROUTES = Object.freeze({
       blockIngressPort: 'network.firewall',
       unblockIngressPort: 'network.firewall',
       staticIpv4: 'network.static-ipv4',
+      removeStaticIpv4: 'network.static-ipv4',
       banIngressList: 'network.host-read',
       banEgressList: 'network.host-read',
       dhcp: 'network.host-read',
@@ -1310,6 +1388,7 @@ const ROUTES = Object.freeze({
       config: 'cluster.host',
       uninstallHost: 'cluster.host-uninstall',
       chown: 'cluster.credentials',
+      access: 'cluster.access',
     },
     otherwise: 'cluster.init',
     modifiers: [
@@ -1465,7 +1544,8 @@ const ROUTES = Object.freeze({
       kubeadm: clusterLoad,
       k3s: clusterLoad,
       importTar: 'image.cluster-load',
-      nodes: 'image.node-runtime',
+      nodes: imageNodes,
+      deployId: imageNodes,
       release: 'image.node-runtime',
       digest: 'image.node-runtime',
     },
@@ -1494,7 +1574,9 @@ const ROUTES = Object.freeze({
       'table',
       'json',
     ],
-    scope: ({ options, node }) => ({ nodeIds: options.nodes ? listOf(options.nodes) : oneOf(node) }),
+    scope: ({ options, node, resolve }) => ({
+      nodeIds: options.nodes || options.deployId ? resolve.selectNodes?.(options) : oneOf(node),
+    }),
   },
   install: { otherwise: 'install.dependencies', modifiers: ALL_OPTIONS },
   db: {
@@ -1849,8 +1931,8 @@ const ROUTES = Object.freeze({
       init: 'lxd.change',
       reset: 'lxd.destroy',
       purge: 'lxd.destroy',
-      shutdown: 'lxd.change',
-      restore: 'lxd.change',
+      shutdown: 'lxd.power',
+      restore: 'lxd.power',
       install: 'lxd.change',
       createVirtualNetwork: 'lxd.change',
       createAdminProfile: 'lxd.change',
@@ -1866,6 +1948,7 @@ const ROUTES = Object.freeze({
       expose: 'lxd.change',
       deleteExpose: 'lxd.change',
       moveToProject: 'lxd.change',
+      topologySync: 'hypervisor.reconcile',
     },
     otherwise: 'lxd.read',
     modifiers: ['dev', 'ipv4Address', 'rootSize', 'nodePort', 'copy', 'namespace', 'maasProject'],
@@ -1886,10 +1969,33 @@ const ROUTES = Object.freeze({
       removeMachines: 'baremetal.machine-remove',
       networkNormalize: 'baremetal.read',
       maasReconcile: 'baremetal.read',
-      apply: 'baremetal.network',
+      apply: choose(
+        ['baremetal.network', 'baremetal.commission', 'baremetal.policy', 'baremetal.enroll'],
+        ({ options }) => {
+          if (options.configSet || options.configure) return 'baremetal.policy';
+          if (options.infraReconcile || options.storagePrepare || options.topologyReconcile) return 'baremetal.enroll';
+          return options.maasReconcile ? 'baremetal.commission' : 'baremetal.network';
+        },
+      ),
+      configSet: 'baremetal.policy',
+      configure: 'baremetal.read',
+      topologyShow: 'baremetal.read',
+      topologyPlan: 'baremetal.plan',
+      topologyReconcile: 'baremetal.read',
+      topologyRemove: 'baremetal.enroll',
+      clusterAccess: 'baremetal.enroll',
+      infraReconcile: 'baremetal.read',
+      storageInspect: choose(['baremetal.read', 'nfs-root.read'], ({ args }) =>
+        args[0] ? 'baremetal.read' : 'nfs-root.read',
+      ),
+      storagePrepare: 'baremetal.read',
+      storageFormat: 'baremetal.enroll',
+      eepromConfig: 'baremetal.boot',
       configShow: 'baremetal.read',
       commission: 'baremetal.commission',
       nfsBuild: 'baremetal.boot',
+      nfsRollback: 'baremetal.enroll',
+      nfsTargetSetup: 'nfs-root.service',
       nfsSh: 'baremetal.read',
       rockyToolsTest: 'baremetal.boot',
       logs: 'baremetal.read',
@@ -1910,6 +2016,25 @@ const ROUTES = Object.freeze({
       'bootIso',
       'managementIp',
       'provisioningMac',
+      'workflow',
+      'hostProfile',
+      'clusterId',
+      'vmRole',
+      'vmRemove',
+      'vmResources',
+      'diskAction',
+      'diskById',
+      'model',
+      'bootService',
+      'tftpAddress',
+      'nfsTarget',
+      'nfsPrimaryDiskMount',
+      'nfsDevice',
+      'nfsSerial',
+      'nfsMountPoint',
+      'valuesFile',
+      'networkMode',
+      'peerId',
       'baremetalConfig',
       'withoutCluster',
       'approveHubChange',
@@ -2109,6 +2234,10 @@ const ROUTES = Object.freeze({
   'auth users grant': { otherwise: 'auth.users.change', modifiers: ALL_OPTIONS },
   'auth users revoke': { otherwise: 'auth.users.change', modifiers: ALL_OPTIONS },
   'auth users rotate-key': { otherwise: 'auth.users.change', modifiers: ALL_OPTIONS },
+  'auth accounts list': { otherwise: 'host.access.read', modifiers: ALL_OPTIONS, scope: here },
+  'auth accounts add': { otherwise: 'auth.users.change', modifiers: ALL_OPTIONS },
+  'auth accounts retire': { otherwise: 'auth.users.change', modifiers: ALL_OPTIONS },
+  'auth accounts password': { otherwise: 'host.accounts.password', modifiers: ALL_OPTIONS, scope: here },
   'auth confirm': { otherwise: 'auth.confirm', modifiers: ALL_OPTIONS },
   'auth clusters pin': { otherwise: 'auth.workloads.change', modifiers: ALL_OPTIONS },
   'auth workloads add': { otherwise: 'auth.workloads.change', modifiers: ALL_OPTIONS },

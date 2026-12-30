@@ -103,7 +103,8 @@ const IPXE_BUILD_PACKAGES = ['git', 'make', 'binutils-devel', 'xz-devel', 'perl'
  * @constant HOST_TOOLS
  * @description Each tool of a host, in install order: the cluster runtimes that use it, its repositories,
  * packages, services and files, or its pinned release binary. A release is checked against its SHA-256
- * pin before it is installed, and `version` is what the installed binary reports.
+ * pin before it is installed, and `version` is what the installed binary reports. A `repositoryPackage` adds the
+ * repository that serves the packages; a removal of the tool keeps it.
  * @memberof HostTooling
  */
 const HOST_TOOLS = Object.freeze({
@@ -161,7 +162,8 @@ const HOST_TOOLS = Object.freeze({
       versionArgs: ['version', '--short'],
     },
   },
-  snapd: { runtimes: ['kind', 'kubeadm', 'k3s'], packages: ['snapd'], services: ['snapd.socket'] },
+  // MAAS and LXD are snaps: only their hosts install it.
+  snapd: { runtimes: [], repositoryPackage: 'epel-release', packages: ['snapd'], services: ['snapd.socket'] },
   'nvidia-container-toolkit': {
     runtimes: [],
     repositories: ['nvidia-container-toolkit'],
@@ -172,6 +174,7 @@ const HOST_TOOLS = Object.freeze({
       'libnvidia-container1',
     ].map((name) => `${name}-${NVIDIA_CONTAINER_TOOLKIT_VERSION}`),
   },
+  'nfs-server': { runtimes: [], packages: ['nfs-utils'] },
   'nfs-root-build': {
     runtimes: [],
     packages: ['iptables-legacy', `kernel-modules-extra-${os.release()}`],
@@ -355,11 +358,11 @@ const pinnedMinorOf = (pins = {}) => {
 /**
  * Installs one tool of {@link HOST_TOOLS}. Each step is idempotent, and a failed step fails the install.
  * @param {string} name - Tool name.
- * @param {{arch: string, pins?: Object<string, string>}} options - The `amd64` or `arm64` alias of the host
- *   architecture, and the version of each pinned package ({@link packagePinsOf}).
+ * @param {{arch?: string, pins?: Object<string, string>}} [options] - The `amd64` or `arm64` alias of the host
+ *   architecture, for a tool with a release binary, and the version of each pinned package ({@link packagePinsOf}).
  * @memberof HostTooling
  */
-const installHostTool = (name, { arch, pins = {} }) => {
+const installHostTool = (name, { arch = '', pins = {} } = {}) => {
   const tool = HOST_TOOLS[name];
   if (!tool) throw new Error(`Unknown host tool: ${name}`);
   logger.info(`Installing ${name}...`);
@@ -373,6 +376,10 @@ const installHostTool = (name, { arch, pins = {} }) => {
         shellExec(`curl -fsSL ${shellArgumentFactory(repository.url)}`, { stdout: true, silent: true }),
     });
   }
+  if (tool.repositoryPackage)
+    shellExec(`dnf -y install ${quoted([tool.repositoryPackage])}`, {
+      privileged: `adds the package repository of ${name}`,
+    });
   if (tool.packages) {
     const unexcluded = (tool.repositories ?? []).filter((id) => repositories[id].exclude);
     const packages = tool.packages.map((name) => (pins[name] ? `${name}-${pins[name]}` : name));

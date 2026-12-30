@@ -31,13 +31,13 @@ A deploy with no product catalog runs the runtime whose `deployList` file names 
 
 A runtime catalog declares what every deploy of the runtime has:
 
-| Entry                                  | Use in a release                                                                                                                                                                          |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities.build`                   | the engine image: `image`, `dockerfile`, `sources`, `resources`, `endpoints`; `client` when the image holds the built client; `routes` when it holds and serves the content of each route |
-| `artifacts.files`                      | each pinned download of the build, with its URL and SHA-256; the Dockerfile refuses another archive                                                                                       |
-| `capabilities.rollout`                 | the replica baseline of the rollout                                                                                                                                                       |
-| `capabilities.releaseGroup.components` | the step components of the group beside the images; `express` declares none                                                                                                               |
-| `capabilities.environment`             | the keys the workload environment keeps                                                                                                                                                   |
+| Entry                                  | Use in a release                                                                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities.build`                   | the engine image: `image`, `dockerfile`, `sources`, `resources`, `endpoints`; `routes` when it holds and serves the content of each route |
+| `artifacts.files`                      | each pinned download of the build, with its URL and SHA-256; the Dockerfile refuses another archive                                       |
+| `capabilities.rollout`                 | the replica baseline of the rollout                                                                                                       |
+| `capabilities.releaseGroup.components` | the step components of the group beside the images; `express` declares none                                                               |
+| `capabilities.environment`             | the keys the workload environment keeps                                                                                                   |
 
 A product capability replaces the capability of that name. A pinned download of the runtime stays unless the product
 pins its own.

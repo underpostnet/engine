@@ -5,11 +5,15 @@ set -euo pipefail
 # It turns on no DHCP: the provisioning network is a reviewed step of its own.
 [ "$(id -u)" -eq 0 ] || { echo "maas-setup.sh runs as root." >&2; exit 1; }
 
+# A new snapd installs nothing before its first setup ends.
+snap wait system seed.loaded
+
 # Install jq for JSON parsing
 snap install jq
 
 # Install MAAS
 snap install maas
+command -v maas >/dev/null || PATH="$PATH:/var/lib/snapd/snap/bin"
 
 # Get default interface and IP address
 INTERFACE=$(ip route | grep default | awk '{print $5}')

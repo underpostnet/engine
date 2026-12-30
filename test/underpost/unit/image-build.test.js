@@ -449,6 +449,53 @@ describe('image node selection', () => {
     ]);
   });
 
+  it('acts on the K3s of the selected VMs of a hypervisor, of each one with --k3s alone, and on this host elsewhere', async () => {
+    fleet();
+    vi.mocked(Underpost.event.kubernetesNodeTarget).mockRestore();
+    const cwd = process.cwd();
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'image-hypervisor-'));
+    const declare = (hypervisor) =>
+      fs.outputJsonSync(nodePath.join(root, 'engine-private/deploy/conf.hypervisor.json'), {
+        hypervisors: { [hypervisor]: { cluster: 'lab' } },
+        machines: { 'vm-0': { hypervisor, role: 'server' }, 'vm-1': { hypervisor, role: 'agent' } },
+      });
+    process.chdir(root);
+    try {
+      declare(os.hostname());
+      expect((await UnderpostImage.API.prune({ k3s: true, dryRun: true })).map(({ node }) => node)).toEqual([
+        'vm-0',
+        'vm-1',
+      ]);
+      const reads = commands.filter((command) => command.includes(' images'));
+      expect(reads).toHaveLength(2);
+      expect(reads[1]).toMatch(
+        /^'env' 'PATH=[^']*\/snap\/bin' 'lxc' '--project' '[^']+' 'exec' 'vm-1' '--' 'sh' '-c' /,
+      );
+      expect(reads[1]).toContain('k3s/containerd/containerd.sock');
+      expect((await UnderpostImage.API.list({ k3s: true, nodes: 'vm-0' })).map(({ node }) => node)).toEqual(['vm-0']);
+      expect(() => Underpost.event.kubernetesNodeTarget('vm-0')).toThrow(`'vm-0' is a VM of ${os.hostname()}`);
+
+      declare('another-host');
+      commands.length = 0;
+      await UnderpostImage.API.list({ k3s: true });
+      expect(commands.filter((command) => command.includes('lxc'))).toEqual([]);
+      vi.spyOn(Underpost.event, 'spokeTarget').mockReturnValue({
+        ...PEER,
+        user: 'root',
+        principalId: 'service:fleet-sync',
+      });
+      const request = vi.spyOn(Underpost.ssh, 'runRequest').mockResolvedValue('[{"node":"vm-1","state":"inactive"}]');
+      await UnderpostImage.API.list({ k3s: true, nodes: 'vm-1' });
+      expect(request.mock.calls[0][0]).toMatchObject({
+        host: PEER.host,
+        args: { argv: ['image', '--ls', '--k3s', '--nodes', 'vm-1', '--json'] },
+      });
+    } finally {
+      process.chdir(cwd);
+      fs.removeSync(root);
+    }
+  });
+
   it('removes an image from each named node, with time for a large one', async () => {
     fleet();
     await UnderpostImage.API.rm({ imageName: 'mongo:latest', nodes: 'worker' });

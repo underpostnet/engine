@@ -101,7 +101,7 @@ or the tunnel network, run setup on each spoke:
 
 ```bash
 node bin wireguard --cmd 'wireguard --wireguard-setup --check --status' \
-  --nodes localhost.localdomain,hp-envy-iso-ram-rocky9
+  --nodes lenovo-thinksystem-st45v3,hp-envy-iso-ram-rocky9
 ```
 
 When the setup of a spoke reports `restartRequired: true`, restart that spoke with
@@ -127,12 +127,11 @@ time.
 ### 6. Reconcile the control plane
 
 ```bash
-node bin wireguard --cmd 'monitor --all production --sync-prom' --nodes localhost.localdomain
-node bin wireguard --cmd 'event --list' --nodes localhost.localdomain
+node bin wireguard --cmd 'monitor --all production --sync-prom' --nodes lenovo-thinksystem-st45v3
 ```
 
 Do this after each topology change. Prometheus probes the peers of the previous topology until
-`--sync-prom` runs. `event --list` must show a repair and a notify route for each event.
+`--sync-prom` runs. The command stops when an event has no repair or no notify route, and names each one.
 
 ### 7. Verify
 

@@ -71,6 +71,13 @@ const DRILL_LIMITS = Object.freeze({
   memory: process.env.UNDERPOST_DB_DRILL_MEMORY || '1536Mi',
 });
 
+/** The scheduling of a pod that runs the image of a server pod: it prefers the node that already holds the image. */
+const imageScheduling = (server) =>
+  Underpost.namespace.nodeScheduling(
+    [server?.NODE].filter((node) => node && node !== '<none>'),
+    'preferred',
+  );
+
 /** The port of the scratch `mongod` of a restore drill, inside its pod. */
 const DRILL_PORT = 27018;
 
@@ -589,6 +596,7 @@ class UnderpostDB {
         secretEnv,
         labels: { 'underpost-deploy-id': deployId, 'underpost-role': 'db-client' },
         limits: CLIENT_LIMITS,
+        scheduling: imageScheduling(pods[0]),
       });
       return {
         pod,
@@ -1022,15 +1030,15 @@ class UnderpostDB {
         return { ok: true, durationMs: 0, restoreMs: 0, namespaces: 0, defects: ['no MongoDB stream to drill'] };
       const started = Date.now();
       const plainBytes = streams.reduce((sum, { plain }) => sum + plain.bytes, 0);
-      const image =
-        manifest.source?.mongodb?.clientImage ||
-        Underpost.kubectl.podImage(Underpost.db.providerPods('mongoose', namespace)[0]?.NAME, namespace);
+      const [server] = Underpost.db.providerPods('mongoose', namespace);
+      const image = manifest.source?.mongodb?.clientImage || Underpost.kubectl.podImage(server?.NAME, namespace);
       const pod = await Underpost.kubectl.startClientPod({
         name: `underpost-db-drill-${deployId}`,
         namespace,
         image,
         labels: { 'underpost-deploy-id': deployId, 'underpost-role': 'db-drill' },
         limits: DRILL_LIMITS,
+        scheduling: imageScheduling(server),
         scratchSize: `${Math.max(2, Math.ceil((plainBytes * 10) / 2 ** 30))}Gi`,
       });
       try {
@@ -1647,7 +1655,11 @@ class UnderpostDB {
             clusterType: clusterTypeFactory(options),
             underpostRoot: resourceRootFactory(),
           });
-        const deployIds = selectDeployIds({ deployList, all: options.all });
+        const deployIds = selectDeployIds({
+          deployList,
+          all: options.all,
+          routes: Underpost.namespace.deployments({ options }),
+        });
         deployList = deployIds.join(',');
         if (options.forwardPrimary) return await Underpost.db.holdPrimaryForward(deployList, options);
         if (options.snapshot || options.dbHash) {

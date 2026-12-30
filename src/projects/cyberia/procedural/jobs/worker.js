@@ -410,7 +410,7 @@ const drains = counter({
   labelNames: ['context', 'subsystem', 'outcome'],
 });
 const lastSuccess = gauge({
-  name: 'cyberia_procedural_worker_last_success_seconds',
+  name: 'cyberia_procedural_worker_last_success_timestamp_seconds',
   help: 'Unix time of the last drain of each worker subsystem that completed.',
   labelNames: ['context', 'subsystem'],
 });

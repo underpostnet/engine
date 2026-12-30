@@ -130,6 +130,8 @@ describe('the hosts of a content lifecycle', () => {
       'control development': ['infrastructure-control'],
       'worker production': [],
       'worker development': [],
+      'hypervisor production': [],
+      'hypervisor development': [],
       'workstation production': ['source-authoring'],
       'workstation development': ['content-development', 'source-authoring'],
     });
@@ -167,7 +169,9 @@ describe('the hosts of a content lifecycle', () => {
 
   it('gives a host the target kinds of the stages it runs: a control node with a checkout runs no source stage', () => {
     const kinds = (role, environment, sources) =>
-      Object.keys(TARGET_KINDS).filter((kind) => runsTargetKind(hostContexts({ role, capabilities: NODE_CAPABILITIES[role] ?? [], environment, sources }), kind));
+      Object.keys(TARGET_KINDS).filter((kind) =>
+        runsTargetKind(hostContexts({ role, capabilities: NODE_CAPABILITIES[role] ?? [], environment, sources }), kind),
+      );
     expect(kinds('control', 'production', true)).toEqual(['deployment']);
     expect(kinds('workstation', 'development', true)).toEqual(['deployment', 'sandbox', 'source']);
     expect(kinds('workstation', 'development', false)).toEqual(['deployment', 'sandbox']);

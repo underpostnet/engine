@@ -78,9 +78,9 @@ const ADOPTED = {
 
 /** The node records of the control node on node-a, here, and of the workers on node-b and node-c, through their peer. */
 const RECORDS = {
-  'control-a': { role: 'control', kubernetesNodeName: 'node-a' },
-  'worker-b': { role: 'worker', kubernetesNodeName: 'node-b' },
-  'worker-c': { role: 'worker', kubernetesNodeName: 'node-c' },
+  'control-a': { role: 'control', architecture: 'amd64', kubernetesNodeName: 'node-a' },
+  'worker-b': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-b' },
+  'worker-c': { role: 'worker', architecture: 'amd64', kubernetesNodeName: 'node-c' },
 };
 const PEER = { via: 'admin@192.0.2.2:22', host: '192.0.2.2', port: 22, user: 'admin', keyPath: '/keys/peer' };
 

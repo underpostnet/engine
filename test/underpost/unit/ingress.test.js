@@ -72,6 +72,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   harness?.restore();
   harness = undefined;
   process.chdir(cwd);
@@ -286,6 +287,45 @@ describe('the ingress command', () => {
     expect(harness.calls.some((call) => / (apply|delete|patch) /.test(call))).toBe(false);
   });
 
+  it('removes the Gateway that a deployment left when it moved to another cluster, and gives up its host', async () => {
+    const { environments } = fs.readJsonSync(CONF);
+    environments.production.clusters = { lab: { deployIds: ['dd-lab'] } };
+    fs.outputJsonSync(CONF, { environments });
+    fs.outputJsonSync('./engine-private/deploy/conf.hypervisor.json', {
+      clusters: { lab: { fingerprint: '00000000-0000-4000-8000-000000000001' } },
+      hypervisors: { host: { cluster: 'lab' } },
+      machines: { 'vm-0': { hypervisor: 'host', role: 'server' } },
+    });
+    fs.outputFileSync('./engine-private/deploy/dd.routes', 'dd-static,dd-lab');
+    declare('dd-lab', ['lab.test']);
+    const LAB = owned('dd-lab-production');
+    cluster();
+    harness.state.gateways.push(
+      gatewayItem('dd-lab-production', WORKLOADS, { hosts: ['static.test', 'lab.test'], labels: LAB }),
+    );
+    harness.state.routes.push(
+      routeItem('static.test', WORKLOADS, { gateway: 'dd-static-production', hosts: ['static.test'], labels: STATIC }),
+      routeItem('lab.test', WORKLOADS, { gateway: 'dd-lab-production', hosts: ['lab.test'], labels: LAB }),
+    );
+    const { plan, unchanged } = await Underpost.ingress.reconcile({
+      apply: true,
+      options: { env: 'production', deployId: 'dd-static' },
+    });
+    expect(plan.map(({ object }) => object)).toEqual(
+      expect.arrayContaining([`HTTPRoute/${WORKLOADS}/lab.test`, `Gateway/${WORKLOADS}/dd-lab-production`]),
+    );
+    expect(unchanged).toEqual([]);
+    expect(ids(harness.state.gateways)).toEqual([
+      'Gateway/default/dd-core-production',
+      `Gateway/${WORKLOADS}/dd-static-production`,
+    ]);
+    expect(ids(harness.state.routes)).toEqual([
+      'HTTPRoute/default/core.test',
+      `HTTPRoute/${WORKLOADS}/static.test`,
+      `HTTPRoute/${WORKLOADS}/www.static.test`,
+    ]);
+  });
+
   it('refuses a change without an environment or a selection', async () => {
     cluster();
     await expect(Underpost.ingress.reconcile({ apply: true, options: { deployId: 'dd-static' } })).rejects.toThrow(
@@ -367,7 +407,13 @@ describe('the routing plan', () => {
       labels,
       targets: [`Gateway/${name}`],
     });
-    const plan = ({ hosts = ['a.test', 'b.test'], labels = RETIRED, controllers = [], deployments = ['dd-static'] }) =>
+    const plan = ({
+      hosts = ['a.test', 'b.test'],
+      labels = RETIRED,
+      controllers = [],
+      deployments = ['dd-static'],
+      hostsElsewhere = [],
+    }) =>
       routingPlan(
         {
           environment: 'production',
@@ -382,6 +428,7 @@ describe('the routing plan', () => {
           },
         },
         deployments,
+        { hostsElsewhere },
       );
     // The deployment that takes the hosts can still wait for its first pods.
     expect(plan({}).steps).toEqual([
@@ -399,11 +446,16 @@ describe('the routing plan', () => {
         deployId: 'dd-static',
         message:
           `Gateway/${WORKLOADS}/dd-old-production belongs to dd-old-production, which runs no workload in ${WORKLOADS}, ` +
-          `and Gateway/${WORKLOADS}/dd-static-production has its hosts: reconcile removes it with the routes and ` +
-          'policies it owns',
+          `and Gateway/${WORKLOADS}/dd-static-production has its hosts in this cluster: reconcile removes it with ` +
+          'the routes and policies it owns',
       },
     ]);
+    // A host that another cluster serves needs no Gateway here.
+    const moved = { hosts: ['a.test', 'moved.test'], hostsElsewhere: ['moved.test'] };
+    expect(plan(moved).steps).toEqual(plan({}).steps);
     for (const kept of [
+      { ...moved, controllers: [workload('default', 'dd-old-production')] },
+      { hosts: ['moved.test'], hostsElsewhere: ['moved.test'] },
       { hosts: ['a.test', 'other.test'] },
       { hosts: [] },
       { labels: {} },
@@ -587,7 +639,7 @@ describe('a published path', () => {
 });
 
 describe('the transport of the Gateway API routes', () => {
-  it('advertises HTTP/3 only where the environment terminates TLS', () => {
+  it('advertises HTTP/3 only where the environment terminates TLS, and never in a further cluster', () => {
     const conf = fs.readJsonSync(CONF);
     conf.environments.test = { ...conf.environments.production, tls: { mode: 'none' } };
     fs.outputJsonSync(CONF, conf);
@@ -599,6 +651,9 @@ describe('the transport of the Gateway API routes', () => {
     expect(
       Underpost.ingress.clientTrafficPolicyYamlFactory({ name: 'dd-core-test', sectionName: 'https', env: 'test' }),
     ).toBe('');
+    const cluster = Underpost.namespace.cluster({ environment: 'production' });
+    vi.spyOn(Underpost.namespace, 'cluster').mockReturnValue({ ...cluster, clusterId: 'lxd-a' });
+    expect(http3({}, 'production')).toBe(false);
   });
 });
 
@@ -697,7 +752,8 @@ describe('the removal of the routes of the inactive provider after a deploy', ()
   let harness;
   afterEach(() => harness?.restore());
 
-  it('removes the HTTPProxy of a host only once its HTTPRoute serves it', () => {
+  const PROXIES = `get httpproxies.projectcontour.io -n ${WORKLOADS} -o name`;
+  const removal = (proxies) => {
     const accepted = {
       parents: [
         {
@@ -732,6 +788,7 @@ describe('the removal of the routes of the inactive provider after a deploy', ()
         match: 'get httproutes.gateway.networking.k8s.io --all-namespaces',
         stdout: JSON.stringify({ items: [routeObject('a.test', accepted), routeObject('b.test', {})] }),
       },
+      proxies,
     ]);
     expect(
       Underpost.ingress.removeInactiveHostRoutes({
@@ -740,8 +797,17 @@ describe('the removal of the routes of the inactive provider after a deploy', ()
         namespace: WORKLOADS,
       }),
     ).toEqual({ retired: ['a.test'], kept: ['b.test'] });
-    expect(harness.calls.filter((call) => call.includes(' delete '))).toEqual([
+    return harness.calls.filter((call) => call.includes(' delete '));
+  };
+
+  it('removes the HTTPProxy of a host only once its HTTPRoute serves it', () => {
+    const stdout = ['a.test', 'b.test'].map((host) => `httpproxy.projectcontour.io/${host}`).join('\n');
+    expect(removal({ match: PROXIES, stdout })).toEqual([
       `kubectl delete httpproxies.projectcontour.io a.test -n ${WORKLOADS} --ignore-not-found`,
     ]);
+  });
+
+  it('deletes nothing in a cluster that does not know the type of the inactive provider', () => {
+    expect(removal({ match: PROXIES, code: 1, stdout: '' })).toEqual([]);
   });
 });

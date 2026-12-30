@@ -16,6 +16,7 @@ import {
   registerDeployRoute,
   routedDeployIds,
   selectDeployIds,
+  unregisterDeployRoute,
 } from '../../../../packages/underpost-cli/src/server/network/router.js';
 import { Config } from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
 
@@ -112,6 +113,19 @@ describe('deploy route table', () => {
     const written = stubRouteTable('dd-core');
     expect(registerDeployRoute('  ')).to.deep.equal(['dd-core']);
     expect(registerDeployRoute()).to.deep.equal(['dd-core']);
+    expect(written.path).to.equal('');
+  });
+
+  it('takes a deploy id out of the table and keeps the order of the others', () => {
+    const written = stubRouteTable('dd-cyberia,dd-core,dd-test');
+    expect(unregisterDeployRoute(' dd-core ')).to.deep.equal(['dd-cyberia', 'dd-test']);
+    expect(written.contents).to.equal('dd-cyberia,dd-test');
+  });
+
+  it('writes nothing for an id the table does not hold', () => {
+    const written = stubRouteTable('dd-core');
+    expect(unregisterDeployRoute('dd-cyberia')).to.deep.equal(['dd-core']);
+    expect(unregisterDeployRoute()).to.deep.equal(['dd-core']);
     expect(written.path).to.equal('');
   });
 

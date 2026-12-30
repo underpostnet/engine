@@ -22,6 +22,9 @@ const SYSTEM_RUN = '/run/underpost/auth';
 /** The root-owned executor: the forced command of every service key and the one sudo rule of a service account. */
 const EXECUTOR_PATH = '/usr/local/libexec/underpost/exec';
 
+/** The program directories of the executor and of its children, each root-owned. The MAAS CLI is a snap. */
+const EXECUTOR_SEARCH_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/var/lib/snapd/snap/bin';
+
 /** The downward API directory of a workload pod: the file `uid`, the uid of the pod the kubelet writes. */
 const WORKLOAD_IDENTITY_PATH = '/etc/underpost/workload';
 
@@ -138,6 +141,7 @@ const hostEvidence = () => {
 
 export {
   EXECUTOR_PATH,
+  EXECUTOR_SEARCH_PATH,
   WORKLOAD_IDENTITY_PATH,
   WORKLOAD_TOKEN_PATH,
   authPaths,

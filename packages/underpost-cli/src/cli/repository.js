@@ -33,7 +33,12 @@ import {
   siteIdFactory,
   sitePathFactory,
 } from '../server/site/site-conf.js';
-import { readDeployRoutes, registerDeployRoute } from '../server/network/router.js';
+import {
+  DEPLOY_ID_PATTERN,
+  readDeployRoutes,
+  registerDeployRoute,
+  unregisterDeployRoute,
+} from '../server/network/router.js';
 import {
   channelRepository,
   confIdFactory,
@@ -72,6 +77,12 @@ import { readClusterConf } from './namespace.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
+
+/** The CI and CD workflows of a deploy ID, by kind. */
+const deployWorkflowPaths = (deployId) =>
+  Object.fromEntries(
+    ['cd', 'ci'].map((kind) => [kind, `./.github/workflows/engine-${deployId.slice('dd-'.length)}.${kind}.yml`]),
+  );
 
 /** The word diff a developer runs to read a commit, as `status --log` and `status --diff` print it. */
 const WORD_DIFF = `-U0 -w --word-diff=color --word-diff-regex='[^[:space:]]' --color=always`;
@@ -370,8 +381,7 @@ class UnderpostRepository {
 
       if (hasDeployId) {
         const confId = deployId.slice('dd-'.length);
-        for (const kind of ['cd', 'ci']) {
-          const workflowPath = `./.github/workflows/engine-${confId}.${kind}.yml`;
+        for (const [kind, workflowPath] of Object.entries(deployWorkflowPaths(deployId))) {
           if (fs.existsSync(workflowPath)) {
             kept.push(workflowPath);
             continue;
@@ -390,6 +400,32 @@ class UnderpostRepository {
     },
 
     /**
+     * Removes what {@link UnderpostRepository.new} and {@link UnderpostRepository.clusterDeployFactory} write for a
+     * deploy ID: its route, its conf folder and conf manifest, its CI and CD workflows, and its repositories beside
+     * the engine. The route goes first, so no `--all` command reads a route with no conf. It reads no cluster.
+     *
+     * Idempotent: a rerun removes what is left.
+     * @param {string} deployId - The deploy ID, with its `dd-` prefix.
+     * @returns {string[]} The paths removed.
+     * @throws {Error} On an id that is not `dd-<name>`: `dd-` alone names the engine repositories.
+     * @memberof UnderpostRepository
+     */
+    purgeDeploy(deployId) {
+      if (!DEPLOY_ID_PATTERN.test(deployId)) throw new Error(`Invalid deploy id "${deployId}": expected dd-<name>`);
+      const routes = unregisterDeployRoute(deployId);
+      const removed = [
+        `./engine-private/conf/${deployId}`,
+        confManifestPath(deployId),
+        ...Object.values(deployWorkflowPaths(deployId)),
+        `../${Underpost.repo.engineSourceRepoFactory(deployId)}`,
+        `../${Underpost.repo.configRepoFactory(deployId)}`,
+      ].filter((path) => fs.existsSync(path));
+      for (const path of removed) fs.removeSync(path);
+      logger.info('Deploy ID purged', { deployId, removed, routes });
+      return removed;
+    },
+
+    /**
      * Initializes a new Underpost repository, optionally setting up a deploy ID or sub-configuration.
      * @param {string} [projectName=''] - The name of the project to create.
      * @param {object} [options] - Initialization options.
@@ -399,7 +435,7 @@ class UnderpostRepository {
      * @param {'recommended'|'legacy'} [options.placement='recommended'] - With `cluster`: the placement profile of a new `conf.cluster.json`.
      * @param {boolean} [options.dev=false] - If true, uses development settings.
      * @param {boolean} [options.buildRepos=false] - If true, creates the deployment repositories (engine-*, engine-*-private).
-     * @param {boolean} [options.purge=false] - If true, removes the deploy ID conf and all related repositories (requires deployId).
+     * @param {boolean} [options.purge=false] - If true, removes the deploy ID ({@link UnderpostRepository.purgeDeploy}; requires deployId).
      * @param {boolean} [options.cleanTemplate=false] - If true, cleans the pwa-microservices-template build directory.
      * @param {boolean} [options.build=false] - If true, builds the deployment to pwa-microservices-template (requires deployId).
      * @param {boolean} [options.syncConf=false] - If true, syncs configuration to private repositories (requires deployId).
@@ -454,36 +490,7 @@ class UnderpostRepository {
             if (!deployId.startsWith('dd-')) deployId = `dd-${deployId}`;
             // Handle purge operation
             if (options.purge) {
-              logger.info(`Purging deploy ID: ${deployId}`);
-
-              const repoName = Underpost.repo.engineSourceRepoFactory(deployId);
-              const privateRepoName = Underpost.repo.configRepoFactory(deployId);
-              const confFolder = `./engine-private/conf/${deployId}`;
-
-              // Remove conf folder
-              if (fs.existsSync(confFolder)) {
-                fs.removeSync(confFolder);
-                logger.info(`Removed conf folder: ${confFolder}`);
-              } else {
-                logger.warn(`Conf folder not found: ${confFolder}`);
-              }
-
-              // Remove repositories
-              const repos = [
-                { path: `../${repoName}`, name: repoName },
-                { path: `../${privateRepoName}`, name: privateRepoName },
-              ];
-
-              for (const repo of repos) {
-                if (fs.existsSync(repo.path)) {
-                  fs.removeSync(repo.path);
-                  logger.info(`Removed repository: ${repo.path}`);
-                } else {
-                  logger.warn(`Repository not found: ${repo.path}`);
-                }
-              }
-
-              logger.info(`Successfully purged deploy ID: ${deployId}`);
+              UnderpostRepository.API.purgeDeploy(deployId);
               return resolve(true);
             }
 

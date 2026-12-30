@@ -160,10 +160,6 @@ describe('the capabilities of a product catalog', () => {
       expect(catalogCapabilityProblems({ build: { ...staged, endpoints } })).toEqual([
         'build.endpoints is not a list of { host, category } with a category of oci-registry, npm-registry, go-proxy, go-checksum, rpm-repository, tool-archive',
       ]);
-    expect(catalogCapabilityProblems({ build: { ...staged, client: 'image' } })).toEqual([]);
-    expect(catalogCapabilityProblems({ build: { ...staged, client: 'bundle' } })).toEqual([
-      'build.client is not "image"',
-    ]);
     expect(
       catalogCapabilityProblems({ build: { ...staged, resources: { engine: { memory: '5g', cpus: 1.5 } } } }),
     ).toEqual([]);

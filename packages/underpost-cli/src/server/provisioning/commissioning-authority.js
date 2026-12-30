@@ -2,7 +2,7 @@
  * The authority side of a commissioning: the signed plan and the enrollment of the node. A plan directory holds
  * public data only; the one-time commissioning key stays beside it, in the state root of the authority. The
  * enrollment proves the route to the node, reaches it with that key, checks the proof of its boot and pins its host
- * keys: from the install evidence of an `iso-ram` node, from the local state volume of a `chroot-container` node.
+ * keys: from the install evidence of an `iso-ram` node, from the persistent NFS state of a `chroot-container` node.
  * Then one pipeline for both types sends the source pair of the plan and passes each later stage only with what the
  * node and the control plane report through their executors. The authority signs the final report. Each run compares
  * the live node with the record and changes only what differs; a worker can leave its cluster and join it again.
@@ -15,7 +15,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { runCommand, runCommandSync } from '@underpostnet/runtime/process';
+import { SSH_KEEP_ALIVE } from '../auth/request-client.js';
 import { canonicalJson } from '../runtime/canonical-json.js';
+import { withOutputStatus } from '../runtime/progress.js';
 import { signReleaseFile } from '../release/private-release-manifest.js';
 import {
   COMMISSIONING_NAMESPACE,
@@ -43,7 +45,7 @@ import {
 } from './commissioning-record.js';
 import { provisioningSpecProblems } from './node-provisioning-spec.js';
 import { pinnedSsh, scanHostKey } from './commissioning-controller.js';
-import { STATE_VOLUME, rootfsManifestDigest } from './nfs-root.js';
+import { NODE_STATE, machineIdOf, rootfsManifestDigest, stateConfigOf } from './nfs-root.js';
 import { joinEndpointProblems, joinVersionsOf } from './cluster-membership.js';
 
 /** How long a node can take to reach a state, the time between two reads, and between two lines of one reason. */
@@ -54,7 +56,7 @@ const CONVERGE_REPORT_MS = 30 * 1000;
 /** The stages the authority passes for each workflow type, in order. */
 const AUTHORITY_STAGES = Object.freeze({
   'iso-ram': Object.freeze(['first-boot-verified', ...ENROLLMENT_STAGES]),
-  'chroot-container': Object.freeze(['local-state-verified', 'node-bootstrap-authenticated', ...ENROLLMENT_STAGES]),
+  'chroot-container': Object.freeze(['nfs-state-verified', 'node-bootstrap-authenticated', ...ENROLLMENT_STAGES]),
 });
 
 /** The least CPUs and memory of a worker node. */
@@ -62,6 +64,12 @@ const WORKER_MINIMUM = Object.freeze({ cpus: 2, memoryBytes: 1700 * 1024 ** 2 })
 
 /** The free bytes a node keeps beside the two bundles of its first pair, which it holds twice while it fetches. */
 const BUNDLE_RESERVE = 1024 * 1024 * 1024;
+
+/** What the engine checkout of a node needs to install beside a tree that it holds: free bytes and free inodes. */
+const ENGINE_FREE = Object.freeze({ bytes: 4 * 1024 ** 3, inodes: 150_000 });
+
+/** The bootstrap tokens one join can use: a token that expired in its join is replaced. */
+const JOIN_TOKENS = 2;
 
 /** The longest age of a WireGuard handshake that proves the tunnel of a node. */
 const HANDSHAKE_MAX_AGE_MS = 180 * 1000;
@@ -183,8 +191,11 @@ const createCommissioningPlan = ({
 const ENROLL_PIPE =
   'set -o pipefail; dir=$1; shift; tar -c -h --owner=0 --group=0 -C "$dir" enroll.json engine.bundle enginePrivate.bundle | ssh "$@"';
 
-/** Streams `enroll.json` and the bundles to the `enroll` request of a node. */
-const enrollStream = async ({ target, keyPath, knownHosts, request, files, run = runCommand }) => {
+/**
+ * Streams `enroll.json` and the bundles to the `enroll` request of a node, and shows the steps the node reports on
+ * stderr. The answer comes on stdout.
+ */
+const enrollStream = async ({ nodeId, target, keyPath, knownHosts, request, files, run = runCommand, write, show }) => {
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-enroll-'));
   try {
     fs.writeFileSync(nodePath.join(scratch, 'enroll.json'), canonicalJson(request), { mode: 0o600 });
@@ -202,16 +213,24 @@ const enrollStream = async ({ target, keyPath, knownHosts, request, files, run =
       `UserKnownHostsFile=${knownHosts}`,
       '-o',
       'LogLevel=ERROR',
+      ...SSH_KEEP_ALIVE,
       '-T',
       '-p',
       `${target.port}`,
       `root@${target.host}`,
       'enroll',
     ];
-    return await run('bash', ['-c', ENROLL_PIPE, 'enroll', scratch, ...ssh], {
-      env: { ...process.env, SSH_AUTH_SOCK: '' },
-      silentOnError: true,
-      disableLog: true,
+    return await withOutputStatus({
+      label: `enroll on ${nodeId}`,
+      write,
+      show,
+      work: (copy) =>
+        run('bash', ['-c', ENROLL_PIPE, 'enroll', scratch, ...ssh], {
+          env: { ...process.env, SSH_AUTH_SOCK: '' },
+          silentOnError: true,
+          disableLog: true,
+          onOutput: (name, text) => name === 'stderr' && copy(name, text),
+        }),
     });
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -241,6 +260,10 @@ const runtimeProblems = (runtime, spec) => {
     runtime?.architecture === spec.os.architecture,
     `the node runs ${runtime?.architecture}, not ${spec.os.architecture}`,
   );
+  need(
+    !spec.hardware.model || `${runtime?.model}`.startsWith(spec.hardware.model),
+    `the node is a ${runtime?.model || 'machine of no model'}, not a ${spec.hardware.model}`,
+  );
   need(runtime?.cpus >= WORKER_MINIMUM.cpus, `the node has ${runtime?.cpus} CPUs, fewer than ${WORKER_MINIMUM.cpus}`);
   need(runtime?.memoryBytes >= WORKER_MINIMUM.memoryBytes, `the node has ${runtime?.memoryBytes} bytes of memory`);
   need(runtime?.swapBytes === 0, 'the node has swap: the kubelet runs with none');
@@ -253,35 +276,32 @@ const runtimeProblems = (runtime, spec) => {
 };
 
 /**
- * Why the local state volume of an NFS-root node does not hold its identity and its runtime state; empty when it
- * does: the volume of its node document, of this node and machine, big enough, with each persistent path bound from
- * it and the SSH host key on it.
+ * Why the persistent state of an NFS-root node is not the one of its plan; empty when it is: the directory of this node
+ * on its NFS target, with each identity path on NFS, each runtime path in the runtime image, and the SSH host key of the
+ * node in it.
  * @param {object} status - The `status` answer of the commissioning key.
  * @param {object} spec - The spec of the plan.
  * @returns {string[]}
  * @memberof CommissioningAuthority
  */
-const localStateProblems = (status, spec) => {
+const nfsStateProblems = (status, spec) => {
   const { state } = status;
-  if (!state) return ['the node has no local state volume'];
-  if (state.failed) return [`the local state volume failed: ${state.failed}`];
+  if (!state) return ['the node has no persistent state'];
+  const expected = stateConfigOf(spec);
   const problems = [];
   const need = (condition, problem) => condition || problems.push(problem);
-  need(state.device === spec.rootfs.stateDevice, `the state volume is ${state.device}, not ${spec.rootfs.stateDevice}`);
-  need(state.nodeId === spec.identity.nodeId, `the state volume is of ${state.nodeId}`);
-  need(
-    state.label === STATE_VOLUME.label && state.fsType === STATE_VOLUME.fsType,
-    'the state volume is not an xfs underpost-state volume',
-  );
-  need(state.sizeBytes >= STATE_VOLUME.minBytes, `the state volume holds ${state.sizeBytes} bytes`);
-  need(state.mountPoint === STATE_VOLUME.mountPoint, `the state volume is mounted at ${state.mountPoint}`);
-  for (const path of STATE_VOLUME.paths)
-    need(
-      state.mounts?.[path] === STATE_VOLUME.fsType,
-      `/${path} is on ${state.mounts?.[path] || 'nothing'}, not the state volume`,
-    );
-  need(state.hostKeyOnVolume === true, 'the SSH host key is not on the state volume');
-  need(/^[0-9a-f]{32}$/.test(`${status.machineId}`), 'the node has no machine id');
+  const source = `${expected.server}:${expected.path}`;
+  need(state.source === source, `the state is on ${state.source || 'nothing'}, not on ${source}`);
+  need(state.nodeId === expected.nodeId, `the state is of ${state.nodeId}`);
+  need(state.layout === expected.layout, `the state has layout ${state.layout}, not ${expected.layout}`);
+  const mounted = (paths, type) => {
+    for (const path of paths)
+      need(state.mounts?.[path] === type, `/${path} is on ${state.mounts?.[path] || 'nothing'}, not on ${type}`);
+  };
+  mounted(NODE_STATE.identityPaths, 'nfs');
+  mounted(NODE_STATE.runtimePaths, NODE_STATE.runtimeFsType);
+  need(state.hostKeyInState === true, 'the SSH host key is not in the state');
+  need(status.machineId === machineIdOf(expected.nodeId), `the machine id is ${status.machineId || 'absent'}`);
   return problems;
 };
 
@@ -364,13 +384,14 @@ const memberProblems = ({ present, ready, message }, nodeName) => {
  * @param {string} params.signingKey - The master key: it signs the final report.
  * @param {string} params.commissioningKey - The private key file of the one-time commissioning key.
  * @param {string} params.bootTokenFile - The session token of the boot; it goes once the proof holds.
+ * @param {() => Promise<string>} [params.stateFailure] - Why an NFS-root node does not answer, from its NFS target.
  * @param {(hostKeys: string[]) => void} params.pinHostKeys - Writes the host keys into the node document.
  * @param {() => Promise<void>} [params.markInService] - Puts the node in service, at the outcome `ready`.
  * @param {() => Promise<object>} params.executorStatus - The status of the node through its executor, over its
  *   management address: the hub filter closes SSH over the tunnel to a workstation.
  * @param {() => Promise<{args: object, files: string[], cleanup: Function}>} params.bundles - The first pair.
  * @param {string} [params.peerWireguardKey] - The public key of the peer of the node in the topology.
- * @param {((publicKey: string) => void)|null} [params.registerPeer] - Writes the key the node made to its peer in
+ * @param {((publicKey: string) => Promise<void>|void)|null} [params.registerPeer] - Writes the key the node made to its peer in
  *   the topology, after the operator approved the hub change.
  * @param {() => {engine: string, enginePrivate: string, policyDigest: string}} [params.expectedPair] - Reads the pair
  *   of the fleet the node must hold; the pair of the plan by default.
@@ -394,6 +415,7 @@ const runAuthorityStages = async ({
   signingKey,
   commissioningKey,
   bootTokenFile,
+  stateFailure = async () => 'power on the node',
   pinHostKeys,
   markInService = async () => {},
   executorStatus,
@@ -439,9 +461,9 @@ const runAuthorityStages = async ({
     write(failStage(record, stage, reason, { ...actor, now: now() }));
     return refusal(`${stage} failed: ${reason}`);
   };
-  // The host keys of an install come from its evidence, those of an NFS root from its local state volume.
+  // The host keys of an install come from its evidence, those of an NFS root from its persistent state.
   let hostKeys =
-    stageEvidence(record, plan.workflowType === 'iso-ram' ? 'installed' : 'local-state-verified')?.hostKeys ?? [];
+    stageEvidence(record, plan.workflowType === 'iso-ram' ? 'installed' : 'nfs-state-verified')?.hostKeys ?? [];
   // A fixed address is in the plan; a dynamic one is the lease the controller recorded.
   const address = spec.network.address || stageEvidence(record, 'management-address-observed')?.address || '';
   const target = { host: address, port: spec.ssh.port };
@@ -526,6 +548,70 @@ const runAuthorityStages = async ({
     signReleaseFile({ file: reportFile, key: signingKey, namespace: COMMISSIONING_NAMESPACE, ...(run ? { run } : {}) });
     log('report', { digest: commissioningPlanDigest(report) });
   };
+  /**
+   * The answer of a node that enrolled in a run that lost it: the node removed the commissioning key, and its executor
+   * answers with the key it made. Null when the node still takes the commissioning key.
+   */
+  const enrolledAnswer = async () => {
+    if (ssh({ ...target, keyPath: commissioningKey, knownHosts, command: 'status' }).code === 0) return null;
+    const status = await executorStatus().catch(() => null);
+    if (status?.nodeId !== plan.nodeId || !status.wireguard?.publicKey) return null;
+    progress('the node enrolled in an earlier run: its executor gives the evidence');
+    return { ...status.checkouts, wireguard: { publicKey: status.wireguard.publicKey } };
+  };
+  /** Sends the source pair of the plan to the node, which enrolls with it. */
+  const enrollNode = async () => {
+    const { free, engine } = request('space');
+    if (!engine)
+      throw refusal(
+        `the system of ${plan.nodeId} is older than this checkout: give it a new plan, with a new install or a new release`,
+      );
+    if (!(engine.free >= ENGINE_FREE.bytes && engine.inodes >= ENGINE_FREE.inodes))
+      throw refusal(
+        `the engine directory of ${plan.nodeId} has ${engine.free} bytes and ${engine.inodes} inodes free: it needs ` +
+          `${ENGINE_FREE.bytes} and ${ENGINE_FREE.inodes}`,
+      );
+    const pair = await bundles();
+    try {
+      const need = pair.files.reduce((sum, path) => sum + fs.statSync(path).size, 0);
+      if (!(free >= 2 * need + BUNDLE_RESERVE))
+        throw refusal(`${plan.nodeId} has ${free} bytes free: its first pair needs ${2 * need + BUNDLE_RESERVE}`);
+      const files = { engine: pair.files[0], enginePrivate: pair.files[1] };
+      const bundle = (name) => ({ size: pair.args[name].bundle.size, sha256: pair.args[name].bundle.sha256 });
+      return parsed(
+        await stream({
+          nodeId: plan.nodeId,
+          target,
+          keyPath: commissioningKey,
+          knownHosts,
+          request: { bundles: { engine: bundle('engine'), enginePrivate: bundle('enginePrivate') } },
+          files,
+        }),
+        `enroll of ${plan.nodeId}`,
+      );
+    } finally {
+      pair.cleanup();
+    }
+  };
+  /**
+   * Joins a prepared node with a new bootstrap token, which it revokes. A join whose token expired gets one more.
+   * @returns {Promise<{tokenId: string, expiresAt: string}>} The token of the join, without its secret.
+   */
+  const joinWithToken = async (join) => {
+    const controlPlane = join.operation === 'join-control-plane';
+    for (let used = 1; ; used += 1) {
+      const token = await cluster.issue({ ...member, controlPlane });
+      try {
+        await cluster.join({ ...join, token });
+        return { tokenId: token.tokenId, expiresAt: token.expiresAt };
+      } catch (error) {
+        if (used === JOIN_TOKENS || !(now().getTime() >= Date.parse(token.expiresAt))) throw error;
+        progress('the join token expired before the node joined: joins again with a new one');
+      } finally {
+        await cluster.revoke({ ...member, controlPlane, tokenId: token.tokenId });
+      }
+    }
+  };
   try {
     if (hasMembership && stageEvidence(record, 'cluster-reconciled') && !(await cluster.membership(member)).present)
       write(
@@ -555,14 +641,11 @@ const runAuthorityStages = async ({
         pinHostKeys(hostKeys);
         pass(stage, { ...status, route: path, proof: 'boot-medium' });
         fs.rmSync(consumed, { force: true });
-      } else if (stage === 'local-state-verified') {
+      } else if (stage === 'nfs-state-verified') {
         routeFrom(stage);
         const scanned = await scan({ host: target.host, port: target.port });
         if (!scanned)
-          return block(
-            stage,
-            `${target.host}:${target.port} answers no SSH host key: boot ${plan.nodeId} with its state volume`,
-          );
+          return block(stage, `${target.host}:${target.port} answers no SSH host key: ${await stateFailure()}`);
         // A pinned host key changes only by an explicit rotation of the node document.
         if (spec.ssh.hostKeys.length && !spec.ssh.hostKeys.includes(scanned.key))
           throw fail(
@@ -571,7 +654,7 @@ const runAuthorityStages = async ({
           );
         trust([scanned.key]);
         const status = request('status');
-        const problems = localStateProblems(status, spec);
+        const problems = nfsStateProblems(status, spec);
         if (!(status.hostKeys ?? []).includes(scanned.key))
           problems.push('the node reports another host key than it answers');
         if (problems.length) throw fail(stage, problems.join('; '));
@@ -590,28 +673,7 @@ const runAuthorityStages = async ({
         pass(stage, { ...status, route: path, proof: 'nfs-root-token' });
         fs.rmSync(consumed, { force: true });
       } else if (stage === 'identity-enrolled') {
-        const free = Number(`${request('space').free}`);
-        const pair = await bundles();
-        let answer;
-        try {
-          const need = pair.files.reduce((sum, path) => sum + fs.statSync(path).size, 0);
-          if (!(free >= 2 * need + BUNDLE_RESERVE))
-            throw refusal(`${plan.nodeId} has ${free} bytes free: its first pair needs ${2 * need + BUNDLE_RESERVE}`);
-          const files = { engine: pair.files[0], enginePrivate: pair.files[1] };
-          const bundle = (name) => ({ size: pair.args[name].bundle.size, sha256: pair.args[name].bundle.sha256 });
-          answer = parsed(
-            await stream({
-              target,
-              keyPath: commissioningKey,
-              knownHosts,
-              request: { bundles: { engine: bundle('engine'), enginePrivate: bundle('enginePrivate') } },
-              files,
-            }),
-            `enroll of ${plan.nodeId}`,
-          );
-        } finally {
-          pair.cleanup();
-        }
+        const answer = (await enrolledAnswer()) ?? (await enrollNode());
         const problems = [];
         if (answer.engine !== spec.sources.engine.commit || answer.enginePrivate !== spec.sources.enginePrivate.commit)
           problems.push('the node holds another pair than the plan');
@@ -644,7 +706,7 @@ const runAuthorityStages = async ({
               stage,
               `peer ${spec.wireguard.peerId} needs key ${nodeKey}: approve the hub change with --approve-hub-change`,
             );
-          registerPeer(nodeKey);
+          await registerPeer(nodeKey);
           return block(
             stage,
             `peer ${spec.wireguard.peerId} of conf.wireguard.json holds key ${nodeKey} now: commit and push ` +
@@ -708,28 +770,19 @@ const runAuthorityStages = async ({
           ...joinEndpointProblems(facts, { managementHost: cluster.managementHostOf(via) }),
           ...versions.problems,
         ];
-        if (!membership.present && problems.length) return block(stage, problems.join('; '));
+        if (!membership.ready && problems.length) return block(stage, problems.join('; '));
         let token = null;
-        if (!membership.present) {
-          try {
-            token = await cluster.issue({ ...member, controlPlane });
-            progress(
-              `installs Kubernetes ${versions.kubernetesVersion} and CRI-O ${versions.crioVersion}, then joins the ` +
-                'cluster: this takes some minutes',
-            );
-            await cluster.join({
-              nodeId: plan.nodeId,
-              operation,
-              topology,
-              nodeName,
-              endpoint: facts.endpoint,
-              kubernetesVersion: versions.kubernetesVersion,
-              crioVersion: versions.crioVersion,
-              token,
-            });
-          } finally {
-            if (token) await cluster.revoke({ ...member, controlPlane, tokenId: token.tokenId });
-          }
+        // A new release of an NFS root holds no Kubernetes packages: the node joins with the state of its volume.
+        if (!membership.present || (spec.rootfs && !membership.ready)) {
+          const { kubernetesVersion, crioVersion } = versions;
+          const host = { nodeId: plan.nodeId, topology, nodeName, kubernetesVersion, crioVersion };
+          progress(
+            `installs Kubernetes ${kubernetesVersion} and CRI-O ${crioVersion}, then joins the cluster: this takes ` +
+              'some minutes',
+          );
+          // The slow part comes before the token exists.
+          await cluster.prepare(host);
+          token = await joinWithToken({ ...host, operation, endpoint: facts.endpoint });
         }
         const missing = await converge(async () => {
           membership = await cluster.membership(member);
@@ -760,7 +813,7 @@ const runAuthorityStages = async ({
           membership: node,
           cluster: clusterFacts,
           pins: { kubernetes: versions.kubernetesVersion, crio: versions.crioVersion },
-          token: token ? { tokenId: token.tokenId, expiresAt: token.expiresAt, revoked: true } : null,
+          token: token && { ...token, revoked: true },
         });
       } else {
         const missing = await converge(serviceProblems);
@@ -815,7 +868,7 @@ export {
   createCommissioningPlan,
   enrollStream,
   firstBootProblems,
-  localStateProblems,
+  nfsStateProblems,
   routeOf,
   runAuthorityStages,
   runtimeProblems,

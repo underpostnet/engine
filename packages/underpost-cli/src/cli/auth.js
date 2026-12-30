@@ -21,8 +21,9 @@ import { runCommandSync } from '../server/runtime/process.js';
 import { readDescriptor, workloadOf } from '../server/release/deployment-descriptor.js';
 import { readGroup } from '../server/release/release-group.js';
 import { findReleaseDirectory } from '../server/release/private-release.js';
-import { authPaths, hostEvidence, systemOwner } from '../server/auth/auth-paths.js';
+import { EXECUTOR_SEARCH_PATH, authPaths, hostEvidence, systemOwner } from '../server/auth/auth-paths.js';
 import { HOST_VOLUME_ROOT } from '../server/runtime/environment.js';
+import { hostedMachinesOf } from '../server/hypervisor/topology.js';
 import { selectDeployIds } from '../server/network/router.js';
 import { trackedFiles } from '../server/git/git.js';
 import { enterAuthorization } from '../server/auth/use-case-guard.js';
@@ -48,6 +49,7 @@ import {
   bindingsOf,
   credentialById,
   credentialsOf,
+  hostAccountsOf,
   isActive,
   machineDigestOf,
   POLICY_FRESHNESS,
@@ -67,6 +69,9 @@ import {
   rootLoginScript,
   rootPolicyReportOf,
 } from '../server/auth/ssh-access.js';
+import { accessFactsOf, accountRowsOf } from '../server/auth/access-audit.js';
+import { hostAccountsReportOf, hostAccountsScript, loginsOf, setPasswords } from '../server/auth/host-accounts.js';
+import { listPrinter } from '../server/runtime/list-output.js';
 import { pinnedClusterOf, workloadIdOf } from '../server/auth/workload-identity.js';
 import {
   CONFIRMATION_ENV,
@@ -327,6 +332,8 @@ const RESOLVERS = Object.freeze({
   pushRepository,
   pushBranch,
   selectDeployIds: (selection) => selectDeployIds(selection),
+  selectNodes: (options) => Underpost.namespace.selectNodes(options),
+  hostedMachines: (nodeId) => hostedMachinesOf(nodeId),
 });
 
 /**
@@ -813,6 +820,17 @@ const masterKeyOf = (paths, options) => {
   return keyPath;
 };
 
+/** The columns of `auth accounts list`. */
+const ACCOUNT_COLUMNS = Object.freeze({
+  node: 'NODE',
+  user: 'USER',
+  kind: 'KIND',
+  principal: 'PRINCIPAL',
+  sudo: 'SUDO',
+  password: 'PASSWORD',
+  state: 'STATE',
+});
+
 /**
  * Applies one change to the verified policy as the authority: raises the revision, validates, signs a staged copy with
  * the master key, verifies it, replaces the policy file and records it as applied. A change that leaves the policy as
@@ -854,6 +872,68 @@ const editPolicy = (options, change, { signingKey, context = authContext() } = {
   return { policy: next, changed };
 };
 
+/**
+ * Declares a user in the `hostAccounts` section of a policy, as a console or a retired account. The last declaration
+ * wins: one for every node replaces the ones of single nodes, and one that repeats the fleet leaves no section.
+ * @param {object} policy
+ * @param {{user: string, kind: 'console'|'retired', node?: string}} params
+ * @memberof UnderpostAuth
+ */
+const declareHostAccount = (policy, { user, kind, node = '' }) => {
+  const { nodes = {}, ...fleet } = policy.hostAccounts ?? { console: [], retired: [] };
+  const without = (section) =>
+    Object.fromEntries(
+      ['console', 'retired'].map((name) => [name, (section?.[name] ?? []).filter((held) => held !== user)]),
+    );
+  const withUser = (section) => {
+    const next = without(section);
+    return { ...next, [kind]: [...next[kind], user].sort() };
+  };
+  const sections = {
+    ...nodes,
+    ...(node ? { [node]: fleet[kind].includes(user) ? without(nodes[node]) : withUser(nodes[node]) } : {}),
+  };
+  const kept = Object.entries(sections)
+    .map(([nodeId, section]) => [nodeId, node ? section : without(section)])
+    .filter(([, section]) => section.console.length || section.retired.length)
+    .sort(([a], [b]) => a.localeCompare(b));
+  policy.hostAccounts = {
+    ...(node ? fleet : withUser(fleet)),
+    ...(kept.length ? { nodes: Object.fromEntries(kept) } : {}),
+  };
+};
+
+/** One signed change of the person accounts: {@link declareHostAccount}. A user or a node that it cannot name is refused. */
+const changeHostAccount = ({ user, kind, options }) => {
+  const { node = '' } = options;
+  const { policy, changed } = editPolicy(options, (draft) => {
+    const active = bindingsOf(draft).filter(
+      ({ status, nodeId }) => status !== 'revoked' && nodeId !== draft.authority.nodeId,
+    );
+    if (node && !active.some(({ nodeId }) => nodeId === node))
+      throw refusal(`${node} is no node of the policy, or it is the authority, which keeps its own accounts`);
+    const holder = active.find(({ unixUsername, nodeId }) => unixUsername === user && (!node || nodeId === node));
+    if (holder)
+      throw refusal(
+        `${user}@${holder.nodeId} is an account of ${holder.principalId}: end it first with node bin auth users revoke ` +
+          `${holder.principalId} --node ${holder.nodeId} --user ${user} --reason <text>`,
+      );
+    declareHostAccount(draft, { user, kind, node });
+    return { user, state: kind, nodes: node || 'every node but the authority' };
+  });
+  return print({
+    revision: policy.revision,
+    changed,
+    dryRun: Boolean(options.dryRun),
+    next: options.dryRun
+      ? []
+      : [
+          'commit and push engine-private',
+          `run node bin wireguard --sync --config-only${node ? ` --nodes ${node}` : ''} as the authority`,
+        ],
+  });
+};
+
 /** Gives the bindings and scopes of a policy that name a node the same place under its new name. */
 const copyNodePlace = (policy, { from, to }) => {
   const renamed = (nodeIds) => [...new Set(nodeIds.map((nodeId) => (nodeId === from ? to : nodeId)))].sort();
@@ -877,6 +957,8 @@ const copyNodePlace = (policy, { from, to }) => {
       if (account.actions) target.actions = [...new Set([...(target.actions ?? []), ...account.actions])];
     }
   for (const scope of nodeScopesOf(policy, from)) scope.nodeIds = [...new Set([...scope.nodeIds, to])].sort();
+  const sections = policy.hostAccounts?.nodes;
+  if (sections?.[from]) sections[to] ??= structuredClone(sections[from]);
 };
 
 /** Each scope that names a node, outside the bindings of the node itself. */
@@ -912,6 +994,7 @@ const renameNodeBindings = (options, { from, to, retire = false, context = authC
       copyNodePlace(draft, { from, to });
       if (retire) {
         for (const account of accounts) account.status = 'revoked';
+        if (draft.hostAccounts?.nodes) delete draft.hostAccounts.nodes[from];
         for (const scope of nodeScopesOf(draft, from)) scope.nodeIds = scope.nodeIds.filter((id) => id !== from);
       }
       return { [retire ? 'revoked' : 'bound']: accounts.map((a) => `${a.unixUsername}@${retire ? from : to}`) };
@@ -933,7 +1016,7 @@ const executorScript = ({ execPath, engineRoot }) =>
     '#!/bin/sh',
     '# Written by underpost auth reconcile: the forced command of every service key. Do not edit.',
     `cd ${shellArgumentFactory(engineRoot)} || exit 3`,
-    'exec /usr/bin/env -i HOME=/root LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\',
+    `exec /usr/bin/env -i HOME=/root LANG=C.UTF-8 PATH=${EXECUTOR_SEARCH_PATH} \\`,
     `  \${SUDO_UID:+SUDO_UID="$SUDO_UID"} ${shellArgumentFactory(execPath)} ${shellArgumentFactory(
       nodePath.join(engineRoot, 'packages/underpost-cli/bin/exec.js'),
     )}`,
@@ -1584,6 +1667,42 @@ class UnderpostAuth {
     },
 
     /**
+     * Brings the bindings to what {@link module:packages/underpost-cli/src/server/provisioning/provisioning-intent.js}
+     * requires, in one signed revision: a new binding takes the one active login key of its principal, and a binding
+     * loses only the actions and roles that its gap withdraws.
+     * @param {object[]} gaps - The output of `bindingGapsOf`.
+     * @param {{dryRun?: boolean, masterKey?: string}} [options]
+     * @returns {{revision: number, changed: object[]|null}}
+     * @memberof UnderpostAuth
+     */
+    convergeBindings(gaps, options = {}) {
+      const { policy, changed } = editPolicy(options, (draft) => {
+        for (const { principalId, nodeId, user, privilege = 'none', actions, roles, scope, withdrawn } of gaps) {
+          const principal = principalById(draft, principalId);
+          if (!principal) throw refusal(`principal ${principalId} is unknown: make it with users add`);
+          let account = accountOf(principal, { node: nodeId, user });
+          if (!account || account.status === 'revoked') {
+            const holder = bindingOf(draft, { nodeId, unixUsername: user });
+            if (holder && holder.status !== 'revoked')
+              throw refusal(`${user}@${nodeId} is bound to ${holder.principalId}`);
+            principal.accounts = principal.accounts.filter((entry) => entry !== account);
+            account = { nodeId, unixUsername: user, credentialId: loginKeyOf(principal).id, grants: [], privilege };
+            principal.accounts.push(account);
+          }
+          if (withdrawn) {
+            account.actions = (account.actions ?? []).filter((action) => !withdrawn.actions.includes(action));
+            for (const grant of withdrawn.roles)
+              removeScope(draft, { nodeIds: [scope] }, { id: principalId, node: nodeId, user, grant });
+          }
+          if (actions.length) account.actions = [...new Set([...(account.actions ?? []), ...actions])];
+          for (const role of roles) addGrant(account, role, { nodeIds: [scope] });
+        }
+        return gaps;
+      });
+      return { revision: policy.revision, changed };
+    },
+
+    /**
      * Revokes in one signed revision: a principal (its keys and bindings), a credential (and the bindings of its key),
      * a binding (`--node --user`), or one grant of a binding (`--node --user --grant`). A revoked key never returns.
      * With `--scope`, it removes only those scope values: from the grants the id and the other options name, or from
@@ -1816,6 +1935,59 @@ class UnderpostAuth {
     },
 
     /**
+     * Lists the Unix accounts of this node against the policy: root, each person and each account the policy names. Every
+     * node of the fleet answers it through `wireguard --cmd`.
+     * @param {{json?: boolean, field?: string, run?: Function}} options
+     * @returns {object[]} {@link accountRowsOf}.
+     * @memberof UnderpostAuth
+     */
+    accountsList({ json, field, run = runCommandSync } = {}) {
+      const show = listPrinter({ columns: ACCOUNT_COLUMNS, fields: ['uid'], field, json });
+      const { verified, identity } = authContext({ run });
+      if (verified.state !== 'verified') throw refusal(policyStateReason(verified));
+      if (!identity.nodeId) throw refusal('this machine has no node document in engine-private/deploy/nodes');
+      const rows = accountRowsOf({ policy: verified.policy, nodeId: identity.nodeId, facts: accessFactsOf({ run }) });
+      show(rows);
+      return rows;
+    },
+
+    /**
+     * Declares a console account, on one node or on every node but the authority, in one signed revision: a login at the
+     * machine, with no privilege and no SSH. `auth reconcile` makes it.
+     * @param {string} user
+     * @param {{node?: string, dryRun?: boolean, masterKey?: string}} [options]
+     * @returns {object}
+     * @memberof UnderpostAuth
+     */
+    accountsAdd: (user, options = {}) => changeHostAccount({ user, kind: 'console', options }),
+
+    /**
+     * Declares an account that one node, or every node but the authority, removes, in one signed revision. `auth
+     * reconcile` removes it; its home stays, owned by root.
+     * @param {string} user
+     * @param {{node?: string, dryRun?: boolean, masterKey?: string}} [options]
+     * @returns {object}
+     * @memberof UnderpostAuth
+     */
+    accountsRetire: (user, options = {}) => changeHostAccount({ user, kind: 'retired', options }),
+
+    /**
+     * Gives accounts of this node the passwords of a file: the console accounts and the administrators of the policy.
+     * @param {{consoleAccount: string, run?: Function}} options - `consoleAccount`: the file, or `-` for stdin.
+     * @returns {object}
+     * @memberof UnderpostAuth
+     */
+    accountsPassword({ consoleAccount, run = runCommandSync } = {}) {
+      if (!consoleAccount) throw refusal('auth accounts password needs --console-account <file>');
+      if (process.getuid() !== 0) throw refusal('a password change writes system files: run it as root');
+      const { verified, identity } = authContext({ run });
+      if (verified.state !== 'verified') throw refusal(policyStateReason(verified));
+      const logins = loginsOf(fs.readFileSync(consoleAccount === '-' ? 0 : consoleAccount, 'utf8'));
+      const { policy } = verified;
+      return print({ node: identity.nodeId, changed: setPasswords({ policy, nodeId: identity.nodeId, logins, run }) });
+    },
+
+    /**
      * Lists the roles, or shows one with the operations it grants.
      * @param {string} [role]
      * @returns {object}
@@ -1996,8 +2168,8 @@ class UnderpostAuth {
     /**
      * Applies the verified policy on this host, as root: the applied state and the trust anchor, the root login
      * policy of a node whose root has a service binding, then the account, the `authorized_keys` block and the sudoers
-     * file of each binding of this node. A key or a sudoers rule the policy does not know is reported, never removed: a node
-     * that holds one is not converged.
+     * file of each binding of this node, then its console and its retired accounts. A key, a sudoers rule or an account
+     * the policy does not know is reported, never removed: a node that holds such a key or rule is not converged.
      * @param {{dryRun?: boolean, run?: Function}} options
      * @returns {object} The report. Throws after the report when an account failed.
      * @memberof UnderpostAuth
@@ -2013,6 +2185,7 @@ class UnderpostAuth {
       const plan = accessPlan(verified.policy, { executor: verified.paths.executor }).filter(
         ({ node }) => node === identity.nodeId,
       );
+      const declared = hostAccountsOf(verified.policy, identity.nodeId);
       const services = plan.filter(({ principalId }) => principalTypeOf(principalId) === 'service');
       const executor = services.length
         ? installExecutor({ paths: verified.paths, engineRoot: process.cwd(), dryRun: options.dryRun, run })
@@ -2020,7 +2193,7 @@ class UnderpostAuth {
       // Before the account scripts: the script of root then reads the effective value of the new policy.
       const rootPolicy = services.some(({ user }) => user === 'root')
         ? (() => {
-            const input = rootLoginScript({ dryRun: options.dryRun });
+            const input = rootLoginScript({ consoleAccounts: declared.console, dryRun: options.dryRun });
             const { stdout, stderr } = run('sh', ['-s'], { disableLog: true, silentOnError: true, input });
             const { error } = rootPolicyReportOf(stdout);
             return error && !`${stdout}`.trim() ? `${error}: ${`${stderr}`.trim().slice(-300)}` : error;
@@ -2038,6 +2211,10 @@ class UnderpostAuth {
           return { ...entry, ok: false, error: `${error.stderr || error.message}`.trim().slice(-500) };
         }
       });
+      const input = hostAccountsScript({ ...declared, engineRoot: process.cwd(), dryRun: options.dryRun });
+      const hostAccounts = hostAccountsReportOf(
+        run('sh', ['-s'], { disableLog: true, silentOnError: true, input }).stdout,
+      );
       // Root of a node with a service binding takes keys with a forced command only.
       const rootLogin = accounts.find(({ user }) => user === 'root')?.rootLogin;
       const rootForced = !services.some(({ user }) => user === 'root') || rootLogin === 'forced-commands-only';
@@ -2045,6 +2222,7 @@ class UnderpostAuth {
         accounts.every(
           ({ ok, unmanaged = [], unmanagedSudo = [] }) => ok && !unmanaged.length && !unmanagedSudo.length,
         ) &&
+        hostAccounts.ok &&
         executor?.ok !== false &&
         rootForced;
       const report = print({
@@ -2057,6 +2235,7 @@ class UnderpostAuth {
         ...(rootForced ? {} : { rootLogin: `PermitRootLogin is ${rootLogin ?? 'unknown'}, not forced-commands-only` }),
         ...(rootPolicy ? { rootPolicy } : {}),
         accounts,
+        hostAccounts,
         converged,
       });
       const failed = accounts.filter(({ ok }) => !ok);

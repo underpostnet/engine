@@ -14,7 +14,7 @@ import nodePath from 'node:path';
 import { UNDERPOST_EDGE } from '@underpostnet/runtime/edge';
 import { runCommandSync } from '@underpostnet/runtime/process';
 import { accessFactsOf } from '../auth/access-audit.js';
-import { chunksWithin, ownedDirectory } from '../auth/request-body.js';
+import { ownedDirectory, readBody } from '../auth/request-body.js';
 import { clusterFactsOf } from '../provisioning/cluster-membership.js';
 import { BASELINE_STEPS, baselineFactsOf, bootIdOf } from './lifecycle-baseline.js';
 import { CALICO_STEPS } from './lifecycle-calico.js';
@@ -200,17 +200,8 @@ const nodeInventoryOf = ({
  * @returns {Promise<object>} The plan.
  * @memberof ClusterLifecycleNode
  */
-const receiveLifecyclePlan = async ({ body, sha256, authorityKey, run, now = new Date(), deadlineMs = 30 * 1000 }) => {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of chunksWithin(body, deadlineMs, 'the lifecycle plan')) {
-    size += chunk.length;
-    if (size > PLAN_BODY_MAX_BYTES) throw refusal(`the lifecycle plan is longer than ${PLAN_BODY_MAX_BYTES} bytes`);
-    chunks.push(chunk);
-  }
-  const data = Buffer.concat(chunks);
-  if (crypto.createHash('sha256').update(data).digest('hex') !== sha256)
-    throw refusal('the body is not the plan of the request');
+const receiveLifecyclePlan = async ({ body, sha256, authorityKey, run, now = new Date(), deadlineMs }) => {
+  const data = await readBody({ body, sha256, limit: PLAN_BODY_MAX_BYTES, label: 'the lifecycle plan', deadlineMs });
   const { plan, signature } = JSON.parse(`${data}`);
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-lifecycle-'));
   try {

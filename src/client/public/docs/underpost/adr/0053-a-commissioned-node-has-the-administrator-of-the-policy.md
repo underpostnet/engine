@@ -33,5 +33,6 @@ it yet.
 
 - The administrator can log in on the console before the enrollment, and when the network of the node fails.
 - Each build of a boot medium needs a terminal.
-- An NFS root gets the accounts with no password: its files are readable on the network.
+- An NFS root gets its logins from the build of its release:
+  [ADR 0062](0062-the-release-of-an-nfs-root-holds-its-console-logins.md).
 - A plan of schema 5 is refused: the node needs a new plan.

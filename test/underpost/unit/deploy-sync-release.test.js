@@ -234,7 +234,8 @@ describe('a production rollout that names no deployment', () => {
       // The image and the pod command come from the deployment.
       expect(command).not.toContain('--cmd');
     }
-    expect(deploys[0]).toContain(`--build-manifest --sync --info-router --image 'localhost/${BUILD.image}@${DIGEST}'`);
+    // The ports come from the committed configuration, as in the sealed environment: no `--sync`.
+    expect(deploys[0]).toContain(`--build-manifest --info-router --image 'localhost/${BUILD.image}@${DIGEST}'`);
     expect(Underpost.deployment.verify).toHaveBeenCalledWith(deploymentId, { colour: 'green' });
     expect(Underpost.deploy.switchTraffic).toHaveBeenCalledWith(
       DEPLOY_ID,
@@ -386,12 +387,51 @@ describe('the first deployment of a production target', () => {
     expect(cluster.traffic).toBe('green');
   });
 
-  it('takes the routing and the TLS of its hosts on each rollout, until a deployment of the routed target is verified', async () => {
+  it('takes the documents of the gateway from the first pod when the host renders none', async () => {
+    fs.outputJsonSync(`./engine-private/conf/${DEPLOY_ID}/conf.server.json`, {
+      'example.org': { '/': { client: 'default' } },
+    });
+    fs.outputJsonSync(`./engine-private/conf/${DEPLOY_ID}/conf.ssr.json`, {
+      Default: { views: [{ path: '/maintenance', client: 'Maintenance', maintenanceDefault: true }] },
+    });
+    Underpost.ingress.provider.mockReturnValue('gateway-api');
+    vi.spyOn(Underpost.deploy, 'syncStaticAssets').mockReturnValue([
+      { source: null, assetPath: 'example.org/root/maintenance/index.html' },
+    ]);
+
+    await expect(syncDeployment(input({ init: true, skipFullBuild: true }))).resolves.toMatchObject({
+      result: 'promoted',
+    });
+    expect(stagesOf(records()[0])).toEqual(expect.arrayContaining(['gateway', 'fallback', 'promotion']));
+
+    cluster = { traffic: null, pods: {}, endpoints: {} };
+    await expect(syncDeployment(input({ init: true }))).rejects.toThrow('missing configured assets');
+  });
+
+  it('takes the documents of a new host from the target: the colour that serves holds none', async () => {
+    Underpost.ingress.provider.mockReturnValue('gateway-api');
+    vi.spyOn(Underpost.deploy, 'syncStaticAssets').mockReturnValue([
+      { source: 'workload', assetPath: 'example.org/root/maintenance/index.html' },
+      { source: null, assetPath: 'new.example.org/root/maintenance/index.html' },
+    ]);
+    const serving = () => (cluster = { traffic: 'blue', pods: { blue: 1 }, endpoints: { blue: 1 } });
+
+    serving();
+    await expect(syncDeployment(input({ skipFullBuild: true }))).resolves.toMatchObject({ result: 'promoted' });
+    expect(cluster.traffic).toBe('green');
+
+    // A host that renders the documents itself has no reason to miss one.
+    serving();
+    await expect(syncDeployment(input())).rejects.toThrow(
+      'missing configured assets: new.example.org/root/maintenance/index.html',
+    );
+    expect(cluster.traffic).toBe('blue');
+  });
+
+  it('takes the routing and the TLS of its hosts on each rollout, also after a verified one: a host can be new', async () => {
     const skippedOf = async (options) =>
       (await syncPlan(input(options))).summary.stages.filter(({ skipped }) => skipped).map(({ name }) => name);
-    // An earlier first rollout stopped after its promotion: a colour is routed and no deployment is verified.
     cluster = { traffic: 'blue', pods: { blue: 2 }, endpoints: { blue: 2 } };
-    expect(await skippedOf()).not.toEqual(expect.arrayContaining(['routing']));
     await syncDeployment(input());
     const reconciled = { apply: true, options: expect.objectContaining({ env: ENV, deployId: DEPLOY_ID }) };
     expect(Underpost.ingress.reconcile).toHaveBeenCalledExactlyOnceWith(reconciled);
@@ -399,10 +439,10 @@ describe('the first deployment of a production target', () => {
     expect(Underpost.ingress.reconcile.mock.invocationCallOrder[0]).toBeLessThan(
       Underpost.tls.reconcile.mock.invocationCallOrder[0],
     );
-    expect(await skippedOf()).toEqual(expect.arrayContaining(['routing', 'tls']));
-    // A new cluster routes no colour, whatever the records of the host say.
-    cluster = { traffic: null, pods: {}, endpoints: {} };
-    expect(await skippedOf({ init: true })).not.toEqual(expect.arrayContaining(['tls']));
+    expect(descriptors()[0].state).toBe('verified');
+    const skipped = await skippedOf();
+    expect(skipped).not.toContain('routing');
+    expect(skipped).not.toContain('tls');
   });
 
   it('refuses a target that routes a colour, and one whose objects disagree', async () => {

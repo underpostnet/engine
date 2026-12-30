@@ -7,6 +7,9 @@ set -euo pipefail
 # LXD VM OS base setup. Runs inside the VM as root via `lxc exec`. Idempotent.
 # ---------------------------------------------------------------------------
 
+# The caller reads the log of a guest script from its standard error.
+exec >&2
+
 # lxdbr0 is a plain L2 bridge: LXD runs no DHCP/DNS on it (MAAS owns
 # provisioning), so VMs configure their NIC statically and deterministically.
 # The host pins the gateway (10.250.250.1) on the bridge and provides NAT; no
@@ -153,10 +156,7 @@ if [ -n "$CURRENT_IP" ]; then
 fi
 
 # 4. Verify DNS and outbound connectivity before proceeding (Fail Closed)
-echo "Verifying internet and DNS connectivity..."
-refresh_resolver_state
-if ! verify_name_resolution; then
-    echo "CRITICAL ERROR: DNS lookup failed for $ROCKY_MIRROR_HOST. Diagnostic snapshot:"
+fail_network() {
     echo "=== /etc/resolv.conf ==="
     cat /etc/resolv.conf || true
     echo "=== Interface State ==="
@@ -165,21 +165,20 @@ if ! verify_name_resolution; then
     ip route show || true
     echo "=== NetworkManager Status ==="
     nmcli device status || true
+    echo "CRITICAL ERROR: $1"
     exit 1
-fi
+}
 
-if ! timeout 15 curl -fsSL --max-time 10 "https://${ROCKY_MIRROR_HOST}" -o /dev/null; then
-    echo "CRITICAL ERROR: Network/DNS remains unreachable. Diagnostic snapshot:"
-    echo "=== /etc/resolv.conf ==="
-    cat /etc/resolv.conf || true
-    echo "=== Interface State ==="
-    ip -4 addr show "$IFACE" || true
-    echo "=== Routing Table ==="
-    ip route show || true
-    echo "=== NetworkManager Status ==="
-    nmcli device status || true
-    exit 1
-fi
+echo "Verifying internet and DNS connectivity..."
+for attempt in $(seq 1 10); do
+    refresh_resolver_state
+    if verify_name_resolution; then break; fi
+    [ "$attempt" -lt 10 ] || fail_network "DNS lookup failed for $ROCKY_MIRROR_HOST."
+    echo "No answer for $ROCKY_MIRROR_HOST (attempt $attempt/10)."
+    sleep 3
+done
+curl -fsSL --retry 5 --retry-all-errors --max-time 10 "https://${ROCKY_MIRROR_HOST}" -o /dev/null ||
+    fail_network "$ROCKY_MIRROR_HOST does not answer over HTTPS."
 
 echo "--- Disk Resizing ---"
 if ! command -v parted >/dev/null 2>&1; then
@@ -199,8 +198,8 @@ resize2fs /dev/sda2
 echo "Disk partition and filesystem resized successfully."
 
 echo "--- Package Installation ---"
-retry_dnf dnf install -y epel-release
-retry_dnf dnf install -y tar bzip2 git curl jq
+PACKAGES=(tar bzip2 git curl jq)
+rpm -q "${PACKAGES[@]}" >/dev/null || retry_dnf dnf install -y "${PACKAGES[@]}"
 retry_dnf dnf -y update
 
 echo "--- Kernel Modules for K3s ---"

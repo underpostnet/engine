@@ -4,12 +4,15 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
+import http from 'node:http';
 import os from 'node:os';
 import nodePath from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { findBinary } from '../../../support/binary.js';
 import { authorizeTestProcess } from '../../support/authorized-process.js';
+import { ACCESS } from '../../support/fake-lxd-provider.js';
+import { accessKubeconfigOf } from '../../../../packages/underpost-cli/src/server/hypervisor/topology.js';
 
 authorizeTestProcess();
 
@@ -73,10 +76,11 @@ describe.skipIf(!findBinary('kubectl'))('the kubeconfig of a cluster', () => {
     fs.removeSync(home);
   });
 
-  const actingAs = () => {
+  const actingAs = ({ onSpawn = () => {} } = {}) => {
     home = fs.mkdtempSync(nodePath.join(scratch, 'home-'));
     const spawn = childProcess.spawn;
     vi.spyOn(childProcess, 'spawn').mockImplementation((command, args, options) => {
+      onSpawn(args);
       if (command !== 'sudo') return spawn(command, args, options);
       const program = args.indexOf('--') + 1;
       return spawn(args[program], args.slice(program + 1), options);
@@ -104,6 +108,52 @@ describe.skipIf(!findBinary('kubectl'))('the kubeconfig of a cluster', () => {
     expect(view('{.contexts[*].name}').split(' ').sort()).toEqual(['kind-kind', 'production']);
     expect(view('{.clusters[?(@.name=="kind-kind")].cluster.server}')).toBe('https://127.0.0.1:40002');
     expect(view('{.current-context}')).toBe('production');
+  });
+
+  it('merges the access to a further cluster only when the cluster answers with its fingerprint', async () => {
+    // The API of this test speaks plain HTTP: it proves the merge, not the TLS of kubectl.
+    const onSpawn = (args) => {
+      if (!args.includes('--raw') || args.includes('--flatten')) return;
+      const staged = args[args.indexOf('--kubeconfig') + 1];
+      fs.writeFileSync(staged, fs.readFileSync(staged, 'utf8').replaceAll('https://', 'http://'));
+    };
+    actingAs({ onSpawn });
+    const uid = '3f1c2c1e-0000-4000-8000-000000000001';
+    let live = uid;
+    const api = http.createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({ apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'kube-system', uid: live } }),
+      );
+    });
+    await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+    const access = accessKubeconfigOf({
+      clusterId: 'lab-k3s',
+      address: '127.0.0.1',
+      apiEndpoint: `10.251.0.10:${api.address().port}`,
+      admin: ACCESS,
+    });
+    const file = nodePath.join(home, 'access.json');
+    fs.writeJsonSync(file, access);
+    const topology = nodePath.join(home, 'engine-private/deploy/conf.hypervisor.json');
+    fs.outputJsonSync(topology, { clusters: { 'lab-k3s': { fingerprint: uid } }, hypervisors: {}, machines: {} });
+    fs.outputFileSync(target(), kubeconfig('production', 'https://192.168.1.85:6443'), { mode: 0o600 });
+    const cwd = process.cwd();
+    process.chdir(home);
+    try {
+      live = 'another-cluster';
+      await expect(Underpost.cluster.installAccess(file)).rejects.toThrow('lab-k3s answers as another-cluster');
+      expect(view('{.contexts[*].name}')).toBe('production');
+
+      live = uid;
+      expect(await Underpost.cluster.installAccess(file)).toEqual({ context: 'lab-k3s', written: target() });
+      expect(view('{.contexts[*].name}').split(' ').sort()).toEqual(['lab-k3s', 'production']);
+      expect(view('{.current-context}')).toBe('production');
+      expect(view('{.clusters[?(@.name=="lab-k3s")].cluster.tls-server-name}')).toBe('10.251.0.10');
+    } finally {
+      process.chdir(cwd);
+      await new Promise((resolve) => api.close(resolve));
+    }
   });
 
   it('writes a new kubeconfig with the cluster context as its current context', async () => {

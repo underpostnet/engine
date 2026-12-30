@@ -1,8 +1,9 @@
 /**
- * The repositories the routes of a server configuration serve. A route of `conf.server.json` names its content in one
- * structured entry, `repository: { repo, ref?, path?, fallback? }`, or its `redirect`: the configuration is the only
- * list. With no `ref`, a route serves the default branch. An image whose catalog declares `build.routes: "image"` carries each repository at an exact commit and the
- * route list; its Dockerfile makes the server of both.
+ * What the routes of a server configuration serve. A route of `conf.server.json` names its content in one entry,
+ * `repository: { repo, ref?, path?, fallback? }`, its `client` or its `redirect`: the configuration is the only list.
+ * With no `ref`, a route serves the default branch. An image whose catalog declares `build.routes: "image"` carries
+ * each repository at an exact commit, the configuration of each client and the route list; its Dockerfile builds the
+ * clients and makes the server of all three.
  * @module packages/underpost-cli/src/server/release/route-repositories.js
  * @namespace RouteRepositories
  */
@@ -19,6 +20,15 @@ import { stageBuildContext } from './image-build.js';
 const SITES_DIRECTORY = 'sites';
 const ROUTES_FILE = `${SITES_DIRECTORY}/routes.json`;
 
+/** The Builder configuration of the clients in the staged context. */
+const CLIENT_CONF_DIRECTORY = `${SITES_DIRECTORY}/conf`;
+
+/** The fields of a server entry that a client build reads. */
+const CLIENT_FIELDS = Object.freeze(['client', 'apiBaseHost', 'apiBaseProxyPath']);
+
+/** What an image that serves files only cannot run for a client. */
+const SERVER_FIELDS = Object.freeze(['apis', 'ws', 'db', 'peer', 'valkey', 'mailer', 'publicRoutes']);
+
 const REPOSITORY_FIELDS = Object.freeze(['repo', 'ref', 'path', 'fallback']);
 const COMMIT = /^[0-9a-f]{40}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/[\w.-]+$/;
@@ -27,6 +37,15 @@ const RELATIVE_PATH = /^(?!.*(^|\/)\.\.?(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 const ROUTE_HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 const ROUTE_PATH = /^\/([\w.-]+(\/[\w.-]+)*)?$/;
 const REDIRECT = /^https?:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/;
+
+/**
+ * The configuration files of a deploy that its routes read.
+ * @param {(name: string) => string} read - The text of one file, e.g. `conf.server.json`.
+ * @returns {{server: object, client: object, ssr: object}}
+ * @memberof RouteRepositories
+ */
+const routeConfOf = (read) =>
+  Object.fromEntries(['server', 'client', 'ssr'].map((name) => [name, JSON.parse(read(`conf.${name}.json`))]));
 
 /** The longest source name of a plan. */
 const SOURCE_NAME_LENGTH = 63;
@@ -57,27 +76,44 @@ const repositoryProblems = (repository) => {
   ];
 };
 
+/** The problems of the entry of a client route. */
+const clientProblems = (entry, clients) => [
+  ...(clients[entry.client] ? [] : [`client ${entry.client} is not in conf.client.json`]),
+  ...SERVER_FIELDS.filter((field) => (Array.isArray(entry[field]) ? entry[field].length : entry[field])).map(
+    (field) => `the image serves files only, and ${field} needs a server`,
+  ),
+];
+
 /**
  * The repositories and the routes of a server configuration. `offset` is the place of a route in the port order of the
- * platform: it listens on the internal port plus its offset.
- * @param {object} server - A server configuration: host, path, entry.
+ * platform: it listens on the internal port plus its offset. The `client` of a route is its whole build configuration.
+ * @param {{server: object, client?: object, ssr?: object}} conf - The configuration files of a deploy.
  * @returns {{repositories: Array<{name: string, repository: string, ref?: string}>, routes: Array<{offset: number,
- *   host: string, path: string, redirect?: string, site?: string, directory?: string, fallback?: string}>}}
+ *   host: string, path: string, redirect?: string, site?: string, directory?: string, fallback?: string,
+ *   client?: {name: string, server: object, client: object, ssr: object}}>}}
  * @throws {Error} When a route names no content or two, or an entry is invalid.
  * @memberof RouteRepositories
  */
-const routeRepositoriesOf = (server) => {
+const routeRepositoriesOf = ({ server, client: clients = {}, ssr = {} }) => {
   const problems = [];
   const repositories = new Map();
   const routes = [];
   const offsets = hostPortsFactory(server, 1);
   for (const [host, paths] of Object.entries(server))
-    for (const [path, { repository, redirect }] of Object.entries(paths)) {
+    for (const [path, entry] of Object.entries(paths)) {
+      const { repository, redirect, client } = entry;
       const refuse = (problem) => problems.push(`${host}${path}: ${problem}`);
       const route = { offset: offsets[`${host}${path}`], host, path };
       if (!ROUTE_HOST.test(host) || !ROUTE_PATH.test(path)) refuse('is not a host and a path');
-      if (!repository === !redirect) {
-        refuse('names one repository or one redirect');
+      if ([repository, redirect, client].filter(Boolean).length !== 1) {
+        refuse('names one repository, one client or one redirect');
+        continue;
+      }
+      if (client) {
+        clientProblems(entry, clients).forEach(refuse);
+        const fields = CLIENT_FIELDS.filter((field) => entry[field]).map((field) => [field, entry[field]]);
+        const conf = { server: Object.fromEntries(fields), client: clients[client], ssr };
+        routes.push({ ...route, client: { name: client, ...conf } });
         continue;
       }
       if (redirect) {
@@ -103,14 +139,14 @@ const routeRepositoriesOf = (server) => {
 /**
  * The repositories of a server configuration at exact commits: the head of a branch is read from its remote with the
  * Git access of this host.
- * @param {object} server
+ * @param {{server: object, client?: object, ssr?: object}} conf
  * @param {{describe: (repository: string) => Promise<{defaultBranch: string}>, head?: Function}} options - `describe`
  *   refuses a repository the caller does not accept.
  * @returns {Promise<{sites: Array<{name: string, repository: string, ref: string, commit: string}>, routes: object[]}>}
  * @memberof RouteRepositories
  */
-const resolveRouteRepositories = async (server, { describe, head = branchHead }) => {
-  const { repositories, routes } = routeRepositoriesOf(server);
+const resolveRouteRepositories = async (conf, { describe, head = branchHead }) => {
+  const { repositories, routes } = routeRepositoriesOf(conf);
   const sites = [];
   for (const site of repositories) {
     const { defaultBranch } = await describe(site.repository);
@@ -122,8 +158,20 @@ const resolveRouteRepositories = async (server, { describe, head = branchHead })
   return { sites, routes };
 };
 
+/** The Builder configuration of the client routes, by file name: `conf.server.json`, `conf.client.json`, `conf.ssr.json`. */
+const clientConfOf = (routes) => {
+  const files = { server: {}, client: {}, ssr: {} };
+  for (const { host, path, client } of routes) {
+    (files.server[host] ??= {})[path] = client.server;
+    files.client[client.name] = client.client;
+    Object.assign(files.ssr, client.ssr);
+  }
+  return files;
+};
+
 /**
- * What a staged context carries for the routes of an image: each repository and the route list.
+ * What a staged context carries for the routes of an image: each repository, the Builder configuration of the clients
+ * and the route list, where a client is its name.
  * @param {{sites: Array<{name: string, repository: string, commit: string}>, routes: object[],
  *   reach: (site: object) => {checkout?: string, url?: string}}} params - `reach`: where the commit of a site is read.
  * @returns {{sources: object[], files: Object<string, string>}}
@@ -136,7 +184,17 @@ const routeContext = ({ sites, routes, reach }) => ({
     commit: site.commit,
     ...reach(site),
   })),
-  files: { [ROUTES_FILE]: `${JSON.stringify(routes, null, 2)}\n` },
+  files: Object.fromEntries(
+    [
+      [ROUTES_FILE, routes.map((route) => (route.client ? { ...route, client: route.client.name } : route))],
+      ...(routes.some(({ client }) => client)
+        ? Object.entries(clientConfOf(routes.filter(({ client }) => client))).map(([name, conf]) => [
+            `${CLIENT_CONF_DIRECTORY}/conf.${name}.json`,
+            conf,
+          ])
+        : []),
+    ].map(([path, document]) => [path, `${JSON.stringify(document, null, 2)}\n`]),
+  ),
 });
 
 /**
@@ -153,8 +211,10 @@ const routeContext = ({ sites, routes, reach }) => ({
  */
 const routeImageContext = async ({ deployId, dockerfile, out, source, root }) => {
   if (fs.existsSync(out) && fs.readdirSync(out).length > 0) throw new Error(`${out} is not empty`);
-  const server = fs.readJsonSync(nodePath.join(root, 'engine-private/conf', deployId, 'conf.server.json'));
-  const resolved = await resolveRouteRepositories(server, { describe: (slug) => assertPrivateRepository({ slug }) });
+  const conf = routeConfOf((name) =>
+    fs.readFileSync(nodePath.join(root, 'engine-private/conf', deployId, name), 'utf8'),
+  );
+  const resolved = await resolveRouteRepositories(conf, { describe: (slug) => assertPrivateRepository({ slug }) });
   const served = routeContext({
     ...resolved,
     reach: ({ repository }) => ({ url: remoteUrlFactory(repository) }),
@@ -180,4 +240,4 @@ const routeImageContext = async ({ deployId, dockerfile, out, source, root }) =>
   }
 };
 
-export { ROUTES_FILE, resolveRouteRepositories, routeContext, routeImageContext, routeRepositoriesOf };
+export { ROUTES_FILE, resolveRouteRepositories, routeConfOf, routeContext, routeImageContext, routeRepositoriesOf };

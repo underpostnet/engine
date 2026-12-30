@@ -23,7 +23,6 @@ const CONTENT_RELEASE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Why live changes stop serving: one word of a Release Job command line, which may hold spaces. */
 const DISCARD_REASON = /^[A-Za-z0-9._:/=,@+ ][A-Za-z0-9._:/=,@+ -]{0,199}$/;
 
-/** The fixed diagnostics a node reports on an event, by name: no request text enters them. */
 /**
  * The access inventory of a node, read-only: checkouts, boot, login keys by fingerprint, sudo rules, accounts and
  * groups, sshd, kubeconfigs, units, crontabs, and each place that holds a GitHub credential, by path only. It prints
@@ -74,12 +73,32 @@ for file in /root/.git-credentials /home/*/.git-credentials /root/.config/gh/hos
 done
 true`;
 
+/** The hardware of a node or of a VM for its MAAS machine, read-only: one `<name> <value>` line for each value. */
+const HARDWARE_INVENTORY = String.raw`set -u
+. /etc/os-release
+echo "os $NAME"
+echo "release $VERSION_ID"
+echo "kernel $(uname -m)"
+echo "cpus $(nproc --all)"
+echo "cpu $(lscpu | sed -n 's/^Model name: *//p' | head -n 1)"
+echo "cpu-khz $(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2> /dev/null)"
+memory=$(lsmem -b --summary=only 2> /dev/null | sed -n 's/^Total online memory: *//p')
+[ -n "$memory" ] || memory=$(awk '$1 == "MemTotal:" { print $2 * 1024 }' /proc/meminfo)
+echo "memory $memory"
+for name in sys_vendor product_name product_version product_serial product_uuid; do
+  echo "$name $(cat "/sys/class/dmi/id/$name" 2> /dev/null)"
+done
+echo "disks $(lsblk -J -b -d -o NAME,SIZE,MODEL,SERIAL,ROTA,RM,RO,TYPE,TRAN | tr -d '\n')"
+echo "links $(ip -j address show)"`;
+
+/** The fixed diagnostics of a node, by name: no request text enters them. */
 const DIAGNOSTICS = Object.freeze({
   cpu: 'ps aux --sort=-%cpu | head -n 10',
   memory: 'ps aux --sort=-%mem | head -n 10',
   disk: 'df -h / && du -sh /var/log/* 2>/dev/null | sort -rh | head -n 10',
   network: 'ss -tunp state established | head -n 20 && cat /proc/net/dev',
   access: ACCESS_INVENTORY,
+  hardware: HARDWARE_INVENTORY,
 });
 
 /** The operation of a diagnostic: the access inventory is read by the fleet authority only. */
@@ -171,7 +190,10 @@ const PRIVATE_RELEASE_STAGES = Object.freeze({
 /** The largest image archive an `image-import` request streams. */
 const IMAGE_ARCHIVE_LIMIT = 8 * 1024 ** 3;
 
-/** The fields of an `image-import` request: one image of one approved release for one workload node. */
+/**
+ * The fields of an `image-import` request: one image of one approved release for one workload node. `vm`: the VM of
+ * the hypervisor that takes the image; empty for the node itself.
+ */
 const IMAGE_IMPORT_FIELDS = Object.freeze([
   'releaseId',
   'deployId',
@@ -182,6 +204,7 @@ const IMAGE_IMPORT_FIELDS = Object.freeze([
   'sha256',
   'size',
   'platform',
+  'vm',
 ]);
 
 /** Why the arguments of an `image-import` request are invalid. */
@@ -202,6 +225,7 @@ const imageImportProblems = (args) => {
   if (!Number.isInteger(args.size) || args.size < 1 || args.size > IMAGE_ARCHIVE_LIMIT)
     problems.push(`size is no archive size from 1 to ${IMAGE_ARCHIVE_LIMIT} bytes`);
   if (!/^linux\/(amd64|arm64)$/.test(`${args.platform}`)) problems.push('platform is not linux/amd64 or linux/arm64');
+  if (args.vm !== '' && !NODE_NAME.test(`${args.vm}`)) problems.push('vm is no VM name');
   return problems;
 };
 
@@ -440,11 +464,190 @@ const PACKAGE_VERSION = /^1\.[0-9]{1,2}\.[0-9]{1,3}$/;
 const KUBEADM_TOPOLOGY = 'baremetal-kubeadm';
 const NODE_NAME = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
 
-/** The stages of a `commission` request, and the format of a plan id. */
-const COMMISSION_STAGES = Object.freeze(['controller-key', 'network', 'receive', 'start', 'record']);
 const PLAN_ID = /^cp-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{6}$/;
+const TOPOLOGY_PLAN_ID = /^tp-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{6}$/;
+const ROOTFS_RELEASE_ID = /^rf-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/;
+const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const HOST = /^[A-Za-z0-9.-]{1,253}$/;
 const IPV4 = /^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$/;
+const HOST_PATH = /^(\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
+const STABLE_DEVICE = /^\/dev\/disk\/by-(id|uuid)\/[A-Za-z0-9._:-]+$/;
+const DISK_SERIAL = /^[A-Za-z0-9._:-]{1,128}$/;
+const PEM_CERTIFICATE = /^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]{1,8192}\n-----END CERTIFICATE-----\n?$/;
+
+/** Why the storage policy of an NFS target is malformed; empty when it is not. */
+const nfsStorageProblems = (storage) => {
+  const problems = shapeProblems('storage', storage, [
+    'exportRoot',
+    'mountPoint',
+    'device',
+    'serial',
+    'primaryDisk',
+    'minFreeBytes',
+    'address',
+  ]);
+  if (problems.length) return problems;
+  for (const name of ['exportRoot', 'mountPoint'])
+    if (!HOST_PATH.test(`${storage[name]}`)) problems.push(`storage.${name} is no absolute path`);
+  if (!STABLE_DEVICE.test(`${storage.device}`)) problems.push('storage.device is no /dev/disk/by-id or by-uuid name');
+  if (!DISK_SERIAL.test(`${storage.serial}`)) problems.push('storage.serial is no serial number of a disk');
+  if (typeof storage.primaryDisk !== 'boolean') problems.push('storage.primaryDisk is no boolean');
+  if (!Number.isSafeInteger(storage.minFreeBytes) || storage.minFreeBytes < 1)
+    problems.push('storage.minFreeBytes is no size');
+  if (!IPV4.test(`${storage.address}`)) problems.push('storage.address is no IPv4 address');
+  return problems;
+};
+
+/** Why the inventory entry of a node is malformed; empty when it is not. An empty text is an unknown value. */
+const inventoryMachineProblems = (machine) => {
+  const texts = {
+    maasSystemId: /^[a-z0-9]{4,16}$/,
+    architecture: /^(amd64|arm64)$/,
+    workflow: /^[a-z0-9][a-z0-9-]{0,62}$/,
+    address: IPV4,
+    addressSource: /^(node-document|wireguard-peer)$/,
+    requestedMac: MAC,
+    requestedAddress: IPV4,
+  };
+  const problems = shapeProblems('machine', machine, ['inService', 'macAddresses', ...Object.keys(texts)]);
+  if (problems.length) return problems;
+  if (typeof machine.inService !== 'boolean') problems.push('machine.inService is no boolean');
+  const { macAddresses } = machine;
+  if (!Array.isArray(macAddresses) || macAddresses.length > 8 || !macAddresses.every((mac) => MAC.test(`${mac}`)))
+    problems.push('machine.macAddresses is no list of 8 MAC addresses at most');
+  for (const [name, pattern] of Object.entries(texts))
+    if (typeof machine[name] !== 'string' || (machine[name] && !pattern.test(machine[name])))
+      problems.push(`machine.${name} is not valid`);
+  return problems;
+};
+
+/** The fields a commissioning stage can take beside `stage`, `nodeId` and `planId`, each with its check. */
+const STAGE_FIELDS = Object.freeze({
+  macAddresses: (value) =>
+    Array.isArray(value) && value.length && value.length <= 8 && value.every((mac) => MAC.test(`${mac}`))
+      ? []
+      : ['macAddresses is no list of 1 to 8 MAC addresses'],
+  address: (value) => (IPV4.test(`${value}`) ? [] : ['address is no IPv4 address']),
+  networkMode: (value) => (['', 'dhcp', 'static'].includes(value) ? [] : ['networkMode is not dhcp, static or empty']),
+  architecture: (value) => (['amd64', 'arm64'].includes(value) ? [] : ['architecture is not amd64 or arm64']),
+  releaseId: (value) => (ROOTFS_RELEASE_ID.test(`${value}`) ? [] : ['releaseId is no NFS root release id']),
+  tokenSha256: (value) => (DIGEST.test(`${value}`) ? [] : ['tokenSha256 is no SHA-256 digest']),
+  planSha256: (value) => (DIGEST.test(`${value}`) ? [] : ['planSha256 is no SHA-256 digest']),
+  storage: nfsStorageProblems,
+  serial: (value) => (DISK_SERIAL.test(`${value}`) ? [] : ['serial is no serial number of a disk']),
+  machine: inventoryMachineProblems,
+  vm: (value) => (NODE_NAME.test(`${value}`) ? [] : ['vm is no VM name']),
+  volume: (value) => (DISK_SERIAL.test(`${value}`) ? [] : ['volume is no volume name']),
+  agent: (value) => (NODE_NAME.test(`${value}`) ? [] : ['agent is no VM name']),
+  tokenId: (value) => (TOKEN_ID.test(`${value}`) ? [] : ['tokenId is no token id']),
+  vms: (value) =>
+    Array.isArray(value) &&
+    value.length <= 64 &&
+    value.every(
+      (vm) =>
+        !shapeProblems('vm', vm, ['name', 'macAddress']).length &&
+        NODE_NAME.test(`${vm.name}`) &&
+        MAC.test(`${vm.macAddress}`),
+    )
+      ? []
+      : ['vms is no list of 64 VMs at most, each with a name and a MAC address'],
+  certificate: (value) => (PEM_CERTIFICATE.test(`${value}`) ? [] : ['certificate is no PEM certificate']),
+});
+
+/**
+ * The stages of a `commission` request, on the MAAS controller or on the boot service of a plan: the fields of each
+ * one, whether it names a node and a plan, and its operation.
+ */
+const COMMISSION_STAGES = Object.freeze({
+  'controller-key': { fields: [], node: false, plan: false, operation: 'baremetal.read' },
+  network: { fields: ['macAddresses', 'address', 'networkMode'], plan: false, operation: 'baremetal.read' },
+  'inventory-status': { fields: ['machine'], plan: false, operation: 'baremetal.read' },
+  'inventory-apply': { fields: ['machine'], plan: false, operation: 'baremetal.session' },
+  'vm-host-status': { fields: ['address'], plan: false, operation: 'baremetal.read' },
+  'vm-host-register': { fields: ['address', 'vms'], plan: false, operation: 'baremetal.session' },
+  'vm-host-refresh': { fields: ['address'], plan: false, operation: 'baremetal.session' },
+  receive: { fields: [], operation: 'baremetal.session' },
+  start: { fields: [], operation: 'baremetal.session' },
+  record: { fields: [], operation: 'baremetal.read' },
+  discover: { fields: [], operation: 'baremetal.session' },
+  'boot-status': { fields: ['architecture', 'address'], plan: false, operation: 'baremetal.read' },
+  'boot-publish': { fields: [], operation: 'baremetal.session' },
+  'boot-activate': { fields: ['releaseId'], plan: false, operation: 'baremetal.session' },
+  'boot-requests': { fields: ['macAddresses', 'address'], plan: false, operation: 'baremetal.read' },
+});
+
+/** The stages of an `nfs-root` request on an NFS target: its disk and its service, then the releases of one node. */
+const NFS_ROOT_STAGES = Object.freeze({
+  'storage-inspect': { fields: [], node: false, plan: false, operation: 'nfs-root.read' },
+  'storage-prepare': { fields: ['storage'], node: false, plan: false, operation: 'nfs-root.storage' },
+  'storage-format': { fields: ['storage', 'serial'], node: false, plan: false, operation: 'nfs-root.storage-format' },
+  service: { fields: [], node: false, plan: false, operation: 'nfs-root.service' },
+  status: { fields: ['storage', 'address'], plan: false, operation: 'nfs-root.read' },
+  plan: { fields: [], operation: 'nfs-root.publish' },
+  receive: { fields: [], operation: 'nfs-root.publish' },
+  export: { fields: ['tokenSha256'], operation: 'nfs-root.publish' },
+  mounted: { fields: [], operation: 'nfs-root.read' },
+  settle: { fields: [], operation: 'nfs-root.publish' },
+  restore: { fields: [], operation: 'nfs-root.publish' },
+});
+
+/**
+ * The stages of a `hypervisor` request on an LXD host: its state, the hardware of a VM, its signed topology plan, the
+ * steps of that plan, and the access of the MAAS controller at `address`. The `k3s-*` stages with no plan are of the
+ * host of the server VM, which also serves the agents of other hosts.
+ */
+const HYPERVISOR_STAGES = Object.freeze({
+  status: { fields: [], plan: false, operation: 'hypervisor.read' },
+  'vm-hardware': { fields: ['vm'], plan: false, operation: 'hypervisor.read' },
+  plan: { fields: ['planSha256'], operation: 'hypervisor.reconcile' },
+  daemon: { fields: [], operation: 'hypervisor.reconcile' },
+  storage: { fields: [], operation: 'hypervisor.reconcile' },
+  network: { fields: [], operation: 'hypervisor.reconcile' },
+  'maas-access': { fields: ['certificate', 'address'], plan: false, operation: 'hypervisor.reconcile' },
+  'vm-remove': { fields: ['vm'], plan: false, operation: 'hypervisor.reconcile' },
+  'volume-remove': { fields: ['volume'], plan: false, operation: 'hypervisor.reconcile' },
+  'vm-create': { fields: ['vm'], operation: 'hypervisor.reconcile' },
+  'vm-setup': { fields: ['vm'], operation: 'hypervisor.reconcile' },
+  'vm-identity': { fields: ['vm'], operation: 'hypervisor.reconcile' },
+  'vm-tunnel': { fields: ['vm'], operation: 'hypervisor.reconcile' },
+  'k3s-server': { fields: ['vm'], operation: 'hypervisor.reconcile' },
+  'k3s-agent': { fields: ['vm', 'tokenSha256'], operation: 'hypervisor.reconcile' },
+  'k3s-members': { fields: ['vm'], plan: false, operation: 'hypervisor.read' },
+  'k3s-label': { fields: ['vm', 'agent'], plan: false, operation: 'hypervisor.reconcile' },
+  'k3s-forget': { fields: ['vm', 'agent'], plan: false, operation: 'hypervisor.reconcile' },
+  'k3s-token': { fields: ['vm', 'agent'], plan: false, operation: 'hypervisor.join-token' },
+  'k3s-revoke': { fields: ['vm', 'tokenId'], plan: false, operation: 'hypervisor.join-token' },
+  'k3s-access': { fields: ['vm'], plan: false, operation: 'hypervisor.cluster-access' },
+});
+
+/** Why the arguments of a staged commissioning request are not one stage of its table; empty when they are. */
+const stagedProblems = (stages, args, planId = PLAN_ID) => {
+  const problems = shapeProblems('args', args, ['stage', 'nodeId', 'planId', ...Object.keys(STAGE_FIELDS)]);
+  if (problems.length) return problems;
+  if (!Object.hasOwn(stages, args.stage)) return [`stage is not ${Object.keys(stages).join(', ')}`];
+  const { fields, node = true, plan = true } = stages[args.stage];
+  for (const [field, check] of Object.entries(STAGE_FIELDS)) {
+    if (fields.includes(field)) problems.push(...check(args[field]));
+    else if (Object.hasOwn(args, field)) {
+      const owners = Object.keys(stages).filter((stage) => stages[stage].fields.includes(field));
+      problems.push(owners.length ? `${field} belongs to the ${owners.join(', ')} stage only` : `${field} is unknown`);
+    }
+  }
+  if (node ? !NODE_NAME.test(`${args.nodeId}`) : args.nodeId !== '')
+    problems.push(node ? 'nodeId is no node name' : `${args.stage} names no node`);
+  if (plan ? !planId.test(`${args.planId}`) : args.planId !== '')
+    problems.push(plan ? 'planId is no plan id' : `${args.stage} names no plan`);
+  return problems;
+};
+
+/** The one action of a table of stages: a signed plan, a stage or a read, for the node that runs it. */
+const stagedAction = (stages, planId) =>
+  Object.freeze({
+    ids: [...new Set(Object.values(stages).map(({ operation }) => operation))],
+    signed: true,
+    args: (args) => stagedProblems(stages, args, planId),
+    operations: (args, node) => [{ operation: stages[args.stage].operation, scope: nodeScope(node)[0] }],
+  });
 
 /** Whether a value is one `<host>:<port>` endpoint. */
 const isEndpoint = (value) => {
@@ -454,6 +657,7 @@ const isEndpoint = (value) => {
 
 /** The membership operations of `cluster-join` on the node itself, with the operations each one is. */
 const CLUSTER_JOIN_OPERATIONS = Object.freeze({
+  'prepare-member': ['cluster.membership-join', 'cluster.host'],
   'join-worker': ['cluster.membership-join', 'cluster.host'],
   'join-control-plane': ['cluster.membership-join', 'cluster.host'],
   'leave-worker': ['cluster.membership-join', 'cluster.host'],
@@ -470,12 +674,13 @@ const memberProblems = (args) => [
 
 /**
  * Why the arguments of a `cluster-join` request are invalid. A join names its token by id: the token is the body.
- * The endpoint is the `cluster-info` endpoint of the cluster, and the versions pin the packages of the node. A leave
- * names its node only.
+ * The endpoint is the `cluster-info` endpoint of the cluster, and the versions pin the packages of the node. A
+ * preparation names the versions and no token. A leave names its node only.
  */
 const clusterJoinProblems = (args) => {
   const leaves = args?.operation === 'leave-worker';
-  const joinFields = ['endpoint', 'caHash', 'tokenId', 'advertiseAddress', 'secretSha256'];
+  const prepares = args?.operation === 'prepare-member';
+  const joinFields = prepares ? [] : ['endpoint', 'caHash', 'tokenId', 'advertiseAddress', 'secretSha256'];
   const problems = shapeProblems('args', args, [
     ...['operation', 'topology', 'nodeName'],
     ...(leaves ? [] : [...joinFields, 'kubernetesVersion', 'crioVersion']),
@@ -487,14 +692,19 @@ const clusterJoinProblems = (args) => {
   if (!NODE_NAME.test(`${args.nodeName}`)) problems.push('nodeName is no Kubernetes node name');
   if (leaves) return problems;
   const valid = {
-    endpoint: isEndpoint(args.endpoint),
-    caHash: /^sha256:[0-9a-f]{64}$/.test(`${args.caHash}`),
-    tokenId: TOKEN_ID.test(`${args.tokenId}`),
-    secretSha256: DIGEST.test(`${args.secretSha256}`),
     kubernetesVersion: PACKAGE_VERSION.test(`${args.kubernetesVersion}`),
     crioVersion: PACKAGE_VERSION.test(`${args.crioVersion}`),
+    ...(prepares
+      ? {}
+      : {
+          endpoint: isEndpoint(args.endpoint),
+          caHash: /^sha256:[0-9a-f]{64}$/.test(`${args.caHash}`),
+          tokenId: TOKEN_ID.test(`${args.tokenId}`),
+          secretSha256: DIGEST.test(`${args.secretSha256}`),
+        }),
   };
   for (const [field, ok] of Object.entries(valid)) if (!ok) problems.push(`${field} is invalid for ${args.operation}`);
+  if (prepares) return problems;
   const advertise = args.operation === 'join-control-plane';
   if (advertise ? !IPV4.test(`${args.advertiseAddress}`) : args.advertiseAddress !== '')
     problems.push('advertiseAddress is the IPv4 address of a control-plane join and empty otherwise');
@@ -638,14 +848,16 @@ const EXECUTOR_ACTIONS = Object.freeze({
     },
     operations: (args, node) => [{ operation: 'fleet.confirm', scope: nodeScope(node)[0] }],
   }),
-  // One invocation of the Underpost CLI as an argument vector: no shell reads it.
+  // One invocation of the Underpost CLI as an argument vector: no shell reads it. `stdinSha256` names the body, which the
+  // invocation reads from stdin: a secret is no argument.
   cli: Object.freeze({
     ids: [],
     signed: true,
     args: (args) => {
-      const problems = shapeProblems('args', args, ['argv', 'confirmation']);
+      const problems = shapeProblems('args', args, ['argv', 'confirmation', 'stdinSha256']);
       if (problems.length) return problems;
-      const { argv, confirmation } = args;
+      const { argv, confirmation, stdinSha256 } = args;
+      if (stdinSha256 !== undefined && !DIGEST.test(`${stdinSha256}`)) return ['stdinSha256 is no SHA-256'];
       if (!Array.isArray(argv) || !argv.length || argv.length > 64) return ['argv is no list of 1 to 64 words'];
       if (
         confirmation !== undefined &&
@@ -774,58 +986,15 @@ const EXECUTOR_ACTIONS = Object.freeze({
       { operation: 'private-release.import', scope: { deployIds: [args.deployId], ...nodeScope(node)[0] } },
     ],
   }),
-  // One commissioning session on a MAAS provisioning controller: its controller key, the management address of a
-  // target, a signed plan directory in the body, the start of the controller stages, or the record of a plan.
-  commission: Object.freeze({
-    ids: ['baremetal.session', 'baremetal.read'],
-    signed: true,
-    args: (args) => {
-      const problems = shapeProblems('args', args, [
-        'stage',
-        'nodeId',
-        'planId',
-        'macAddresses',
-        'address',
-        'firmwareBoot',
-      ]);
-      if (problems.length) return problems;
-      if (!COMMISSION_STAGES.includes(args.stage)) return [`stage is not ${COMMISSION_STAGES.join(', ')}`];
-      const network = args.stage === 'network';
-      if (
-        network !== Object.hasOwn(args, 'macAddresses') ||
-        network !== Object.hasOwn(args, 'address') ||
-        network !== Object.hasOwn(args, 'firmwareBoot')
-      )
-        problems.push('macAddresses, address and firmwareBoot belong to the network stage only');
-      if (
-        network &&
-        (!Array.isArray(args.macAddresses) ||
-          !args.macAddresses.length ||
-          args.macAddresses.length > 8 ||
-          !args.macAddresses.every((mac) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(`${mac}`)))
-      )
-        problems.push('macAddresses is no list of 1 to 8 MAC addresses');
-      if (network && !IPV4.test(`${args.address}`)) problems.push('address is no IPv4 address');
-      if (network && typeof args.firmwareBoot !== 'boolean') problems.push('firmwareBoot is no boolean');
-      if (args.stage === 'controller-key') {
-        if (args.nodeId !== '' || args.planId !== '') problems.push('controller-key names no node and no plan');
-        return problems;
-      }
-      if (!NODE_NAME.test(`${args.nodeId}`)) problems.push('nodeId is no node name');
-      if (args.stage === 'network') {
-        if (args.planId !== '') problems.push('network names no plan: it comes before the plan');
-      } else if (!PLAN_ID.test(`${args.planId}`)) problems.push('planId is no plan id');
-      return problems;
-    },
-    operations: (args, node) => [
-      {
-        operation: ['controller-key', 'record', 'network'].includes(args.stage)
-          ? 'baremetal.read'
-          : 'baremetal.session',
-        scope: nodeScope(node)[0],
-      },
-    ],
-  }),
+  // One commissioning stage on a MAAS provisioning controller or on a boot service: its controller key, the management
+  // address of a target, the MAAS inventory of a node, a signed plan in the body, the controller stages, their record,
+  // the MAAS discovery of a machine, or the boot files of an NFS root.
+  commission: stagedAction(COMMISSION_STAGES),
+  // One stage of an NFS root on its NFS target: its state, a signed plan or a release archive in the body, the export
+  // with the session token in the body, the mount of the node, the outcome, or a retained release.
+  'nfs-root': stagedAction(NFS_ROOT_STAGES),
+  // On a hypervisor: the steps of its signed topology plan, and the join tokens of its server VM.
+  hypervisor: stagedAction(HYPERVISOR_STAGES, TOPOLOGY_PLAN_ID),
   // On a control-plane node, for one node: a bootstrap token issued for 15 minutes or revoked by id, the role of a
   // worker, or the removal of a worker that runs no workload.
   'cluster-token': Object.freeze({
@@ -863,8 +1032,8 @@ const EXECUTOR_ACTIONS = Object.freeze({
     args: lifecycleProblems,
     operations: (args, node) => [{ operation: LIFECYCLE_STAGES[args.stage], scope: nodeScope(node)[0] }],
   }),
-  // One Kubernetes membership operation of this node: `scripts/kubeadm-node-setup.sh` with a root-only join file, or
-  // the kubeadm reset of a worker that left its cluster.
+  // One Kubernetes membership operation of this node: `scripts/kubeadm-node-setup.sh` with a root-only join file, first
+  // to prepare the node with no token and then to join, or the kubeadm reset of a worker that left its cluster.
   'cluster-join': Object.freeze({
     ids: [...new Set(Object.values(CLUSTER_JOIN_OPERATIONS).flat())],
     signed: true,
@@ -906,6 +1075,7 @@ export {
   CLUSTER_JOIN_OPERATIONS,
   KUBEADM_TOPOLOGY,
   DIAGNOSTICS,
+  HYPERVISOR_STAGES,
   EGRESS_STATES,
   EXECUTOR_ACTIONS,
   IMAGE_ARCHIVE_LIMIT,

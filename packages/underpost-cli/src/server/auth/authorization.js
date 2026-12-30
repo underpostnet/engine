@@ -242,6 +242,18 @@ const bindingGrantReasons = ({ binding, operation, scope }) => {
   return reasons.some((list) => !list.length) ? [] : [...new Set(reasons.flat())];
 };
 
+/**
+ * Why a node cannot run an operation: the capabilities that the operation needs and the node lacks.
+ * @param {{operation: string, node: {role?: string, capabilities?: string[]}}} params
+ * @returns {string[]}
+ * @memberof AuthAuthorization
+ */
+const nodeCapabilityReasons = ({ operation, node }) => {
+  const held = nodeCapabilitiesOf(node);
+  const missing = (OPERATIONS[operation].capabilities ?? []).filter((capability) => !held.includes(capability));
+  return missing.length ? [`node role ${node.role || '(unset)'} lacks ${missing.join(', ')}`] : [];
+};
+
 /** The decision of one operation for one actor, before its confirmation. */
 const decideGrant = ({ operation, scope = {}, unclassified, actor, executor, freshness, now = new Date() }) => {
   const contract = OPERATIONS[operation];
@@ -267,10 +279,9 @@ const decideGrant = ({ operation, scope = {}, unclassified, actor, executor, fre
       ? result('allow', ['unix-root decides'])
       : result('deny', [`${operation} changes the trust root of this host: only root runs it`]);
   }
-  const held = nodeCapabilitiesOf({ role: executor.nodeRole, capabilities: executor.capabilities });
-  const missing = (contract.capabilities ?? []).filter((capability) => !held.includes(capability));
-  if (missing.length && actor.kind !== 'workload')
-    return result('deny', [`node role ${executor.nodeRole || '(unset)'} lacks ${missing.join(', ')}`]);
+  const node = { role: executor.nodeRole, capabilities: executor.capabilities };
+  const lacks = actor.kind === 'workload' ? [] : nodeCapabilityReasons({ operation, node });
+  if (lacks.length) return result('deny', lacks);
   if (actor.kind === 'authority') return result('allow', []);
   if (actor.kind === 'workload') {
     if (!contract.workload) return result('deny', [`${operation} is no workload operation: a container never runs it`]);
@@ -360,4 +371,13 @@ const signerDecision = ({ policy, document, principal, credential, fingerprint, 
   return { decision: reasons.length ? 'deny' : 'allow', reasons, credentialId: credential?.id ?? null };
 };
 
-export { authorityReasons, bindingGrantReasons, bindingReasons, decide, hostFreshness, resolveActor, signerDecision };
+export {
+  authorityReasons,
+  bindingGrantReasons,
+  bindingReasons,
+  decide,
+  hostFreshness,
+  nodeCapabilityReasons,
+  resolveActor,
+  signerDecision,
+};

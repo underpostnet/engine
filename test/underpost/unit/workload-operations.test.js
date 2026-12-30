@@ -70,6 +70,22 @@ describe('a cluster job', () => {
   });
 });
 
+describe('the table of kubectl', () => {
+  it('reads the node of a restarted pod, not its nominated node', () => {
+    harness.route({
+      match: 'kubectl get pods',
+      stdout:
+        'NAMESPACE   NAME        READY   STATUS    RESTARTS     AGE   IP          NODE         NOMINATED NODE\n' +
+        'data        mongodb-0   1/1     Running   1 (5m ago)   9m    10.42.1.7   k3s-worker   <none>\n',
+    });
+    expect(Underpost.kubectl.get('mongodb')[0]).toMatchObject({
+      NAME: 'mongodb-0',
+      RESTARTS: '1 (5m ago)',
+      NODE: 'k3s-worker',
+    });
+  });
+});
+
 describe('port listeners', () => {
   it('parses single ports and ranges', () => {
     expect(portRangesFactory('4001+2,3000')).toEqual([4001, 4002, 4003, 3000]);

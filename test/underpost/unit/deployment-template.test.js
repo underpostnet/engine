@@ -14,7 +14,6 @@ import {
 } from '../../../packages/underpost-cli/src/server/release/deployment-descriptor.js';
 
 const IMAGE = `localhost/engine-cyberia@sha256:${'a'.repeat(64)}`;
-const BUNDLE = `v1-abc/client-1@sha256:${'d'.repeat(64)}`;
 const CONFIGURATION = {
   configMap: {
     name: 'dd-node-template-test-production-conf-0123',
@@ -29,7 +28,6 @@ const CONFIGURATION = {
     recipients: { path: 'secrets/.sops.yaml', revision: 'c'.repeat(40) },
   },
   digest: 'digest-1',
-  bundle: BUNDLE,
 };
 
 const manifest = (options = {}) =>
@@ -95,11 +93,11 @@ describe('a workload manifest with a descriptor configuration', () => {
     );
   });
 
-  it('runs the command the descriptor implies: no clone, no pull, the pinned bundle', () => {
+  it('runs the command the descriptor implies: no clone, no pull, no build', () => {
     const yaml = manifest({ configuration: CONFIGURATION });
     expect(yaml).to.include('cp -rL /home/dd/configuration/conf /home/dd/engine/engine-private/');
-    expect(yaml).to.include(`--skip-pull-repo-base --skip-pull-private-repo --bundle ${BUNDLE}`);
-    expect(yaml).to.not.match(/underpost clone|git clone/);
+    expect(yaml).to.match(/underpost start dd-[a-z-]+ production --run$/m);
+    expect(yaml).to.not.match(/underpost clone|git clone|--build|--pull-bundle/);
   });
 
   it('starts the entry of an image that serves the workload: no command, no configuration, its identity kept', () => {

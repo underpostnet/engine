@@ -5,7 +5,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLUSTER_TOPOLOGIES,
-  STORAGE_POLICY,
   provisioningSpecDigest,
   provisioningSpecOf,
   provisioningSpecProblems,
@@ -33,7 +32,7 @@ import {
 } from '../../../packages/underpost-cli/src/server/provisioning/commissioning-controller.js';
 import {
   firstBootProblems,
-  localStateProblems,
+  nfsStateProblems,
   runtimeProblems,
   tunnelProblems,
 } from '../../../packages/underpost-cli/src/server/provisioning/commissioning-authority.js';
@@ -56,7 +55,12 @@ import { OPERATIONS } from '../../../packages/underpost-cli/src/server/auth/oper
 import { decide } from '../../../packages/underpost-cli/src/server/auth/authorization.js';
 import { nodeCapabilitiesOf } from '../../../packages/underpost-runtime/src/edge.js';
 import { underpostASCII } from '../../../packages/underpost-runtime/src/logging.js';
-import { grantProblems, partyProblems, sourceSetOf } from '../../../packages/underpost-cli/src/cli/commissioning.js';
+import {
+  assertPlanMachine,
+  grantProblems,
+  partyProblems,
+  sourceSetOf,
+} from '../../../packages/underpost-cli/src/cli/commissioning.js';
 import {
   lastFleetSync,
   nextPeerAddressFactory,
@@ -80,18 +84,25 @@ import {
   DISK,
   NETWORK,
   PROVISIONING,
+  NFS_RELEASE,
   NFS_ROOT_IMAGE,
-  STATE_DISK,
+  NFS_ROOT_PROFILE,
+  NFS_TARGET_POLICY,
+  nfsRootBuildOf,
   nfsRootDocuments,
   provisioningDocuments as documents,
   policy,
 } from '../support/provisioning-fixtures.js';
 import {
-  STATE_VOLUME,
+  NFS_ROOT_PORTS,
+  NODE_STATE,
+  RUNTIME_IMAGE_BYTES,
+  TFTP_PORTS,
   exportLineOf,
+  firewallRulesOf,
   grubDispatcherOf,
   latestReleaseOf,
-  nfsFirewallRulesOf,
+  machineIdOf,
   nfsRootCmdlineOf,
   nfsRootPathsOf,
   releaseIdOf,
@@ -99,6 +110,7 @@ import {
   rootfsManifestOf,
   rootfsManifestProblems,
   sharedExportsOf,
+  stateConfigOf,
 } from '../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
 import { canonicalJson } from '../../../packages/underpost-cli/src/server/runtime/canonical-json.js';
 
@@ -317,7 +329,7 @@ describe('the node provisioning spec', () => {
     expect(provisioningSpecProblems(spec).join()).toMatch(
       /profile 'rocky9-amd64-iso-ram' of the node is incomplete: verify its OS, image, repositories/,
     );
-    expect(Object.keys(CLUSTER_TOPOLOGIES)).toEqual(['baremetal-kubeadm', 'vm-k3s', 'workstation-kind']);
+    expect(Object.keys(CLUSTER_TOPOLOGIES)).toEqual(['baremetal-kubeadm', 'lxd-k3s', 'workstation-kind']);
   });
 });
 
@@ -368,7 +380,7 @@ describe('the commissioning record', () => {
     expect(recoveryStatus(record)).toMatchObject({
       lastComplete: 'install-approved',
       diskWritesBegan: true,
-      newPlanNeeded: true,
+      retrySafe: false,
       reason: 'dnf failed',
     });
     expect(() => passStage(record, 'installing', { ok: true }, actor)).toThrow(/needs recovery/);
@@ -524,6 +536,11 @@ describe('the evidence checks of the stages', () => {
     expect(check({ swapBytes: 4096 })).toMatch(/has swap/);
     expect(check({ cgroup: 'tmpfs' })).toMatch(/not cgroup v2/);
     expect(check({ rootFsType: 'nfs' })).toMatch(/not its installed disk/);
+    const pi = provisioningSpecOf(nfsRootDocuments());
+    const model = (value) => runtimeProblems({ ...RUNTIME, model: value }, pi).join();
+    expect(model('Raspberry Pi 4 Model B Rev 1.4')).not.toMatch(/is a Raspberry/);
+    expect(model('Raspberry Pi 5 Model B')).toMatch(/is a Raspberry Pi 5 Model B, not a Raspberry Pi 4 Model B/);
+    expect(model('')).toMatch(/machine of no model/);
   });
 
   it('takes a tunnel with the key the node made, its address, a hub peer and a fresh handshake', () => {
@@ -546,40 +563,40 @@ describe('the evidence checks of the stages', () => {
 
 describe('the NFS root of a node', () => {
   const spec = provisioningSpecOf(nfsRootDocuments());
-  const RELEASE = 'rf-20261218T120000Z-abcdef';
-  const manifest = rootfsManifestOf({
-    spec,
-    releaseId: RELEASE,
-    server: '192.0.2.10',
-    image: { digest: NFS_ROOT_IMAGE.split('@')[1] },
-    boot: {
-      kernel: '1'.repeat(64),
-      initrd: '2'.repeat(64),
-      grub: '3'.repeat(64),
-      kernelVersion: '5.14.0-1.el9.aarch64',
-    },
-    tree: { digest: '4'.repeat(64), entries: 120, bytes: 4096 },
-    artifacts: { system: '5'.repeat(64), state: '6'.repeat(64), commission: '7'.repeat(64) },
-    machineId: '8'.repeat(32),
-    builtAt: '2026-12-18T12:00:00.000Z',
-  });
+  const RELEASE = NFS_RELEASE;
+  const manifest = rootfsManifestOf(nfsRootBuildOf(spec));
 
-  it('derives the spec of an NFS root: the pinned image, the state volume, no storage and SELinux disabled', () => {
+  it('derives the spec of an NFS root: the pinned image, no local disk and SELinux disabled', () => {
     expect(provisioningSpecProblems(spec)).toEqual([]);
     expect(spec.workflow).toEqual({
-      id: 'rocky9-arm64-chroot-nfs',
+      id: NFS_ROOT_PROFILE,
       status: 'verified',
       type: 'chroot-container',
       trustProfile: 'restricted-lan-ip-filtered',
     });
     expect(spec.storage).toBeNull();
-    expect(spec.rootfs).toMatchObject({ image: NFS_ROOT_IMAGE, stateDevice: STATE_DISK, interface: 'eth0' });
+    expect(spec.rootfs).toMatchObject({ image: NFS_ROOT_IMAGE, interface: 'eth0' });
+    expect(JSON.stringify(spec)).not.toMatch(/stateDevice|stateDisk/);
+    expect(spec.rootfs.storage).toEqual({
+      kind: 'nfs',
+      nodeId: 'node-n',
+      address: '192.0.2.30',
+      runtimeBytes: RUNTIME_IMAGE_BYTES,
+      ...NFS_TARGET_POLICY,
+    });
+    expect(spec.boot).toMatchObject({
+      adapter: 'pftf-rpi4-uefi',
+      service: { nodeId: 'node-p', address: '192.0.2.10' },
+    });
+    // The firmware belongs to the node, not to a signed release.
+    expect(spec.boot).not.toHaveProperty('firmware');
+    expect(spec.hardware.model).toBe('Raspberry Pi 4 Model B');
     expect(spec.system.selinux).toBe('disabled');
     expect(spec.identity.hostname).toBe('node-w');
     expect(spec.os.architecture).toBe('aarch64');
   });
 
-  it('refuses an image by tag, no reserved address, a firmware with no digest and a trust of another type', () => {
+  it('refuses an image by tag, no reserved address, an unknown boot adapter and a trust of another type', () => {
     const base = nfsRootDocuments();
     const problems = (change) => {
       const resolved = structuredClone(base.resolved);
@@ -590,14 +607,16 @@ describe('the NFS root of a node', () => {
       /rootfs\.image .* is no image pinned by its @sha256: digest/,
     );
     expect(problems((config) => (config.network.address = ''))).toMatch(/run --maas-reconcile/);
-    expect(problems((config) => (config.rootfs.firmware = { url: 'https://example.org/f.zip', sha256: '' }))).toMatch(
-      /rootfs\.firmware is no HTTPS URL/,
-    );
+    expect(problems((config) => (config.boot.adapter = 'rpi4mb'))).toMatch(/boot\.adapter 'rpi4mb' is not/);
+    expect(problems((config) => (config.boot.service.address = ''))).toMatch(/boot service/);
+    expect(problems((config) => (config.rootfs.storage.address = ''))).toMatch(/NFS target/);
     expect(problems((config) => (config.workflow.trustProfile = 'signed-ipxe'))).toMatch(
       /trust profile 'signed-ipxe' is no trust of a chroot-container workflow/,
     );
     expect(problems((config) => (config.workflow.type = 'packer'))).toMatch(/type/);
-    expect(() => nfsRootDocuments({ provisioning: { ...base.node.provisioning, disk: {} } })).toThrow(/state volume/);
+    expect(() => nfsRootDocuments({ provisioning: { ...base.node.provisioning, disk: {} } })).toThrow(
+      /has no local disk, its state is on the NFS target/,
+    );
   });
 
   it('trusts an NFS root of an isolated network more than one of the shared LAN', () => {
@@ -613,8 +632,13 @@ describe('the NFS root of a node', () => {
     expect(check({ nodeId: 'node-x' })).toMatch(/of node node-x/);
     expect(check({ image: { ...manifest.image, digest: `sha256:${'0'.repeat(64)}` } })).toMatch(/of image/);
     expect(check({ baseline: '0'.repeat(64) })).toMatch(/another Rocky baseline/);
-    expect(check({ server: '' })).toMatch(/no IPv4 server/);
-    expect(check({ machineId: '' })).toMatch(/no machine id/);
+    const { boot, nfs } = manifest.endpoints;
+    expect(check({ endpoints: { boot, nfs: { ...nfs, address: boot.address } } })).toMatch(
+      /has NFS target .*, not .*192\.0\.2\.30.*: build a new release/,
+    );
+    expect(check({ endpoints: { nfs } })).toMatch(/has boot service null/);
+    expect(check({ machineId: '8'.repeat(32) })).toMatch(/another machine id/);
+    expect(check({ archive: { sha256: '', size: 0 } })).toMatch(/binds no archive/);
     expect(check({ tree: { digest: '', entries: 0 } })).toMatch(/no tree digest/);
   });
 
@@ -635,16 +659,15 @@ describe('the NFS root of a node', () => {
       base: '/home/nfs-export/nodes/node-w',
       releases: '/home/nfs-export/nodes/node-w/rootfs',
       release: `/home/nfs-export/nodes/node-w/rootfs/${RELEASE}`,
+      staging: `/home/nfs-export/nodes/node-w/rootfs/.staging-${RELEASE}`,
       manifest: `/home/nfs-export/nodes/node-w/rootfs/${RELEASE}.json`,
-      active: '/home/nfs-export/nodes/node-w/manifest.json',
-      metadata: '/home/nfs-export/nodes/node-w/state-metadata',
+      index: '/home/nfs-export/nodes/node-w/releases.json',
+      state: '/home/nfs-export/nodes/node-w/state',
+      owner: '/home/nfs-export/nodes/node-w/state.json',
     });
     expect(releaseIdOf(new Date('2026-12-18T12:00:00.123Z'), Buffer.from('abcdef', 'hex'))).toBe(RELEASE);
     const older = 'rf-20261217T120000Z-000000';
-    const unsigned = 'rf-20261219T120000Z-111111';
-    expect(latestReleaseOf([older, `${older}.json`, RELEASE, `${RELEASE}.json`, `${RELEASE}.json.sig`, unsigned])).toBe(
-      RELEASE,
-    );
+    expect(latestReleaseOf([RELEASE, `${RELEASE}.json`, older])).toBe(RELEASE);
     expect(latestReleaseOf(['.staging-rf-20261219T120000Z-111111'])).toBe('');
   });
 
@@ -662,9 +685,11 @@ describe('the NFS root of a node', () => {
     expect(cmdline).toMatch(/ net\.ifnames=0 biosdevname=0 /);
     expect(cmdline).toMatch(/ selinux=0$/);
     expect(cmdline).not.toMatch(/rd\.shell|enforcing=0|dhcp/);
-    const dispatcher = grubDispatcherOf([{ nodeId: 'node-w', macAddresses: ['00:00:5e:00:53:01'] }]);
+    const dispatcher = grubDispatcherOf([
+      { nodeId: 'node-w', releaseId: RELEASE, macAddresses: ['00:00:5e:00:53:01'] },
+    ]);
     expect(dispatcher).toContain(
-      'if [ "${net_default_mac}" = "00:00:5e:00:53:01" ]; then configfile /underpost/node-w/grub.cfg; fi',
+      `if [ "\${net_default_mac}" = "00:00:5e:00:53:01" ]; then configfile /underpost/node-w/${RELEASE}/grub.cfg; fi`,
     );
     expect(dispatcher.trim().split('\n').slice(-2)).toEqual([
       'configfile /grub/grub.cfg-${net_default_mac}',
@@ -685,35 +710,52 @@ describe('the NFS root of a node', () => {
     expect(sharedExportsOf(exports, '/home/nfs-export')).toEqual([
       '/home/nfs-export/rpi4mbarm64-chroot-rocky9 192.168.1.0/24(rw,insecure)',
     ]);
-    expect(nfsFirewallRulesOf('192.0.2.50').every((rule) => rule.includes('source address="192.0.2.50/32"'))).toBe(
-      true,
-    );
+    expect(
+      firewallRulesOf('192.0.2.50', [...NFS_ROOT_PORTS, ...TFTP_PORTS]).every((rule) =>
+        rule.includes('source address="192.0.2.50/32"'),
+      ),
+    ).toBe(true);
   });
 
-  it('takes a state volume of the node with each persistent path and the host key on it', () => {
+  it('keeps the state of a node on the NFS target, apart from its releases and with a machine id of its node id', () => {
+    const { exportRoot } = NFS_TARGET_POLICY;
+    const { releases, state, owner } = nfsRootPathsOf({ exportRoot, nodeId: 'node-w' });
+    expect(state).toBe(`${exportRoot}/nodes/node-w/state`);
+    expect([state, owner].some((path) => path.startsWith(`${releases}/`) || path.startsWith(`${state}/`))).toBe(false);
+    expect(nfsRootPathsOf({ exportRoot, nodeId: 'node-x' }).state).not.toBe(state);
+    expect(stateConfigOf(spec)).toMatchObject({ nodeId: 'node-w', server: '192.0.2.30', path: state });
+    expect(machineIdOf('node-w')).toMatch(/^[0-9a-f]{32}$/);
+    expect(machineIdOf('node-w')).toBe(machineIdOf('node-w'));
+    expect(machineIdOf('node-x')).not.toBe(machineIdOf('node-w'));
+    expect(NODE_STATE.runtimePaths).toEqual(expect.arrayContaining(['var/lib/kubelet', 'var/lib/containers']));
+  });
+
+  it('takes the persistent state of the node on its NFS target, with each path and the host key on it', () => {
+    const { server, path, layout } = stateConfigOf(spec);
     const status = {
-      machineId: '8'.repeat(32),
+      machineId: machineIdOf('node-w'),
       state: {
-        device: STATE_DISK,
+        source: `${server}:${path}`,
         nodeId: 'node-w',
-        label: STATE_VOLUME.label,
-        fsType: 'xfs',
-        sizeBytes: 32 * 1024 ** 3,
-        mountPoint: STATE_VOLUME.mountPoint,
-        mounts: Object.fromEntries(STATE_VOLUME.paths.map((path) => [path, 'xfs'])),
-        hostKeyOnVolume: true,
+        layout,
+        mounts: Object.fromEntries([
+          ...NODE_STATE.identityPaths.map((held) => [held, 'nfs']),
+          ...NODE_STATE.runtimePaths.map((held) => [held, NODE_STATE.runtimeFsType]),
+        ]),
+        hostKeyInState: true,
       },
     };
-    expect(localStateProblems(status, spec)).toEqual([]);
-    const check = (change) => localStateProblems({ ...status, state: { ...status.state, ...change } }, spec).join();
-    expect(localStateProblems({ machineId: status.machineId }, spec).join()).toMatch(/no local state volume/);
-    expect(localStateProblems({ ...status, state: { failed: 'no label' } }, spec).join()).toMatch(/failed: no label/);
+    expect(nfsStateProblems(status, spec)).toEqual([]);
+    const check = (change) => nfsStateProblems({ ...status, state: { ...status.state, ...change } }, spec).join();
+    expect(nfsStateProblems({ machineId: status.machineId }, spec)).toEqual(['the node has no persistent state']);
+    expect(nfsStateProblems({ ...status, machineId: '8'.repeat(32) }, spec).join()).toMatch(/machine id is 8/);
     expect(check({ nodeId: 'node-x' })).toMatch(/is of node-x/);
-    expect(check({ sizeBytes: 1024 })).toMatch(/holds 1024 bytes/);
+    expect(check({ source: '/dev/sda1' })).toMatch(/is on \/dev\/sda1, not on 192\.0\.2\.30:/);
+    expect(check({ layout: 0 })).toMatch(/layout 0, not 1/);
     expect(check({ mounts: { ...status.state.mounts, 'var/lib/containers': 'nfs' } })).toMatch(
       /var\/lib\/containers is on nfs/,
     );
-    expect(check({ hostKeyOnVolume: false })).toMatch(/host key is not on the state volume/);
+    expect(check({ hostKeyInState: false })).toMatch(/host key is not in the state/);
   });
 
   it('signs a plan of an NFS root that approves no disk write and binds the manifest of one release', () => {
@@ -723,20 +765,21 @@ describe('the NFS root of a node', () => {
         spec,
         controller: { nodeId: 'node-p', address: '192.0.2.10' },
         network: NETWORK,
-        authority: '192.0.2.10',
+        authority: '192.0.2.20',
         commissioningKey: COMMISSIONING_KEY,
         artifacts,
         ...change,
       });
     const plan = planOf();
+    expect(plan.controller).toEqual({ nodeId: 'node-p' });
     expect(plan.approval).toEqual({ destructive: false, specDigest: plan.specDigest });
     expect(plan.rootfs).toEqual({ releaseId: RELEASE });
     expect(Object.keys(plan.artifacts)).toEqual(['rootfs']);
     expect(commissioningPlanProblems(plan, { artifacts })).toEqual([]);
     const destructive = { ...plan, approval: { ...plan.approval, destructive: true } };
     expect(commissioningPlanProblems(destructive, { artifacts }).join()).toMatch(/approves a disk write/);
-    const other = planOf({ controller: { nodeId: 'node-p', address: '192.0.2.11' } });
-    expect(commissioningPlanProblems(other, { artifacts }).join()).toMatch(/another server than the controller/);
+    const served = { ...plan, controller: { nodeId: 'node-p', address: '192.0.2.10' } };
+    expect(commissioningPlanProblems(served, { artifacts }).join()).toMatch(/more than its node id/);
     const forged = { rootfs: canonicalJson({ ...manifest, nodeId: 'node-x' }) };
     expect(commissioningPlanProblems(plan, { artifacts: forged }).join()).toMatch(/rootfs/);
     const unreserved = planOf({ network: { ...NETWORK, reservation: null } });
@@ -876,6 +919,32 @@ describe('the iPXE boot script', () => {
     ]);
   });
 
+  it('shows the MAC of each NIC of a machine without the MAC of the plan, before it stops', () => {
+    const [start, end] = [lines.indexOf(':nonic'), lines.indexOf(':refused')];
+    const shown = lines.slice(start, end);
+    expect(lines.indexOf('iseq ${nic} none && goto nonic ||')).toBeLessThan(lines.indexOf('ifclose'));
+    expect(shown[1]).toBe('echo underpost: this machine has no NIC 00:00:5e:00:53:01, the MAC of the plan. It has:');
+    for (const nic of ['net0', 'net7'])
+      expect(shown).toContain(`isset \${${nic}/mac} && echo underpost: ${nic} \${${nic}/mac} on \${${nic}/bustype} ||`);
+    expect(shown).toContain('isset ${net0/mac} || echo underpost: no NIC that iPXE can use');
+    expect(shown.slice(-2)).toEqual(['sleep 60', 'exit 1']);
+  });
+
+  it('is of the MAC of its plan only: a corrected node document needs a new plan', () => {
+    const plan = (workflowType) => ({
+      planId: 'cp-1',
+      nodeId: 'node-w',
+      workflowType,
+      spec: { hardware: { macAddresses: ['00:00:5e:00:53:01'] } },
+    });
+    const node = (mac) => ({ provisioning: { machine: { macAddresses: [mac] } } });
+    expect(() => assertPlanMachine(plan('iso-ram'), node('00:00:5e:00:53:01'))).not.toThrow();
+    expect(() => assertPlanMachine(plan('iso-ram'), node('00:00:5e:00:53:02'))).toThrow(
+      /cp-1 is for the MAC 00:00:5e:00:53:01, .* has 00:00:5e:00:53:02: make a new plan with --ipxe-build-iso/,
+    );
+    expect(() => assertPlanMachine(plan('chroot-container'), {})).toThrow(/has none: make a new plan with --nfs-build/);
+  });
+
   it('trusts no image before it verifies its signature, and boots no image it did not verify', () => {
     const trust = lines.indexOf('imgtrust --permanent');
     expect(trust).toBeGreaterThan(lines.indexOf('ifopen ${nic} || goto retry'));
@@ -914,7 +983,15 @@ describe('the commission action of the executor', () => {
     planId: '',
     macAddresses: ['00:00:5e:00:53:01'],
     address: '192.0.2.50',
-    firmwareBoot: false,
+    networkMode: '',
+  };
+
+  const requests = {
+    stage: 'boot-requests',
+    nodeId: 'node-w',
+    planId: '',
+    macAddresses: network.macAddresses,
+    address: network.address,
   };
 
   it('takes the controller key, the network of a target, a plan, a start and a record, each as its operation', () => {
@@ -923,7 +1000,9 @@ describe('the commission action of the executor', () => {
       { ...receive, stage: 'start' },
       { ...receive, stage: 'record' },
       network,
-      { ...network, firmwareBoot: true },
+      { ...network, networkMode: 'dhcp' },
+      { stage: 'boot-status', nodeId: 'node-w', planId: '', architecture: 'arm64', address: '192.0.2.10' },
+      requests,
       { stage: 'controller-key', nodeId: '', planId: '' },
     ])
       expect(contract.args(args)).toEqual([]);
@@ -931,6 +1010,7 @@ describe('the commission action of the executor', () => {
     expect(operation(receive)).toEqual({ operation: 'baremetal.session', scope: { nodeIds: ['node-p'] } });
     expect(operation({ ...receive, stage: 'start' }).operation).toBe('baremetal.session');
     expect(operation(network).operation).toBe('baremetal.read');
+    expect(operation(requests).operation).toBe('baremetal.read');
     expect(operation({ ...receive, stage: 'record' }).operation).toBe('baremetal.read');
     expect(operation({ stage: 'controller-key', nodeId: '', planId: '' }).operation).toBe('baremetal.read');
   });
@@ -939,11 +1019,15 @@ describe('the commission action of the executor', () => {
     expect(contract.args({ ...receive, stage: 'install' }).join()).toMatch(/stage is not/);
     expect(contract.args({ ...receive, planId: '../plan' }).join()).toMatch(/planId is no plan id/);
     expect(contract.args({ stage: 'controller-key', nodeId: 'node-w', planId: '' }).join()).toMatch(/no node/);
-    expect(contract.args({ ...receive, address: '' }).join()).toMatch(/network stage only/);
+    expect(contract.args({ ...receive, address: '' }).join()).toMatch(
+      /address belongs to the network, vm-host-status, vm-host-register, vm-host-refresh, boot-status, boot-requests stage only/,
+    );
     expect(contract.args({ ...network, planId: receive.planId }).join()).toMatch(/names no plan/);
     expect(contract.args({ ...network, address: '192.0.2' }).join()).toMatch(/address is no IPv4 address/);
     expect(contract.args({ ...network, address: '' }).join()).toMatch(/address is no IPv4 address/);
-    expect(contract.args({ ...network, firmwareBoot: 'yes' }).join()).toMatch(/firmwareBoot is no boolean/);
+    expect(contract.args({ ...network, networkMode: 'bootp' }).join()).toMatch(
+      /networkMode is not dhcp, static or empty/,
+    );
     expect(contract.args({ ...network, macAddresses: [] }).join()).toMatch(/1 to 8 MAC addresses/);
     expect(contract.args({ ...receive, device: '/dev/sda' }).join()).toMatch(/unknown fields/);
   });
@@ -1059,9 +1143,13 @@ describe('the parties of a commissioning', () => {
     const problemsOf = (operation, accounts) => {
       const policy = policyOf(joins);
       policy.principals.push({ id: 'service:event-dispatcher', status: 'active', accounts, credentials: [] });
-      const spec = { identity: { nodeId: 'node-w' }, cluster: { operation, controlPlane: 'node-c' } };
+      const spec = {
+        identity: { nodeId: 'node-w' },
+        controller: { nodeId: 'node-p' },
+        cluster: { operation, controlPlane: 'node-c' },
+      };
       const nodes = () => [provisioner, controlPlane, worker];
-      return partyProblems({ policy, spec, controller: provisioner, local: true, nodes });
+      return partyProblems({ policy, spec, nodes, here: (nodeId) => nodeId === 'node-p' });
     };
     const control = account('node-c', ['node-c']);
     expect(problemsOf('join-worker', [control])).toEqual([
@@ -1077,19 +1165,38 @@ describe('the parties of a commissioning', () => {
   });
 
   it('checks each party of a plan: the local or remote controller, the issuer and the joiner', () => {
-    const nodes = () => [provisioner, controlPlane, worker];
-    const parties = ({ accounts = [], operation = 'none', controller = provisioner, local = false } = {}) =>
+    const target = { nodeName: 'node-n', role: 'worker', capabilities: ['nfs-root-storage'], host: '192.0.2.30' };
+    const server = {
+      nodeName: 'node-b',
+      role: 'control',
+      capabilities: ['baremetal-provisioning'],
+      host: '192.0.2.40',
+    };
+    const nodes = () =>
+      [provisioner, controlPlane, worker, target, server].map((node) => ({ host: '192.0.2.9', ...node }));
+    const parties = ({ accounts = [], operation = 'none', local = false, ...hosts } = {}) =>
       partyProblems({
         policy: policyOf(accounts),
-        spec: { identity: { nodeId: 'node-w' }, cluster: { operation, controlPlane: 'node-c' } },
-        controller,
-        local,
+        spec: {
+          identity: { nodeId: 'node-w' },
+          controller: { nodeId: 'node-p' },
+          cluster: { operation, controlPlane: 'node-c' },
+          ...hosts,
+        },
         nodes,
+        here: (nodeId) => local && nodeId === 'node-p',
       }).join('; ');
     // The authority runs the session of a controller on its own host: no binding and no executor action.
     expect(parties({ local: true })).toBe('');
-    expect(parties({ local: true, controller: controlPlane })).toMatch(
-      /baremetal\.session on node-c: node role control lacks baremetal-provisioning/,
+    const nfsRoot = (service) => ({
+      boot: { service: { nodeId: service } },
+      rootfs: { storage: { nodeId: 'node-n' } },
+    });
+    const publisher = binding('node-n', 'nfs-root-operator', ['nfs-root']);
+    expect(parties({ local: true, accounts: [publisher], ...nfsRoot('node-p') })).toBe('');
+    expect(parties({ local: true, ...nfsRoot('node-p') })).toBe('the policy binds no root account on node-n');
+    expect(parties({ local: true, accounts: [publisher], ...nfsRoot('node-b') })).toBe(
+      'the policy binds no root account on node-b',
     );
     expect(parties()).toBe('the policy binds no root account on node-p');
     expect(parties({ accounts: [binding('node-p', 'baremetal-operator', ['commission'])] })).toBe('');
@@ -1135,9 +1242,19 @@ describe('the typed cluster actions of the executor', () => {
       'cluster.host',
     ]);
     expect(contract.args({ ...join, operation: 'bootstrap-control-plane' }).join()).toMatch(/operation is not/);
-    expect(contract.args({ ...join, topology: 'vm-k3s' }).join()).toMatch(/topology is not baremetal-kubeadm/);
+    expect(contract.args({ ...join, topology: 'lxd-k3s' }).join()).toMatch(/topology is not baremetal-kubeadm/);
     expect(contract.args({ ...join, kubernetesVersion: '' }).join()).toMatch(/kubernetesVersion is invalid/);
     expect(contract.args({ ...join, endpointHost: 'localhost.localdomain' }).join()).toMatch(/unknown fields/);
+  });
+
+  it('takes the preparation of a member with the package pins and no token, under the operations of a join', () => {
+    const contract = EXECUTOR_ACTIONS['cluster-join'];
+    const { topology, nodeName, kubernetesVersion, crioVersion } = join;
+    const prepare = { operation: 'prepare-member', topology, nodeName, kubernetesVersion, crioVersion };
+    expect(contract.args(prepare)).toEqual([]);
+    expect(contract.operations(prepare, { nodeId: 'node-w' })).toEqual(contract.operations(join, { nodeId: 'node-w' }));
+    expect(contract.args({ ...prepare, crioVersion: 'latest' }).join()).toMatch(/crioVersion is invalid/);
+    expect(contract.args({ ...prepare, tokenId: 'abcdef' }).join()).toMatch(/unknown fields: tokenId/);
   });
 
   it('takes the leave of a worker with its node only, under the operations of a join', () => {

@@ -15,7 +15,10 @@ import fs from 'fs-extra';
 import net from 'node:net';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { bootId, processGroupRuns, processStartTicks, processState } from './linux-resources.js';
+
+const logger = loggerFactory(import.meta);
 
 /** The directory of every host lock record. */
 export const HOST_LOCK_DIRECTORY = nodePath.join(os.tmpdir(), 'underpost-locks');
@@ -231,5 +234,37 @@ export const acquireHostLock = async ({
     if (Date.now() >= deadline || signal?.aborted) return null;
     if (attempt === 0) onWait(hostLockHolders(name, slots, directory));
     await new Promise((wait) => setTimeout(wait, pollMs));
+  }
+};
+
+/**
+ * Runs `work` while this process holds a host lock. It waits for another holder, or refuses at once with `wait: false`.
+ * @param {object} params
+ * @param {string} params.name - Lock name.
+ * @param {string} params.label - What the lock guards, for the operator.
+ * @param {boolean} [params.wait=true]
+ * @param {number} [params.timeoutMs=600000] - Longest wait.
+ * @param {number} [params.pollMs=500]
+ * @param {() => Promise<*>|*} work
+ * @returns {Promise<*>} What `work` returns.
+ * @throws {Error} When another process keeps the lock: the error names it.
+ * @memberof HostLock
+ */
+export const withHostLock = async ({ name, label, wait = true, timeoutMs = 10 * 60 * 1000, pollMs = 500 }, work) => {
+  const heldBy = ([holder] = hostLockHolders(name)) =>
+    holder
+      ? `process ${holder.pid} holds it since ${holder.acquiredAt}: ${holder.command}`
+      : 'another process holds it';
+  const lock = await acquireHostLock({
+    name,
+    pollMs: wait ? pollMs : 1,
+    timeoutMs: wait ? timeoutMs : 1,
+    onWait: (holders) => wait && logger.info(`waiting for ${label}`, { reason: heldBy(holders) }),
+  });
+  if (!lock) throw Object.assign(new Error(`[lock] ${label}: ${heldBy()}`), { expected: true, code: 3 });
+  try {
+    return await work();
+  } finally {
+    lock.release();
   }
 };

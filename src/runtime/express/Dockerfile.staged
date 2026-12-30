@@ -5,15 +5,16 @@
 # The control host stages the context from exact commits (`node bin deployment build <deployment-id>`):
 #   underpost-cli.tgz   the CLI of the control plane
 #   engine/             the workload source at the commit of the deployment
+#   workloadConfig/     the published configuration of the deployment at its commit
 # The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
-# The image holds no configuration: the pod mounts the immutable configuration of its deployment.
+# The image holds the built client and no configuration: the pod mounts the configuration and only runs the runtime.
 #
 # Connected profile: every download goes through the egress proxy of the dependency policy (the HTTP(S)_PROXY build
 # arguments). The OS packages come from dl.rockylinux.org; Node is the pinned archive, checked against NODE_SHA256;
 # npm installs only from the committed lockfile (`npm ci`), which the build never changes.
 
 # ---------------------------------------------------------------------------
-# Stage 1 — builder: the pinned Node toolchain, the CLI and the installed workload.
+# Stage 1 — builder: the pinned Node toolchain, the CLI, the installed workload and its built client.
 # ---------------------------------------------------------------------------
 FROM rockylinux/rockylinux:9 AS builder
 ARG UNDERPOST_VERSION
@@ -49,10 +50,13 @@ RUN set -eux; \
     underpost --version | grep -Fq "${UNDERPOST_VERSION:?the build names the CLI version}"
 
 COPY engine/ /home/dd/engine/
+COPY workloadConfig/ /home/dd/workload-config/
 
 # The workload commit of the image: a production pod checks it against its deployment before it starts.
 ARG WORKLOAD_REPOSITORY
 ARG WORKLOAD_COMMIT
+# The deployment whose configuration names the clients.
+ARG WORKLOAD_DEPLOY_ID
 WORKDIR /home/dd/engine
 RUN set -eu; \
     printf '{"repository":"%s","commit":"%s"}\n' "${WORKLOAD_REPOSITORY:?}" "${WORKLOAD_COMMIT:?}" \
@@ -60,11 +64,16 @@ RUN set -eu; \
     rm -rf /home/dd/engine/engine-private; \
     test -f package-lock.json || { echo 'the workload source holds no package-lock.json' >&2; exit 1; }; \
     npm ci; \
+    mv /home/dd/workload-config engine-private; \
+    # The one build of each client and replica, TypeDoc included. The CLI of the tree: its workspaces hold the PWA
+    # Builder. TypeDoc takes its share of the memory limit of this build.
+    node packages/underpost-cli/bin/index.js client "${WORKLOAD_DEPLOY_ID:?}" --env production \
+      --docs build --docs-profile container; \
     npm cache clean --force; \
-    rm -rf /home/dd/engine/.npm /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
+    rm -rf /home/dd/engine/engine-private /home/dd/engine/.npm /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
 
 # ---------------------------------------------------------------------------
-# Stage 2 — runtime: clean base, the pinned Node toolchain and the installed tree.
+# Stage 2 — runtime: clean base, the pinned Node toolchain and the built tree.
 # ---------------------------------------------------------------------------
 FROM rockylinux/rockylinux:9 AS runtime
 ENV NODE_ENV=production
@@ -72,10 +81,8 @@ ENV NODE_ENV=production
 COPY --from=builder /usr/local/ /usr/local/
 RUN sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
       /etc/yum.repos.d/rocky*.repo && \
-    dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
+    dnf install -y libstdc++ git && dnf clean all && rm -rf /var/cache/dnf && \
     useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
-    # `underpost start --build` runs `sudo cp` and `sudo rm` as `dd`, without a TTY.
-    printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
     # The underpost store directory: the runtime user writes its state there.
     mkdir -p "$(npm root -g)/underpost" && chown -R dd:dd "$(npm root -g)/underpost"
 
@@ -84,5 +91,5 @@ COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
 USER dd
 WORKDIR /home/dd/engine
 
-# The deployment names the command: it copies the mounted configuration, then builds and runs the clients.
+# The deployment names the command: it copies the mounted configuration, then runs the runtime.
 CMD ["/bin/sh", "-c", "underpost --version"]

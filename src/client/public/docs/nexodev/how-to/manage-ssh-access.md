@@ -72,6 +72,62 @@ commissioned node takes that password at its installation (see
 `passwd <account>`. The MAAS administrator is an account of
 MAAS only: never use its name or password on a node.
 
+## Standardize the accounts of the fleet
+
+Each node has three kinds of Unix users, and the policy names each one:
+
+| Kind       | User                                     | `sudo`                          | SSH | Password                   |
+| ---------- | ---------------------------------------- | ------------------------------- | --- | -------------------------- |
+| `operator` | the human binding, `underpost-operator`  | all commands, with its password | key | for `sudo` and the console |
+| `console`  | the console account, for example `admin` | none                            | no  | for the console            |
+| `service`  | `underpost-event` and the other services | the executor only               | key | none                       |
+
+1. Declare the console account and the user that each node removes. Each command signs one revision of the policy:
+
+   ```bash
+   node bin auth accounts add admin
+   node bin auth accounts retire maas
+   ```
+
+2. Commit and push `engine-private`, then sync the fleet. The sync makes the console account, takes it out of the groups
+   with privilege, and removes the retired users. `--console-account` also sets the passwords of the file:
+
+   ```bash
+   node bin wireguard --sync --config-only --console-account /root/underpost-machine-admin
+   ```
+
+3. List the users of each node. `STATE` is `ok`, or it says how the user differs from the policy:
+
+   ```bash
+   node bin wireguard --cmd 'auth accounts list'
+   node bin wireguard --cmd 'auth accounts list --field node,user'
+   ```
+
+The file has one `<user>:<SHA-512 crypt hash>` line for each user, and only root reads it. It can name the console account
+and the administrators. Without the option, a sync changes no password.
+
+- A retired user that runs a process stays, and the sync says so. Close its session, then sync again.
+- The home of a removed user stays, and root owns it. Look at it before you delete it.
+- A user that the policy does not name stays, and shows as `not in the policy`.
+- The workstation of the authority keeps its own users.
+
+### Add or retire a user of one node
+
+`--node` names the one node of the declaration, and `--nodes` the one node of the sync:
+
+```bash
+node bin auth accounts add guest --node hp-envy-iso-ram-rocky9
+node bin auth accounts retire guest --node hp-envy-iso-ram-rocky9
+```
+
+Commit and push `engine-private` after the declaration, then run
+`node bin wireguard --sync --config-only --nodes hp-envy-iso-ram-rocky9`.
+
+- The last declaration wins. One for a node wins over the one of the fleet, and a new one for the fleet replaces it.
+- `add` gives a login at the machine only. For a login with a key, use [`auth users add`](#give-a-person-ssh-access).
+- `retire` refuses an account of a principal. End its binding first with `auth users revoke`, then retire it.
+- `wireguard --cmd` reads the users and changes none: a node takes its accounts from the signed policy only.
+
 ## Give a service its own access
 
 A service never shares a key, an account or a session with a person or another service.
@@ -155,7 +211,10 @@ For every node of the cluster, from the workstation, as root:
 node bin cluster lifecycle status
 ```
 
-Its `Host access` part compares each node with the policy: the account, its shell, home and password state, the modes of
+For the Unix users of every node, also the ones outside the cluster, use
+[`auth accounts list`](#standardize-the-accounts-of-the-fleet).
+
+The `Host access` part of the cluster status compares each node with the policy: the account, its shell, home and password state, the modes of
 `~/.ssh`, the bound key, the sudoers rule, and the `AllowUsers`, `AllowGroups` and root login settings of sshd. An
 account that no binding names is a warning. The command changes nothing.
 

@@ -24,12 +24,17 @@ import os from 'node:os';
  * - `wireguard-spoke`: a tunnel to a hub.
  * - `fleet-member`: the fleet syncs its checkout, probes its tunnel and repairs it over SSH.
  * - `kubernetes-node`: runs the kubelet and routes pod traffic into the tunnel.
+ * - `release-import`: takes the images of a private release, for itself or for a Kubernetes node that is one of its VMs.
  * - `kubernetes-administration`, `cluster-secret-administration`, `cron-publication`: cluster authority.
  * - `event-service`: the event dispatcher.
  * - `release-execution`: plans, acquires, builds and transfers a private release.
  * - `baremetal-provisioning`: the MAAS provisioning controller of the host LAN. No role holds it: a node document
  *   assigns it ({@link ASSIGNED_CAPABILITIES}).
  * - `private-release-build`: builds the images of a private release for its coordinator. A node document assigns it.
+ * - `nfs-root-storage`: stores and exports the NFS roots of network-root nodes on its persistent mount. A node
+ *   document assigns it.
+ * - `lxd-vm-host`: runs the LXD virtual machines of a signed topology plan. A node document assigns it to a hypervisor,
+ *   which is no Kubernetes node: its VMs are.
  * - `node-metrics`: a host metrics collector that Prometheus scrapes.
  */
 const NODE_CAPABILITIES = Object.freeze({
@@ -47,6 +52,7 @@ const NODE_CAPABILITIES = Object.freeze({
     'wireguard-spoke',
     'fleet-member',
     'kubernetes-node',
+    'release-import',
     'kubernetes-administration',
     'cluster-secret-administration',
     'cron-publication',
@@ -54,7 +60,15 @@ const NODE_CAPABILITIES = Object.freeze({
     'release-execution',
     'node-metrics',
   ]),
-  worker: Object.freeze(['host-configuration', 'wireguard-spoke', 'fleet-member', 'kubernetes-node', 'node-metrics']),
+  worker: Object.freeze([
+    'host-configuration',
+    'wireguard-spoke',
+    'fleet-member',
+    'kubernetes-node',
+    'release-import',
+    'node-metrics',
+  ]),
+  hypervisor: Object.freeze(['host-configuration', 'wireguard-spoke', 'fleet-member', 'release-import']),
   workstation: Object.freeze(['host-configuration', 'wireguard-spoke']),
 });
 
@@ -78,6 +92,8 @@ const CLUSTER_ADMIN_CAPABILITIES = Object.freeze([
 const ASSIGNED_CAPABILITIES = Object.freeze({
   'baremetal-provisioning': Object.freeze(['control', 'worker', 'workstation']),
   'private-release-build': Object.freeze(['control', 'worker']),
+  'nfs-root-storage': Object.freeze(['worker']),
+  'lxd-vm-host': Object.freeze(['hypervisor']),
 });
 
 /**

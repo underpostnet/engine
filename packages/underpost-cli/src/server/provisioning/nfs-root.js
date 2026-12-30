@@ -1,9 +1,11 @@
 /**
- * The node-specific NFS root of a `chroot-container` workflow. Each node has its own tree under the NFS export root,
- * named by its node id: versioned releases, the signed manifest of each release and of the active one, and the
- * metadata that outlives a release. A release is built in staging and renamed into place once; nothing here changes
- * or removes a published release. The secrets of the node and the state that must outlive a release live on its
- * local state volume ({@link STATE_VOLUME}), never on NFS.
+ * The node-specific NFS root of a `chroot-container` workflow: its paths, its boot configuration, its manifest and
+ * its persistent state. The node has no disk. Three hosts hold a part of it:
+ * - the authority builds a release and signs its manifest ({@link rootfsBuildPathsOf});
+ * - the NFS target of the node stores and exports the releases and the state ({@link nfsRootPathsOf});
+ * - the boot service holds the boot files of each release under the TFTP root of MAAS ({@link TFTP_ROOT}).
+ * The state of the node ({@link NODE_STATE}) is one directory beside the releases, so a new release or a rollback
+ * changes no identity. What is special to a platform is in `boot-adapters.js`.
  * @module packages/underpost-cli/src/server/provisioning/nfs-root.js
  * @namespace NfsRoot
  */
@@ -11,44 +13,70 @@
 import crypto from 'node:crypto';
 import nodePath from 'node:path';
 import { canonicalJson } from '../runtime/canonical-json.js';
+import { NODE_ENGINE_ROOT } from '../runtime/environment.js';
 
 const ROOTFS_MANIFEST_KIND = 'underpost-rootfs-manifest';
-const ROOTFS_MANIFEST_SCHEMA = 1;
+/** The format of a manifest. Schema 3: also the persistent state of the node and its layout. */
+const ROOTFS_MANIFEST_SCHEMA = 3;
 const RELEASE_ID = /^rf-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 
 /**
- * The local state volume of an NFS-root node. The operator formats it with its label; the node never formats a disk.
- * `paths`: the directories of the NFS root that the node binds from the volume, so they outlive a release and never
- * reach the NFS export. The SSH host keys and the machine id live there too.
+ * The persistent state of an NFS-root node, in its own directory on the NFS target.
+ * - `layout`: the version of this layout. A release boots only on the layout it was built for.
+ * - `identityPaths`: directories of plain files, bound from `etc` of the state.
+ * - `runtimePaths`: directories of the XFS image `runtimeImage`, which the NFS target makes. Container storage needs an
+ *   overlay upper directory, which NFSv3 cannot hold. The engine checkout, with the volumes of pods in it, and the npm
+ *   cache hold many small files: the export writes each new file to its disk before it answers, the image does not. No
+ *   kubeadm reset and no new release removes them.
  */
-const STATE_VOLUME = Object.freeze({
-  label: 'underpost-state',
-  fsType: 'xfs',
+const NODE_STATE = Object.freeze({
+  layout: 1,
   mountPoint: '/var/lib/underpost/state',
-  minBytes: 16 * 1024 ** 3,
-  paths: Object.freeze(['etc/wireguard', 'etc/kubernetes', 'var/lib/kubelet', 'var/lib/containers']),
+  identityPaths: Object.freeze(['etc/wireguard', 'etc/kubernetes']),
+  runtimeImage: 'runtime.img',
+  runtimeFsType: 'xfs',
+  runtimeMountPoint: '/var/lib/underpost/runtime',
+  runtimePaths: Object.freeze([
+    'var/lib/kubelet',
+    'var/lib/containers',
+    'opt/local-path-provisioner',
+    NODE_ENGINE_ROOT.slice(1),
+    'root/.npm',
+  ]),
 });
 
-/** The NFSv3 mount options of an NFS root. */
+/** The size of the runtime image of a node whose NFS target names no other one. */
+const RUNTIME_IMAGE_BYTES = 32 * 1024 ** 3;
+
+/** The file of a release where a node leaves why its state did not attach: the NFS target reads it. */
+const STATE_FAILURE_FILE = 'var/lib/underpost/state.failed';
+
+/** The NFSv3 mount options of an NFS root. One node mounts a release, so the client keeps its attribute cache. */
 const NFS_ROOT_MOUNT_OPTIONS = Object.freeze([
   'tcp',
   'nfsvers=3',
   'nolock',
   'port=2049',
   'hard',
-  'intr',
   'rsize=32768',
   'wsize=32768',
-  'acregmin=0',
-  'acregmax=0',
-  'acdirmin=0',
-  'acdirmax=0',
-  'noac',
 ]);
 
-/** The options of the export of one release: one client address, writable, root of the node is root. */
+/** The NFSv3 mount options of the persistent state: a write waits for a target that is away. */
+const STATE_MOUNT_OPTIONS = Object.freeze([
+  'tcp',
+  'nfsvers=3',
+  'nolock',
+  'port=2049',
+  'hard',
+  'nosuid',
+  'nodev',
+  'retry=0',
+]);
+
+/** The options of the export of one directory: one client address, writable, root of the node is root. */
 const NFS_EXPORT_OPTIONS = Object.freeze(['rw', 'sync', 'no_root_squash', 'no_subtree_check']);
 
 /** The ports an NFSv3 root mounts through: the port mapper, nfsd and the fixed port of mountd. */
@@ -60,20 +88,23 @@ const NFS_ROOT_PORTS = Object.freeze([
   ['20048', 'udp'],
 ]);
 
+/** The port the firmware, GRUB and the kernel of a node load from. */
+const TFTP_PORTS = Object.freeze([['69', 'udp']]);
+
 /** The nfs.conf drop-in of the NFS server: NFSv3 on, and mountd on its fixed port of {@link NFS_ROOT_PORTS}. */
 const NFS_SERVER_DROP_IN = Object.freeze({
   file: '/etc/nfs.conf.d/underpost-nfs-root.conf',
   content: '[nfsd]\nvers3=y\n\n[mountd]\nport=20048\n',
 });
 
-/** The units that start only on the mounted state volume, and the drop-in that orders each one after it. */
+/** The units that start only on the attached state, and the drop-in that orders each one after it. */
 const STATE_CONSUMERS = Object.freeze(['sshd.service', 'wg-quick@.service', 'crio.service', 'kubelet.service']);
 const STATE_DROP_IN = '[Unit]\nRequires=underpost-state.service\nAfter=underpost-state.service\n';
 
-/** The unit of the state volume script. */
+/** The unit of the state script. The root is on NFS, so the network is up before systemd starts. */
 const STATE_UNIT = [
   '[Unit]',
-  'Description=Underpost local state volume',
+  'Description=Underpost persistent node state on NFS',
   '[Service]',
   'Type=oneshot',
   'RemainAfterExit=yes',
@@ -83,31 +114,32 @@ const STATE_UNIT = [
   '',
 ].join('\n');
 
+/** The TFTP root of the MAAS rack controller: MAAS is the one TFTP service of the network. */
+const TFTP_ROOT = '/var/snap/maas/common/maas/tftp_root';
+
 /** The TFTP directory of the boot files of each NFS-root node, under the TFTP root. */
 const TFTP_NODES_DIRECTORY = 'underpost';
 
-/** The boot files of a release, under its `/boot`, and their names in the TFTP directory of the node. */
-const BOOT_ARTIFACTS = Object.freeze({ kernel: 'vmlinuz-efi', initrd: 'initrd.img', grub: 'underpost-grub.cfg' });
+/** The TFTP directory of one node, relative to the TFTP root: its firmware, and one directory for each release. */
+const tftpNodeDirectoryOf = (nodeId) => `${TFTP_NODES_DIRECTORY}/${nodeId}`;
 
-/**
- * The NFS export root of this host: `NFS_EXPORT_PATH`.
- * @returns {string}
- * @throws {Error} When NFS_EXPORT_PATH names no absolute directory.
- * @memberof NfsRoot
- */
-const nfsExportRoot = () => {
-  const root = `${process.env.NFS_EXPORT_PATH ?? ''}`;
-  if (!nodePath.isAbsolute(root)) throw new Error(`NFS_EXPORT_PATH must name an absolute directory, not '${root}'`);
-  return root;
-};
+/** The kernel modules the initramfs of each platform holds to mount an NFSv3 root. */
+const NFS_KERNEL_MODULES = Object.freeze(['sunrpc', 'nfs', 'nfsv3']);
+
+/** The boot files of a release, under its `/boot`, and their names in the TFTP directory of the release. */
+const BOOT_ARTIFACTS = Object.freeze({ kernel: 'vmlinuz-efi', initrd: 'initrd.img', grub: 'underpost-grub.cfg' });
+const TFTP_FILES = Object.freeze({ kernel: 'vmlinuz-efi', initrd: 'initrd.img', grub: 'grub.cfg' });
 
 /** The `/etc/exports.d` file of the export of a node. */
 const exportsFileOf = (nodeId) => `/etc/exports.d/underpost-${nodeId}.exports`;
 
 /**
- * The files of one node under the NFS export root. `release` and `manifest` need a release id.
+ * The files of one node under the export root of its NFS target. `release` and `manifest` need a release id; `index`
+ * names the pending, active and previous release and each verified one. `state` is the persistent state of the node,
+ * and `owner` says whose it is: the node cannot write it.
  * @param {{exportRoot: string, nodeId: string, releaseId?: string}} params
- * @returns {{base: string, releases: string, release: string, manifest: string, active: string, metadata: string}}
+ * @returns {{base: string, releases: string, release: string, staging: string, manifest: string, index: string,
+ *   state: string, owner: string}}
  * @memberof NfsRoot
  */
 const nfsRootPathsOf = ({ exportRoot, nodeId, releaseId = '' }) => {
@@ -117,11 +149,46 @@ const nfsRootPathsOf = ({ exportRoot, nodeId, releaseId = '' }) => {
     base,
     releases,
     release: releaseId ? nodePath.join(releases, releaseId) : '',
+    staging: releaseId ? nodePath.join(releases, `.staging-${releaseId}`) : '',
     manifest: releaseId ? nodePath.join(releases, `${releaseId}.json`) : '',
-    active: nodePath.join(base, 'manifest.json'),
-    metadata: nodePath.join(base, 'state-metadata'),
+    index: nodePath.join(base, 'releases.json'),
+    state: nodePath.join(base, 'state'),
+    owner: nodePath.join(base, 'state.json'),
   };
 };
+
+/**
+ * The files of one release build of the authority, under its commissioning root. No host exports them: the build
+ * keeps the tree for a diagnosis, and the archive until the NFS target verified it.
+ * @param {{root: string, nodeId: string, releaseId?: string}} params
+ * @returns {{base: string, build: string, tree: string, archive: string, boot: string, manifest: string}}
+ * @memberof NfsRoot
+ */
+const rootfsBuildPathsOf = ({ root, nodeId, releaseId = '' }) => {
+  const base = nodePath.join(root, 'nfs-root-builds', nodeId);
+  const build = nodePath.join(base, releaseId);
+  return {
+    base,
+    build,
+    tree: nodePath.join(build, 'tree'),
+    archive: nodePath.join(build, 'rootfs.tar.gz'),
+    boot: nodePath.join(build, 'boot'),
+    manifest: nodePath.join(build, 'manifest.json'),
+  };
+};
+
+/**
+ * The machine id of an NFS-root node: the same for each release of the node.
+ * @param {string} nodeId
+ * @returns {string}
+ * @memberof NfsRoot
+ */
+const machineIdOf = (nodeId) =>
+  crypto
+    .createHash('sha256')
+    .update(canonicalJson({ nodeId, root: 'nfs' }))
+    .digest('hex')
+    .slice(0, 32);
 
 /**
  * A new release id: its UTC time to the second and 6 random hex digits.
@@ -136,25 +203,24 @@ const releaseIdOf = (now = new Date(), random = crypto.randomBytes(3)) =>
     .replace(/[-:]/g, '')
     .replace(/\.[0-9]+Z$/, 'Z')}-${random.toString('hex')}`;
 
+/** Whether a value is a release id: no other name is a release directory. */
+const isReleaseId = (value) => RELEASE_ID.test(`${value}`);
+
 /**
- * The newest release of the names of a releases directory that has a manifest; empty when none has.
+ * The newest release id of a list of names; empty when none is one.
  * @param {string[]} names
  * @returns {string}
  * @memberof NfsRoot
  */
-const latestReleaseOf = (names) =>
-  names
-    .filter((name) => name.endsWith('.json') && RELEASE_ID.test(name.slice(0, -'.json'.length)))
-    .map((name) => name.slice(0, -'.json'.length))
-    .sort()
-    .at(-1) ?? '';
+const latestReleaseOf = (names) => names.filter(isReleaseId).sort().at(-1) ?? '';
 
 /**
- * The kernel command line of an NFS root: the MAAS-reserved management address as a static address of the boot
- * interface, the NFSv3 root of the release, and SELinux off, since NFSv3 carries no labels. The firmware boot takes
- * the DHCP of MAAS; the kernel takes none.
+ * The kernel command line of an NFS root: the reserved management address as a static address of the boot interface, the
+ * NFSv3 root of the release, and SELinux off, since NFSv3 carries no labels. The kernel takes no DHCP. `eth0` is the
+ * classic name of a machine with one NIC; another name is given to the NIC of the management MAC.
  * @param {{server: string, exportPath: string, interfaceName: string, hostname: string, network: {address: string,
- *   netmask: string, gateway: string, dnsServers: string[]}}} params
+ *   macAddress: string, netmask: string, gateway: string, dnsServers: string[]}}} params - `server`: the address of the
+ *   NFS target.
  * @returns {string}
  * @memberof NfsRoot
  */
@@ -169,22 +235,23 @@ const nfsRootCmdlineOf = ({ server, exportPath, interfaceName, hostname, network
     'rootwait',
     'ipv6.disable=1',
     'fixrtc',
-    // The kernel names the first interface eth0 only with the classic names.
-    ...(interfaceName === 'eth0' ? ['net.ifnames=0', 'biosdevname=0'] : []),
+    ...(interfaceName === 'eth0'
+      ? ['net.ifnames=0', 'biosdevname=0']
+      : [`ifname=${interfaceName}:${network.macAddress}`]),
     'rd.neednet=1',
     'rd.timeout=180',
     'selinux=0',
   ].join(' ');
 
 /**
- * The GRUB configuration of one node: its kernel and initrd in its TFTP directory, with the command line of its
- * release.
- * @param {{server: string, nodeId: string, menuentry: string, cmdline: string}} params
+ * The GRUB configuration of one release: its kernel and initrd in its TFTP directory, with its command line.
+ * @param {{server: string, nodeId: string, releaseId: string, menuentry: string, cmdline: string}} params -
+ *   `server`: the address of the boot service.
  * @returns {string}
  * @memberof NfsRoot
  */
-const nodeGrubConfigOf = ({ server, nodeId, menuentry, cmdline }) => {
-  const directory = `/${TFTP_NODES_DIRECTORY}/${nodeId}`;
+const nodeGrubConfigOf = ({ server, nodeId, releaseId, menuentry, cmdline }) => {
+  const directory = `/${tftpNodeDirectoryOf(nodeId)}/${releaseId}`;
   return [
     'set default="0"',
     'set timeout=5',
@@ -192,8 +259,8 @@ const nodeGrubConfigOf = ({ server, nodeId, menuentry, cmdline }) => {
     'insmod tftp',
     `set root=(tftp,${server})`,
     `menuentry '${`${menuentry}`.replace(/'/g, '')} (${nodeId})' {`,
-    `  linux ${directory}/${BOOT_ARTIFACTS.kernel} ${cmdline}`,
-    `  initrd ${directory}/${BOOT_ARTIFACTS.initrd}`,
+    `  linux ${directory}/${TFTP_FILES.kernel} ${cmdline}`,
+    `  initrd ${directory}/${TFTP_FILES.initrd}`,
     '  boot',
     '}',
     '',
@@ -201,21 +268,22 @@ const nodeGrubConfigOf = ({ server, nodeId, menuentry, cmdline }) => {
 };
 
 /**
- * The `grub/grub.cfg` of the TFTP root: each published NFS-root node by its MAC addresses boots its own
- * configuration, and every other machine continues with the MAAS configuration of its MAC address.
- * @param {Array<{nodeId: string, macAddresses: string[]}>} nodes
+ * The `grub/grub.cfg` of the TFTP root: each published NFS-root node by its MAC addresses boots the release it
+ * names, and every other machine continues with the MAAS configuration of its MAC address.
+ * @param {Array<{nodeId: string, releaseId: string, macAddresses: string[]}>} nodes
  * @returns {string}
  * @memberof NfsRoot
  */
 const grubDispatcherOf = (nodes) =>
   [
-    '# Written by Underpost: an NFS-root node boots its own configuration; every other machine boots the MAAS one.',
+    '# Written by Underpost: an NFS-root node boots its active release; every other machine boots the MAAS one.',
     ...[...nodes]
       .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
-      .flatMap(({ nodeId, macAddresses }) =>
+      .flatMap(({ nodeId, releaseId, macAddresses }) =>
         macAddresses.map(
           (mac) =>
-            `if [ "\${net_default_mac}" = "${mac}" ]; then configfile /${TFTP_NODES_DIRECTORY}/${nodeId}/grub.cfg; fi`,
+            `if [ "\${net_default_mac}" = "${mac}" ]; then ` +
+            `configfile /${tftpNodeDirectoryOf(nodeId)}/${releaseId}/${TFTP_FILES.grub}; fi`,
         ),
       ),
     'configfile /grub/grub.cfg-${net_default_mac}',
@@ -250,41 +318,49 @@ const sharedExportsOf = (text, exportRoot) =>
     });
 
 /**
- * The firewalld rich rules that open the ports of {@link NFS_ROOT_PORTS} to one management address only.
+ * The firewalld rich rules that open ports to one source address only.
  * @param {string} address
+ * @param {string[][]} ports - Each one a port and its protocol, such as {@link NFS_ROOT_PORTS} or {@link TFTP_PORTS}.
  * @returns {string[]}
  * @memberof NfsRoot
  */
-const nfsFirewallRulesOf = (address) =>
-  NFS_ROOT_PORTS.map(
+const firewallRulesOf = (address, ports) =>
+  ports.map(
     ([port, protocol]) =>
       `rule family="ipv4" source address="${address}/32" port port="${port}" protocol="${protocol}" accept`,
   );
 
 /**
- * The network boot configuration of the bootloader EEPROM of a Raspberry Pi: SD card, then network, with the
- * firmware files from one TFTP server and prefix. MAAS DHCP gives the address.
- * @param {{server: string, tftpPrefix: string}} params
- * @returns {string}
+ * What the state script of a release needs: where the state is, whose it is, and what it binds.
+ * @param {object} spec - The provisioning spec of a chroot-container node.
+ * @returns {object} The content of `/etc/underpost/state.json`.
  * @memberof NfsRoot
  */
-const eepromBootConfOf = ({ server, tftpPrefix }) =>
-  [
-    '[all]',
-    'BOOT_UART=0',
-    'WAKE_ON_GPIO=1',
-    'POWER_OFF_ON_HALT=0',
-    'ENABLE_SELF_UPDATE=1',
-    'NET_INSTALL_ENABLED=1',
-    'DHCP_TIMEOUT=45000',
-    'DHCP_REQ_TIMEOUT=4000',
-    'TFTP_FILE_TIMEOUT=30000',
-    'BOOT_ORDER=0x21',
-    `TFTP_IP=${server}`,
-    'TFTP_PREFIX=1',
-    `TFTP_PREFIX_STR=${tftpPrefix}/`,
-    '',
-  ].join('\n');
+const stateConfigOf = (spec) => {
+  const { nodeId } = spec.identity;
+  const { address, exportRoot } = spec.rootfs.storage;
+  return {
+    nodeId,
+    server: address,
+    path: nfsRootPathsOf({ exportRoot, nodeId }).state,
+    options: STATE_MOUNT_OPTIONS.join(','),
+    ...NODE_STATE,
+  };
+};
+
+/**
+ * The build steps that stop a release whose initramfs lacks a kernel module of its boot path. A module can be part of
+ * the kernel.
+ * @param {string[]} modules
+ * @returns {string[]}
+ * @memberof NfsRoot
+ */
+const initramfsChecksOf = (modules) => [
+  `HELD=$(lsinitrd /boot/${BOOT_ARTIFACTS.initrd}; cat "/lib/modules/$KVER/modules.builtin")`,
+  `for MODULE in ${modules.join(' ')}; do ` +
+    `grep -qE "/$MODULE\\.ko(\\.[a-z0-9]+)?$" <<< "$HELD" || ` +
+    `{ echo "the initramfs holds no kernel module $MODULE" >&2; exit 1; }; done`,
+];
 
 /**
  * The Python script that digests a tree: each entry in path order with its type, mode, owner, size and the SHA-256
@@ -315,16 +391,31 @@ print(json.dumps({"digest": hashlib.sha256("\\n".join(lines).encode()).hexdigest
 `;
 
 /**
+ * What a release boots from: the boot service with its TFTP directory, and the NFS target with the path of the release
+ * and the path of the persistent state.
+ */
+const releaseEndpointsOf = (spec, releaseId) => {
+  const { service, tftpPrefix } = spec.boot;
+  const { nodeId, address, exportRoot } = spec.rootfs.storage;
+  const { release, state } = nfsRootPathsOf({ exportRoot, nodeId: spec.identity.nodeId, releaseId });
+  return {
+    boot: { nodeId: service.nodeId, address: service.address, prefix: tftpPrefix },
+    nfs: { nodeId, address, path: release },
+    state: { nodeId, address, path: state },
+  };
+};
+
+/**
  * The manifest of one release, which the authority signs.
- * @param {{spec: object, releaseId: string, server: string, image: {digest: string}, boot: object, tree: object,
- *   artifacts: object, machineId: string, builtAt: string}} params - `server`: the address the release boots and
- *   mounts its root from; `image.digest`: the digest the container store resolved; `boot`:
- *   the kernel version and the SHA-256 of each file of {@link BOOT_ARTIFACTS}; `tree`: the output of
- *   {@link TREE_DIGEST_SCRIPT}; `artifacts`: the SHA-256 of each script of the plan the release holds.
+ * @param {{spec: object, releaseId: string, image: {digest: string}, boot: object, tree: object, archive: object,
+ *   artifacts: object, machineId: string, builtAt: string}} params - `image.digest`: the digest the container store
+ *   resolved; `boot`: the kernel version, and the SHA-256 and `sizes` of each file of {@link BOOT_ARTIFACTS};
+ *   `tree`: the output of {@link TREE_DIGEST_SCRIPT}; `archive`: the SHA-256 and size of the transfer archive;
+ *   `artifacts`: the SHA-256 of each script of the plan the release holds.
  * @returns {object}
  * @memberof NfsRoot
  */
-const rootfsManifestOf = ({ spec, releaseId, server, image, boot, tree, artifacts, machineId, builtAt }) => ({
+const rootfsManifestOf = ({ spec, releaseId, image, boot, tree, archive, artifacts, machineId, builtAt }) => ({
   kind: ROOTFS_MANIFEST_KIND,
   schemaVersion: ROOTFS_MANIFEST_SCHEMA,
   releaseId,
@@ -332,7 +423,8 @@ const rootfsManifestOf = ({ spec, releaseId, server, image, boot, tree, artifact
   workflowId: spec.workflow.id,
   architecture: spec.hardware.architecture,
   trustProfile: spec.workflow.trustProfile,
-  server,
+  endpoints: releaseEndpointsOf(spec, releaseId),
+  stateLayout: NODE_STATE.layout,
   os: { release: spec.os.release, repositories: spec.os.repositories, gpgKey: spec.os.gpgKey.fingerprint },
   image: { reference: spec.rootfs.image, digest: image.digest },
   baseline: spec.provenance.baseline,
@@ -340,12 +432,14 @@ const rootfsManifestOf = ({ spec, releaseId, server, image, boot, tree, artifact
   machineId,
   boot,
   tree,
+  archive,
   artifacts,
   builtAt,
 });
 
 /**
- * Why a manifest is not a release of the node of a spec; empty when it is.
+ * Why a manifest is not a release of the node of a spec; empty when it is. A release boots from the endpoints it was
+ * built for: another boot service or NFS target needs a new release.
  * @param {object} manifest
  * @param {object} spec - The spec of the plan.
  * @returns {string[]}
@@ -356,12 +450,19 @@ const rootfsManifestProblems = (manifest, spec) => {
     return [`not a ${ROOTFS_MANIFEST_KIND} ${ROOTFS_MANIFEST_SCHEMA}`];
   const problems = [];
   const need = (condition, problem) => condition || problems.push(problem);
-  need(RELEASE_ID.test(`${manifest.releaseId}`), `release id '${manifest.releaseId}' is malformed`);
+  const size = (value) => Number.isSafeInteger(value) && value > 0;
+  need(isReleaseId(manifest.releaseId), `release id '${manifest.releaseId}' is malformed`);
   need(manifest.nodeId === spec.identity.nodeId, `the release is of node ${manifest.nodeId}`);
   need(manifest.workflowId === spec.workflow.id, `the release is of workflow ${manifest.workflowId}`);
   need(manifest.architecture === spec.hardware.architecture, `the release is ${manifest.architecture}`);
   need(manifest.trustProfile === spec.workflow.trustProfile, `the release has trust profile ${manifest.trustProfile}`);
-  need(/^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(`${manifest.server}`), 'the release names no IPv4 server');
+  const endpoints = releaseEndpointsOf(spec, manifest.releaseId);
+  for (const [name, label] of Object.entries({ boot: 'boot service', nfs: 'NFS target', state: 'node state' }))
+    need(
+      canonicalJson(manifest.endpoints?.[name] ?? null) === canonicalJson(endpoints[name]),
+      `the release has ${label} ${JSON.stringify(manifest.endpoints?.[name] ?? null)}, not ` +
+        `${JSON.stringify(endpoints[name])}: build a new release`,
+    );
   need(
     manifest.os?.release === spec.os.release && manifest.os?.gpgKey === spec.os.gpgKey.fingerprint,
     'the release has another Rocky release or release key',
@@ -376,11 +477,19 @@ const rootfsManifestProblems = (manifest, spec) => {
     COMMIT.test(`${manifest.sources?.engine}`) && COMMIT.test(`${manifest.sources?.enginePrivate}`),
     'the release names no source pair',
   );
-  need(/^[0-9a-f]{32}$/.test(`${manifest.machineId}`), 'the release has no machine id');
+  need(manifest.machineId === machineIdOf(spec.identity.nodeId), 'the release has another machine id than its node');
+  need(
+    manifest.stateLayout === NODE_STATE.layout,
+    `the release has state layout ${manifest.stateLayout}, not ${NODE_STATE.layout}: build a new release`,
+  );
   for (const name of Object.keys(BOOT_ARTIFACTS))
-    need(DIGEST.test(`${manifest.boot?.[name]}`), `the release binds no ${BOOT_ARTIFACTS[name]}`);
+    need(
+      DIGEST.test(`${manifest.boot?.[name]}`) && size(manifest.boot?.sizes?.[name]),
+      `the release binds no ${BOOT_ARTIFACTS[name]}`,
+    );
   need(Boolean(manifest.boot?.kernelVersion), 'the release names no kernel version');
   need(DIGEST.test(`${manifest.tree?.digest}`) && manifest.tree?.entries > 0, 'the release has no tree digest');
+  need(DIGEST.test(`${manifest.archive?.sha256}`) && size(manifest.archive?.size), 'the release binds no archive');
   for (const [name, digest] of Object.entries(manifest.artifacts ?? {}))
     need(DIGEST.test(`${digest}`), `the release binds no ${name}`);
   return problems;
@@ -415,29 +524,38 @@ const rootfsManifestDigest = (manifest) => crypto.createHash('sha256').update(ca
 export {
   BOOT_ARTIFACTS,
   NFS_EXPORT_OPTIONS,
+  NFS_KERNEL_MODULES,
   NFS_ROOT_MOUNT_OPTIONS,
   NFS_ROOT_PORTS,
   NFS_SERVER_DROP_IN,
+  NODE_STATE,
+  RUNTIME_IMAGE_BYTES,
   STATE_CONSUMERS,
   STATE_DROP_IN,
+  STATE_FAILURE_FILE,
   STATE_UNIT,
-  STATE_VOLUME,
-  TFTP_NODES_DIRECTORY,
+  TFTP_FILES,
+  TFTP_PORTS,
+  TFTP_ROOT,
   TREE_DIGEST_SCRIPT,
-  eepromBootConfOf,
   exportLineOf,
   exportsFileOf,
+  firewallRulesOf,
   grubDispatcherOf,
+  initramfsChecksOf,
+  isReleaseId,
   latestReleaseOf,
-  nfsExportRoot,
-  nfsFirewallRulesOf,
+  machineIdOf,
   nfsRootCmdlineOf,
   nfsRootPathsOf,
   nodeGrubConfigOf,
   releaseIdOf,
   releaseProblems,
+  rootfsBuildPathsOf,
   rootfsManifestDigest,
   rootfsManifestOf,
   rootfsManifestProblems,
+  stateConfigOf,
   sharedExportsOf,
+  tftpNodeDirectoryOf,
 };

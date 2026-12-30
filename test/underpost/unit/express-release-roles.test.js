@@ -47,7 +47,7 @@ const COMMANDS = [
   `run sync --deploy-id ${DEPLOY_ID} --deployment ${ENGINE} --replicas 1 --kubeadm --deploy-id-cron-jobs none ` +
     '--image-pull-policy Never --skip-full-build --init',
   `run promote --deployment ${ENGINE} --rollback --recover --kubeadm`,
-  `deploy --kubeadm --replicas 1 --versions green --build-manifest --sync --deployment ${ENGINE} ${DEPLOY_ID} production`,
+  `deploy --kubeadm --replicas 1 --versions green --build-manifest --deployment ${ENGINE} ${DEPLOY_ID} production`,
   `deploy --kubeadm --replicas 1 --versions green --disable-update-proxy --deployment ${ENGINE} ${DEPLOY_ID} production`,
 ];
 

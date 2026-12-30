@@ -10,6 +10,8 @@
  * `engine-private/deploy/conf.cluster.json` selects a profile per environment, overrides it, and lists
  * the node records of `engine-private/deploy/nodes` in each group. Each environment is independent: a key
  * its profile does not name takes the legacy profile, so nothing moves until the configuration names it.
+ * An environment can have more clusters: `environments.<env>.clusters` names each one with the deployments that run
+ * in it. A cluster of `conf.hypervisor.json` takes its identity and its nodes from that document.
  * A namespace never comes from a kubeconfig context. No operation of this module moves a workload: a
  * resource that runs in another namespace than its placement is a migration, which
  * {@link module:packages/underpost-cli/src/cli/namespace-migration.js} plans and recreates unit by unit. While a plan moves a
@@ -27,8 +29,9 @@ import fs from 'fs-extra';
 import { MONGODB_DEFAULT_PORT, MONGODB_SERVICE_NAME, MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
+import { parseList } from '../server/ops/cron.js';
 import { SSH_CRON_JOBS, cronEnvSecretName, cronSshSecretNameFactory } from '../server/ops/cron-secrets.js';
-import { readDeployRoutes } from '../server/network/router.js';
+import { DEPLOY_ID_PATTERN, assertDeployIds, readDeployRoutes } from '../server/network/router.js';
 import { ROUTING_READS, conditionsOf, objectOf } from '../server/network/routing-records.js';
 import { DEFAULT_CLUSTER_DOMAIN, serviceDnsName } from '@underpostnet/runtime/service-dns';
 import { UNDERPOST_INGRESS } from '../server/network/underpost-ingress.js';
@@ -57,10 +60,15 @@ import {
   EDGE_NODES_PATH,
   nodeIdentityFactory,
   nodeInService,
+  readNodeConfig,
   readNodeConfigs,
   writeNodeIdentity,
 } from './wireguard.js';
 import { ENVIRONMENTS } from '../server/runtime/environment.js';
+import { clusterGroupsOf, hostNodeOf, readTopologyConf } from '../server/hypervisor/topology.js';
+import { withFleetDeclaration } from '../server/provisioning/baremetal-config.js';
+import { CLUSTER_GROUP_OF_ROLE } from '../server/provisioning/node-provisioning-spec.js';
+import { ARCHITECTURES } from '../server/runtime/architecture.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -150,6 +158,7 @@ const resource = ({
   secrets = [],
   deploySecret = null,
   hostPathData = false,
+  builtImages = false,
   data = '',
   label,
 }) =>
@@ -159,6 +168,7 @@ const resource = ({
     optional,
     install,
     hostPathData,
+    builtImages,
     data,
     workloads: Object.freeze(workloads),
     services: Object.freeze(services),
@@ -192,6 +202,8 @@ const resource = ({
  *   immutable Secret ({@link UnderpostNamespace.deploySecret}).
  * - `hostPathData`: it keeps its data on a static host path volume without node affinity, so it runs on one
  *   node ({@link UnderpostNamespace.podScheduling}).
+ * - `builtImages`: its pods run images this platform builds, so only on the nodes of their architecture
+ *   ({@link UnderpostNamespace.schedule}).
  * - `data`: what `install` does with the data of the resource in another namespace ({@link DATA_LIFECYCLES}).
  *   A migration of a resource without one cannot tell, so it refuses to delete its claims.
  * @memberof UnderpostNamespace
@@ -201,6 +213,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     role: 'workload',
     workloads: ['deployment:deploy-id'],
     deploySecret: { suffix: 'env', label: 'the application environment of the deploy' },
+    builtImages: true,
     data: 'reuse',
     label: 'the application workloads',
   }),
@@ -209,6 +222,7 @@ export const NAMESPACE_RESOURCES = Object.freeze({
     optional: true,
     workloads: ['job:app=underpost-release'],
     deploySecret: { suffix: 'data-release', label: 'the data-release environment of the deploy' },
+    builtImages: true,
     label: 'the release Jobs',
   }),
   platform: resource({
@@ -577,12 +591,15 @@ export function readClusterConf(path = CLUSTER_CONF_PATH) {
   return clusterConf(path).sections;
 }
 
-/** The parsed configuration of each file, kept while it and its custom profiles stay as they were. */
+/** The hypervisor topology of a configuration: the document beside it. */
+const topologyPathOf = (path) => nodePath.join(nodePath.dirname(path), 'conf.hypervisor.json');
+
+/** The parsed configuration of each file, kept while it, its topology and its custom profiles stay as they were. */
 const parsed = new Map();
 
 /** The profiles and the sections of a configuration file: every profile and no section without a file. */
 const clusterConf = (path = CLUSTER_CONF_PATH) => {
-  const state = [path, ...profileFiles(profilesDirectory(path))]
+  const state = [path, topologyPathOf(path), ...profileFiles(profilesDirectory(path))]
     .map((file) => {
       if (!fs.existsSync(file)) return '-';
       const { ino, size, mtimeMs } = fs.statSync(file);
@@ -716,24 +733,67 @@ const parseSecretSources = (sources, path, where) => {
 };
 
 /**
+ * The further clusters of an environment, by id. Each one holds its `deployIds` and its `overrides` over the profile of
+ * the environment, and takes every other value of the environment. Its id is its kubeconfig context, and
+ * `conf.hypervisor.json` gives its fingerprint and its node groups: `control` its server VMs, `workers` its agent VMs.
+ */
+const parseClusters = (clusters, { path, where, section, topology }) => {
+  const owners = new Map();
+  return Object.fromEntries(
+    Object.entries(clusters).map(([id, { deployIds, overrides = {}, ...rest } = {}]) => {
+      const at = `${path}: ${where}.${id}`;
+      if (Object.keys(rest).length) throw refusal(`${at} has unknown keys ${Object.keys(rest)}`);
+      if (!topology.clusters[id]) throw refusal(`${at} is no cluster of ${topologyPathOf(path)}`);
+      if (id === section.context) throw refusal(`${at} is the context of the environment`);
+      if (!Array.isArray(deployIds) || !deployIds.length || deployIds.some((entry) => !DEPLOY_ID_PATTERN.test(entry)))
+        throw refusal(`${at}.deployIds is not a list of deploy ids`);
+      for (const deployId of deployIds) {
+        if (owners.has(deployId)) throw refusal(`${at}.deployIds: ${deployId} runs in ${owners.get(deployId)}`);
+        owners.set(deployId, id);
+      }
+      const { fingerprint } = topology.clusters[id];
+      return [
+        id,
+        sectionFactory({
+          ...section,
+          clusterId: id,
+          context: id,
+          deployIds: [...deployIds],
+          groups: clusterGroupsOf(topology, id),
+          overrides: parsePlacement(overrides, path, `${where}.${id}.overrides`),
+          cluster: fingerprint ? { fingerprint, servers: [] } : null,
+        }),
+      ];
+    }),
+  );
+};
+
+/**
  * Validates a cluster configuration. Each section of `environments` holds `context`,
  * `clusterDomain`, `profile` (an id of {@link profilesOf}), `nodes.groups` (the node records of
  * `engine-private/deploy/nodes` in each node group), `overrides` (a placement over its profile), `secrets`
  * (the {@link SECRET_SOURCES} of its resources), `routing` (`{provider}`, one of {@link ROUTING_PROVIDERS}) and
- * `tls` (`{mode}` of {@link TLS_MODES}, with the `issuer` of the cert-manager mode) and `cluster` (the
- * `fingerprint` and the API `servers` of the cluster it reaches). Only `profile` is required here. `null`, or
+ * `tls` (`{mode}` of {@link TLS_MODES}, with the `issuer` of the cert-manager mode), `cluster` (the
+ * `fingerprint` and the API `servers` of the cluster it reaches) and `clusters` ({@link parseClusters}). Only `profile`
+ * is required here. `null`, or
  * no key, leaves `context`, `cluster`, `routing` or `tls` not configured; any other value must be valid, and an
  * empty string is not a value. The cluster target refuses a command in an environment without a context, and a
  * change without `routing`, `tls`, or, in production, `cluster` ({@link UnderpostNamespace.target}).
  * @param {string} path - Where it comes from, for the messages.
  * @param {Object} conf
  * @param {Object<string,Object>} [profiles] - The profiles it can select.
+ * @param {Object} [topology] - The hypervisor topology that its `clusters` name.
  * @returns {{profiles:Object<string,Object>, sections:Object<string,Object>}}
  * @throws {Error} On an unknown key, profile, environment, category or resource, or an
  *   invalid name.
  * @memberof UnderpostNamespace
  */
-export function parseClusterConf(path, conf, profiles = profilesOf(path)) {
+export function parseClusterConf(
+  path,
+  conf,
+  profiles = profilesOf(path),
+  topology = readTopologyConf(topologyPathOf(path)),
+) {
   const { environments = {}, ...unknown } = conf ?? {};
   if (Object.keys(unknown).length)
     throw refusal(
@@ -755,6 +815,7 @@ export function parseClusterConf(path, conf, profiles = profilesOf(path)) {
       routing,
       tls,
       cluster,
+      clusters = {},
       ...rest
     } = section ?? {};
     if (Object.keys(rest).length) throw refusal(`${path}: ${where} has unknown keys ${Object.keys(rest)}`);
@@ -770,7 +831,7 @@ export function parseClusterConf(path, conf, profiles = profilesOf(path)) {
         `${path}: ${where}.profile ${profile === undefined ? 'is missing' : `names no profile: ${profile}`} ` +
           `(${Object.keys(profiles).join(', ')})`,
       );
-    sections[environment] = sectionFactory({
+    const own = {
       environment,
       context: context ?? '',
       clusterDomain,
@@ -781,14 +842,27 @@ export function parseClusterConf(path, conf, profiles = profilesOf(path)) {
       routing: parseRouting(routing, path, `${where}.routing`),
       tls: parseTls(tls, path, `${where}.tls`),
       cluster: parseIdentity(cluster, path, `${where}.cluster`),
-    });
+    };
+    sections[environment] = {
+      ...sectionFactory(own),
+      clusters: parseClusters(clusters, { path, where: `${where}.clusters`, section: own, topology }),
+    };
   }
   return { profiles, sections };
 }
 
-/** The section of an environment: its profile under its overrides, with the configuration key of each value. */
+/** The configuration key of a section: an environment, or one of its further clusters. */
+const sectionKey = ({ environment, clusterId }) =>
+  `environments.${environment}${clusterId ? `.clusters.${clusterId}` : ''}`;
+
+/**
+ * The section of a cluster of an environment: its profile under its overrides, with the configuration key of each value.
+ * `clusterId` is '' and `deployIds` is empty for the cluster that the environment itself names.
+ */
 const sectionFactory = ({
   environment,
+  clusterId = '',
+  deployIds = [],
   context,
   clusterDomain,
   profile,
@@ -805,7 +879,7 @@ const sectionFactory = ({
       Object.keys(values).map((key) => [
         key,
         key in overrides[field]
-          ? `environments.${environment}.overrides.${field}.${keyFactory(key)}`
+          ? `${sectionKey({ environment, clusterId })}.overrides.${field}.${keyFactory(key)}`
           : `${profile.label}: ${field}.${keyFactory(key)}`,
       ]),
     );
@@ -814,6 +888,10 @@ const sectionFactory = ({
   const namespaces = merged('namespaces', keyOf);
   const scheduling = merged('scheduling', (category) => category);
   return {
+    environment,
+    clusterId,
+    deployIds,
+    clusters: {},
     context,
     clusterDomain,
     profile: profile.id,
@@ -830,7 +908,7 @@ const sectionFactory = ({
 };
 
 /** The section of an environment: its configuration, else the legacy profile without a context. */
-const sectionOf = (sections, environment) =>
+const environmentSectionOf = (sections, environment) =>
   sections[environment] ??
   sectionFactory({
     environment,
@@ -840,6 +918,70 @@ const sectionOf = (sections, environment) =>
     groups: {},
     overrides: { namespaces: {}, scheduling: {} },
   });
+
+/** The further cluster of an environment that runs a deployment, or an instance `<deploy-id>-<instance>` of it; '' for none. */
+const clusterIdOf = ({ clusters }, deployId) =>
+  Object.keys(clusters).find((id) =>
+    clusters[id].deployIds.some((entry) => deployId === entry || deployId.startsWith(`${entry}-`)),
+  ) ?? '';
+
+/**
+ * The section that a command acts on: the cluster of the deployment it names, else the one of the cluster target of this
+ * process, else the one of the environment.
+ */
+const sectionOf = (sections, environment, deployId = '') => {
+  const section = environmentSectionOf(sections, environment);
+  const target = activeExecutionTarget();
+  const clusterId = deployId
+    ? clusterIdOf(section, `${deployId}`.split(',')[0])
+    : target?.environment === environment && target.clusterId;
+  return section.clusters[clusterId] ?? section;
+};
+
+/**
+ * The nodes of a node group, each with the record that names its architecture: a VM has the name of its Kubernetes node
+ * and the record of its hypervisor, and a node record names its own Kubernetes node.
+ */
+const groupNodesOf = (section, group) => {
+  const members = section.groups[group] ?? [];
+  if (section.clusterId) return { members, nodes: members.map((name) => ({ name, record: hostNodeOf(name) })) };
+  return { members, nodes: kubernetesNodesOf(members) };
+};
+
+/** Why a node record gives no architecture, and what does. */
+const architectureProblem = (record, node = '') =>
+  `${recordFile(record)} names no architecture: ` +
+  (node ? identifyCommand(record, node) : `give it "architecture" with ${Object.keys(ARCHITECTURES).join(' or ')}`);
+
+/**
+ * The architecture that a node record names.
+ * @param {string} record - A record of `engine-private/deploy/nodes`.
+ * @returns {string}
+ * @throws {Error} On a missing record, or one that names none.
+ * @memberof UnderpostNamespace
+ */
+export const architectureOf = (record) => {
+  const { role, architecture, kubernetesNodeName } = readNodeConfig(record);
+  if (!role) throw refusal(`${recordFile(record)} does not exist`);
+  if (!architecture) throw refusal(architectureProblem(record, kubernetesNodeName));
+  return architecture;
+};
+
+/** The architecture of the images an environment builds: the one of its control node. '' for one without that group. */
+const imageArchitectureOf = ({ groups }) => {
+  const [control] = groups[CLUSTER_GROUP_OF_ROLE.control] ?? [];
+  return control ? architectureOf(control) : '';
+};
+
+/** The nodes that a schedule leaves out, each with its architecture. */
+const skippedText = (skipped) => skipped.map(({ node, architecture }) => `${node} is ${architecture}`).join(', ');
+
+/** Why a node group names no node, and what gives it one. */
+const emptyGroupProblem = ({ environment, clusterId }, group) =>
+  clusterId
+    ? `the cluster ${clusterId} has no ${group === 'control' ? 'server' : 'agent'} VM for the node group ${group}: add ` +
+      'one with node bin baremetal <hypervisor> --configure --vm-role agent --apply'
+    : `environments.${environment}.nodes.groups.${group} has no member: list its node records there`;
 
 /**
  * The node groups of an environment against the node registry, and against the live nodes when they are
@@ -854,17 +996,16 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
   const groups = [...new Set([...Object.keys(section.groups), ...used])].map((group) => {
     const members = section.groups[group] ?? [];
     if (!members.length && used.has(group))
-      findings.push(
-        finding(
-          'error',
-          'group-empty',
-          `environments.${environment}.nodes.groups.${group} has no member: list its node records there`,
-        ),
-      );
+      findings.push(finding('error', 'group-empty', emptyGroupProblem(section, group)));
     return {
       group,
       members: members.map((member) => {
-        const record = records.find(({ nodeName }) => nodeName === member);
+        // The record that names the architecture of the member: its own, or the one of the hypervisor of a VM.
+        const machine = section.clusterId ? hostNodeOf(member) : member;
+        const { architecture = '' } = records.find(({ nodeName }) => nodeName === machine) ?? {};
+        const record = section.clusterId
+          ? { nodeName: member, kubernetesNodeName: member, peerId: member }
+          : records.find(({ nodeName }) => nodeName === member);
         const node = record?.kubernetesNodeName ?? '';
         const observed = node && live?.find(({ name }) => name === node);
         const state = !record
@@ -893,7 +1034,25 @@ export const groupFindings = ({ environment, section, records, live = null }) =>
           );
         else if (!['Ready', 'unknown', 'commissioning'].includes(state))
           findings.push(finding('warning', 'node-not-ready', `node ${node} of the group ${group} is ${state}`));
-        return { record: member, kubernetesNode: node, state, ...(record ? { peerId: record.peerId } : {}) };
+        if (node && !architecture)
+          findings.push(
+            finding('error', 'architecture-missing', architectureProblem(machine, section.clusterId ? '' : node)),
+          );
+        else if (observed?.architecture && observed.architecture !== architecture)
+          findings.push(
+            finding(
+              'error',
+              'architecture-mismatch',
+              `node ${node} is ${observed.architecture}, and ${recordFile(machine)} says ${architecture}`,
+            ),
+          );
+        return {
+          record: member,
+          kubernetesNode: node,
+          architecture,
+          state,
+          ...(record ? { peerId: record.peerId } : {}),
+        };
       }),
     };
   });
@@ -1005,28 +1164,25 @@ const identifyCommand = (record, node = '<node>') =>
   `node bin namespace nodes identify ${record} --kubernetes-node ${node}`;
 
 /**
- * The Kubernetes nodes the records of a node group name, in order. A record in commissioning names none yet.
+ * The Kubernetes nodes the records of a node group name, in order, each with its record. A record in commissioning names
+ * none yet.
  * A record that does not exist, that names no Kubernetes node, or whose node another record also names refuses.
  */
 const kubernetesNodesOf = (members) => {
   const records = readNodeConfigs();
-  return [
-    ...new Set(
-      members.flatMap((member) => {
-        const record = records.find(({ nodeName }) => nodeName === member);
-        if (!record) throw refusal(`${EDGE_NODES_PATH}/${member}.json does not exist`);
-        if (!nodeInService(record)) return [];
-        if (!record.kubernetesNodeName)
-          throw refusal(`${EDGE_NODES_PATH}/${member}.json names no Kubernetes node: ${identifyCommand(member)}`);
-        const owners = records.filter(({ kubernetesNodeName }) => kubernetesNodeName === record.kubernetesNodeName);
-        if (owners.length > 1)
-          throw refusal(
-            `${owners.map(({ nodeName }) => nodeName).join(' and ')} name one Kubernetes node: ${record.kubernetesNodeName}`,
-          );
-        return [record.kubernetesNodeName];
-      }),
-    ),
-  ];
+  return members.flatMap((member) => {
+    const record = records.find(({ nodeName }) => nodeName === member);
+    if (!record) throw refusal(`${EDGE_NODES_PATH}/${member}.json does not exist`);
+    if (!nodeInService(record)) return [];
+    if (!record.kubernetesNodeName)
+      throw refusal(`${EDGE_NODES_PATH}/${member}.json names no Kubernetes node: ${identifyCommand(member)}`);
+    const owners = records.filter(({ kubernetesNodeName }) => kubernetesNodeName === record.kubernetesNodeName);
+    if (owners.length > 1)
+      throw refusal(
+        `${owners.map(({ nodeName }) => nodeName).join(' and ')} name one Kubernetes node: ${record.kubernetesNodeName}`,
+      );
+    return [{ name: record.kubernetesNodeName, record: member }];
+  });
 };
 
 /**
@@ -1141,7 +1297,17 @@ const scheduleOf = (params) => {
     return { ...UnderpostNamespace.API.schedule(params), error: '' };
   } catch (error) {
     if (!error.expected) throw error;
-    return { resource: params.resource, group: '', mode: '', members: [], nodes: [], source: '', error: error.message };
+    return {
+      resource: params.resource,
+      group: '',
+      mode: '',
+      members: [],
+      nodes: [],
+      architecture: '',
+      skipped: [],
+      source: '',
+      error: error.message,
+    };
   }
 };
 
@@ -1262,6 +1428,7 @@ const nodeRecord = ({ metadata, spec, status }) => ({
   roles: Object.keys(metadata.labels ?? {})
     .filter((label) => label.startsWith('node-role.kubernetes.io/'))
     .map((label) => label.split('/')[1]),
+  architecture: status?.nodeInfo?.architecture ?? '',
   taints: (spec?.taints ?? []).map(({ key, value = '', effect }) => ({ key, value, effect })),
   unschedulable: spec?.unschedulable === true,
 });
@@ -1603,14 +1770,45 @@ class UnderpostNamespace {
      * domain, its routing, its TLS policy and the identity of its cluster (null when it names none).
      * {@link UnderpostNamespace.target} resolves the context a command reaches.
      * @param {{environment?:string, options?:Object, path?:string}} [params]
-     * @returns {{environment:string, context:string, clusterDomain:string, routing:{provider:string}|null,
-     *   tls:{mode:string, issuer?:string}|null, cluster:{fingerprint:string, servers:string[]}|null}}
+     * @returns {{environment:string, clusterId:string, context:string, clusterDomain:string,
+     *   routing:{provider:string}|null, tls:{mode:string, issuer?:string}|null,
+     *   cluster:{fingerprint:string, servers:string[]}|null}} `clusterId` names a further cluster of the environment.
      * @memberof UnderpostNamespace
      */
     cluster({ environment, options = {}, path = CLUSTER_CONF_PATH } = {}) {
       const env = environmentOf({ environment, options });
-      const { context, clusterDomain, routing, tls, cluster } = sectionOf(readClusterConf(path), env);
-      return { environment: env, context, clusterDomain, routing, tls, cluster };
+      const section = sectionOf(readClusterConf(path), env, options.deployId);
+      const { clusterId, context, clusterDomain, routing, tls, cluster } = section;
+      return { environment: env, clusterId, context, clusterDomain, routing, tls, cluster };
+    },
+
+    /**
+     * The deployments of `dd.routes` that run in the cluster a command acts on: `--all` selects them.
+     * @param {{environment?:string, options?:Object, path?:string}} [params]
+     * @returns {string[]}
+     * @memberof UnderpostNamespace
+     */
+    deployments({ environment, options = {}, path = CLUSTER_CONF_PATH } = {}) {
+      const env = environmentOf({ environment: environment || activeExecutionTarget()?.environment, options });
+      const sections = readClusterConf(path);
+      const { clusterId } = sectionOf(sections, env);
+      return readDeployRoutes().filter((id) => sectionOf(sections, env, id).clusterId === clusterId);
+    },
+
+    /**
+     * The WireGuard peers that hold the ingress of a deployment: the VMs of the platform nodes of its cluster, none
+     * before the cluster has such a VM. Null for a deployment in the cluster of the environment, whose ingress is the
+     * default peer of the hub.
+     * @param {string} deployId
+     * @param {{environment?:string, path?:string}} [params]
+     * @returns {string[]|null}
+     * @memberof UnderpostNamespace
+     */
+    ingressPeers(deployId, { environment = 'production', path = CLUSTER_CONF_PATH } = {}) {
+      const section = sectionOf(readClusterConf(path), environment, deployId);
+      return section.clusterId
+        ? groupNodesOf(section, section.scheduling.platform.group).nodes.map(({ name }) => name)
+        : null;
     },
 
     /**
@@ -1649,7 +1847,7 @@ class UnderpostNamespace {
       if (!definition) throw refusal(`${id} is not a placed resource: ${Object.keys(NAMESPACE_RESOURCES).join(', ')}`);
       const env = environmentOf({ environment, options });
       const configured = sections ?? readClusterConf(path);
-      const section = sectionOf(configured, env);
+      const section = sectionOf(configured, env, deployId);
       const answer = (namespace, source, desired = namespace, migration) => ({
         resource: id,
         role: definition.role,
@@ -1722,9 +1920,8 @@ class UnderpostNamespace {
      * @memberof UnderpostNamespace
      */
     secretSource({ resource: id, environment, options = {}, path = CLUSTER_CONF_PATH }) {
-      return (
-        sectionOf(readClusterConf(path), environmentOf({ environment, options })).secrets[id] ?? DEFAULT_SECRET_SOURCE
-      );
+      const section = sectionOf(readClusterConf(path), environmentOf({ environment, options }), options.deployId);
+      return section.secrets[id] ?? DEFAULT_SECRET_SOURCE;
     },
 
     /**
@@ -1754,9 +1951,12 @@ class UnderpostNamespace {
      * @param {string} [params.path]
      * @param {Object} [params.sections] - A target placement.
      * @returns {{resource:string, category:string, profile:string, group:string, mode:string,
-     *   members:string[], nodes:string[], source:string}} `nodes` is empty where the scheduler places the
-     *   pods; `source` names the option or the configuration key of the rule.
-     * @throws {Error} When a group has no member in service, or a member no single Kubernetes node.
+     *   members:string[], nodes:string[], architecture:string, skipped:Array<{node:string, architecture:string}>,
+     *   source:string}} `nodes` is empty where the scheduler places the pods; `architecture` is the one of the
+     *   images a resource with `builtImages` runs, and `skipped` the nodes of its group with another one; `source`
+     *   names the option or the configuration key of the rule.
+     * @throws {Error} When a group has no member in service or none of the architecture, or a member no single
+     *   Kubernetes node or no architecture.
      * @memberof UnderpostNamespace
      */
     schedule({
@@ -1767,11 +1967,13 @@ class UnderpostNamespace {
       options = {},
       path = CLUSTER_CONF_PATH,
       sections,
+      deployId = options.deployId ?? '',
     }) {
       if (!NAMESPACE_RESOURCES[id])
         throw refusal(`${id} is not a placed resource: ${Object.keys(NAMESPACE_RESOURCES).join(', ')}`);
       const env = environmentOf({ environment, options });
-      const section = sectionOf(sections ?? readClusterConf(path), env);
+      const configured = sections ?? readClusterConf(path);
+      const section = sectionOf(configured, env, deployId);
       const category = categoryOf(id);
       const answer = (fields) => ({
         resource: id,
@@ -1781,6 +1983,8 @@ class UnderpostNamespace {
         mode: SCHEDULER,
         members: [],
         nodes: [],
+        architecture: '',
+        skipped: [],
         source: '',
         ...fields,
       });
@@ -1790,19 +1994,71 @@ class UnderpostNamespace {
       const { group, mode } = section.scheduling[category] ?? { mode: SCHEDULER };
       const source = section.sources.scheduling[category] ?? 'the scheduler';
       if (mode === SCHEDULER) return answer({ source });
-      const members = section.groups[group] ?? [];
-      if (!members.length)
-        throw refusal(
-          `${source} places ${category} on the node group ${group}, which environments.${env}.nodes.groups.${group} ` +
-            'gives no member: list its node records there',
-        );
-      const nodes = kubernetesNodesOf(members);
-      if (!nodes.length)
+      if (!section.groups[group]?.length)
+        throw refusal(`${source} places ${category} on the node group ${group}: ${emptyGroupProblem(section, group)}`);
+      const { members, nodes: placed } = groupNodesOf(section, group);
+      if (!placed.length)
         throw refusal(
           `${source} places ${category} on the node group ${group}, whose members are all in commissioning: ` +
             `${members.join(', ')}`,
         );
-      return answer({ group, mode, members, nodes, source });
+      const architecture = NAMESPACE_RESOURCES[id].builtImages
+        ? imageArchitectureOf(environmentSectionOf(configured, env))
+        : '';
+      const skipped = architecture
+        ? placed
+            .map(({ name, record }) => ({ node: name, architecture: architectureOf(record) }))
+            .filter((node) => node.architecture !== architecture)
+        : [];
+      const nodes = placed.map(({ name }) => name).filter((name) => !skipped.some(({ node }) => node === name));
+      if (!nodes.length)
+        throw refusal(
+          `${source} places ${category} on the node group ${group}, and its images are ${architecture}: ` +
+            `${skippedText(skipped)}`,
+        );
+      return answer({ group, mode, members, nodes, architecture, skipped, source });
+    },
+
+    /**
+     * The nodes that run the pods of a deployment: each workload node of its placement, or the named ones of them. A
+     * node of a further cluster is a VM.
+     * @param {Object} params - Also the environment of {@link UnderpostNamespace.schedule}.
+     * @param {string} params.deployId
+     * @param {string[]} [params.nodes] - The nodes a command names.
+     * @returns {string[]}
+     * @throws {Error} When a named node is no workload node of the placement, or no node is known.
+     * @memberof UnderpostNamespace
+     */
+    workloadNodes({ deployId, nodes: named = [], ...params }) {
+      const {
+        nodes: placed,
+        architecture,
+        skipped,
+      } = UnderpostNamespace.API.schedule({ ...params, resource: 'workloads', deployId });
+      const outside = placed.length ? named.filter((node) => !placed.includes(node)) : [];
+      const foreign = skipped.filter(({ node }) => outside.includes(node));
+      if (outside.length)
+        throw refusal(
+          `${outside.join(', ')} is no workload node of ${deployId}: ${placed.join(', ')}` +
+            `${foreign.length ? `. Its images are ${architecture}: ${skippedText(foreign)}` : ''}`,
+        );
+      const nodes = named.length ? named : placed;
+      if (!nodes.length) throw refusal(`the placement of ${deployId} names no workload node: name one in the command`);
+      return nodes;
+    },
+
+    /**
+     * The Kubernetes nodes the options of a command select: those of `--nodes`, and with `--deploy-id` the workload
+     * nodes of that deployment, where `--nodes` keeps the named ones.
+     * @param {{nodes?:string|string[], deployId?:string, dev?:boolean}} [options]
+     * @returns {string[]} Empty when the options select none.
+     * @memberof UnderpostNamespace
+     */
+    selectNodes({ nodes, deployId = '', dev = false } = {}) {
+      const named = parseList(nodes);
+      if (!deployId) return named;
+      assertDeployIds([deployId]);
+      return UnderpostNamespace.API.workloadNodes({ deployId, nodes: named, options: { dev } });
     },
 
     /**
@@ -1823,19 +2079,26 @@ class UnderpostNamespace {
           `${label} keeps its data on a host path volume of one node, and the node group ${group} names ` +
             `${nodes.join(', ')}: a member placed on another node starts on an empty directory. Give the group one member`,
         );
-      if (!nodes.length) return { nodes, group, mode };
+      return { nodes, group, mode, ...UnderpostNamespace.API.nodeScheduling(nodes, mode) };
+    },
+
+    /**
+     * The scheduling fields that place a pod on Kubernetes nodes, by the labels and the taints the cluster
+     * gives them; without the cluster, a label is the node name.
+     * @param {string[]} nodes - The names of the Kubernetes nodes.
+     * @param {'required'|'preferred'} mode
+     * @returns {{affinity?:Object, tolerations?:Object[]}} Empty without a node.
+     * @memberof UnderpostNamespace
+     */
+    nodeScheduling(nodes, mode) {
+      if (!nodes.length) return {};
       const live = liveNodeObjects();
       const objects = nodes.map((name) => live.find(({ metadata }) => metadata.name === name));
-      return {
-        nodes,
-        group,
+      return podSchedulingFactory({
+        hostnames: nodes.map((name, index) => objects[index]?.metadata.labels?.[HOSTNAME_LABEL] || name),
         mode,
-        ...podSchedulingFactory({
-          hostnames: nodes.map((name, index) => objects[index]?.metadata.labels?.[HOSTNAME_LABEL] || name),
-          mode,
-          taints: objects.flatMap((object) => object?.spec?.taints ?? []),
-        }),
-      };
+        taints: objects.flatMap((object) => object?.spec?.taints ?? []),
+      });
     },
 
     /**
@@ -1882,7 +2145,7 @@ class UnderpostNamespace {
         throw refusal(`${target} is not a target: ${[...Object.keys(profiles), CONFIGURED].join(', ')}`);
       return Object.fromEntries(
         ENVIRONMENTS.map((environment) => {
-          const section = sectionOf(sections, environment);
+          const section = environmentSectionOf(sections, environment);
           return [
             environment,
             sectionFactory({
@@ -2069,9 +2332,9 @@ class UnderpostNamespace {
      *   deployment and file that reads the endpoint.
      * @memberof UnderpostNamespace
      */
-    deployEndpoints({ deployIds = readDeployRoutes(), ...params } = {}) {
+    deployEndpoints({ deployIds, ...params } = {}) {
       const { environment } = UnderpostNamespace.API.cluster(params);
-      const entries = deployIds.flatMap((deployId) => {
+      const entries = (deployIds ?? UnderpostNamespace.API.deployments(params)).flatMap((deployId) => {
         const envPath = deployEnvFilePath(deployId, environment);
         const confPath = `./engine-private/conf/${deployId}/conf.server.json`;
         const fromEnv = fs.existsSync(envPath)
@@ -2106,31 +2369,37 @@ class UnderpostNamespace {
      * The cluster target of a command, resolved once and passed to every process it starts. The first that
      * applies wins: `context` (a plan, a new cluster or the sandbox names it, with the `cluster` it must
      * be), the target of the command that started this process for the same environment, `--context`,
-     * `--current-context`, the service account inside a container, and `environments.<env>.context`. No
+     * `--current-context`, the service account inside a container, the cluster of `environments.<env>.clusters` that
+     * runs `deployIds`, and `environments.<env>.context`. `--context` also takes the id of such a cluster. No
      * environment falls back to the current context: without one, `refusal` says how to name it, and the
      * process boundary refuses each cluster command that names no context of its own.
      * `blockers` say why the target refuses a change: an environment without `routing` or `tls`, or a
      * production cluster whose identity (`environments.production.cluster`) is not declared. The process
      * boundary verifies the declared identity before the first change ({@link targetIdentityRefusal}).
      * @param {{environment?:string, options?:Object, path?:string, context?:string, source?:string,
-     *   cluster?:{fingerprint:string, servers?:string[]}, runtime?:string}} [params] - `source` names where
-     *   `context` comes from; `runtime` is the Kubernetes distribution the command names ({@link runtimeOf}).
-     * @returns {Readonly<{environment:string, context:string, source:string, override:boolean,
+     *   cluster?:{fingerprint:string, servers?:string[]}, runtime?:string, deployIds?:string[]}} [params] - `source`
+     *   names where `context` comes from; `runtime` is the Kubernetes distribution the command names
+     *   ({@link runtimeOf}); `deployIds` are the deployments the command names.
+     * @returns {Readonly<{environment:string, clusterId:string, context:string, source:string, override:boolean,
      *   kubeconfig:string[], cluster:{fingerprint:string, servers:string[]}|null, runtime:string, profile:string,
      *   configuration:string, blockers:string[], refusal:string}>} `context` is '' for the current context and
      *   the service account; `configuration` is a digest of the section of the environment.
      * @throws {Error} On both `--context` and `--current-context`, or a `--context` other than the inherited one.
      * @memberof UnderpostNamespace
      */
-    target({ context, source = 'the command', cluster: expected, runtime = '', ...params } = {}) {
+    target({ context, source = 'the command', cluster: expected, runtime = '', deployIds = [], ...params } = {}) {
       const { options = {}, path = CLUSTER_CONF_PATH } = params;
       const pod = isOciRuntime();
+      const environment = environmentOf(params);
       // A pod with no cluster configuration, such as an instance image, reaches its cluster by its service account.
-      const section =
+      const own =
         pod && !fs.existsSync(path)
-          ? { environment: environmentOf(params), cluster: null }
-          : UnderpostNamespace.API.cluster(params);
-      const { environment } = section;
+          ? { clusterId: '', clusters: {}, cluster: null }
+          : environmentSectionOf(readClusterConf(path), environment);
+      const inherited = activeExecutionTarget();
+      const selected = [...new Set(deployIds.map((id) => clusterIdOf(own, id)))];
+      const clusterId = own.clusters[options.context] ? options.context : (!options.context && selected[0]) || '';
+      const section = own.clusters[clusterId] ?? own;
       if (options.context && options.currentContext) throw refusal('Use --context or --current-context, not both');
       const answer = (value, from, { override = false, identity = section.cluster, declared = true } = {}) => {
         const blockers = pod
@@ -2147,13 +2416,17 @@ class UnderpostNamespace {
                 : [`environments.${environment}.tls is not configured: set it to one of ${TLS_POLICIES}`]),
               ...(environment === 'production' && declared && !identity
                 ? [
-                    'environments.production.cluster is not configured: set it to the declaration ' +
-                      'node bin namespace target --env production --context <context> prints',
+                    clusterId
+                      ? `the cluster ${clusterId} has no fingerprint: node bin baremetal <hypervisor> ` +
+                        '--topology-reconcile --apply makes the cluster and writes it'
+                      : 'environments.production.cluster is not configured: set it to the declaration ' +
+                        'node bin namespace target --env production --context <context> prints',
                   ]
                 : []),
             ];
         return Object.freeze({
           environment,
+          clusterId,
           context: value,
           source: from,
           override,
@@ -2167,8 +2440,13 @@ class UnderpostNamespace {
         });
       };
       if (context) return answer(context, source, { identity: expected, declared: false });
-      const inherited = activeExecutionTarget();
-      if (inherited?.environment === environment && !inherited.refusal) {
+      // The deployment of a command chooses its cluster again, but for a context that a person named.
+      const chosen =
+        deployIds.length > 0 &&
+        !options.context &&
+        !inherited?.override &&
+        (selected.length > 1 || (inherited?.clusterId ?? '') !== clusterId);
+      if (inherited?.environment === environment && !inherited.refusal && !chosen) {
         if (options.context && options.context !== inherited.context)
           throw refusal(
             `--context ${options.context} conflicts with the context ${inherited.context || '(current)'} ` +
@@ -2179,7 +2457,15 @@ class UnderpostNamespace {
       if (options.context) return answer(options.context, 'option --context', { override: true });
       if (options.currentContext) return answer('', 'option --current-context', { override: true });
       if (pod) return answer('', 'the service account of the pod');
-      if (section.context) return answer(section.context, `environments.${environment}.context`);
+      if (selected.length > 1)
+        return Object.freeze({
+          ...answer('', ''),
+          refusal:
+            `${deployIds.join(', ')} run in ${selected.length} clusters ` +
+            `(${selected.map((id) => own.clusters[id]?.context ?? own.context).join(', ')}): give one command for each cluster`,
+        });
+      if (section.context)
+        return answer(section.context, clusterId ? sectionKey(section) : `environments.${environment}.context`);
       const missing = fs.existsSync(path)
         ? `environments.${environment}.context is not configured: set it to the context of its cluster ` +
           `(node bin namespace capture --env ${environment} --context <context>, then node bin namespace adopt ` +
@@ -2683,6 +2969,10 @@ class UnderpostNamespace {
         else omitted.push(id);
       }
       const { profiles, sections } = clusterConf(path);
+      if (sections[environment]?.clusters[capture.context])
+        throw refusal(
+          `${capture.context} is a cluster of ${topologyPathOf(path)}, which declares it: nothing to adopt`,
+        );
       const current = rawClusterConf(path);
       const raw = current.environments?.[environment] ?? { profile: LEGACY_PROFILE };
       const servers = [...new Set([...(raw.cluster?.servers ?? []), capture.cluster.server].filter(Boolean))];
@@ -2698,7 +2988,7 @@ class UnderpostNamespace {
       );
       const next = { ...current, environments: { ...current.environments, [environment]: section } };
       const after = parseClusterConf(path, next).sections;
-      const before = sectionOf(sections, environment);
+      const before = environmentSectionOf(sections, environment);
       const namespaceOf = (id, configured) =>
         UnderpostNamespace.API.resolve({ resource: id, environment, sections: configured }).namespace;
       const changes = [
@@ -3115,9 +3405,10 @@ class UnderpostNamespace {
     /**
      * The node groups of an environment against the node registry and the live cluster: each member with
      * its record, its Kubernetes node, the connection of its peer and the state of its node, and the
-     * findings: an empty group the scheduling uses, a missing record, a record without a Kubernetes node,
-     * two records with one node, a node the cluster lacks or that is not Ready, and a live node no record
-     * names, with the record that can name it. Reads only.
+     * findings: an empty group the scheduling uses, a missing record, a record without a Kubernetes node or an
+     * architecture, or with another architecture than its live node, two records with one node, a node the
+     * cluster lacks or that is not Ready, and a live node no record names, with the record that can name it.
+     * Reads only.
      * @param {{environment?:string, options?:Object, path?:string}} [params]
      * @returns {Promise<{environment:string, reachable:boolean, groups:Object[], findings:Object[]}>}
      * @memberof UnderpostNamespace
@@ -3128,8 +3419,9 @@ class UnderpostNamespace {
       const records = readNodeConfigs();
       const live = await liveNodes(params);
       const { groups, findings } = groupFindings({ environment, section, records, live });
+      const vms = section.clusterId ? Object.values(section.groups).flat() : [];
       for (const { name } of live ?? [])
-        if (!records.some(({ kubernetesNodeName }) => kubernetesNodeName === name)) {
+        if (!vms.includes(name) && !records.some(({ kubernetesNodeName }) => kubernetesNodeName === name)) {
           const match = records.find(({ nodeName, kubernetesNodeName }) => nodeName === name && !kubernetesNodeName);
           findings.push(
             finding(
@@ -3155,14 +3447,15 @@ class UnderpostNamespace {
 
     /**
      * Records the Kubernetes node of a node record, after a check that the cluster of the environment has
-     * it, when the cluster answers. A dry run writes nothing; an apply backs up the record, then replaces it.
+     * it, and the architecture of the live node, when the cluster answers. A dry run writes nothing; an apply
+     * backs up the record, then replaces it.
      * @param {Object} params
      * @param {string} params.record - A record of `engine-private/deploy/nodes`.
      * @param {string} params.kubernetesNode
      * @param {boolean} [params.apply]
      * @param {Object} [params.options]
-     * @returns {Promise<{record:string, file:string, from:string, to:string, checked:boolean, applied:boolean,
-     *   backup:string}>}
+     * @returns {Promise<{record:string, file:string, from:string, to:string, architecture:{from:string, to:string},
+     *   checked:boolean, applied:boolean, backup:string}>}
      * @throws {Error} On a missing record, an invalid name, a node another record names, or a node the
      *   cluster lacks.
      * @memberof UnderpostNamespace
@@ -3186,20 +3479,24 @@ class UnderpostNamespace {
       );
       if (twin) throw refusal(`${recordFile(twin.nodeName)} already names the node ${kubernetesNode}`);
       const live = await liveNodes(params);
-      if (live && !live.some(({ name }) => name === kubernetesNode))
+      const observed = live?.find(({ name }) => name === kubernetesNode);
+      if (live && !observed)
         throw refusal(`The cluster has no node ${kubernetesNode}: it has ${live.map(({ name }) => name).join(', ')}`);
+      const architecture = { from: current.architecture, to: observed?.architecture || current.architecture };
+      const changed = current.kubernetesNodeName !== kubernetesNode || architecture.from !== architecture.to;
       const result = {
         record,
         file: recordFile(record),
         from: current.kubernetesNodeName,
         to: kubernetesNode,
+        architecture,
         checked: Boolean(live),
-        applied: apply && current.kubernetesNodeName !== kubernetesNode,
+        applied: apply && changed,
         backup: '',
       };
       if (result.applied) {
         result.backup = backupFile(result.file);
-        writeNodeIdentity(identity);
+        writeNodeIdentity({ ...identity, architecture: architecture.to });
       }
       return result;
     },
@@ -3344,18 +3641,17 @@ class UnderpostNamespace {
                 options,
                 identifyText,
               );
-            if (action === 'assign' || action === 'unassign')
-              return print(
+            if (action === 'assign' || action === 'unassign') {
+              const assign = () =>
                 UnderpostNamespace.API.assignNode({
                   ...params,
                   record: name,
                   group: options.group,
                   remove: action === 'unassign',
                   apply,
-                }),
-                options,
-                assignText,
-              );
+                });
+              return print(await (apply ? withFleetDeclaration(assign) : assign()), options, assignText);
+            }
             if (action && action !== 'audit')
               throw refusal('nodes takes audit, identify <record>, assign <record> or unassign <record>');
             const report = await UnderpostNamespace.API.nodes(params);
@@ -3452,9 +3748,7 @@ const observedOf = ({ resource: id, ...params }) => {
  * ignores the Gateways the routing plan removes.
  */
 const dependencyPlans = ({ observation, options = {}, path }) => {
-  const routing = Underpost.ingress.plan(observation, readDeployRoutes(), {
-    gatewayClass: Underpost.ingress.gatewayApiConfigFactory(options).gatewayClassName,
-  });
+  const routing = Underpost.ingress.plan({ observation, options, path });
   const tls = Underpost.tls.plan({
     observation,
     selection: Underpost.ingress.hosts(),
@@ -3602,16 +3896,17 @@ export const findingLines = (findings, none = '  none') =>
   findings.length ? findings.map(({ severity, message }) => `  ${severity.padEnd(8)} ${message}`) : [none];
 
 /**
- * One line of shell assignments: the pinned `KUBECONFIG`, the cluster, the namespace of each resource and
- * the Kubernetes nodes of each category with a node group, separated by spaces.
+ * One line of shell assignments: the pinned `KUBECONFIG`, the cluster and the id of a further one, the namespace of
+ * each resource and the Kubernetes nodes of each category with a node group, separated by spaces.
  */
 const envText = (params) => {
   const { context } = assertTarget(params);
-  const { clusterDomain } = UnderpostNamespace.API.cluster(params);
+  const { clusterDomain, clusterId } = UnderpostNamespace.API.cluster(params);
   return Object.entries({
     UNDERPOST_KUBECONFIG: context && !isOciRuntime() ? kubeconfigOf(context) : (process.env.KUBECONFIG ?? ''),
     UNDERPOST_CONTEXT: context,
     UNDERPOST_CLUSTER_DOMAIN: clusterDomain,
+    UNDERPOST_CLUSTER_ID: clusterId,
     ...Object.fromEntries(
       UnderpostNamespace.API.resolveAll(params).map(({ resource: id, namespace }) => [variableOf(id), namespace]),
     ),
@@ -3678,6 +3973,9 @@ const resolveDetailText = ({
               ['node group', `${scheduling.group}, ${scheduling.mode} (${scheduling.source})`],
               ['group members', scheduling.members.map(recordFile).join(', ')],
               ['Kubernetes nodes', scheduling.nodes.join(', ')],
+              ...(scheduling.skipped.length
+                ? [['skipped nodes', `${skippedText(scheduling.skipped)}: the images are ${scheduling.architecture}`]]
+                : []),
             ]
           : [['nodes', nodeChain(scheduling)]]),
       [
@@ -3847,12 +4145,14 @@ const profileText = ({ id, origin, file, namespaces, scheduling }) =>
 const nodesText = ({ environment, reachable, groups }) =>
   [
     `Node groups of ${environment}${reachable ? '' : ' (the cluster was not read: node states unknown)'}`,
-    `${'GROUP'.padEnd(12)} ${'RECORD'.padEnd(28)} ${'KUBERNETES NODE'.padEnd(28)} ${'STATE'.padEnd(10)} PEER`,
+    `${'GROUP'.padEnd(12)} ${'RECORD'.padEnd(28)} ${'KUBERNETES NODE'.padEnd(28)} ${'ARCH'.padEnd(6)} ` +
+      `${'STATE'.padEnd(10)} PEER`,
     ...groups.flatMap(({ group, members }) =>
       members.length
         ? members.map(
-            ({ record, kubernetesNode, state, peer }) =>
-              `${group.padEnd(12)} ${record.padEnd(28)} ${(kubernetesNode || '-').padEnd(28)} ${state.padEnd(10)} ${peer}`,
+            ({ record, kubernetesNode, architecture, state, peer }) =>
+              `${group.padEnd(12)} ${record.padEnd(28)} ${(kubernetesNode || '-').padEnd(28)} ` +
+              `${(architecture || '-').padEnd(6)} ${state.padEnd(10)} ${peer}`,
           )
         : [`${group.padEnd(12)} -`],
     ),
@@ -3865,10 +4165,11 @@ const nodesAuditText = ({ environment, reachable, findings }) =>
     ...findingLines(findings, '  no finding'),
   ].join('\n');
 
-const identifyText = ({ file, from, to, checked, applied, backup }) =>
+const identifyText = ({ file, from, to, architecture, checked, applied, backup }) =>
   [
-    `${file}: kubernetesNodeName ${from || '-'} → ${to}${checked ? '' : ' (the cluster was not read: not checked)'}`,
-    from === to
+    `${file}: kubernetesNodeName ${from || '-'} → ${to}, architecture ${architecture.from || '-'} → ` +
+      `${architecture.to || '-'}${checked ? '' : ' (the cluster was not read: not checked)'}`,
+    from === to && architecture.from === architecture.to
       ? 'Nothing to change.'
       : applied
         ? `Written; the previous record is ${backup}.`

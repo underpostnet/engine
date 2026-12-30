@@ -65,9 +65,9 @@ switch back render this count.
 
 ## Client bundle
 
-In production the engine image builds the client once, TypeDoc included, from the locked sources
-(`client: 'image'` in the build capability of the catalog). The pod runs `underpost start <deploy-id>
-production --run`: it installs, builds and restores nothing. The host builds no client and no bundle.
+In production the engine image builds the client once, TypeDoc included, from the locked sources. The pod runs
+`underpost start <deploy-id> production --run`: it installs, builds and restores nothing. The host builds no client and
+no bundle.
 
 In another environment the host builds the clients of the deploy once, in Stage C. Every pod restores that build. A
 pod never builds the client and never runs TypeDoc.
@@ -104,17 +104,17 @@ underpost/client-bundles/<deploy-id>/<release-id>/<build-id>/parts/<route>/<sequ
 underpost/client-bundles/<deploy-id>/<release-id>/<build-id>/manifest.json
 ```
 
-A reference pins one bundle: `<release-id>/<build-id>@sha256:<manifest digest>`. Stage E gives it to
-every pod as `underpost start --bundle <reference>`, and `client-bundle.json` in the ConfigMap of the
-deployment names it. The pod checks every part, every ZIP and every route tree before it replaces `public/`. A
+A reference pins one bundle: `<release-id>/<build-id>@sha256:<manifest digest>`. The push writes it to
+`client-bundle.json` in the configuration of the deployment, and every pod reads it there
+(`underpost start --build --pull-bundle`). The pod checks every part, every ZIP and every route tree before it replaces `public/`. A
 bundle that does not verify fails the pod start. The pod never falls back to a build.
 
 The host keeps a record of each build, published or failed:
 `/home/dd/client-bundles/<deploy-id>/<release-id>/<build-id>/build.json` (status, sources, resources,
 manifest) and `build.log`. `UNDERPOST_CLIENT_BUNDLE_RECORDS` moves it.
 
-Stage G keeps the bundles both colours restore and the two newest bundles. It removes the other bundles
-and their records.
+Stage G keeps the bundle of the deploy and the two newest bundles. It removes the other bundles and their
+records.
 
 | Variable       | Default             | Effect                                                                                                   |
 | -------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |

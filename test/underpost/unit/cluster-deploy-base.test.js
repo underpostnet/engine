@@ -3,6 +3,7 @@
 // invalid placement. The configuration it writes passes the parser every command runs, names no context or
 // cluster identity, and the adoption of a cluster the shell harness answers completes it. A deployment folder
 // takes the app config of underpost.config.js only. The deploy keys exist beforehand, so no ssh-keygen runs.
+// `underpost new --purge` removes what these commands write for one deploy id, and nothing of another one.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
@@ -32,7 +33,8 @@ const itWithWorkflows = it.skipIf(!WORKFLOWS.every((name) => fs.existsSync(`.git
 beforeEach(() => {
   cwd = process.cwd();
   scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-cluster-base-'));
-  process.chdir(scratch);
+  fs.mkdirSync(nodePath.join(scratch, 'engine'));
+  process.chdir(nodePath.join(scratch, 'engine'));
 });
 
 afterEach(() => {
@@ -191,5 +193,45 @@ describe('the base of a cluster deploy folder', () => {
     expect(() => Underpost.repo.clusterDeployFactory()).toThrow('has unknown keys version');
     expect(fs.readJsonSync(deployFile('conf.cluster.json'))).toEqual(older);
     expect(fs.existsSync(deployFile('dd.routes'))).toBe(false);
+  });
+});
+
+describe('the purge of a deploy id', () => {
+  const OWNED = (id) => [
+    `./engine-private/conf/dd-${id}/conf.server.json`,
+    `./underpost.config.dd-${id}.js`,
+    `./.github/workflows/engine-${id}.cd.yml`,
+    `./.github/workflows/engine-${id}.ci.yml`,
+    `../engine-${id}/package.json`,
+    `../engine-${id}-config-private/package.json`,
+  ];
+  const present = (id) => OWNED(id).filter((path) => fs.existsSync(path));
+
+  beforeEach(() => {
+    fs.outputFileSync(deployFile('dd.routes'), 'dd-core,dd-app,dd-test');
+    for (const path of [...OWNED('app'), ...OWNED('core')]) fs.outputFileSync(path, '');
+  });
+
+  it('removes its route, conf, manifest, workflows and repositories, and a rerun changes nothing', () => {
+    expect(Underpost.repo.purgeDeploy('dd-app')).toHaveLength(6);
+    expect(present('app')).toEqual([]);
+    expect(present('core')).toEqual(OWNED('core'));
+    expect(fs.readFileSync(deployFile('dd.routes'), 'utf8')).toBe('dd-core,dd-test');
+
+    expect(Underpost.repo.purgeDeploy('dd-app')).toEqual([]);
+    expect(fs.readFileSync(deployFile('dd.routes'), 'utf8')).toBe('dd-core,dd-test');
+  });
+
+  it('completes a purge that stopped after the conf folder', () => {
+    fs.removeSync('./engine-private/conf/dd-app');
+    Underpost.repo.purgeDeploy('dd-app');
+    expect(present('app')).toEqual([]);
+    expect(fs.readFileSync(deployFile('dd.routes'), 'utf8')).toBe('dd-core,dd-test');
+  });
+
+  it.each(['dd-', 'dd-../core', 'dd-Core'])('refuses "%s" before it removes a file', (deployId) => {
+    expect(() => Underpost.repo.purgeDeploy(deployId)).toThrow('expected dd-<name>');
+    expect(fs.existsSync(deployFile('dd.routes'))).toBe(true);
+    expect([...present('app'), ...present('core')]).toEqual([...OWNED('app'), ...OWNED('core')]);
   });
 });

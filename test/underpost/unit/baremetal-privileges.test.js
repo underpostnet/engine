@@ -1,6 +1,6 @@
 // The privilege boundary of the bare-metal commands: host changes run as root through the process boundary,
 // the trees the commands own are written with the file system API, and clipboard instructions never run. The
-// shell harness answers every command; the NFS and TFTP roots and the home are scratch paths.
+// shell harness answers every command; the commissioning root and the home are scratch paths.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
@@ -9,13 +9,20 @@ import childProcess from 'node:child_process';
 import nodePath from 'node:path';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import UnderpostBaremetal from '../../../packages/underpost-cli/src/cli/baremetal.js';
+import { discoverPlanMachine } from '../../../packages/underpost-cli/src/cli/commissioning.js';
 import { ROCKY_BASELINE_PACKAGES } from '../../../packages/underpost-cli/src/server/provisioning/rocky-baseline.js';
 import { CLI_ROOT } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
 import { pbcopy } from '../../../packages/underpost-cli/src/server/ops/clipboard.js';
 import { provisioningSpecOf } from '../../../packages/underpost-cli/src/server/provisioning/node-provisioning-spec.js';
 import { readWorkflowProfiles } from '../../../packages/underpost-cli/src/server/provisioning/baremetal-config.js';
-import { canonicalJson } from '../../../packages/underpost-cli/src/server/runtime/canonical-json.js';
-import { AUTHORITY_KEY, nfsRootDocuments } from '../support/provisioning-fixtures.js';
+import { commissioningRoot } from '../../../packages/underpost-cli/src/server/provisioning/commissioning-plan.js';
+import { rootfsBuildPathsOf } from '../../../packages/underpost-cli/src/server/provisioning/nfs-root.js';
+import {
+  DEPLOYMENT,
+  NFS_ROOT_PROFILE,
+  NFS_RELEASE as RELEASE,
+  nfsRootDocuments,
+} from '../support/provisioning-fixtures.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 import { authorizeTestProcess } from '../support/authorized-process.js';
 
@@ -28,20 +35,7 @@ vi.mock('../../../packages/underpost-cli/src/server/ops/clipboard.js', () => ({
 // The deployment policy is the fixture one, not a private conf.baremetal.json of the checkout.
 vi.mock('../../../packages/underpost-cli/src/server/provisioning/baremetal-config.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  readDeploymentConfig: () => ({
-    profiles: ['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs'],
-    maas: { controller: 'node-p', bootstrapHttpServerPort: 8888 },
-    network: {
-      subnet: '192.0.2.0/24',
-      gateway: '192.0.2.1',
-      dnsServers: ['192.0.2.53'],
-      reservations: { start: '192.0.2.50', end: '192.0.2.99' },
-      dynamicRange: { start: '192.0.2.100', end: '192.0.2.199' },
-      dhcpAuthority: 'maas',
-      egress: 'lan-gateway',
-      isolation: 'shared-lan',
-    },
-  }),
+  readDeploymentConfig: () => DEPLOYMENT,
 }));
 
 const NODE = 'node-w';
@@ -58,8 +52,6 @@ beforeEach(() => {
   home = nodePath.join(scratch, 'home');
   fs.outputFileSync(nodePath.join(home, '.ssh', 'id_rsa.pub'), 'ssh-ed25519 AAAA operator@host\n');
   vi.stubEnv('CI', 'true');
-  vi.stubEnv('NFS_EXPORT_PATH', nodePath.join(scratch, 'nfs'));
-  vi.stubEnv('TFTP_ROOT', nodePath.join(scratch, 'tftp'));
   vi.stubEnv('MAAS_ADMIN_USERNAME', 'admin');
   vi.spyOn(os, 'homedir').mockReturnValue(home);
   vi.spyOn(Underpost.wireguard, 'localRole').mockReturnValue('');
@@ -81,7 +73,12 @@ describe('the MAAS control server', () => {
     fs.removeSync(nodePath.join(home, '.ssh'));
     harness = shellHarness();
     await maas({ controlServerInstall: true });
-    expect(hostChanges()[0]).toBe(`bash '${CLI_ROOT}/scripts/maas-setup.sh'`);
+    expect(hostChanges().slice(0, 4)).toEqual([
+      "dnf -y install 'epel-release'",
+      "dnf -y install 'snapd'",
+      "systemctl enable --now 'snapd.socket'",
+      `bash '${CLI_ROOT}/scripts/maas-setup.sh'`,
+    ]);
     expect(harness.calls.filter((call) => !elevated(call) && call.includes('maas-setup'))).toEqual([]);
   });
 
@@ -145,39 +142,34 @@ describe('the MAAS control server', () => {
   });
 });
 
-const RELEASE = 'rf-20261218T120000Z-abcdef';
 const nfsSpec = (change = {}) => provisioningSpecOf(nfsRootDocuments(change));
-/** Writes the node document of the NFS root node in the scratch checkout. */
-const writeNodeDocument = () =>
-  fs.outputJsonSync(`${scratch}/engine-private/deploy/nodes/${NODE}.json`, {
-    role: 'worker',
-    hubHost: '198.51.100.1',
-    peerId: 'peer-w',
-    kubernetesNodeName: NODE,
-    provisioning: nfsRootDocuments().node.provisioning,
+/** Writes the documents of the NFS root node, its boot service and its NFS target in the scratch checkout. */
+const writeNodeDocument = () => {
+  const { node, topology } = nfsRootDocuments();
+  const hubHost = '198.51.100.1';
+  const [hub] = Object.values(topology);
+  const serving = { 'node-p': ['control', '192.0.2.10'], 'node-n': ['worker', '192.0.2.30'] };
+  const peers = Object.entries(serving).map(([id, [, managementHost]], index) => ({
+    id,
+    address: `10.0.0.${index + 2}`,
+    managementHost,
+  }));
+  fs.outputJsonSync(`${scratch}/engine-private/deploy/conf.wireguard.json`, {
+    [hubHost]: { ...hub, address: '10.0.0.1', cidr: '10.0.0.0/24', peers: [...hub.peers, ...peers] },
   });
-/** The MAAS answers of a management subnet with MAAS DHCP on and the reservation of the node. */
-let maasAnswers;
-const maasOf = ({ dhcp = true, reserved = true } = {}) => ({
-  'version read': { version: '3.8.1' },
-  'subnets read': [
-    {
-      id: 1,
-      cidr: '192.0.2.0/24',
-      gateway_ip: '192.0.2.1',
-      vlan: { id: 5001, vid: 0, dhcp_on: dhcp, primary_rack: 'rack01', external_dhcp: null },
-    },
-  ],
-  'reserved-ips read': reserved ? [{ id: 7, ip: '192.0.2.50', mac_address: '00:00:5e:00:53:01' }] : [],
-  'ipranges read': [{ type: 'dynamic', start_ip: '192.0.2.100', end_ip: '192.0.2.199', subnet: { id: 1 } }],
-  'subnet ip-addresses 1 with_username=false': [],
-  'subnet unreserved-ip-ranges 1': [],
-  'discoveries read': [],
-});
-beforeEach(() => {
-  maasAnswers = maasOf();
-});
-const nodeTree = () => `${scratch}/nfs/nodes/node-w`;
+  fs.outputJsonSync(`${scratch}/engine-private/deploy/nodes/${NODE}.json`, node);
+  const capabilities = { 'node-p': ['baremetal-provisioning'], 'node-n': ['nfs-root-storage'] };
+  for (const [id, [role]] of Object.entries(serving))
+    fs.outputJsonSync(`${scratch}/engine-private/deploy/nodes/${id}.json`, {
+      role,
+      hubHost,
+      peerId: id,
+      kubernetesNodeName: id,
+      capabilities: capabilities[id],
+    });
+};
+const buildPaths = (releaseId = RELEASE) => rootfsBuildPathsOf({ root: commissioningRoot(), nodeId: NODE, releaseId });
+afterEach(() => fs.removeSync(buildPaths().base));
 const realSpawnSync = childProcess.spawnSync;
 
 /** Answers the direct commands of a test by program; every other one runs. */
@@ -188,10 +180,12 @@ const directCommands = (answers) =>
     return { status: answer.code ?? 0, stdout: answer.stdout ?? '', stderr: '', error: undefined };
   });
 
-/** The host of a build: the machine id of the node, the kernel of the release and the answers of its tools. */
+/** The host of a build: the files its commands make, and the answers of its tools. */
 const buildHost = (spec, routes = []) => {
-  fs.outputFileSync(`${nodeTree()}/state-metadata/machine-id`, `${'8'.repeat(32)}\n`);
-  fs.outputFileSync(`${nodeTree()}/rootfs/.staging-${RELEASE}/boot/underpost-kernel-version`, '5.14.0-1.el9.aarch64\n');
+  const { tree, archive, boot } = buildPaths();
+  fs.outputFileSync(`${tree}/boot/underpost-kernel-version`, '5.14.0-1.el9.aarch64\n');
+  fs.outputFileSync(archive, 'archive');
+  for (const file of ['vmlinuz-efi', 'initrd.img', 'underpost-grub.cfg']) fs.outputFileSync(`${boot}/${file}`, file);
   const [reference, digest] = spec.rootfs.image.split('@');
   directCommands((program, args) =>
     program === 'bash' && args.includes('gpg-fingerprint') ? { stdout: `${spec.os.gpgKey.fingerprint}\n` } : null,
@@ -204,20 +198,31 @@ const buildHost = (spec, routes = []) => {
     },
     { match: /^python3 -I -c /, stdout: JSON.stringify({ digest: '4'.repeat(64), entries: 120, bytes: 4096 }) },
   ]);
-  return vi.spyOn(Underpost.baremetal, 'crossArchRunner').mockReturnValue();
+  return vi.spyOn(Underpost.baremetal, 'crossArchRunner').mockResolvedValue();
 };
 
 describe('the NFS root', () => {
-  it('builds a release in a staging tree as root, locks root, keeps no host key and publishes it last', () => {
+  it('builds a release as root in a tree no host exports, locks root, keeps no host key and archives it last', async () => {
     const spec = nfsSpec();
-    const runner = buildHost(spec);
-    const built = Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, server: '192.0.2.10' });
+    let grub = '';
+    const grubWrite = (command) => {
+      const source = /'([^']+)' '[^']+\/boot\/underpost-grub\.cfg'$/.exec(command)?.[1];
+      if (source) grub = fs.readFileSync(source, 'utf8');
+      return false;
+    };
+    const runner = buildHost(spec, [{ match: grubWrite }]);
+    const built = await Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE });
     expect(built).toMatchObject({
       image: { digest: spec.rootfs.image.split('@')[1] },
       tree: { digest: '4'.repeat(64) },
-      machineId: '8'.repeat(32),
+      archive: { size: 'archive'.length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      machineId: expect.stringMatching(/^[0-9a-f]{32}$/),
     });
-    expect(built.boot.kernelVersion).toBe('5.14.0-1.el9.aarch64');
+    expect(built.boot).toMatchObject({
+      kernelVersion: '5.14.0-1.el9.aarch64',
+      sizes: { kernel: 'vmlinuz-efi'.length, initrd: 'initrd.img'.length, grub: 'underpost-grub.cfg'.length },
+      kernel: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
     expect(Object.keys(built.artifacts)).toEqual(['system', 'state', 'commission']);
     const unprivileged = harness.calls.filter((call) => !elevated(call));
     expect(unprivileged.filter((call) => /^(podman|mount|umount|chroot|rm|install|mv|tar)\s/.test(call))).toEqual([]);
@@ -232,23 +237,21 @@ describe('the NFS root', () => {
       /^install -D -m 0700 .* '.*\/usr\/local\/libexec\/underpost\/system'$/,
       /^install -D -m 0644 .* '.*\/etc\/systemd\/system\/underpost-state\.service'$/,
       /^install -D -m 0644 -o root -g root '\/etc\/resolv\.conf' /,
-      /mount --bind \/proc /,
-      /umount -R '.*\/proc'$/,
       /^rm -rf -- '.*\/etc\/resolv\.conf'$/,
       /^install -D -m 0444 .* '.*\/etc\/machine-id'$/,
-      /^sha256sum /,
       /^python3 -I -c /,
-      /^mv -T -- '.*\/\.staging-rf-20261218T120000Z-abcdef' '.*\/rootfs\/rf-20261218T120000Z-abcdef'$/,
+      /^tar -c -z --numeric-owner --sort=name -f '.*\/rootfs\.tar\.gz' -C '.*\/tree' \.$/,
+      /^cp '.*\/tree\/boot\/vmlinuz-efi' '.*\/boot'$/,
     ].map((pattern) => commands.findIndex((command) => pattern.test(command)));
     expect(
       order.every((index) => index >= 0),
       commands.join('\n'),
     ).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(commands.at(-1)).toMatch(/^mv -T /);
-    expect(commands.filter((command) => command.includes('state-metadata'))).toEqual([]);
+    expect(commands.at(-1)).toMatch(/^chown -R \d+:\d+ /);
+    expect(commands.join('\n')).not.toMatch(/exportfs|\/etc\/exports|tftp|firewall-cmd|mount --|umount/);
     const [{ root, architecture, steps }] = runner.mock.calls[0];
-    expect(root).toBe(`${nodeTree()}/rootfs/.staging-${RELEASE}`);
+    expect(root).toBe(buildPaths().tree);
     expect(architecture).toBe('arm64');
     expect(steps[0]).toBe('set -euo pipefail');
     const packages = /^dnf -y install --allowerasing (.+)$/.exec(
@@ -258,190 +261,155 @@ describe('the NFS root', () => {
       expect.arrayContaining([...ROCKY_BASELINE_PACKAGES, 'kernel', 'dracut-network', 'nfs-utils']),
     );
     expect(steps).toEqual(expect.arrayContaining(['passwd -l root', 'rm -f /etc/ssh/ssh_host_*']));
+    expect(grub).toContain('set root=(tftp,192.0.2.10)');
+    expect(grub).toContain(`nfsroot=192.0.2.30:/srv/nfs-root/exports/nodes/node-w/rootfs/${RELEASE},`);
     expect([...harness.calls, ...steps].join('\n')).not.toMatch(/root:root|chpasswd|id_rsa|qemu-aarch64-static/);
   });
 
-  it('refuses an image of another digest or architecture before it creates a container', () => {
+  it('gives each console login its password in the chroot, and shows no hash in a command or a step', async () => {
+    const written = {};
+    const keep = (command) => {
+      const [, mode, source, name] =
+        /-m (\d+) .*'([^']+)' '[^']+\/run\/underpost-logins\/([a-z]+)'$/.exec(command) ?? [];
+      if (source) written[name] = { mode, text: fs.readFileSync(source, 'utf8') };
+      return false;
+    };
+    const spec = nfsSpec();
+    const runner = buildHost(spec, [{ match: keep }]);
+    const logins = [
+      { user: 'underpost-operator', hash: '$6$salt$operator' },
+      { user: 'visitor', hash: '$6$salt$visitor' },
+    ];
+    await Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, logins });
+    const text = 'underpost-operator:$6$salt$operator\nvisitor:$6$salt$visitor\n';
+    expect(written.logins).toEqual({ mode: '0600', text });
+    const [{ steps }] = runner.mock.calls[0];
+    expect([...harness.calls, ...steps].join('\n')).not.toContain('$6$');
+    const at = (part) => steps.findIndex((step) => step.includes(part));
+    expect(at('underpost/system')).toBeLessThan(at('set_logins /'));
+    expect(at('set_logins /')).toBeLessThan(at('rm -rf /run/underpost-logins'));
+    expect(steps[at('getty@tty1.service')]).toMatch(/^systemctl enable /);
+
+    const chroot = `${scratch}/chroot-tools`;
+    fs.outputFileSync(`${chroot}/chroot`, `#!/bin/bash\n[ "$2" = id ] && [ "$3" = visitor ] && exit 1\necho "$*"\n`);
+    fs.chmodSync(`${chroot}/chroot`, 0o755);
+    for (const [name, { text: content }] of Object.entries(written))
+      fs.outputFileSync(`${chroot}/files/${name}`, content);
+    const step = steps[at('set_logins /')].replace('/run/underpost-logins', `${chroot}/files`);
+    const env = { ...process.env, PATH: `${chroot}:${process.env.PATH}` };
+    expect(childProcess.execFileSync('bash', ['-c', step], { encoding: 'utf8', env }).trim().split('\n')).toEqual([
+      '/ usermod -p $6$salt$operator underpost-operator',
+      '/ useradd -m visitor',
+      '/ usermod -p $6$salt$visitor visitor',
+    ]);
+  });
+
+  it('refuses an image of another digest or architecture before it creates a container', async () => {
     const spec = nfsSpec();
     buildHost(spec, [{ match: 'image inspect', stdout: JSON.stringify([{ Architecture: 'amd64', RepoDigests: [] }]) }]);
-    expect(() => Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, server: '192.0.2.10' })).toThrow(
+    await expect(Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE })).rejects.toThrow(
       /the pulled image is not the arm64 image quay\.io\/rockylinux\/rockylinux@sha256:[0-9a-f]{64}/,
     );
     expect(harness.ran('podman create')).toBe(false);
   });
 
-  it('removes the container and publishes nothing when the export fails', () => {
+  it('removes the container and archives nothing when the export of the image fails', async () => {
     const spec = nfsSpec();
     buildHost(spec, [{ match: 'podman export', code: 1, stderr: 'export failed' }]);
-    expect(() => Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, server: '192.0.2.10' })).toThrow();
+    await expect(Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE })).rejects.toThrow();
     expect(harness.ran(`podman rm --ignore underpost-rootfs-${RELEASE}`)).toBe(true);
-    expect(harness.ran('mount ')).toBe(false);
-    expect(harness.ran('mv -T')).toBe(false);
+    expect(harness.ran('mount --')).toBe(false);
+    expect(harness.ran('tar -c')).toBe(false);
   });
 
-  it('never replaces a release, and changes nothing without an absolute NFS export root', () => {
+  it('removes no build that holds a mount of this host', async () => {
     const spec = nfsSpec();
-    buildHost(spec);
-    fs.ensureDirSync(`${nodeTree()}/rootfs/${RELEASE}`);
-    expect(() => Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, server: '192.0.2.10' })).toThrow(
-      `release ${RELEASE} of node-w exists`,
-    );
-    vi.stubEnv('NFS_EXPORT_PATH', '');
-    expect(() => Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE, server: '192.0.2.10' })).toThrow(
-      /NFS_EXPORT_PATH must name an absolute directory/,
+    const { tree, base } = buildPaths();
+    const findmnt = { match: 'findmnt -rn', stdout: `/\n${tree}/proc\n${tree}/dev\n/dev\n` };
+    buildHost(spec, [findmnt]);
+    await expect(Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE })).rejects.toThrow(
+      /a release build holds .*dev/,
     );
     expect(hostChanges()).toEqual([]);
+    harness.restore();
+    buildHost(spec);
+    await Underpost.baremetal.buildNfsRoot({ spec, releaseId: RELEASE });
+    expect(hostChanges()[0]).toBe(`rm -rf -- '${base}'`);
   });
 
-  it('copies the chroot command of the newest release with a manifest to the clipboard and runs nothing', async () => {
+  it('mounts the system file systems for the chroot in a mount namespace of its own', async () => {
+    harness = shellHarness();
+    const architecture = Underpost.baremetal.getHostArch().alias;
+    await Underpost.baremetal.crossArchRunner({ root: '/build/tree', architecture, steps: ['true'] });
+    const [script, ...others] = harness.calls.map(privilegedCommand);
+    expect(others).toEqual([]);
+    const lines = script.split('\n');
+    expect(lines[0]).toBe("unshare --mount --propagation private /bin/bash <<'NAMESPACE'");
+    expect(lines.slice(2, 6)).toEqual([
+      "mount --bind /proc '/build/tree/proc'",
+      "mount --bind /sys '/build/tree/sys'",
+      "mount --rbind /dev '/build/tree/dev'",
+      "exec chroot '/build/tree' /bin/bash <<'EOF'",
+    ]);
+  });
+
+  it('logs each step as it is, and expands nothing of it before it runs', () => {
+    const steps = ['set -euo pipefail', `KVER=$(echo made >&2; echo 5.14); [ -n "$KVER" ]`, `printf '%s' "$KVER"`];
+    const { status, stdout, stderr } = realSpawnSync('bash', ['--norc'], {
+      input: Underpost.baremetal.stepsRender(steps),
+      encoding: 'utf8',
+    });
+    expect({ status, stderr }).toEqual({ status: 0, stderr: 'made\n' });
+    const lines = stdout.split('\n');
+    steps.forEach((step, index) => expect(lines[index]).toContain(`| ${index + 1}/3 - ${step}`));
+    expect(lines.at(-1)).toBe('5.14');
+  });
+
+  it('registers the QEMU handler of an architecture one time, so no build loses it to another one', async () => {
+    const root = `${scratch}/binfmt`;
+    const handler = (flags) => `enabled\ninterpreter /usr/bin/qemu-aarch64-static\nflags: ${flags}\noffset 0\n`;
+    fs.outputFileSync(`${root}/register`, '');
+    fs.outputFileSync(`${root}/qemu-aarch64`, handler('OC'));
+    harness = shellHarness([
+      {
+        match: (command) => {
+          if (command.includes('qemu-user-static')) fs.outputFileSync(`${root}/qemu-aarch64`, handler('F'));
+          return false;
+        },
+      },
+    ]);
+    await Promise.all([1, 2, 3].map(() => Underpost.baremetal.mountBinfmtMisc('arm64', root)));
+    expect(harness.calls.filter((command) => command.includes('qemu-user-static'))).toHaveLength(1);
+  });
+
+  it('copies the chroot command of the last build to the clipboard and runs nothing', async () => {
     const cwd = process.cwd();
     process.chdir(scratch);
     try {
       writeNodeDocument();
-      for (const releaseId of ['rf-20261201T000000Z-aaaaaa', RELEASE, 'rf-20261230T000000Z-cccccc'])
-        fs.ensureDirSync(`${nodeTree()}/rootfs/${releaseId}`);
-      for (const releaseId of ['rf-20261201T000000Z-aaaaaa', RELEASE])
-        fs.outputFileSync(`${nodeTree()}/rootfs/${releaseId}.json`, '{}');
+      for (const releaseId of ['rf-20261201T000000Z-aaaaaa', RELEASE]) fs.ensureDirSync(buildPaths(releaseId).tree);
       harness = shellHarness();
       await baremetal({ nfsSh: true });
-      expect(pbcopy).toHaveBeenCalledWith(`sudo chroot ${nodeTree()}/rootfs/${RELEASE} /bin/bash`);
+      expect(pbcopy).toHaveBeenCalledWith(`sudo chroot ${buildPaths().tree} /bin/bash`);
       expect(harness.ran('chroot')).toBe(false);
       expect(hostChanges()).toEqual([]);
     } finally {
       process.chdir(cwd);
     }
   });
-});
 
-describe('the publication of an NFS root', () => {
-  const BOOT = { kernel: '1'.repeat(64), initrd: '2'.repeat(64), grub: '3'.repeat(64) };
-  const LOADERS = '/var/snap/maas/common/maas/image-storage/bootloaders/uefi/arm64';
-  const NFS_CONF = '/etc/nfs.conf.d/underpost-nfs-root.conf';
-
-  /** A plan of the node, its signed manifest beside its release, and the host files the publication reads. */
-  const publication = ({ exports = '', loaders = true, connected = false, firewall = false } = {}) => {
-    const documents = nfsRootDocuments();
-    const resolved = structuredClone(documents.resolved);
-    resolved.config.rootfs.firmware = null;
-    const spec = provisioningSpecOf({ ...documents, resolved });
-    vi.spyOn(Underpost.baremetal, 'maasCliExec').mockImplementation((command) => maasAnswers[command]);
-    const manifest = { nodeId: 'node-w', releaseId: RELEASE, boot: BOOT };
-    fs.outputFileSync(`${nodeTree()}/rootfs/${RELEASE}.json`, canonicalJson(manifest));
-    const directory = `${scratch}/plan`;
-    fs.outputFileSync(`${directory}/plan.json`, '{}');
-    const tftpNode = `${scratch}/tftp/underpost/node-w`;
-    fs.outputFileSync(`${tftpNode}/macs`, '');
-    const virtual = {
-      '/etc/exports': exports,
-      [`${LOADERS}/bootaa64.efi`]: loaders ? 'efi' : null,
-      [`${LOADERS}/grubaa64.efi`]: loaders ? 'efi' : null,
-      [NFS_CONF]: null,
-    };
-    const exists = fs.existsSync;
-    const read = fs.readFileSync;
-    const list = fs.readdirSync;
-    vi.spyOn(fs, 'existsSync').mockImplementation((file) =>
-      file === '/etc/exports.d' ? false : file in virtual ? virtual[file] !== null : exists(file),
-    );
-    vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
-      if (!(file in virtual)) return read(file, ...rest);
-      if (virtual[file] === null) throw Object.assign(new Error(`ENOENT: ${file}`), { code: 'ENOENT' });
-      return virtual[file];
-    });
-    vi.spyOn(fs, 'readdirSync').mockImplementation((dir, ...rest) =>
-      dir === '/etc/exports.d' ? [] : list(dir, ...rest),
-    );
-    directCommands((program, args) => {
-      if (program === 'ss') return { stdout: connected ? 'ESTAB 0 0 192.0.2.10:2049 192.0.2.50:801\n' : '' };
-      if (program === 'systemctl') return { code: firewall ? 0 : 3 };
-      if (program === 'bash' && args.includes('key-line'))
-        return { stdout: `restrict,from="192.0.2.20" ${AUTHORITY_KEY} underpost:commissioning\n` };
-      return null;
-    });
-    const digests = Object.entries({ kernel: 'vmlinuz-efi', initrd: 'initrd.img', grub: 'grub.cfg' })
-      .map(([name, file]) => `${BOOT[name]}  ${tftpNode}/${file}`)
-      .join('\n');
-    harness = shellHarness([{ match: /^sha256sum /, stdout: `${digests}\n` }]);
-    const plan = {
-      planId: 'cp-1',
-      nodeId: 'node-w',
-      spec,
-      network: { address: '192.0.2.50' },
-      controller: { address: '192.0.2.10' },
-    };
-    return () => Underpost.baremetal.publishNfsRoot({ directory, plan, digest: 'd'.repeat(64), manifest, token: 't' });
-  };
-
-  it.each([
-    [{ connected: true }, /192\.0\.2\.50 holds an NFS root now: power off node-w/],
-    [{ loaders: false }, /MAAS serves no bootaa64\.efi, grubaa64\.efi: sync the arm64 UEFI boot loaders/],
-    [{ sharedExport: true }, /remove the shared exports of .*: \/etc\/exports: .*\*\(rw,no_root_squash\)/],
-  ])('waits and changes nothing on a host with %j', ({ sharedExport, ...host }, waiting) => {
-    const exports = sharedExport ? `${scratch}/nfs *(rw,no_root_squash)\n` : '';
-    expect(publication({ ...host, exports })().waiting).toMatch(waiting);
-    expect(hostChanges()).toEqual([]);
-  });
-
-  it('serves the release to the one management address of the node and activates its manifest last', () => {
-    const { evidence } = publication()();
-    const commands = hostChanges();
-    const order = [
-      /^install -D -m 0644 .* '.*\/etc\/underpost\/commissioning\/plan\.json'$/,
-      /^install -D -m 0600 .* '.*\/etc\/underpost\/commissioning\/boot_token'$/,
-      /^install -D -m 0600 .* '.*\/root\/\.ssh\/authorized_keys'$/,
-      /^install -D -m 0644 -o root -g root '.*\/boot\/vmlinuz-efi' '.*\/tftp\/underpost\/node-w\/vmlinuz-efi'$/,
-      /^sha256sum /,
-      /^install -D -m 0644 .* '.*\/tftp\/grub\/grub\.cfg'$/,
-      /^install -D -m 0644 .* '\/etc\/nfs\.conf\.d\/underpost-nfs-root\.conf'$/,
-      /^systemctl enable --now rpcbind nfs-server$/,
-      /^systemctl restart nfs-server$/,
-      /^install -D -m 0644 .* '\/etc\/exports\.d\/underpost-node-w\.exports'$/,
-      /^exportfs -ra$/,
-      /^install -D -m 0644 -o root -g root '.*\/rf-20261218T120000Z-abcdef\.json' '.*\/node-w\/manifest\.json'$/,
-    ].map((pattern) => commands.findIndex((command) => pattern.test(command)));
-    expect(
-      order.every((index) => index >= 0),
-      commands.join('\n'),
-    ).toBe(true);
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(commands.at(-1)).toMatch(/manifest\.json\.sig'$/);
-    expect(harness.ran('firewall-cmd')).toBe(false);
-    expect(evidence).toMatchObject({ releaseId: RELEASE, boot: BOOT, firewall: 'firewalld is not active' });
-    expect(evidence.export).toMatch(/^\S+\/rootfs\/rf-20261218T120000Z-abcdef 192\.0\.2\.50\(/);
-  });
-
-  it('opens the NFS ports to the address of the node only, when firewalld is active', () => {
-    publication({ firewall: true })();
-    const rules = hostChanges().filter((command) => command.startsWith('firewall-cmd'));
-    expect(rules.length).toBeGreaterThan(0);
-    for (const rule of rules) expect(rule).toMatch(/source address="192\.0\.2\.50\/32"/);
-    expect(rules.some((rule) => rule.startsWith('firewall-cmd --permanent --query-rich-rule='))).toBe(true);
-  });
-
-  it.each([
-    [{ reserved: false }, /gets no export of 192\.0\.2\.50: MAAS holds no reservation .* run --maas-reconcile first/],
-    [{ dhcp: false }, /gets no export of 192\.0\.2\.50: MAAS DHCP is off/],
-  ])('refuses a publication when MAAS has %j, and changes nothing', (state, refusal) => {
-    const publish = publication();
-    maasAnswers = maasOf(state);
-    expect(publish).toThrow(refusal);
-    expect(hostChanges()).toEqual([]);
-  });
-
-  it('refuses a manifest beside the release that is not the signed one of the plan', () => {
-    const publish = publication();
-    fs.outputFileSync(`${nodeTree()}/rootfs/${RELEASE}.json`, '{"releaseId":"other"}');
-    expect(publish).toThrow(/is not the signed manifest of the plan/);
+  it('sets up the NFS service only on a node with the capability of an NFS target', async () => {
+    harness = shellHarness();
+    await expect(maas({ nfsTargetSetup: true })).rejects.toThrow(/nfs-root-storage/);
     expect(hostChanges()).toEqual([]);
   });
 });
 
 describe('the two Rocky workflow profiles', () => {
-  it('keeps one generic iso-ram profile and one chroot-container NFS root profile, with no legacy field', () => {
+  it('keeps generic iso-ram profiles and one chroot-container NFS root profile, with no legacy field', () => {
     const profiles = readWorkflowProfiles();
-    expect(Object.keys(profiles).sort()).toEqual(['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs']);
     expect(profiles['rocky9-amd64-iso-ram']).toMatchObject({ type: 'iso-ram', architecture: 'amd64' });
-    expect(profiles['rocky9-arm64-chroot-nfs']).toMatchObject({ type: 'chroot-container', architecture: 'arm64' });
+    expect(profiles[NFS_ROOT_PROFILE]).toMatchObject({ type: 'chroot-container', architecture: 'arm64' });
     for (const [id, profile] of Object.entries(profiles))
       for (const field of ['osIdLike', 'isoUrl', 'maas', 'debootstrap', 'infraSetup', 'chronyc', 'keyboard'])
         expect(profile, id).not.toHaveProperty(field);
@@ -496,6 +464,21 @@ describe('the two Rocky workflow profiles', () => {
       source: 'maas-discovery',
       maas: null,
     });
+  });
+
+  it('keeps the discovery that MAAS holds for an NFS root, and takes none of before for an install', async () => {
+    const mac = 'aa:bb:cc:00:00:01';
+    harness = shellHarness([
+      { match: 'discoveries read', stdout: JSON.stringify([{ mac_address: mac, ip: '192.0.2.10' }]) },
+      { match: 'machines read', stdout: '[]' },
+    ]);
+    const plan = { spec: { hardware: { macAddresses: [mac] } }, network: { address: '192.0.2.10' } };
+    const clears = () => hostChanges().filter((command) => command.includes('clear-by-mac-and-ip'));
+    const found = { macAddress: mac, address: '192.0.2.10' };
+    expect(await discoverPlanMachine({ plan: { ...plan, workflowType: 'chroot-container' } })).toMatchObject(found);
+    expect(clears()).toEqual([]);
+    expect(await discoverPlanMachine({ plan: { ...plan, workflowType: 'iso-ram' } })).toMatchObject(found);
+    expect(clears()).toHaveLength(1);
   });
 
   it('clears the MAAS discoveries of the MAC addresses of a plan only', () => {

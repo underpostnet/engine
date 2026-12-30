@@ -423,6 +423,58 @@ const principalProblems = (principal) => {
   );
 };
 
+const UNIX_USER = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+/** Whether a value is one section of `hostAccounts`: the console and the retired users of every node, or of one node. */
+const isHostAccountSection = (section) =>
+  Object.keys(section ?? {})
+    .sort()
+    .join() === 'console,retired' && Object.values(section).every(Array.isArray);
+
+/** Why the `hostAccounts` section is invalid. */
+const hostAccountProblems = (policy) => {
+  if (policy.hostAccounts === undefined) return [];
+  const { nodes = {}, ...fleet } = policy.hostAccounts ?? {};
+  const sections = [fleet, ...(nodes ? Object.values(nodes) : [nodes])];
+  if (!sections.every(isHostAccountSection))
+    return ['hostAccounts holds the console and the retired users of every node, and the ones of a node in nodes'];
+  return [
+    ...Object.keys(nodes)
+      .filter((nodeId) => !NODE_ID.test(nodeId) || nodeId === policy.authority?.nodeId)
+      .map((nodeId) => `hostAccounts names ${nodeId}, which is the authority node or no node id`),
+    ...sections.flatMap(({ console: people, retired }) => {
+      const users = [...people, ...retired];
+      return [
+        ...users
+          .filter((user) => !UNIX_USER.test(user) || user === 'root')
+          .map((user) => `host account ${user} is no user name of a person`),
+        ...duplicates(users).map((user) => `host account ${user} is named twice`),
+      ];
+    }),
+  ];
+};
+
+/**
+ * The person accounts the policy declares for a node. The section of the node wins over the one of every node, and an
+ * active binding wins over both. The authority node has none: it is the workstation of a person.
+ * @param {object} policy
+ * @param {string} nodeId
+ * @returns {{console: string[], retired: string[]}}
+ * @memberof AuthPolicy
+ */
+const hostAccountsOf = (policy, nodeId) => {
+  if (nodeId === policy.authority?.nodeId) return { console: [], retired: [] };
+  const { nodes = {}, console: people = [], retired = [] } = policy.hostAccounts ?? {};
+  const own = nodes[nodeId] ?? { console: [], retired: [] };
+  const named = [...own.console, ...own.retired];
+  const bound = bindingsOf(policy)
+    .filter((binding) => binding.nodeId === nodeId && binding.status !== 'revoked')
+    .map(({ unixUsername }) => unixUsername);
+  const effective = (fleet, held) =>
+    [...fleet.filter((user) => !named.includes(user)), ...held].filter((user) => !bound.includes(user)).sort();
+  return { console: effective(people, own.console), retired: effective(retired, own.retired) };
+};
+
 /**
  * What makes a policy invalid: its schema, the authority, a principal, credential or binding, and against the policy
  * this host applied last (`previous`), a rollback or a revoked key that returns.
@@ -455,6 +507,7 @@ const policyProblems = (policy, { previous } = {}) => {
   if (policy.authority && accounts.includes(`root@${policy.authority.nodeId}`))
     problems.push(`account root@${policy.authority.nodeId} is the authority: no principal binds it`);
   problems.push(...workloadSectionProblems(policy));
+  problems.push(...hostAccountProblems(policy));
   if (previous) {
     if (policy.revision < previous.revision)
       problems.push(`revision ${policy.revision} is older than the applied revision ${previous.revision}`);
@@ -520,6 +573,7 @@ export {
   credentialById,
   credentialsOf,
   grantsOf,
+  hostAccountsOf,
   isActive,
   machineDigestOf,
   policyDigest,

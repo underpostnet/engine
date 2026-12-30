@@ -178,8 +178,6 @@ export default {
       image: 'underpost/engine-cyberia',
       dockerfile: 'src/runtime/engine-cyberia/Dockerfile.staged',
       sources: ['cyberia-deployment', 'cyberia-content'],
-      // The Dockerfile builds the client from the locked sources: a production pod only runs it.
-      client: 'image',
       // TypeDoc of the engine image peaks at 2.4 GB RSS: its container share of a 5 GiB limit holds that and a margin.
       // The server and client archives are under 200 MiB: 4 GiB holds their build layers, archive and SBOM rootfs.
       resources: { engine: { memory: '5g' }, server: { disk: '4g' }, client: { disk: '4g' } },

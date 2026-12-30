@@ -11,14 +11,17 @@ set -euo pipefail
 #
 # Modes:
 #   --control                 Initialize the first kubeadm control plane (default).
-#   --worker                  Join an existing cluster as a worker.
-#   --control-plane-join      Join an existing cluster as another control-plane node.
+#   --prepare                 Prepare the host of a new member: the pinned packages and the host configuration. It
+#                             takes minutes and needs no token, so the token is made after it.
+#   --worker                  Join an existing cluster as a worker, on a prepared host.
+#   --control-plane-join      Join an existing cluster as another control-plane node, on a prepared host.
 #
-# A join reads --join-file=<file>: a root-only file of KEY=VALUE lines the executor writes from one typed
-# `cluster-join` request. Keys: ENDPOINT (the cluster-info endpoint, <host>:<port>), TOKEN, CA_HASH, NODE_NAME,
-# KUBERNETES_VERSION and CRIO_VERSION (the package pins), and for a control-plane join CERTIFICATE_KEY and
-# ADVERTISE_ADDRESS. No command line carries a token. A join never edits /etc/hosts: an endpoint that resolves to a
-# loopback address or does not answer stops it.
+# A preparation and a join read --join-file=<file>: a root-only file of KEY=VALUE lines the executor writes from one
+# typed `cluster-join` request. Keys: KUBERNETES_VERSION and CRIO_VERSION (the package pins), and for a join ENDPOINT
+# (the cluster-info endpoint, <host>:<port>), TOKEN, CA_HASH, NODE_NAME, for a worker TAINT (<key>:NoSchedule, from
+# its join until its commissioning is ready), and for a control-plane join CERTIFICATE_KEY and ADVERTISE_ADDRESS. No
+# command line carries a token. A join never edits /etc/hosts: an endpoint that resolves to a loopback address or does
+# not answer stops it.
 #
 # Options:
 #   --engine-root=<path>      The enrolled engine checkout (default /home/dd/engine).
@@ -34,6 +37,7 @@ CRI_SOCKET="unix:///var/run/crio/crio.sock"
 for arg in "$@"; do
     case $arg in
         --control)                          ROLE="control" ;;
+        --prepare)                          ROLE="prepare" ;;
         --worker)                           ROLE="worker" ;;
         --control-plane-join)               ROLE="control-plane-join" ;;
         --join-file=*)                      JOIN_FILE="${arg#*=}" ;;
@@ -91,10 +95,20 @@ package_problems() {
     done
 }
 
+# resume_membership <endpoint> <node-name>: whether the kubelet state is of this node in this cluster, in the persistent
+# state of an NFS root. A new release of the root keeps that state and needs no second join.
+resume_membership() {
+    [ -f /run/underpost/state.json ] || return 1
+    sudo grep -qE "^[[:space:]]*server: https://${1//./\\.}/?\$" /etc/kubernetes/kubelet.conf || return 1
+    sudo openssl x509 -noout -subject -in /var/lib/kubelet/pki/kubelet-client-current.pem |
+        grep -qE "CN ?= ?system:node:${2//./\\.}\$" || return 1
+    sudo systemctl enable --now kubelet
+}
+
 # cluster_join: one kubeadm join from the join file. A failed join is fatal: the node keeps the state of the failed
 # attempt for inspection, and only an explicit reset removes it.
 cluster_join() {
-    local endpoint token ca_hash node_name api_version config control_plane=''
+    local endpoint token ca_hash node_name api_version config control_plane='' taints=''
     join_file_problems
     endpoint=$(join_value ENDPOINT '[A-Za-z0-9.-]{1,253}:[0-9]{1,5}')
     token=$(join_value TOKEN '[a-z0-9]{6}\.[a-z0-9]{16}')
@@ -104,8 +118,15 @@ cluster_join() {
         control_plane=$(printf '  certificateKey: "%s"\n  localAPIEndpoint:\n    advertiseAddress: "%s"\n' \
             "$(join_value CERTIFICATE_KEY '[0-9a-f]{64}')" \
             "$(join_value ADVERTISE_ADDRESS '[0-9]{1,3}(\.[0-9]{1,3}){3}')")
+    else
+        taints=$(join_value TAINT '[a-z0-9./-]{1,253}:NoSchedule')
+        taints=$(printf '  taints:\n    - key: "%s"\n      effect: "%s"\n' "${taints%:*}" "${taints##*:}")
     fi
     if [ -f /etc/kubernetes/kubelet.conf ]; then
+        if resume_membership "$endpoint" "$node_name"; then
+            log "The node keeps its membership of the cluster at $endpoint as $node_name."
+            return 0
+        fi
         echo "ERROR: this node holds the state of an earlier join: run node bin baremetal --unenroll with its plan first" >&2
         return 1
     fi
@@ -118,6 +139,7 @@ cluster_join() {
     chmod 600 "$config"
     printf 'apiVersion: %s\nkind: JoinConfiguration\ndiscovery:\n  bootstrapToken:\n    apiServerEndpoint: "%s"\n    token: "%s"\n    caCertHashes: ["%s"]\nnodeRegistration:\n  name: "%s"\n  criSocket: "%s"\n' \
         "$api_version" "$endpoint" "$token" "$ca_hash" "$node_name" "$CRI_SOCKET" > "$config"
+    [ -z "$taints" ] || printf '%s\n' "$taints" >> "$config"
     [ -z "$control_plane" ] || printf 'controlPlane:\n%s\n' "$control_plane" >> "$config"
     log "Joining the cluster at $endpoint as $node_name ($ROLE)..."
     if ! sudo kubeadm join --config "$config"; then
@@ -128,6 +150,25 @@ cluster_join() {
     rm -f "$config"
     log "The node joined the cluster."
 }
+
+k3s_problems
+
+# A member installs the package versions of the cluster it joins: the pins of its join file.
+PINS=()
+if [ "$ROLE" != "control" ]; then
+    join_file_problems
+    KUBERNETES_VERSION=$(join_value KUBERNETES_VERSION '1\.[0-9]{1,2}\.[0-9]{1,3}')
+    CRIO_VERSION=$(join_value CRIO_VERSION '1\.[0-9]{1,2}\.[0-9]{1,3}')
+    PINS=("--kubernetes-version=$KUBERNETES_VERSION" "--crio-version=$CRIO_VERSION")
+fi
+
+# A join runs on a prepared host only: nothing slow comes between the token and its use.
+if [ "$ROLE" = "worker" ] || [ "$ROLE" = "control-plane-join" ]; then
+    package_problems "$KUBERNETES_VERSION" "$CRIO_VERSION"
+    cluster_join
+    log "kubeadm ${ROLE} setup complete."
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 0. Base prerequisites.
@@ -193,20 +234,10 @@ for checkout in "$ENGINE_ROOT" "$ENGINE_ROOT/engine-private"; do
 done
 
 cd "$ENGINE_ROOT"
-k3s_problems
-
-# A join installs the package versions of the cluster it joins: the pins of its join file.
-PINS=()
-if [ "$ROLE" != "control" ]; then
-    join_file_problems
-    KUBERNETES_VERSION=$(join_value KUBERNETES_VERSION '1\.[0-9]{1,2}\.[0-9]{1,3}')
-    CRIO_VERSION=$(join_value CRIO_VERSION '1\.[0-9]{1,2}\.[0-9]{1,3}')
-    PINS=("--kubernetes-version=$KUBERNETES_VERSION" "--crio-version=$CRIO_VERSION")
-fi
 
 # Cluster Secret administration is not part of node bring-up: it is a control-plane capability, projected by
 # `cron --setup-start --apply` on the control node.
-npm ci --no-audit --no-fund --no-update-notifier
+bash "$ENGINE_ROOT/packages/underpost-cli/scripts/core-install.sh" "$ENGINE_ROOT"
 
 # ---------------------------------------------------------------------------
 # 3. Host prerequisites (Docker, CRI-O, kubelet/kubeadm/kubectl, ...) via cluster.js
@@ -231,7 +262,6 @@ else
     # The host configuration of cluster.js (SELinux, swap, sysctl, firewall) comes before the join.
     log "Applying host configuration (underpost cluster --config)..."
     node bin cluster --dev --config
-    cluster_join
 fi
 
 log "kubeadm ${ROLE} setup complete."

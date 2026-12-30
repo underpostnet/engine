@@ -71,7 +71,12 @@ describe('generic deployment targets', () => {
         expect(rollout?.baselineReplicas, deployId).toBeGreaterThan(0);
         if (build.strategy === 'prebuilt') continue;
         expect(fs.existsSync(build.dockerfile), `${deployId}: ${build.dockerfile}`).toBe(true);
-        expect(dockerfileProblems(fs.readFileSync(build.dockerfile, 'utf8')), build.dockerfile).toEqual([]);
+        const dockerfile = fs.readFileSync(build.dockerfile, 'utf8');
+        expect(dockerfileProblems(dockerfile), build.dockerfile).toEqual([]);
+        // The image build makes the client of each deployment: a pod only runs the runtime.
+        expect(dockerfile, build.dockerfile).toMatch(
+          /underpost-cli\/bin\/index\.js client \S+ --env production|pwa-builder\.js build /,
+        );
       }
     },
   );

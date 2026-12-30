@@ -225,6 +225,12 @@ hold any number of records, and a record can be a member of more than one group.
 is its fleet role ([ADR 0008](../../underpost/adr/0008-workstation-and-management-plane-node-roles.md)):
 it never makes it a member of a group.
 
+A group is an operational role, not a kind of hardware. The `architecture` of a record, `amd64` or `arm64`, says which
+images its node runs. `workloads` and `releases` run the images that Underpost builds, which have the architecture of the
+control node of the environment. A member of another architecture stays in its group, gets no such image and no such pod,
+and `namespace resolve` names it as skipped. A group with only such members refuses its resources, and so does a record
+that names no architecture ([ADR 0078](../../underpost/adr/0078-a-node-document-names-its-architecture-and-a-group-its-role.md)).
+
 A node record with `"lifecycle": "commissioning"` stays a member of its group, and no resource is placed on it until
 its commissioning reaches `ready`. The other members take its pods. A group with only such members refuses its
 resources.
@@ -238,7 +244,8 @@ node bin namespace nodes assign lab-w2 --group workers --env production --apply 
 node bin namespace nodes unassign lab-w2 --group workers --env production --apply
 ```
 
-Record the Kubernetes node of each record once, after a check against the cluster:
+Record the Kubernetes node of each record once, after a check against the cluster. The command also records the
+architecture of the live node:
 
 ```bash
 node bin namespace nodes identify hp-envy-iso-ram-rocky9 --kubernetes-node hp-envy-iso-ram-rocky9          # preview
@@ -253,7 +260,7 @@ A command resolves the nodes of a resource in this order:
    `--ingress-node` for the Underpost ingress.
 2. The rule of its category: the overrides, else the profile.
 3. The members of its group: `environments.<env>.nodes.groups.<group>`.
-4. The `kubernetesNodeName` of each member.
+4. The `kubernetesNodeName` of each member, and its `architecture` for `workloads` and `releases`.
 
 A group without a member, a missing record, a record without a Kubernetes node, and two records with one
 node each refuse, and the message names the command that fixes it. No command takes the hostname, an
@@ -308,6 +315,54 @@ Underpost provisions no storage for it: a group only places pods.
 A placement that puts every datastore and the platform on one control-plane node makes that node a
 single failure domain, and their pods share its capacity with the Kubernetes control plane. Three MongoDB
 replicas on one node give no node-level high availability.
+
+## Run a deployment in a further cluster
+
+An environment has one cluster. It can name further ones, the K3s clusters of `conf.hypervisor.json`, and the deployments
+that run there ([ADR 0070](../../underpost/adr/0070-an-environment-runs-each-deployment-in-one-of-its-clusters.md)):
+
+```json
+"production": {
+  "clusters": {
+    "production-lxd-k3s": {
+      "deployIds": ["dd-test"],
+      "overrides": { "scheduling": { "platform": { "group": "workers", "mode": "required" } } }
+    }
+  }
+}
+```
+
+- The key is the id of the cluster in `conf.hypervisor.json`, and also its kubeconfig context.
+- `deployIds` is the only place that names the cluster of a deployment. Each other deployment runs in the cluster of the
+  environment.
+- `overrides` changes the rules of the environment for this cluster only.
+- The context, the fingerprint and the nodes have no key here. The group `control` is the server VM, and the group `workers`
+  the agent VMs. A group with no VM refuses its resources, and the message names the command that adds one.
+- A command takes the cluster of the deployments that it names. Two clusters in one command stop it.
+
+Do these steps one time for each cluster, as root on the workstation:
+
+```bash
+node bin baremetal <hypervisor> --cluster-access <control-node>
+node bin wireguard --nodes <control-node> \
+  --cmd 'cluster --k3s --context <cluster-id> --gateway-api --cert-manager --mongodb --replicas 1 --valkey'
+node bin wireguard --sync --config-only
+```
+
+1. The first command gives root of the control node the context of the cluster. Run it again one time each year: K3s renews its
+   certificate.
+2. The second one installs the ingress and the datastores that the deployments need. Root of the control node needs the role
+   `infrastructure-operator`.
+3. The last one publishes the hosts of these deployments on the hub: see [Route resolution](run-the-edge-hub.md#route-resolution).
+
+| In a further cluster | Difference                                                                      |
+| -------------------- | ------------------------------------------------------------------------------- |
+| Release images       | They go to the hypervisor of the VM, which holds the `underpost-import` account |
+| MongoDB, Valkey      | The `local-path` class of the cluster provisions the volume                     |
+| Other datastores     | Not supported                                                                   |
+| Static root          | Each deploy copies it from the control node into the gateway                    |
+| CronJobs             | None. Run `db <deploy-id> --k3s --export` for a backup                          |
+| HTTP/3               | Off: UDP 443 of the hub goes to the default peer                                |
 
 ## The context of a command
 
@@ -376,7 +431,8 @@ cluster_kubectl get deployments -n "$UNDERPOST_NAMESPACE_WORKLOADS"
 ```
 
 `node bin namespace env` prints one line of shell assignments: `UNDERPOST_KUBECONFIG`,
-`UNDERPOST_CONTEXT`, `UNDERPOST_CLUSTER_DOMAIN` and `UNDERPOST_NAMESPACE_<RESOURCE>` for each resource.
+`UNDERPOST_CONTEXT`, `UNDERPOST_CLUSTER_DOMAIN`, `UNDERPOST_CLUSTER_ID` (empty for the cluster of the environment) and
+`UNDERPOST_NAMESPACE_<RESOURCE>` for each resource.
 No deploy script names a namespace or a context.
 
 ## Three placements
@@ -443,7 +499,7 @@ finds an error.
 | `namespace-terminating`    | error    | A placed namespace is being deleted                                |
 | `endpoint-stale`           | error    | See the endpoint states                                            |
 | `endpoint-missing-service` | error    | See the endpoint states                                            |
-| `gateway-stale`            | error    | A Gateway stays where its deployment no longer runs, or is retired |
+| `gateway-stale`            | error    | A Gateway of a deployment that moved, or that is retired, stays    |
 | `gateway-not-programmed`   | error    | The Gateway class does not program a Gateway                       |
 | `listener-conflicted`      | error    | A listener conflicts with a listener of another Gateway            |
 | `listener-unresolved`      | error    | A listener does not resolve its TLS Secret                         |
@@ -475,8 +531,12 @@ A deploy reports the `gateway-stale`, `routing-stale`, `routing-orphaned` and `r
 of its deployment as a warning, with the `node bin ingress reconcile` command that removes them. A stale
 Gateway with the same hosts conflicts with each listener of the new Gateway, and each host answers 404.
 
-Until a deployment of the target is verified, each `run sync` and each release removes that routing: the
-`routing` stage runs the reconcile of the deployment after the promotion, before the `tls` stage.
+A deployment that moves to another cluster of its environment leaves its Gateway in the cluster it left. That
+Gateway is stale when it runs no workload there, and the Gateway of one other deployment has each of its hosts.
+A host that another cluster serves does not count.
+
+Each `run sync` and each release removes that routing: the `routing` stage runs the reconcile of the deployment
+after the promotion, before the `tls` stage. A stage with nothing to change changes nothing.
 
 ## Check the endpoints of a deployment
 

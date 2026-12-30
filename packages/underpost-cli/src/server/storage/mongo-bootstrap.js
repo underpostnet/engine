@@ -12,7 +12,7 @@ import os from 'node:os';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { makeHostDirectory, removeHostPath, shellExec } from '../runtime/process.js';
 import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../ops/cri.js';
-import { ensureContainerStorage } from '../security/container-storage.js';
+import { PROVISIONED_STORAGE_CLASS, ensureContainerStorage } from '../security/container-storage.js';
 import { resolveReplicaCount } from '../runtime/conf.js';
 // Cyclic by construction (index -> cluster -> MongoBootstrap -> index), same as cluster.js.
 // Safe because the binding is only dereferenced inside method bodies, never at module scope.
@@ -102,6 +102,8 @@ const parseDivergentSetIds = (output) => {
 // during a reset, and a member left behind from a larger previous deployment keeps its volume and
 // stale replica-set config, which a later deploy then trips over.
 const MONGODB_ORDINAL_SWEEP = 10;
+/** A VM downloads the image inside this wait, at the download limit of its hypervisor. */
+const PROVISIONED_READY_TIMEOUT_SECONDS = 900;
 
 /**
  * @typedef {Object} MongoBootstrapOptions
@@ -115,6 +117,7 @@ const MONGODB_ORDINAL_SWEEP = 10;
  * @property {string} [clusterType='kind'] - One of 'kind', 'kubeadm', 'k3s'.
  * @property {string} underpostRoot - Path to the underpost root (manifests location).
  * @property {{nodes?:string[], affinity?:Object, tolerations?:Object[]}} [scheduling] - The nodes of every member.
+ * @property {boolean} [provisioned=false] - The cluster provisions the volume of each member: this host is no node of it.
  */
 
 /**
@@ -572,6 +575,38 @@ class MongoBootstrap {
   }
 
   /**
+   * Prepares the host path volume of each member: the storage class, the directories of this host and the volumes.
+   * @param {{namespace: string, replicaCount: number, underpostRoot: string}} params
+   * @memberof MongoBootstrap
+   */
+  static applyHostVolumes({ namespace, replicaCount, underpostRoot }) {
+    // A StorageClass `provisioner` is immutable, so a plain apply fails against a class created
+    // with a different one. Clusters provisioned before the switch to `kubernetes.io/no-provisioner`
+    // carry the dynamic `rancher.io/local-path`; recreate in that case. Deleting the class is safe
+    // — bound PVs and PVCs reference it by name only and are untouched.
+    const storageClassProvisioner = shellExec(
+      `kubectl get storageclass ${MONGODB_STORAGE_CLASS_NAME} -o jsonpath='{.provisioner}' 2>/dev/null || true`,
+      { stdout: true, silent: true, silentOnError: true },
+    ).trim();
+    if (storageClassProvisioner && storageClassProvisioner !== MONGODB_STORAGE_CLASS_PROVISIONER) {
+      logger.warn(
+        `StorageClass ${MONGODB_STORAGE_CLASS_NAME} uses provisioner '${storageClassProvisioner}'; recreating as ` +
+          `'${MONGODB_STORAGE_CLASS_PROVISIONER}' so the static replica PVs bind deterministically.`,
+      );
+      shellExec(`kubectl delete storageclass ${MONGODB_STORAGE_CLASS_NAME} --ignore-not-found`);
+    }
+    shellExec(`kubectl apply -f ${underpostRoot}/manifests/mongodb/storage-class.yaml -n ${namespace}`);
+    // Unconditional, not only on the reset path: an existing cluster's member directories were
+    // created before the mapping existed (or by kubelet's `DirectoryOrCreate`), so they carry the
+    // policy default until this runs. Idempotent, and it never touches the data itself.
+    MongoBootstrap.prepareReplicaDataRoot(replicaCount);
+    // One PV per member, generated from the effective replica count. A static manifest can only
+    // ever describe a fixed number, so any `--replicas` above it leaves the extra members with no
+    // volume to bind and the StatefulSet stalls forever on Pending.
+    MongoBootstrap.applyReplicaVolumes(namespace, replicaCount);
+  }
+
+  /**
    * Full MongoDB replica set initialization.
    *
    * Handles secret creation, PVC/hostPath cleanup on reset, statefulset rollout, pod readiness
@@ -592,7 +627,10 @@ class MongoBootstrap {
       clusterType = 'kind',
       underpostRoot,
       scheduling = {},
+      provisioned = false,
     } = options;
+    if (provisioned && (reset || pullImage))
+      throw new Error('A cluster of VMs takes no --reset-mongodb and no --pull-image: this host is no node of it');
 
     // No upward clamp: an explicit `--replicas 2` must deploy two members, not be silently
     // raised to the default.
@@ -698,32 +736,14 @@ class MongoBootstrap {
       if (isKind) MongoBootstrap.remountKindMongoVolume(kindNodes, effectiveReplicaCount);
     }
 
-    // Apply manifests
-    // A StorageClass `provisioner` is immutable, so a plain apply fails against a class created
-    // with a different one. Clusters provisioned before the switch to `kubernetes.io/no-provisioner`
-    // carry the dynamic `rancher.io/local-path`; recreate in that case. Deleting the class is safe
-    // — bound PVs and PVCs reference it by name only and are untouched.
-    const storageClassProvisioner = shellExec(
-      `kubectl get storageclass ${MONGODB_STORAGE_CLASS_NAME} -o jsonpath='{.provisioner}' 2>/dev/null || true`,
-      { stdout: true, silent: true, silentOnError: true },
-    ).trim();
-    if (storageClassProvisioner && storageClassProvisioner !== MONGODB_STORAGE_CLASS_PROVISIONER) {
-      logger.warn(
-        `StorageClass ${MONGODB_STORAGE_CLASS_NAME} uses provisioner '${storageClassProvisioner}'; recreating as ` +
-          `'${MONGODB_STORAGE_CLASS_PROVISIONER}' so the static replica PVs bind deterministically.`,
-      );
-      shellExec(`kubectl delete storageclass ${MONGODB_STORAGE_CLASS_NAME} --ignore-not-found`);
-    }
-    shellExec(`kubectl apply -f ${underpostRoot}/manifests/mongodb/storage-class.yaml -n ${namespace}`);
-    // Unconditional, not only on the reset path: an existing cluster's member directories were
-    // created before the mapping existed (or by kubelet's `DirectoryOrCreate`), so they carry the
-    // policy default until this runs. Idempotent, and it never touches the data itself.
-    MongoBootstrap.prepareReplicaDataRoot(effectiveReplicaCount);
-    // One PV per member, generated from the effective replica count. A static manifest can only
-    // ever describe a fixed number, so any `--replicas` above it leaves the extra members with no
-    // volume to bind and the StatefulSet stalls forever on Pending.
-    MongoBootstrap.applyReplicaVolumes(namespace, effectiveReplicaCount);
-    Underpost.kubectl.applyScheduled({ path: `${underpostRoot}/manifests/mongodb`, namespace, scheduling });
+    if (!provisioned)
+      MongoBootstrap.applyHostVolumes({ namespace, replicaCount: effectiveReplicaCount, underpostRoot });
+    Underpost.kubectl.applyScheduled({
+      path: `${underpostRoot}/manifests/mongodb`,
+      namespace,
+      scheduling,
+      storageClass: provisioned ? PROVISIONED_STORAGE_CLASS : '',
+    });
     shellExec(
       `kubectl scale statefulset/${MONGODB_STATEFULSET_NAME} --replicas=${effectiveReplicaCount} -n ${namespace}`,
     );
@@ -732,14 +752,15 @@ class MongoBootstrap {
     const failedPods = await Underpost.kubectl.waitForPodsReady({
       namespace,
       podNames: Array.from({ length: effectiveReplicaCount }, (_, i) => `${MONGODB_STATEFULSET_NAME}-${i}`),
+      ...(provisioned ? { readyTimeoutSeconds: PROVISIONED_READY_TIMEOUT_SECONDS } : {}),
     });
     if (failedPods.length > 0) {
       // Surface the volume topology before failing: a stalled rollout is far more often a binding
       // problem than a MongoDB one, and the mapping names it immediately.
       MongoBootstrap.reportReplicaVolumeBindings(namespace, effectiveReplicaCount);
       throw new Error(
-        `MongoDB replica pods did not reach Running state in time: ${failedPods.join(', ')}. ` +
-          `Ensure podManagementPolicy is set to OrderedReady in statefulset.yaml.`,
+        `these MongoDB pods are not ready in time: ${failedPods.join(', ')}. Read their state with cluster --list-pods, ` +
+          'then run the same command again: it keeps the data',
       );
     }
 
