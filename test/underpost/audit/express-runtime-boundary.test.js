@@ -27,7 +27,7 @@ const COMPUTED_IMPORTS = {
 };
 
 /** Core, the Builder, the runtime package by path, and the other product runtimes. */
-const FORBIDDEN = /^(?:bin\/|src\/index\.js$|src\/cli\/|src\/server\/|packages\/|src\/projects\/lampp\/)/;
+const FORBIDDEN = /^(?:bin\/|src\/index\.js$|src\/cli\/|src\/server\/|packages\/|src\/projects\/static\/)/;
 
 /** An API whose name starts with a product id belongs to that product. */
 const PRODUCTS = fs.readdirSync(nodePath.join(ROOT, 'src/projects'));

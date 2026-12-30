@@ -1,5 +1,5 @@
 // The namespace audit and repair of a cluster whose deployments moved, through the TLS and ingress domains: the
-// observed LAMPP migration, where the TLS Secrets reached their namespace without a Certificate to renew them, the
+// observed dd-static migration, where the TLS Secrets reached their namespace without a Certificate to renew them, the
 // preparation of the TLS of a migration unit, and a deployment recreated outside a plan that left its routing behind.
 // The shell harness answers each kubectl call, every file lives in a scratch checkout, and the certificates are
 // generated for the run: no real cluster is reached.
@@ -36,8 +36,8 @@ const CRDS = [
   'clusterissuers.cert-manager.io',
   'clienttrafficpolicies.gateway.envoyproxy.io',
 ];
-const LAMPP = owned('dd-lampp-production');
-const LAMPP_HOSTS = [
+const STATIC = owned('dd-static-production');
+const STATIC_HOSTS = [
   'www.giancarlobertini.test',
   'giancarlobertini.test',
   'www.ayleenbertini.test',
@@ -59,7 +59,7 @@ let harness;
 let pairs;
 
 beforeAll(() => {
-  pairs = Object.fromEntries([...LAMPP_HOSTS, ...CYBERIA_HOSTS, 'core.test'].map((host) => [host, tlsPair([host])]));
+  pairs = Object.fromEntries([...STATIC_HOSTS, ...CYBERIA_HOSTS, 'core.test'].map((host) => [host, tlsPair([host])]));
   pairs.other = tlsPair(['other.test']);
 });
 
@@ -116,28 +116,32 @@ const secretsOf = (entries) => ({
 const ids = (items) => items.map(({ kind, metadata }) => `${kind}/${metadata.namespace}/${metadata.name}`).sort();
 const changes = () => harness.calls.filter((call) => / (apply|delete|patch|scale) /.test(call));
 
-describe('the LAMPP migration', () => {
+describe('the dd-static migration', () => {
   /**
-   * After the move of dd-lampp to underpost-workloads: its workload, Services, claim and labeled Gateway run there, and
+   * After the move of dd-static to underpost-workloads: its workload, Services, claim and labeled Gateway run there, and
    * its four TLS Secrets were copied there, but no Certificate renews them. dd-core runs in default with its own TLS.
    */
   const migrated = (state = {}) => {
-    configure('recommended', { 'dd-lampp': LAMPP_HOSTS, 'dd-core': ['core.test'] });
+    configure('recommended', { 'dd-static': STATIC_HOSTS, 'dd-core': ['core.test'] });
     harness = kubeCluster({
       contexts: 'underpost-production\n',
       namespaces: [namespaceItem('default'), namespaceItem(WORKLOADS, { owned: true })],
       crds: CRDS,
       controllers: [
-        deployment('dd-lampp-production-green', WORKLOADS, 'dd-lampp-production'),
+        deployment('dd-static-production-green', WORKLOADS, 'dd-static-production'),
         deployment('dd-core-production-blue', 'default', 'dd-core-production'),
       ],
       services: [
-        serviceItem('dd-lampp-production-traffic-service', WORKLOADS, { app: 'dd-lampp-production-green' }),
+        serviceItem('dd-static-production-traffic-service', WORKLOADS, { app: 'dd-static-production-green' }),
         serviceItem('dd-core-production-traffic-service', 'default', { app: 'dd-core-production-blue' }),
       ],
-      claims: [claimItem('pvc-wp-dd-lampp-production-green', WORKLOADS, 'pv-wp-dd-lampp-production-green')],
+      claims: [claimItem('pvc-wp-dd-static-production-green', WORKLOADS, 'pv-wp-dd-static-production-green')],
       gateways: [
-        gatewayItem('dd-lampp-production', WORKLOADS, { hosts: LAMPP_HOSTS, certificates: LAMPP_HOSTS, labels: LAMPP }),
+        gatewayItem('dd-static-production', WORKLOADS, {
+          hosts: STATIC_HOSTS,
+          certificates: STATIC_HOSTS,
+          labels: STATIC,
+        }),
         gatewayItem('dd-core-production', 'default', {
           hosts: ['core.test'],
           certificates: ['core.test'],
@@ -146,7 +150,7 @@ describe('the LAMPP migration', () => {
       ],
       issuers: [issuerItem('letsencrypt-prod', { parentRefs: ['default/dd-core-production'] })],
       certificates: [certificateItem('core.test', 'default', { status: { Ready: ['True'] } })],
-      ...secretsOf([...LAMPP_HOSTS.map((host) => [WORKLOADS, host]), ['default', 'core.test']]),
+      ...secretsOf([...STATIC_HOSTS.map((host) => [WORKLOADS, host]), ['default', 'core.test']]),
       ...state,
     });
   };
@@ -156,7 +160,7 @@ describe('the LAMPP migration', () => {
     const { findings } = await Underpost.namespace.audit();
     const tls = findings.filter(({ code }) => /^(tls|issuer|certificate)-/.test(code));
     expect(tls.map(({ severity, code }) => `${severity} ${code}`)).toEqual([
-      ...LAMPP_HOSTS.map(() => 'error tls-unrenewed'),
+      ...STATIC_HOSTS.map(() => 'error tls-unrenewed'),
       'error issuer-gateway-missing',
     ]);
     expect(tls[0].message).toBe(
@@ -170,18 +174,18 @@ describe('the LAMPP migration', () => {
     const preview = await Underpost.namespace.repair();
     expect(
       preview.plan.map(({ domain, action, object }) => `${domain} ${action}${object ? ` ${object}` : ''}`),
-    ).toEqual(['tls issuer', ...LAMPP_HOSTS.map((host) => `tls certify Certificate/${WORKLOADS}/${host}`)]);
+    ).toEqual(['tls issuer', ...STATIC_HOSTS.map((host) => `tls certify Certificate/${WORKLOADS}/${host}`)]);
     expect(changes().every((call) => call.includes('--dry-run=server'))).toBe(true);
 
     const { applied, unchanged } = await Underpost.namespace.repair({ apply: true });
     expect({ applied, unchanged }).toEqual({ applied: true, unchanged: [] });
     harness.settle();
-    for (const host of LAMPP_HOSTS) {
+    for (const host of STATIC_HOSTS) {
       const certificate = harness.state.certificates.find(
         ({ metadata }) => metadata.namespace === WORKLOADS && metadata.name === host,
       );
       expect(certificate.spec).toMatchObject({ secretName: host, dnsNames: [host] });
-      expect(certificate.metadata.labels).toEqual(LAMPP);
+      expect(certificate.metadata.labels).toEqual(STATIC);
       expect(certificate.status.conditions.find(({ type }) => type === 'Ready').status).toBe('True');
       // The Secret the Gateway reads is the one the migration copied: never written again.
       expect(harness.state.secretObjects[`${WORKLOADS}/${host}`].data).toEqual(pairs[host].data);
@@ -189,14 +193,14 @@ describe('the LAMPP migration', () => {
     const refs = harness.state.issuers[0].spec.acme.solvers[0].http01.gatewayHTTPRoute.parentRefs;
     expect(refs.map(({ namespace, name }) => `${namespace}/${name}`)).toEqual([
       'default/dd-core-production',
-      `${WORKLOADS}/dd-lampp-production`,
+      `${WORKLOADS}/dd-static-production`,
     ]);
     // The active Gateway resolves each certificate reference, and no workload, Service, claim or volume changed.
     const after = await Underpost.namespace.observe();
     const gateway = after.routing.gateways.find(({ namespace }) => namespace === WORKLOADS);
     expect(
       gateway.listeners.filter(({ protocol }) => protocol === 'HTTPS').map(({ certificates }) => certificates),
-    ).toEqual(LAMPP_HOSTS.map((host) => [`${WORKLOADS}/${host}`]));
+    ).toEqual(STATIC_HOSTS.map((host) => [`${WORKLOADS}/${host}`]));
     expect(harness.calls.some((call) => / delete /.test(call))).toBe(false);
     expect(harness.state.controllers.length).toBe(2);
     expect(harness.state.services.length).toBe(2);
@@ -216,26 +220,26 @@ describe('the LAMPP migration', () => {
 
   it('prepares the TLS of a destination before a unit deletes its source, and verifies each Certificate', async () => {
     migrated({
-      controllers: [deployment('dd-lampp-production-green', 'default', 'dd-lampp-production')],
-      certificates: LAMPP_HOSTS.slice(0, 3).map((host) =>
+      controllers: [deployment('dd-static-production-green', 'default', 'dd-static-production')],
+      certificates: STATIC_HOSTS.slice(0, 3).map((host) =>
         certificateItem(host, 'default', { status: { Ready: ['True'] } }),
       ),
       ...secretsOf([
-        ...LAMPP_HOSTS.slice(0, 3).map((host) => ['default', host]),
+        ...STATIC_HOSTS.slice(0, 3).map((host) => ['default', host]),
         ['default', 'ayleenbertini.test', pairs.other],
       ]),
     });
     const observation = await Underpost.namespace.observe();
     const kubectl = kubectlFactory('underpost-production');
-    const done = await Underpost.tls.prepare({ kubectl, observation, hosts: LAMPP_HOSTS, to: WORKLOADS });
+    const done = await Underpost.tls.prepare({ kubectl, observation, hosts: STATIC_HOSTS, to: WORKLOADS });
     // A Secret that does not name its host is not copied: its host waits for its Gateway to issue a new one.
     expect(done).toEqual([
-      ...LAMPP_HOSTS.slice(0, 3).map((host) => `copy Secret/default/${host} into ${WORKLOADS}`),
-      ...LAMPP_HOSTS.slice(0, 3).map((host) => `apply Certificate/${WORKLOADS}/${host}`),
+      ...STATIC_HOSTS.slice(0, 3).map((host) => `copy Secret/default/${host} into ${WORKLOADS}`),
+      ...STATIC_HOSTS.slice(0, 3).map((host) => `apply Certificate/${WORKLOADS}/${host}`),
     ]);
     harness.settle();
     expect(ids(harness.state.certificates).filter((id) => id.includes(WORKLOADS))).toEqual(
-      LAMPP_HOSTS.slice(0, 3)
+      STATIC_HOSTS.slice(0, 3)
         .map((host) => `Certificate/${WORKLOADS}/${host}`)
         .sort(),
     );
@@ -244,10 +248,10 @@ describe('the LAMPP migration', () => {
   });
 
   it('stops a preparation that places a Secret without the Certificate that renews it', async () => {
-    migrated({ certificates: [], ...secretsOf(LAMPP_HOSTS.map((host) => ['default', host])) });
+    migrated({ certificates: [], ...secretsOf(STATIC_HOSTS.map((host) => ['default', host])) });
     let applies = 0;
     harness.route({
-      match: (call) => / apply -f -$/.test(call) && ++applies > LAMPP_HOSTS.length,
+      match: (call) => / apply -f -$/.test(call) && ++applies > STATIC_HOSTS.length,
       code: 1,
       stderr: 'denied',
     });
@@ -256,7 +260,7 @@ describe('the LAMPP migration', () => {
       Underpost.tls.prepare({
         kubectl: kubectlFactory('underpost-production'),
         observation,
-        hosts: LAMPP_HOSTS,
+        hosts: STATIC_HOSTS,
         to: WORKLOADS,
       }),
     ).rejects.toThrow();
@@ -267,14 +271,14 @@ describe('the LAMPP migration', () => {
 describe('a deployment recreated outside a plan', () => {
   /**
    * dd-cyberia runs in underpost-workloads and left its labeled Gateway, routes, a policy, Certificates and TLS
-   * Secrets in default; dd-test left unlabeled routes and a policy that name its Gateway, which is gone there; dd-lampp
+   * Secrets in default; dd-test left unlabeled routes and a policy that name its Gateway, which is gone there; dd-static
    * left an unlabeled Gateway that serves a host its labeled one does not.
    */
   const recreated = () => {
     configure('legacy', {
       'dd-cyberia': CYBERIA_HOSTS,
       'dd-core': ['core.test'],
-      'dd-lampp': ['lampp.test'],
+      'dd-static': ['static.test'],
       'dd-test': ['test.test', 'www.test.test'],
     });
     harness = kubeCluster({
@@ -284,7 +288,7 @@ describe('a deployment recreated outside a plan', () => {
       controllers: [
         deployment('dd-cyberia-production-green', WORKLOADS, 'dd-cyberia-production'),
         deployment('dd-core-production-blue', 'default', 'dd-core-production'),
-        deployment('dd-lampp-production-blue', WORKLOADS, 'dd-lampp-production'),
+        deployment('dd-static-production-blue', WORKLOADS, 'dd-static-production'),
         deployment('dd-test-production-blue', WORKLOADS, 'dd-test-production'),
       ],
       gateways: [
@@ -304,11 +308,11 @@ describe('a deployment recreated outside a plan', () => {
           certificates: ['core.test'],
           labels: owned('dd-core-production'),
         }),
-        gatewayItem('dd-lampp-production', 'default', { hosts: ['lampp.test', 'old.lampp.test'] }),
-        gatewayItem('dd-lampp-production', WORKLOADS, {
-          hosts: ['lampp.test'],
-          certificates: ['lampp.test'],
-          labels: owned('dd-lampp-production'),
+        gatewayItem('dd-static-production', 'default', { hosts: ['static.test', 'old.static.test'] }),
+        gatewayItem('dd-static-production', WORKLOADS, {
+          hosts: ['static.test'],
+          certificates: ['static.test'],
+          labels: owned('dd-static-production'),
         }),
         gatewayItem('dd-test-production', WORKLOADS, {
           hosts: ['test.test', 'www.test.test'],
@@ -339,7 +343,7 @@ describe('a deployment recreated outside a plan', () => {
           parentRefs: [
             'default/dd-core-production',
             `${WORKLOADS}/dd-cyberia-production`,
-            `${WORKLOADS}/dd-lampp-production`,
+            `${WORKLOADS}/dd-static-production`,
             `${WORKLOADS}/dd-test-production`,
           ],
         }),
@@ -399,7 +403,7 @@ describe('a deployment recreated outside a plan', () => {
       `tls certify Certificate/${WORKLOADS}/cyberia.test`,
       `tls certify Certificate/${WORKLOADS}/www.cyberia.test`,
       `tls certify Certificate/${WORKLOADS}/shop.cyberia.test`,
-      `tls certify Certificate/${WORKLOADS}/lampp.test`,
+      `tls certify Certificate/${WORKLOADS}/static.test`,
       `tls certify Certificate/${WORKLOADS}/test.test`,
       `tls certify Certificate/${WORKLOADS}/www.test.test`,
       'tls retire Certificate/default/cyberia.test',
@@ -414,9 +418,9 @@ describe('a deployment recreated outside a plan', () => {
     ]);
     expect(ids(harness.state.gateways)).toEqual([
       'Gateway/default/dd-core-production',
-      'Gateway/default/dd-lampp-production',
+      'Gateway/default/dd-static-production',
       `Gateway/${WORKLOADS}/dd-cyberia-production`,
-      `Gateway/${WORKLOADS}/dd-lampp-production`,
+      `Gateway/${WORKLOADS}/dd-static-production`,
       `Gateway/${WORKLOADS}/dd-test-production`,
     ]);
     const shared = harness.state.routes.find(({ metadata }) => metadata.name === 'shared.test');
@@ -430,7 +434,7 @@ describe('a deployment recreated outside a plan', () => {
           'www.cyberia.test',
           'services.cyberia.test',
           'shop.cyberia.test',
-          'lampp.test',
+          'static.test',
           'test.test',
           'www.test.test',
         ].map((host) => `Certificate/${WORKLOADS}/${host}`),
@@ -447,7 +451,7 @@ describe('a deployment recreated outside a plan', () => {
     expect(named('HTTPRoute/default/grafana attaches to no live Gateway')).toBe(true);
     expect(named('ClientTrafficPolicy/default/manual attaches to no live Gateway')).toBe(true);
     expect(named('HTTPRoute/default/foreign.test attaches to no live Gateway')).toBe(true);
-    expect(named('Gateway/default/dd-lampp-production has no Underpost ownership label')).toBe(true);
+    expect(named('Gateway/default/dd-static-production has no Underpost ownership label')).toBe(true);
     expect(harness.state.controllers.length).toBe(4);
   });
 

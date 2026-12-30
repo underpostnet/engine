@@ -5,7 +5,7 @@
  * parse their arguments and delegate to the Git runtime ({@link module:packages/underpost-cli/src/server/git/git.js}) and
  * the commit conventions ({@link module:packages/underpost-cli/src/server/release/commit-message.js}); they work on any
  * repository. The domain names the repositories of a deployment, pairs the engine with its private
- * configuration, scaffolds projects and provisions repository-backed site roots.
+ * configuration and scaffolds projects.
  * @module packages/underpost-cli/src/cli/repository.js
  * @namespace UnderpostRepository
  */
@@ -25,7 +25,6 @@ import {
   confManifestPath,
   readConfInstances,
 } from '../server/runtime/conf.js';
-import { readConfJson } from '@underpostnet/runtime/config';
 import {
   confDraftFactory,
   deployConfFolder,
@@ -43,8 +42,6 @@ import {
   repositoryName,
 } from '@underpostnet/runtime/repository';
 import {
-  githubCredential,
-  repositoryIdentityFactory,
   gitIdentity,
   initLocalRepo,
   cloneRepository,
@@ -724,8 +721,8 @@ class UnderpostRepository {
     /**
      * Reduces any deploy-scoped reference to the conf id its repositories share.
      *
-     * Single source of that parsing: deploy ids (`dd-lampp`), source repos (`engine-lampp`,
-     * `engine-lampp-private`) and configuration repos (`engine-lampp-config-private`) all name
+     * Single source of that parsing: deploy ids (`dd-static`), source repos (`engine-static`,
+     * `engine-static-private`) and configuration repos (`engine-static-config-private`) all name
      * the same deployment, and the monorepo (`engine` / `engine-private`) names none.
      * @param {string} reference - Deploy id, repository name, `owner/repo` slug, or clone URL.
      * @returns {string} Conf id, or `''` for the monorepo.
@@ -827,8 +824,8 @@ class UnderpostRepository {
      * itself and `edge --sync` composing the same pull for a fleet — and a node whose engine
      * and conf came from two different resolutions reads a conf that does not describe it.
      * The private repository is derived from the conf id the two share and takes the engine's
-     * owner, so naming only the source can never split the pair: `underpostnet/engine-lampp-private`
-     * pairs with `underpostnet/engine-lampp-config-private`, as does `underpostnet/engine-lampp`.
+     * owner, so naming only the source can never split the pair: `underpostnet/engine-static-private`
+     * pairs with `underpostnet/engine-static-config-private`, as does `underpostnet/engine-static`.
      * Naming `enginePrivate` overrides that derivation with its own `owner/repo` or clone URL.
      * @param {object} [options] - Pair options.
      * @param {string} [options.engine] - Engine source, as `owner/repo` or a clone URL.
@@ -889,176 +886,6 @@ class UnderpostRepository {
      * @memberof UnderpostRepository
      */
     initLocalRepo,
-
-    /**
-     * Resolves the in-pod site-root directory where a conf route's repository lives.
-     *
-     * General-purpose resolution, independent of any single runtime:
-     *   1. An explicit `directory` (the conf-declared document root) always wins.
-     *   2. Otherwise the runtime's base directory is used (e.g. `wp` → `/opt/lampp/htdocs/wp/<host>`).
-     *   3. A subdirectory route (e.g. `/wp`) appends `<subDir>` to the resolved root.
-     *
-     * This mirrors {@link WpService.createApp}'s `vhostDir`/`wpDir` layout so backups target the
-     * exact directory provisioning created, including subdirectory installs and custom directories.
-     *
-     * @param {object} opts
-     * @param {string} opts.runtime - The runtime identifier (e.g. 'wp').
-     * @param {string} opts.host - The virtual-host name.
-     * @param {string} [opts.routePath='/'] - The conf route path the repository is mounted under.
-     * @param {string} [opts.directory] - Explicit document root from conf; overrides the runtime base.
-     * @returns {string|null} Absolute path inside the pod, or null when neither a directory nor a
-     *   known runtime base resolves.
-     * @memberof UnderpostRepository
-     */
-    runtimeSiteRoot({ runtime, host, routePath = '/', directory } = {}) {
-      const runtimeBase = {
-        wp: `/opt/lampp/htdocs/wp/${host}`,
-      };
-      const vhostDir = directory || runtimeBase[runtime];
-      if (!vhostDir) return null;
-      const subDir = routePath && routePath !== '/' ? routePath.replace(/^\/+/, '').replace(/\/+$/, '') : '';
-      return subDir ? `${vhostDir}/${subDir}` : vhostDir;
-    },
-
-    /**
-     * Probes a running pod for the first candidate directory that is a git repository
-     * (i.e. contains a `.git` entry). Used to locate a site root before backing it up so a
-     * missing/unprovisioned directory is detected up-front instead of producing an opaque
-     * shell `exit 1` from a failed `cd`.
-     *
-     * @param {object}   opts
-     * @param {string}   opts.podName   - Target pod name.
-     * @param {string}   opts.namespace - Kubernetes namespace.
-     * @param {string[]} opts.candidates - Absolute paths to probe, most-specific first.
-     * @returns {string|null} The first candidate that is a git repo, or null if none match.
-     * @memberof UnderpostRepository
-     */
-    podRepoDir({ podName, namespace, candidates }) {
-      const probe = candidates.map((dir) => `if [ -d '${dir}/.git' ]; then echo '${dir}'; exit 0; fi`).join('; ');
-      let out = '';
-      try {
-        out = Underpost.kubectl.exec({ podName, namespace, command: `${probe}; echo ''` }) || '';
-      } catch (err) {
-        logger.warn(`podRepoDir: probe failed in pod ${podName}`, err.message);
-        return null;
-      }
-      return (
-        out
-          .split('\n')
-          .map((line) => line.trim())
-          .find(Boolean) || null
-      );
-    },
-
-    /**
-     * The site roots of a deployment's repository entries in its live pod: one per
-     * `server[host][path]` entry with a `repository`, where that pod holds a git repository.
-     * An entry without a site-root mapping or without a provisioned repository is skipped.
-     *
-     * @param {object} opts
-     * @param {string}  opts.deployId - Deployment ID.
-     * @param {string}  [opts.namespace='default'] - Kubernetes namespace.
-     * @param {string}  [opts.env='production'] - Deployment environment.
-     * @returns {Array<{host:string, path:string, runtime:string, repository:string, podName:string, siteRoot:string}>}
-     * @memberof UnderpostRepository
-     */
-    podSiteRoots({ deployId, namespace = 'default', env = 'production' }) {
-      const confServer = readConfJson(deployId, 'server', { resolve: true });
-      const entries = Object.entries(confServer).flatMap(([host, paths]) =>
-        Object.entries(paths)
-          .filter(([, entry]) => entry.repository)
-          .map(([routePath, entry]) => ({ host, routePath, entry })),
-      );
-      if (!entries.length) return [];
-
-      // The active blue/green colour names the pod that serves the site.
-      const traffic = Underpost.deploy.getCurrentTraffic(deployId, { namespace, env });
-      if (!traffic) {
-        logger.warn(`podSiteRoots: could not resolve current traffic for ${deployId} — skipping`);
-        return [];
-      }
-      const pods = Underpost.kubectl.get(`${deployId}-${env}-${traffic}`, 'pods', namespace);
-      const runningPod = pods.find((p) => p.STATUS === 'Running');
-      if (!runningPod) {
-        logger.warn(`podSiteRoots: no running ${traffic} pod found for ${deployId} in namespace ${namespace}`);
-        return [];
-      }
-      const podName = runningPod.NAME;
-
-      const roots = [];
-      for (const { host, routePath, entry } of entries) {
-        const siteRootArgs = { runtime: entry.runtime, host, directory: entry.directory };
-        const repoRoot = Underpost.repo.runtimeSiteRoot({ ...siteRootArgs, routePath });
-        if (!repoRoot) {
-          logger.warn(`podSiteRoots: no site-root mapping for runtime '${entry.runtime}' (${host})`);
-          continue;
-        }
-        // The vhost directory (root route) covers conf/path drift.
-        const vhostRoot = Underpost.repo.runtimeSiteRoot({ ...siteRootArgs, routePath: '/' });
-        const candidates = [...new Set([repoRoot, vhostRoot].filter(Boolean))];
-        const siteRoot = Underpost.repo.podRepoDir({ podName, namespace, candidates });
-        if (!siteRoot) {
-          logger.warn(
-            `podSiteRoots: no git repository found in pod ${podName} for ${host} (checked ${candidates.join(
-              ', ',
-            )}) — site may not be provisioned yet; skipping`,
-          );
-          continue;
-        }
-        roots.push({ host, path: routePath, runtime: entry.runtime, repository: entry.repository, podName, siteRoot });
-      }
-      return roots;
-    },
-
-    /**
-     * Pushes the site repositories of a deployment from its live pod: `git commit` and `git push`
-     * inside the pod via `kubectl exec`, before a redeploy replaces the pod. This is the source
-     * workflow of a site repository; data backups go to the object store.
-     *
-     * GITHUB_TOKEN and GITHUB_USERNAME are injected as ephemeral environment variables in the exec
-     * command — never persisted to the pod filesystem.
-     *
-     * @param {object} opts
-     * @param {string}  opts.deployId   - Deployment ID (used to read conf.server.json and find pods).
-     * @param {string}  [opts.namespace='default'] - Kubernetes namespace.
-     * @param {string}  [opts.env='production'] - Deployment environment.
-     * @returns {void}
-     * @memberof UnderpostRepository
-     */
-    backupPodRepositories({ deployId, namespace = 'default', env = 'production' }) {
-      const githubToken = githubCredential()?.token ?? '';
-      const githubUsername = repositoryIdentityFactory().owner;
-
-      if (!githubToken) {
-        logger.warn('backupPodRepositories: no GitHub credential — git push will fail');
-      }
-
-      for (const { host, runtime, repository, podName, siteRoot } of Underpost.repo.podSiteRoots({
-        deployId,
-        namespace,
-        env,
-      })) {
-        const repoName = repository.split('/').pop().split('.')[0];
-
-        // Secrets are injected as env vars in the exec, never written to the filesystem.
-        const backupScript = [
-          `export GITHUB_TOKEN='${githubToken.replace(/'/g, "'\\''")}'`,
-          `export GITHUB_USERNAME='${githubUsername.replace(/'/g, "'\\''")}'`,
-          `git config --global --add safe.directory '${siteRoot}' 2>/dev/null || true`,
-          `cd '${siteRoot}' && git add -A && git commit -m "backup $(date -u +%Y-%m-%dT%H:%M:%SZ)" || true`,
-          `cd '${siteRoot}' && underpost push . ${githubUsername}/${repoName}`,
-          `cd /home/dd/engine && node bin host clean --force`,
-        ].join(' && ');
-
-        try {
-          logger.info(`backupPodRepositories: backing up ${host} (${runtime}) in pod ${podName}`);
-          Underpost.kubectl.exec({ podName, namespace, command: backupScript });
-          logger.info(`backupPodRepositories: git push done for ${host}`);
-        } catch (err) {
-          logger.error(`backupPodRepositories: backup failed for ${host}`, err.message);
-        }
-      }
-    },
 
     /**
      * Clones the deploy-specific private repository into `./engine-private`

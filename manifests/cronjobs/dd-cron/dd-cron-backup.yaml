@@ -42,7 +42,7 @@ spec:
                 - -c
                 - >
                   cd /home/dd/engine &&
-                  node bin cron dd-cyberia,dd-core,dd-prototype,dd-lampp,dd-test backup --kubeadm 
+                  node bin cron dd-cyberia,dd-core,dd-prototype,dd-test backup --kubeadm 
               # Explicit, so the environment the pod runs is the one this manifest resolved:
               # a container env entry wins over envFrom, whatever the projected Secret carries.
               env:

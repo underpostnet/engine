@@ -7,12 +7,12 @@ metadata:
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       namespace: underpost-workloads
   hostnames:
     - www.giancarlobertini.com
@@ -28,7 +28,7 @@ spec:
               - name: Alt-Svc
                 value: 'h3=":443"; ma=86400'
       backendRefs:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4033
           weight: 100
 
@@ -40,12 +40,12 @@ metadata:
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       namespace: underpost-workloads
   hostnames:
     - giancarlobertini.com
@@ -61,7 +61,7 @@ spec:
               - name: Alt-Svc
                 value: 'h3=":443"; ma=86400'
       backendRefs:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4034
           weight: 100
 
@@ -73,12 +73,12 @@ metadata:
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       namespace: underpost-workloads
   hostnames:
     - www.ayleenbertini.com
@@ -94,7 +94,7 @@ spec:
               - name: Alt-Svc
                 value: 'h3=":443"; ma=86400'
       backendRefs:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4035
           weight: 100
 
@@ -106,12 +106,12 @@ metadata:
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       namespace: underpost-workloads
   hostnames:
     - ayleenbertini.com
@@ -127,6 +127,6 @@ spec:
               - name: Alt-Svc
                 value: 'h3=":443"; ma=86400'
       backendRefs:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4036
           weight: 100

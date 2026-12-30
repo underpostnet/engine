@@ -226,17 +226,17 @@ describe('generated deploy package manifests', () => {
 
   it('builds the catalog-exact manifest of a product runtime: its own dependencies and entry point', () => {
     const manifest = buildDeployPackageJson({
-      deployId: 'dd-lampp',
+      deployId: 'dd-shop',
       enginePackageJson,
-      catalog: { runtime: 'lampp', entryPoints: ['src/projects/lampp/runtime/server.js'] },
+      catalog: { runtime: 'shop', entryPoints: ['src/projects/shop/runtime/server.js'] },
       dependencies: { winston: '^3.19.0' },
     });
     expect(manifest.dependencies).to.deep.equal({ winston: '^3.19.0' });
-    expect(manifest.scripts.start).to.equal('node src/projects/lampp/runtime/server.js');
+    expect(manifest.scripts.start).to.equal('node src/projects/shop/runtime/server.js');
     // Without the exact dependencies the generator keeps the engine start.
     expect(
-      buildDeployPackageJson({ deployId: 'dd-lampp', enginePackageJson, catalog: { runtime: 'lampp' } }).scripts.start,
-    ).to.equal('node --max-old-space-size=8192 src/runtime/express/server.js dd-lampp');
+      buildDeployPackageJson({ deployId: 'dd-shop', enginePackageJson, catalog: { runtime: 'shop' } }).scripts.start,
+    ).to.equal('node --max-old-space-size=8192 src/runtime/express/server.js dd-shop');
   });
 
   it('keeps a start script the deploy already declared', () => {

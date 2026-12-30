@@ -44,19 +44,22 @@ const inputsFactory = (overrides = {}) => ({
   privateConf: { revision: 'b'.repeat(40) },
   deploys: [
     {
-      deployId: 'dd-lampp',
-      runtime: 'lampp',
+      deployId: 'dd-static',
+      runtime: 'static',
       buildTargets: ['runtime-image'],
-      engineSource: { public: 'underpostnet/engine-lampp', private: 'underpostnet/engine-lampp-private' },
+      engineSource: { public: 'underpostnet/engine-static', private: 'underpostnet/engine-static-private' },
       plan: { complete: true, counts: { direct: 6 }, undeclared: [], unresolved: {}, dependencies: { winston: '^3' } },
       image: {
-        name: 'underpost-lampp',
-        directory: 'src/projects/lampp/image',
-        dockerfile: 'src/projects/lampp/image/Dockerfile',
+        name: 'underpost-static',
+        directory: 'src/projects/static/image',
+        dockerfile: 'src/projects/static/image/Dockerfile',
         lock: 'c'.repeat(64),
         lockMatchesPlan: true,
       },
-      manifest: { path: 'engine-private/conf/dd-lampp/package.json', diff: manifestDiffFactory({ winston: '^3' }, {}) },
+      manifest: {
+        path: 'engine-private/conf/dd-static/package.json',
+        diff: manifestDiffFactory({ winston: '^3' }, {}),
+      },
       releaseRepositories: [],
     },
   ],
@@ -104,7 +107,7 @@ describe('template-deploy lifecycle', () => {
     expect(plan.sources[0].channelRepository).to.equal('underpostnet/cyberia-server-private');
     expect(plan.packages[0]).to.deep.include({ channelRepository: 'underpostnet/underpost-private', workspace: false });
     expect(plan.deploys[0].engineSource).to.deep.equal({
-      repository: 'underpostnet/engine-lampp-private',
+      repository: 'underpostnet/engine-static-private',
       builtFrom: REVISION,
     });
     expect(plan.blocked).to.deep.equal([]);
@@ -163,12 +166,12 @@ describe('template-deploy lifecycle', () => {
     inputs.deploys[0].plan.complete = false;
     inputs.deploys[0].image.lockMatchesPlan = false;
     expect(lifecyclePlanFactory({ inputs, channel: 'public', environment: 'development' }).blocked).to.deep.equal([
-      'dd-lampp: the dependency plan is not complete',
-      'dd-lampp: the image lockfile does not match the plan (run underpost package --lock)',
+      'dd-static: the dependency plan is not complete',
+      'dd-static: the image lockfile does not match the plan (run underpost package --lock)',
     ]);
     inputs.deploys[0].image.lock = '';
     expect(lifecyclePlanFactory({ inputs, channel: 'public', environment: 'development' }).blocked).to.include(
-      'dd-lampp: no image lockfile (run underpost package dd-lampp --lock)',
+      'dd-static: no image lockfile (run underpost package dd-static --lock)',
     );
   });
 
@@ -460,17 +463,17 @@ describe('template-deploy lifecycle', () => {
             'release-manifest': { state: 'succeeded', sha256: 'e'.repeat(64), complete: true },
             images: {
               state: 'succeeded',
-              images: { 'dd-lampp': { tag: 'localhost/dd-lampp:x', digest: 'sha256:1' } },
+              images: { 'dd-static': { tag: 'localhost/dd-static:x', digest: 'sha256:1' } },
             },
           },
         },
       ];
-      const withDeploy = { ...plan, deploys: [{ deployId: 'dd-lampp' }] };
+      const withDeploy = { ...plan, deploys: [{ deployId: 'dd-static' }] };
       const gate = (overrides) =>
         validationDeployGate({
           plan: withDeploy,
           runs,
-          deployId: 'dd-lampp',
+          deployId: 'dd-static',
           environment: 'validation',
           target: 'kind-validation',
           ...overrides,
@@ -487,10 +490,10 @@ describe('template-deploy lifecycle', () => {
       expect(() => gate({ runs: partial })).to.throw(/complete release manifest/);
       expect(() => gate({ target: '' })).to.throw(/UNDERPOST_VALIDATION_CONTEXT/);
       expect(gate()).to.deep.include({
-        deployId: 'dd-lampp',
+        deployId: 'dd-static',
         channel: 'private',
         environment: 'validation',
-        image: { tag: 'localhost/dd-lampp:x', digest: 'sha256:1' },
+        image: { tag: 'localhost/dd-static:x', digest: 'sha256:1' },
         releaseManifest: 'e'.repeat(64),
         target: 'kind-validation',
       });

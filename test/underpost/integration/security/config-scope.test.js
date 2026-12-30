@@ -36,7 +36,6 @@ const FOREIGN_CREDENTIALS = {
   JWT_SECRET: 'app-session-secret',
   CLOUDINARY_API_SECRET: 'app-integration-secret',
   MARIADB_PASSWORD: 'app-mariadb-secret',
-  WP_ADMIN_PASSWORD_SITE: 'app-wordpress-secret',
   MAAS_API_KEY: 'baremetal-maas-secret',
   DB_PG_MAAS_PASS: 'baremetal-postgres-secret',
   NPM_TOKEN: 'publishing-npm-secret',

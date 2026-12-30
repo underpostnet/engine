@@ -1472,7 +1472,6 @@ Manages MariaDB and MongoDB databases: sealed backups in the object store, resto
 | `--prune` | Removes the backups that the retention policy no longer keeps. |
 | `--keep <n>` | With --prune, the number of available backups to keep, newest first. |
 | `--dry-run` | With --prune, reports what it would remove and removes nothing. |
-| `--trees` | With --import, also restores the site file trees of the backup. |
 | `--pod-name <pod-name>` | Comma-separated list of pod names or patterns (supports wildcards like "mariadb-*"). |
 | `--all-pods` | With --stats, reads every matching pod instead of one. |
 | `--primary-pod` | Reads dumps from the MongoDB primary instead of a secondary. |
@@ -2249,7 +2248,7 @@ Runs the test projects locally, inside deployment pods, or as a cluster Job with
 
 | Argument | Description |
 | --- | --- |
-| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, runtime, pwa-builder, cli, lampp, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, runtime:unit, pwa-builder:unit, cli:unit, lampp:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, lampp:contract, lampp:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
+| `suite` | A comma-separated list of domains or projects to run. Domains: underpost, object-layer, item-ledger, cyberia, cryptokoyn, runtime, pwa-builder, cli, static, ecosystem, all. Projects: underpost:audit, underpost:unit, object-layer:unit, item-ledger:unit, cyberia:unit, cryptokoyn:unit, runtime:unit, pwa-builder:unit, cli:unit, static:unit, ecosystem:contract, underpost:integration:security, underpost:integration:network, underpost:integration:cluster, underpost:integration:ingress, underpost:integration:observability, underpost:integration, ecosystem:integration, cyberia:integration, item-ledger:integration, underpost:e2e, cyberia:e2e, item-ledger:contract. Defaults to every project, in order. (default: "") |
 
 ### Options
 

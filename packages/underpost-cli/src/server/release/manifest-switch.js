@@ -94,11 +94,11 @@ const SWITCH_VARIABLES = Object.freeze(['DEPLOY_ID', 'NODE_ENV']);
  * as variables, the deploy configuration read only from a ConfigMap, and a non-root container where the runtime
  * allows one. Everything else stays.
  * @param {object} doc - The current Deployment.
- * @param {{deployId: string, environment: string, image: string, entryPoint: string, nonRoot: boolean}} params
+ * @param {{deployId: string, environment: string, image: string, entryPoint: string}} params
  * @returns {object}
  * @memberof ManifestSwitch
  */
-const switchedDeployment = (doc, { deployId, environment, image, entryPoint, nonRoot }) => {
+const switchedDeployment = (doc, { deployId, environment, image, entryPoint }) => {
   const next = clone(doc);
   const pod = podSpecOf(next);
   pod.volumes = [...(pod.volumes ?? []), { name: 'deploy-conf', configMap: { name: `${deployId}-conf` } }];
@@ -115,12 +115,11 @@ const switchedDeployment = (doc, { deployId, environment, image, entryPoint, non
       ...(container.volumeMounts ?? []),
       { name: 'deploy-conf', mountPath: `/app/engine-private/conf/${deployId}`, readOnly: true },
     ];
-    if (nonRoot)
-      container.securityContext = {
-        runAsNonRoot: true,
-        allowPrivilegeEscalation: false,
-        capabilities: { drop: ['ALL'] },
-      };
+    container.securityContext = {
+      runAsNonRoot: true,
+      allowPrivilegeEscalation: false,
+      capabilities: { drop: ['ALL'] },
+    };
   }
   return next;
 };
@@ -185,7 +184,7 @@ const switchedCronJob = (doc, { image, catalog, cronDeployId }) => {
  * The checks of one switched workload against the current one.
  * @param {object} current
  * @param {object} next
- * @param {{name: string, digest?: string, entryPoint?: string, catalog: object, nonRoot?: boolean}} target
+ * @param {{name: string, digest?: string, entryPoint?: string, catalog: object}} target
  * @returns {Array<{id: string, state: 'pass'|'fail'|'pending'|'warn', detail: string}>}
  * @memberof ManifestSwitch
  */
@@ -254,11 +253,7 @@ const switchChecks = (current, next, target) => {
       'readiness, liveness and startup kept',
     );
     const path = now.readinessProbe?.httpGet?.path;
-    check(
-      'readiness-path',
-      !target.nonRoot || path === NODE_READINESS_PATH ? 'pass' : 'warn',
-      path ? `${path}` : 'not an HTTP probe',
-    );
+    check('readiness-path', path === NODE_READINESS_PATH ? 'pass' : 'warn', path ? `${path}` : 'not an HTTP probe');
     check(
       'selectors',
       same(next.spec.selector, current.spec.selector) &&
@@ -278,13 +273,7 @@ const switchChecks = (current, next, target) => {
       `ConfigMap ${next.spec.template.spec.volumes.at(-1).configMap.name}: the conf.*.json files of the deploy; ` +
         'its .env files stay in the existing Secrets',
     );
-    check(
-      'non-root',
-      'warn',
-      target.nonRoot
-        ? 'runs as the image user: the writable paths of the runtime are verified in Iteration 3'
-        : 'the runtime image runs as root',
-    );
+    check('non-root', 'warn', 'runs as the image user: the writable paths of the runtime are verified in Iteration 3');
     check(
       'rollback',
       next.metadata.name === current.metadata.name && same(next.spec.selector, current.spec.selector) ? 'pass' : 'fail',
@@ -365,7 +354,6 @@ const switchChecks = (current, next, target) => {
 const manifestSwitchPlan = ({ root, deployId, catalog, image, registry, digest = '', out }) => {
   const runtime = catalog.runtime || 'nodejs';
   const reference = productImageReference({ registry, name: image.name, digest });
-  const nonRoot = runtime !== 'lampp';
   const cronDeployId = runtime === 'core-job' ? deployId : '';
   const workloads = [];
   for (const path of workloadManifestPaths({ root, deployId, runtime })) {
@@ -379,7 +367,6 @@ const manifestSwitchPlan = ({ root, deployId, catalog, image, registry, digest =
               environment,
               image: reference,
               entryPoint: catalog.entryPoints[0],
-              nonRoot,
             });
       const directory = nodePath.join(out, deployId, `${environment || 'cron'}-${current.metadata.name}`);
       fs.mkdirpSync(directory);
@@ -395,7 +382,7 @@ const manifestSwitchPlan = ({ root, deployId, catalog, image, registry, digest =
         },
       ).stdout;
       fs.writeFileSync(nodePath.join(directory, 'switch.diff'), diff);
-      const checks = switchChecks(current, next, { name: image.name, catalog, nonRoot });
+      const checks = switchChecks(current, next, { name: image.name, catalog });
       fs.writeFileSync(nodePath.join(directory, 'checks.json'), `${JSON.stringify(checks, null, 2)}\n`);
       workloads.push({ source: path, kind: current.kind, name: current.metadata.name, directory, checks });
     }

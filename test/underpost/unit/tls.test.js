@@ -41,8 +41,8 @@ const PRODUCTION = {
 };
 const ISSUER_MANIFEST = issuerManifestPath('letsencrypt-prod');
 const WORKLOADS = 'underpost-workloads';
-const LAMPP = owned('dd-lampp-production');
-const LAMPP_HOSTS = ['www.giancarlo.test', 'giancarlo.test', 'www.ayleen.test', 'ayleen.test'];
+const STATIC = owned('dd-static-production');
+const STATIC_HOSTS = ['www.giancarlo.test', 'giancarlo.test', 'www.ayleen.test', 'ayleen.test'];
 const CRDS = [
   'gateways.gateway.networking.k8s.io',
   'httproutes.gateway.networking.k8s.io',
@@ -65,7 +65,7 @@ let harness;
 let pairs;
 
 beforeAll(() => {
-  pairs = Object.fromEntries([...LAMPP_HOSTS, 'core.test', 'other.test'].map((host) => [host, tlsPair([host])]));
+  pairs = Object.fromEntries([...STATIC_HOSTS, 'core.test', 'other.test'].map((host) => [host, tlsPair([host])]));
   pairs.wrong = tlsPair(['wrong.test']);
 });
 
@@ -80,13 +80,13 @@ beforeEach(() => {
       test: { context: 'kind-test', profile: 'recommended', routing: GATEWAY_API, tls: { mode: 'none' } },
     },
   });
-  fs.outputFileSync('./engine-private/deploy/dd.routes', 'dd-lampp,dd-core,dd-other');
+  fs.outputFileSync('./engine-private/deploy/dd.routes', 'dd-static,dd-core,dd-other');
   const declare = (deployId, hosts) =>
     fs.outputJsonSync(
       `./engine-private/conf/${deployId}/conf.server.json`,
       Object.fromEntries(hosts.map((host) => [host, { '/': {} }])),
     );
-  declare('dd-lampp', LAMPP_HOSTS);
+  declare('dd-static', STATIC_HOSTS);
   declare('dd-core', ['core.test']);
   fs.outputJsonSync('./engine-private/conf/dd-core/conf.instances.json', [
     { id: 'mmo-client', host: 'client.core.test', path: '/' },
@@ -113,7 +113,7 @@ const secretsOf = (entries) => ({
 });
 
 /**
- * The LAMPP incident: dd-lampp runs in underpost-workloads behind its labeled Gateway. Two of its TLS Secrets were
+ * The STATIC incident: dd-static runs in underpost-workloads behind its labeled Gateway. Two of its TLS Secrets were
  * copied there without a Certificate, one stays in default with its Certificate, and one host has nothing. dd-core
  * still runs in default; the issuer lists its Gateway and a Gateway that is gone.
  */
@@ -123,11 +123,11 @@ const incident = (state = {}) => {
     namespaces: [namespaceItem('default'), namespaceItem(WORKLOADS, { owned: true })],
     crds: CRDS,
     controllers: [
-      deployment('dd-lampp-production-green', WORKLOADS, 'dd-lampp-production'),
+      deployment('dd-static-production-green', WORKLOADS, 'dd-static-production'),
       deployment('dd-core-production-blue', 'default', 'dd-core-production'),
     ],
     gateways: [
-      gatewayItem('dd-lampp-production', WORKLOADS, { hosts: LAMPP_HOSTS, certificates: LAMPP_HOSTS, labels: LAMPP }),
+      gatewayItem('dd-static-production', WORKLOADS, { hosts: STATIC_HOSTS, certificates: STATIC_HOSTS, labels: STATIC }),
       gatewayItem('dd-core-production', 'default', {
         hosts: ['core.test', 'client.core.test'],
         certificates: ['core.test', 'client.core.test'],
@@ -138,7 +138,7 @@ const incident = (state = {}) => {
       issuerItem('letsencrypt-prod', { parentRefs: ['default/dd-core-production', 'default/gone-production'] }),
     ],
     certificates: [
-      certificateItem('www.ayleen.test', 'default', { labels: LAMPP, status: { Ready: ['True'] } }),
+      certificateItem('www.ayleen.test', 'default', { labels: STATIC, status: { Ready: ['True'] } }),
       certificateItem('core.test', 'default', { status: { Ready: ['True'] } }),
     ],
     ...secretsOf([
@@ -258,7 +258,7 @@ describe('the TLS policy of an environment', () => {
 describe('the TLS plan', () => {
   it('creates the Certificate of each Secret no Certificate renews, copies a misplaced one, and issues a missing one', async () => {
     incident();
-    const plan = await planOf(LAMPP_HOSTS.map((host) => ({ host, deployId: 'dd-lampp' })));
+    const plan = await planOf(STATIC_HOSTS.map((host) => ({ host, deployId: 'dd-static' })));
     expect(plan.entries.map(({ host, state }) => `${host} ${state}`)).toEqual([
       'www.giancarlo.test unrenewed',
       'giancarlo.test unrenewed',
@@ -268,13 +268,13 @@ describe('the TLS plan', () => {
     expect(plan.steps.map(({ action, object, to }) => `${action} ${object}${to ? ` → ${to}` : ''}`)).toEqual([
       'issuer undefined',
       `copy Secret/default/www.ayleen.test → ${WORKLOADS}`,
-      ...LAMPP_HOSTS.map((host) => `certify Certificate/${WORKLOADS}/${host}`),
+      ...STATIC_HOSTS.map((host) => `certify Certificate/${WORKLOADS}/${host}`),
       'retire Certificate/default/www.ayleen.test',
     ]);
     expect(plan.steps.find(({ action }) => action === 'certify').manifest).toEqual({
       apiVersion: 'cert-manager.io/v1',
       kind: 'Certificate',
-      metadata: { name: 'www.giancarlo.test', namespace: WORKLOADS, labels: LAMPP },
+      metadata: { name: 'www.giancarlo.test', namespace: WORKLOADS, labels: STATIC },
       spec: {
         commonName: 'www.giancarlo.test',
         dnsNames: ['www.giancarlo.test'],
@@ -295,7 +295,7 @@ describe('the TLS plan', () => {
   it('reads the issuer against the Gateway inventory: it adds a Gateway, keeps each live one and drops only the gone', async () => {
     incident({
       gateways: [
-        gatewayItem('dd-lampp-production', WORKLOADS, { hosts: LAMPP_HOSTS, labels: LAMPP }),
+        gatewayItem('dd-static-production', WORKLOADS, { hosts: STATIC_HOSTS, labels: STATIC }),
         gatewayItem('dd-core-production', 'default', { hosts: ['core.test'], labels: owned('dd-core-production') }),
         gatewayItem('dd-other-production', WORKLOADS, {
           hosts: ['other.test'],
@@ -315,8 +315,8 @@ describe('the TLS plan', () => {
       ready: true,
       solver: 'gateway',
       parentRefs: ['default/dd-core-production', 'default/gone-production'],
-      desired: ['default/dd-core-production', `${WORKLOADS}/dd-lampp-production`],
-      added: [`${WORKLOADS}/dd-lampp-production`],
+      desired: ['default/dd-core-production', `${WORKLOADS}/dd-static-production`],
+      added: [`${WORKLOADS}/dd-static-production`],
       removed: ['default/gone-production'],
       excluded: [
         { ref: `${WORKLOADS}/dd-other-production`, reason: 'it has no HTTP listener on port 80' },
@@ -334,23 +334,23 @@ describe('the TLS plan', () => {
         [WORKLOADS, 'giancarlo.test', pairs.wrong],
       ]),
     });
-    const plan = await planOf(LAMPP_HOSTS.map((host) => ({ host, deployId: 'dd-lampp' })));
+    const plan = await planOf(STATIC_HOSTS.map((host) => ({ host, deployId: 'dd-static' })));
     expect(plan.entries.map(({ state }) => state)).toEqual(['unrenewed', 'unrouted', 'unrouted', 'unrouted']);
     expect(plan.steps.map(({ action, object }) => `${action} ${object}`)).toEqual([
       `certify Certificate/${WORKLOADS}/www.giancarlo.test`,
     ]);
     expect(plan.findings.find(({ code }) => code === 'tls-unrouted').message).toBe(
-      'No routing object serves dd-lampp in production, and its hosts hold no valid TLS Secret: ' +
-        'node bin deploy dd-lampp production, then node bin tls reconcile --deploy-id dd-lampp --env production --apply',
+      'No routing object serves dd-static in production, and its hosts hold no valid TLS Secret: ' +
+        'node bin deploy dd-static production, then node bin tls reconcile --deploy-id dd-static --env production --apply',
     );
   });
 
   it('keeps a Ready Certificate, corrects the spec of its own, and changes none another deployment owns', async () => {
     incident({
       certificates: [
-        certificateItem('www.giancarlo.test', WORKLOADS, { labels: LAMPP, status: { Ready: ['True'] } }),
+        certificateItem('www.giancarlo.test', WORKLOADS, { labels: STATIC, status: { Ready: ['True'] } }),
         {
-          ...certificateItem('giancarlo.test', WORKLOADS, { labels: LAMPP, status: { Ready: ['True'] } }),
+          ...certificateItem('giancarlo.test', WORKLOADS, { labels: STATIC, status: { Ready: ['True'] } }),
           spec: {
             secretName: 'giancarlo.test',
             dnsNames: ['old.test'],
@@ -368,7 +368,7 @@ describe('the TLS plan', () => {
         [WORKLOADS, 'www.ayleen.test'],
       ]),
     });
-    const plan = await planOf(LAMPP_HOSTS.slice(0, 3).map((host) => ({ host, deployId: 'dd-lampp' })));
+    const plan = await planOf(STATIC_HOSTS.slice(0, 3).map((host) => ({ host, deployId: 'dd-static' })));
     expect(plan.entries.map(({ state }) => state)).toEqual(['ready', 'ready', 'foreign']);
     expect(plan.steps.map(({ action, object }) => `${action} ${object}`)).toEqual([
       'issuer undefined',
@@ -384,74 +384,74 @@ describe('the TLS plan', () => {
   it('removes a duplicate Certificate only where no live Gateway serves its Secret', async () => {
     incident({
       gateways: [
-        gatewayItem('dd-lampp-production', WORKLOADS, { hosts: LAMPP_HOSTS, certificates: LAMPP_HOSTS, labels: LAMPP }),
-        gatewayItem('dd-lampp-production', 'default', {
+        gatewayItem('dd-static-production', WORKLOADS, { hosts: STATIC_HOSTS, certificates: STATIC_HOSTS, labels: STATIC }),
+        gatewayItem('dd-static-production', 'default', {
           hosts: ['www.ayleen.test'],
           certificates: ['www.ayleen.test'],
-          labels: LAMPP,
+          labels: STATIC,
         }),
       ],
     });
-    const selection = [{ host: 'www.ayleen.test', deployId: 'dd-lampp' }];
+    const selection = [{ host: 'www.ayleen.test', deployId: 'dd-static' }];
     const observation = await Underpost.namespace.observe();
     const plan = (retired) => Underpost.tls.plan({ observation, selection, retired });
     expect(plan().steps.map(({ action }) => action)).not.toContain('retire');
-    expect(plan(['Gateway/default/dd-lampp-production']).steps.find(({ action }) => action === 'retire')).toEqual({
+    expect(plan(['Gateway/default/dd-static-production']).steps.find(({ action }) => action === 'retire')).toEqual({
       action: 'retire',
       object: 'Certificate/default/www.ayleen.test',
       keep: 'Secret/default/www.ayleen.test',
       after: `Certificate/${WORKLOADS}/www.ayleen.test`,
-      deployId: 'dd-lampp',
+      deployId: 'dd-static',
     });
   });
 
   it('finds a stale or a stuck challenge, a challenge listener that is missing, and an ungranted Secret', async () => {
-    const lampp = gatewayItem('dd-lampp-production', WORKLOADS, {
-      hosts: LAMPP_HOSTS,
-      certificates: LAMPP_HOSTS,
-      labels: LAMPP,
+    const gateway = gatewayItem('dd-static-production', WORKLOADS, {
+      hosts: STATIC_HOSTS,
+      certificates: STATIC_HOSTS,
+      labels: STATIC,
     });
-    lampp.spec.listeners = lampp.spec.listeners.filter(
+    gateway.spec.listeners = gateway.spec.listeners.filter(
       ({ hostname, protocol }) => !(hostname === 'ayleen.test' && protocol === 'HTTP'),
     );
-    lampp.spec.listeners.find(
+    gateway.spec.listeners.find(
       ({ hostname, protocol }) => hostname === 'www.giancarlo.test' && protocol === 'HTTPS',
     ).tls.certificateRefs = [{ name: 'shared', namespace: 'shared-tls' }];
     incident({
-      gateways: [lampp],
-      issuers: [issuerItem('letsencrypt-prod', { parentRefs: [`${WORKLOADS}/dd-lampp-production`] })],
+      gateways: [gateway],
+      issuers: [issuerItem('letsencrypt-prod', { parentRefs: [`${WORKLOADS}/dd-static-production`] })],
       challenges: [
         challengeItem('giancarlo-1', WORKLOADS, {
           host: 'giancarlo.test',
-          parentRefs: ['default/dd-lampp-production'],
+          parentRefs: ['default/dd-static-production'],
         }),
         challengeItem('ayleen-1', WORKLOADS, {
           host: 'www.ayleen.test',
           created: '2001-01-01T00:00:00Z',
           reason: 'Waiting for HTTP-01 challenge propagation: wrong status code 404',
-          parentRefs: [`${WORKLOADS}/dd-lampp-production`],
+          parentRefs: [`${WORKLOADS}/dd-static-production`],
         }),
       ],
     });
-    const plan = await planOf(LAMPP_HOSTS.map((host) => ({ host, deployId: 'dd-lampp' })));
+    const plan = await planOf(STATIC_HOSTS.map((host) => ({ host, deployId: 'dd-static' })));
     expect(plan.steps.filter(({ action }) => action === 'rechallenge')).toEqual([
-      { action: 'rechallenge', object: `Challenge/${WORKLOADS}/giancarlo-1`, deployId: 'dd-lampp' },
+      { action: 'rechallenge', object: `Challenge/${WORKLOADS}/giancarlo-1`, deployId: 'dd-static' },
     ]);
     const messages = Object.fromEntries(plan.findings.map(({ code, message }) => [code, message]));
-    expect(messages['acme-challenge-stale']).toContain('routes its challenge through default/dd-lampp-production');
+    expect(messages['acme-challenge-stale']).toContain('routes its challenge through default/dd-static-production');
     expect(messages['acme-challenge-stuck']).toBe(
       `Challenge/${WORKLOADS}/ayleen-1 is pending: Waiting for HTTP-01 challenge propagation: wrong status code 404. ` +
-        `Check that http://www.ayleen.test/.well-known/acme-challenge/ reaches Gateway/${WORKLOADS}/dd-lampp-production from the internet`,
+        `Check that http://www.ayleen.test/.well-known/acme-challenge/ reaches Gateway/${WORKLOADS}/dd-static-production from the internet`,
     );
     expect(messages['challenge-listener-missing']).toContain('has no HTTP listener on port 80 for ayleen.test');
     expect(messages['tls-reference-ungranted']).toBe(
-      `Gateway/${WORKLOADS}/dd-lampp-production names shared-tls/shared, and no ReferenceGrant in shared-tls admits it`,
+      `Gateway/${WORKLOADS}/dd-static-production names shared-tls/shared, and no ReferenceGrant in shared-tls admits it`,
     );
   });
 
   it('reports a cluster without cert-manager or without its Gateway API support, and plans no change there', async () => {
     incident({ crds: CRDS.filter((crd) => !crd.endsWith('cert-manager.io')) });
-    const without = await planOf([{ host: 'ayleen.test', deployId: 'dd-lampp' }]);
+    const without = await planOf([{ host: 'ayleen.test', deployId: 'dd-static' }]);
     expect(codes(without.findings)).toEqual(['error cert-manager-missing', 'error tls-secret-missing']);
     expect(without.steps).toEqual([]);
     harness.restore();
@@ -521,7 +521,7 @@ describe('the TLS plan', () => {
   it('lists no Gateway the controller does not program, nor one whose HTTP listener it refuses', async () => {
     incident({
       gateways: [
-        gatewayItem('dd-lampp-production', WORKLOADS, { hosts: LAMPP_HOSTS, labels: LAMPP }),
+        gatewayItem('dd-static-production', WORKLOADS, { hosts: STATIC_HOSTS, labels: STATIC }),
         gatewayItem('dd-core-production', 'default', {
           hosts: ['core.test'],
           labels: owned('dd-core-production'),
@@ -540,7 +540,7 @@ describe('the TLS plan', () => {
       { ref: `${WORKLOADS}/dd-other-production`, reason: 'the controller accepts none of its HTTP listeners' },
     ]);
     // A listed Gateway stays listed while it exists: a targeted change never drops another reference.
-    expect(issuer.desired).toEqual(['default/dd-core-production', `${WORKLOADS}/dd-lampp-production`]);
+    expect(issuer.desired).toEqual(['default/dd-core-production', `${WORKLOADS}/dd-static-production`]);
   });
 
   it('issues self-signed TLS where the environment says so, and plans nothing where TLS is off', async () => {
@@ -573,7 +573,7 @@ describe('the ACME issuer manifest', () => {
       solver: 'gateway',
       parentRefs: [
         { namespace: 'default', name: 'dd-core-production' },
-        { namespace: WORKLOADS, name: 'dd-lampp-production' },
+        { namespace: WORKLOADS, name: 'dd-static-production' },
       ],
     });
     expect(issuer.metadata.name).toBe('letsencrypt-prod');
@@ -585,7 +585,7 @@ describe('the ACME issuer manifest', () => {
           gatewayHTTPRoute: {
             parentRefs: [
               { name: 'dd-core-production', namespace: 'default', kind: 'Gateway' },
-              { name: 'dd-lampp-production', namespace: WORKLOADS, kind: 'Gateway' },
+              { name: 'dd-static-production', namespace: WORKLOADS, kind: 'Gateway' },
             ],
           },
         },
@@ -608,7 +608,7 @@ describe('the ACME issuer manifest', () => {
 describe('the tls command', () => {
   it('reconciles the TLS of a deployment as a server dry run in the context it read', async () => {
     incident();
-    const { context, plan, applied } = await Underpost.tls.reconcile({ options: { deployId: 'dd-lampp' } });
+    const { context, plan, applied } = await Underpost.tls.reconcile({ options: { deployId: 'dd-static' } });
     expect({ context, applied }).toEqual({ context: 'underpost-production', applied: false });
     expect(plan.map(({ action }) => action)).toEqual([
       'issuer',
@@ -629,22 +629,22 @@ describe('the tls command', () => {
 
   it('applies it: each Certificate exists, the issuer lists the Gateway, valid Secrets stay, and no workload changes', async () => {
     incident();
-    const report = await Underpost.tls.reconcile({ apply: true, options: { env: 'production', deployId: 'dd-lampp' } });
+    const report = await Underpost.tls.reconcile({ apply: true, options: { env: 'production', deployId: 'dd-static' } });
     expect(report).toMatchObject({ applied: true, unready: [], unchanged: [] });
     harness.settle();
     const certificates = harness.state.certificates
       .map(({ metadata }) => `${metadata.namespace}/${metadata.name}`)
       .sort();
-    expect(certificates).toEqual(['default/core.test', ...LAMPP_HOSTS.map((host) => `${WORKLOADS}/${host}`).sort()]);
+    expect(certificates).toEqual(['default/core.test', ...STATIC_HOSTS.map((host) => `${WORKLOADS}/${host}`).sort()]);
     expect(harness.state.certificates.find(({ metadata }) => metadata.name === 'ayleen.test').metadata.labels).toEqual(
-      LAMPP,
+      STATIC,
     );
     const [issuer] = harness.state.issuers;
     expect(
       issuer.spec.acme.solvers[0].http01.gatewayHTTPRoute.parentRefs.map(
         ({ namespace, name }) => `${namespace}/${name}`,
       ),
-    ).toEqual(['default/dd-core-production', `${WORKLOADS}/dd-lampp-production`]);
+    ).toEqual(['default/dd-core-production', `${WORKLOADS}/dd-static-production`]);
     // The duplicate goes as an orphan owner: its Secret stays. The Secrets in place are never written.
     const deletes = harness.calls.filter((call) => / delete /.test(call));
     expect(deletes).toEqual([
@@ -703,7 +703,7 @@ describe('the tls command', () => {
   it('reconciles the issuer from the Gateway inventory', async () => {
     incident();
     const status = await Underpost.tls.issuer('status', { options: {} });
-    expect(status).toMatchObject({ added: [`${WORKLOADS}/dd-lampp-production`], removed: ['default/gone-production'] });
+    expect(status).toMatchObject({ added: [`${WORKLOADS}/dd-static-production`], removed: ['default/gone-production'] });
     expect(changes()).toEqual([]);
     const applied = await Underpost.tls.issuer('reconcile', { apply: true, options: { env: 'production' } });
     expect(applied).toMatchObject({ applied: true, changed: true });
@@ -715,7 +715,7 @@ describe('the tls command', () => {
 
   it('refuses an unclear change, and a production cluster the configuration does not name', async () => {
     incident();
-    await expect(Underpost.tls.reconcile({ apply: true, options: { deployId: 'dd-lampp' } })).rejects.toThrow(
+    await expect(Underpost.tls.reconcile({ apply: true, options: { deployId: 'dd-static' } })).rejects.toThrow(
       'tls reconcile --apply needs --env',
     );
     await expect(Underpost.tls.reconcile({ apply: true, options: { env: 'production' } })).rejects.toThrow(
@@ -724,11 +724,11 @@ describe('the tls command', () => {
     await expect(Underpost.tls.renew({ options: { env: 'production' } })).rejects.toThrow('tls renew needs --host');
     expect(harness.calls).toEqual([]);
     fs.outputJsonSync(CONF, { environments: { production: PRODUCTION } });
-    await expect(Underpost.tls.status({ options: { deployId: 'dd-lampp' } })).rejects.toThrow(
+    await expect(Underpost.tls.status({ options: { deployId: 'dd-static' } })).rejects.toThrow(
       'environments.production.context is not configured',
     );
     await expect(
-      Underpost.tls.status({ options: { deployId: 'dd-lampp', currentContext: true } }),
+      Underpost.tls.status({ options: { deployId: 'dd-static', currentContext: true } }),
     ).resolves.toMatchObject({ mode: 'cert-manager' });
   });
 });

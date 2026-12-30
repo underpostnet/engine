@@ -2,44 +2,33 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: dd-lampp-development-blue
+  name: dd-static-development-blue
   namespace: underpost-workloads
   labels:
-    app: dd-lampp-development-blue
-    deploy-id: dd-lampp-development
+    app: dd-static-development-blue
+    deploy-id: dd-static-development
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: dd-lampp-development-blue
+      app: dd-static-development-blue
   template:
     metadata:
       labels:
-        app: dd-lampp-development-blue
-        deploy-id: dd-lampp-development
+        app: dd-static-development-blue
+        deploy-id: dd-static-development
     spec:
       containers:
-        - name: dd-lampp-development-blue
-          image: underpost/underpost-engine:v4.5.0
+        - name: dd-static-development-blue
+          image: underpost/static-workload:v4.5.0
           imagePullPolicy: IfNotPresent
-          envFrom:
-            - secretRef:
-                name: underpost-config
-            # The deployment's own environment, with its .env.<env>.oci overlay already
-            # applied by 'app apply'. Optional so a deployment predating that Secret still
-            # starts; the in-pod 'app load' resolves the same overlay as a second path.
-            - secretRef:
-                name: dd-lampp-development-env
-                optional: true
           env:
             - name: UNDERPOST_INTERNAL_PORT
               value: "4032"
+          ports:
+            - name: internal
+              containerPort: 4032
 
-          command:
-            - /bin/sh
-            - -c
-            - >
-              underpost start --build --run dd-lampp development
           readinessProbe:
             {
               "httpGet": {
@@ -80,11 +69,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-lampp-development-blue-service
+  name: dd-static-development-blue-service
   namespace: underpost-workloads
 spec:
   selector:
-    app: dd-lampp-development-blue
+    app: dd-static-development-blue
   ports:
     - name: 'tcp-4033'
       protocol: TCP

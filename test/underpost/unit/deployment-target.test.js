@@ -172,7 +172,7 @@ describe('deployment targets', () => {
         const mapping = {
           'dd-core': 'engine-core',
           'dd-cyberia': 'engine-cyberia',
-          'dd-lampp': 'engine-lampp',
+          'dd-static': 'engine-static',
           'dd-prototype': 'engine-prototype',
           'dd-test': 'engine-test',
         };

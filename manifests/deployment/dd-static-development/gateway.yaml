@@ -3,11 +3,11 @@
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
-  name: dd-lampp-development
+  name: dd-static-development
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   gatewayClassName: eg
   listeners:
@@ -96,27 +96,27 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
 metadata:
-  name: dd-lampp-development-http3
+  name: dd-static-development-http3
   namespace: underpost-workloads
   labels:
     app.kubernetes.io/managed-by: underpost
-    deploy-id: dd-lampp-development
+    deploy-id: dd-static-development
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       sectionName: https-ayleenbertini-com-6a7a6c8a
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       sectionName: https-giancarlobertini-com-66c66e08
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       sectionName: https-www-ayleenbertini-com-8f548ab5
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: dd-lampp-development
+      name: dd-static-development
       sectionName: https-www-giancarlobertini-com-bf64ad20
   http3: {}

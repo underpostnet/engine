@@ -16,7 +16,7 @@ spec:
       
       enableWebsockets: true
       services:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4033
           weight: 100
     
@@ -37,7 +37,7 @@ spec:
       
       enableWebsockets: true
       services:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4034
           weight: 100
     
@@ -58,7 +58,7 @@ spec:
       
       enableWebsockets: true
       services:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4035
           weight: 100
     
@@ -79,7 +79,7 @@ spec:
       
       enableWebsockets: true
       services:
-        - name: dd-lampp-development-traffic-service
+        - name: dd-static-development-traffic-service
           port: 4036
           weight: 100
     

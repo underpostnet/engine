@@ -45,7 +45,7 @@ describe('parseDeployRoutes', () => {
   });
 
   it('preserves declaration order, which is the order deploys are rolled out in', () => {
-    expect(parseDeployRoutes('dd-lampp,dd-cyberia,dd-core')).to.deep.equal(['dd-lampp', 'dd-cyberia', 'dd-core']);
+    expect(parseDeployRoutes('dd-static,dd-cyberia,dd-core')).to.deep.equal(['dd-static', 'dd-cyberia', 'dd-core']);
   });
 });
 

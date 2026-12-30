@@ -2864,7 +2864,7 @@ class UnderpostWireguard {
      * `--repo-engine` accepts `owner/repo` or a clone URL and defaults to the
      * configured GitHub account's `engine`. The private repository is derived
      * from the conf id the two share rather than named separately, so syncing a
-     * node onto `engine-lampp-private` brings `engine-lampp-config-private` with it —
+     * node onto `engine-static-private` brings `engine-static-config-private` with it —
      * the pair {@link UnderpostRun.pull} resolves, resolved the same way.
      * `--repo-engine-private` overrides that derivation with its own
      * `owner/repo` or clone URL.

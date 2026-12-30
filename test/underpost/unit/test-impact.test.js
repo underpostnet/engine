@@ -18,7 +18,7 @@ describe('test impact', () => {
       'underpost',
       'cli',
     ]);
-    expect(impactedDomains(['src/projects/lampp/runtime/wp.js'])).to.deep.equal(['lampp']);
+    expect(impactedDomains(['src/projects/static/image/sync-sites.js'])).to.deep.equal(['static']);
   });
 
   it('selects every consumer of a shared protocol, not only its owner', () => {

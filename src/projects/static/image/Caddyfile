@@ -1,0 +1,46 @@
+# TLS ends at the Gateway: this server speaks plain HTTP and requests no certificate.
+{
+	auto_https off
+	admin off
+	persist_config off
+	storage_clean_interval off
+	metrics
+	servers :{$UNDERPOST_INTERNAL_PORT} {
+		name internal
+	}
+	import servers.caddy
+}
+
+# The files of one directory.
+(site) {
+	root {args[0]}
+	encode gzip zstd
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	file_server
+}
+
+# The file that answers a path with no file of its own.
+(fallback) {
+	try_files {path} {path}/ /{args[0]}
+}
+
+# The probes and the metrics of the platform. No Service and no route publishes this port.
+:{$UNDERPOST_INTERNAL_PORT} {
+	@probe path /_internal/ready /_internal/health
+	handle @probe {
+		respond 200
+	}
+	handle /metrics {
+		metrics
+	}
+	handle {
+		respond 404
+	}
+}
+
+import routes.caddy

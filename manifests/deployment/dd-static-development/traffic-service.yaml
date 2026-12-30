@@ -2,15 +2,15 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-lampp-development-traffic-service
+  name: dd-static-development-traffic-service
   namespace: underpost-workloads
   labels:
     underpost.net/traffic-service: "true"
-    underpost.net/deploy-id: dd-lampp-development
+    underpost.net/deploy-id: dd-static-development
 spec:
   type: ClusterIP
   selector:
-    app: dd-lampp-development-blue
+    app: dd-static-development-blue
   ports:
     - name: 'tcp-4033'
       protocol: TCP

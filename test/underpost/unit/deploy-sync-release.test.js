@@ -90,7 +90,6 @@ beforeEach(() => {
   });
   vi.spyOn(Underpost.kubectl, 'get').mockReturnValue([]);
   vi.spyOn(Underpost.host, 'read').mockReturnValue({});
-  vi.spyOn(Underpost.repo, 'backupPodRepositories').mockReturnValue(undefined);
   vi.spyOn(Underpost.monitor, 'monitorReadyRunner').mockImplementation(async (deployId, env, colour) => {
     cluster.pods[colour] = 2;
     cluster.endpoints[colour] = 2;
@@ -218,7 +217,6 @@ describe('a production rollout that names no deployment', () => {
       'configure',
       'ssr',
       'manifest-render',
-      'backup',
       'candidate-apply',
       'readiness',
       'promotion',

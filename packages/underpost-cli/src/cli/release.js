@@ -787,7 +787,7 @@ class UnderpostRelease {
      *    to the underpostnet/engine-{suffix} remote repository.
      *
      * @method ci
-     * @param {string} deployId - The deploy-id suffix (e.g., "cyberia", "core", "lampp", "test").
+     * @param {string} deployId - The deploy-id suffix (e.g., "cyberia", "core", "static", "test").
      *   Accepts "cyberia", "dd-cyberia", or "engine-cyberia" — the prefix is stripped automatically.
      * @param {string} [message] - Optional commit message. Defaults to the last commit message of pwa-microservices-template.
      * @param {object} [options] - Commander options object (unused, reserved for future flags).

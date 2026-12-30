@@ -741,8 +741,7 @@ release validation.
 
 `coverall.ci.yml` is the one job that runs the suites of an engine pull request.
 The Node 26 lane of `pull-request.ci.yml` installs and loads the native packages
-only, `pwa-microservices-template-test.ci.yml` skips the engine, and
-`lampp-image.ci.yml` starts on request.
+only, and `pwa-microservices-template-test.ci.yml` skips the engine.
 
 The platform job measures the platform and the contracts, and the cyberia job the
 whole tree, so the two badges read the same metric over the surfaces each product

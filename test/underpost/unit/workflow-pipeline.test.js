@@ -153,7 +153,7 @@ describe('the publication pipeline', () => {
         triggers(entry).filter((trigger) => !['workflow_dispatch', 'workflow_call'].includes(trigger)),
         entry.file,
       ).to.deep.equal([]);
-    for (const name of ['engine-core', 'engine-cyberia', 'engine-lampp', 'engine-prototype', 'engine-test']) {
+    for (const name of ['engine-core', 'engine-cyberia', 'engine-static', 'engine-prototype', 'engine-test']) {
       const { document } = workflow(`${name}.ci.yml`);
       expect(Object.keys(document.on.workflow_dispatch.inputs), name).to.deep.equal([
         'change_summary',
@@ -181,8 +181,8 @@ describe('the publication pipeline', () => {
     expect(targets.map(({ deployId, deployConfId }) => `${deployId}:${deployConfId}`)).to.deep.equal([
       'dd-core:engine-core',
       'dd-cyberia:engine-cyberia',
-      'dd-lampp:engine-lampp',
       'dd-prototype:engine-prototype',
+      'dd-static:engine-static',
       'dd-test:engine-test',
     ]);
     for (const { deployId, deployConfId, workflow: name, operations } of targets) {
@@ -214,8 +214,8 @@ describe('the publication pipeline', () => {
         expect(source, file).to.not.match(/inputs\.(job|sync|deploy_type)\b|--input (job|sync|deploy_type)=/);
   });
 
-  inEngine('generates the engine-core and engine-lampp workflows from those of engine-test', () => {
-    for (const id of ['core', 'lampp'])
+  inEngine('generates the engine-core and engine-static workflows from those of engine-test', () => {
+    for (const id of ['core', 'static'])
       for (const kind of ['ci', 'cd'])
         expect(workflow(`engine-${id}.${kind}.yml`).source, `${id}.${kind}`).to.equal(
           workflow(`engine-test.${kind}.yml`).source.replace(/\btest\b/g, id),

@@ -1,0 +1,85 @@
+name: CI | Static product image
+
+# Builds the dd-static image from a fixture build context and runs it once. It pushes and deploys nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/projects/static/**'
+      - '.github/workflows/static-image.ci.yml'
+
+permissions: {}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fixture build context
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/context"
+          mkdir -p "$context/engine/src/projects" "$context/sites/site-a/.git" "$context/sites/site-b/dist"
+          cp -r src/projects/static "$context/engine/src/projects/static"
+          cp src/projects/static/image/Dockerfile "$context/Dockerfile"
+          printf 'site a\n' > "$context/sites/site-a/index.html"
+          printf '[core]\n' > "$context/sites/site-a/.git/config"
+          printf 'site b\n' > "$context/sites/site-b/dist/index.html"
+          cat > "$context/sites/routes.json" <<'JSON'
+          [
+            { "offset": 1, "host": "www.a.test", "path": "/", "site": "site-a" },
+            { "offset": 2, "host": "a.test", "path": "/", "redirect": "https://www.a.test" },
+            { "offset": 3, "host": "b.test", "path": "/", "site": "site-b", "directory": "dist", "fallback": "index.html" },
+            { "offset": 4, "host": "b.test", "path": "/docs", "site": "site-a" }
+          ]
+          JSON
+
+      # The build validates the server configuration (`serve validate`).
+      - name: Build the image
+        run: docker build -t localhost/dd-static:ci "$RUNNER_TEMP/context"
+
+      # The probes listen on UNDERPOST_INTERNAL_PORT; route N listens on that port plus N.
+      - name: Run the probes, the routes, the metrics, the .git denial and the stop
+        run: |
+          set -euo pipefail
+          docker run -d --name static-ci --read-only --cap-drop ALL \
+            -e UNDERPOST_INTERNAL_PORT=4000 -p 127.0.0.1:4000-4004:4000-4004 localhost/dd-static:ci
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:4000/_internal/ready >/dev/null 2>&1 && break
+            sleep 1
+          done
+          code() { curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$1"; }
+          test "$(code http://127.0.0.1:4000/_internal/health)" = '200 '
+          test "$(curl -fsS http://127.0.0.1:4001/)" = 'site a'
+          test "$(code http://127.0.0.1:4001/.git/config)" = '404 '
+          test "$(code http://127.0.0.1:4001/missing)" = '404 '
+          test "$(code 'http://127.0.0.1:4002/x?y=1')" = '301 https://www.a.test/x?y=1'
+          test "$(curl -fsS http://127.0.0.1:4003/any/path)" = 'site b'
+          test "$(curl -fsS http://127.0.0.1:4004/docs/)" = 'site a'
+          curl -fsS http://127.0.0.1:4000/metrics > "$RUNNER_TEMP/metrics"
+          # Each request above counts once, under the host and path of its route.
+          for count in 'www.a.test"} 3' 'a.test"} 1' 'b.test"} 1' 'b.test/docs"} 1'; do
+            grep -qxF "caddy_http_requests_total{handler=\"subroute\",server=\"$count" "$RUNNER_TEMP/metrics"
+          done
+          test "$(code http://127.0.0.1:4001/metrics)" = '404 '
+          # A random path or method adds no series.
+          curl -s -o /dev/null -X UNKNOWN http://127.0.0.1:4001/missing
+          series() { curl -fsS http://127.0.0.1:4000/metrics | grep '^caddy_http_' | sed 's/ [^ ]*$//' | sort; }
+          series > "$RUNNER_TEMP/series"
+          for bot in $(seq 1 50); do
+            curl -s -o /dev/null "http://127.0.0.1:4001/bot-$bot/login.php?q=$bot"
+            curl -s -o /dev/null -X "BOT$bot" "http://127.0.0.1:4001/bot-$bot"
+          done
+          series | diff "$RUNNER_TEMP/series" -
+          docker stop --time 20 static-ci
+          test "$(docker inspect --format '{{.State.ExitCode}}' static-ci)" = '0'
+
+      - name: Container log
+        if: always()
+        run: docker logs static-ci 2>&1 | tail -n 200 || true
