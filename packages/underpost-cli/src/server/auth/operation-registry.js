@@ -2114,7 +2114,7 @@ const ROUTES = Object.freeze({
     modifiers: ['out', 'revision', 'json'],
   },
   release: {
-    selectors: { deploy: 'release.publish', ciPush: 'release.publish', pwaBuild: 'release.publish' },
+    selectors: { ciPush: 'release.publish', pwaBuild: 'release.publish' },
     otherwise: 'release.local',
     modifiers: [
       'build',

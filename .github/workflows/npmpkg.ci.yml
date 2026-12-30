@@ -1,8 +1,8 @@
 name: CI | Publish npm repository package
 # The public chain, in one run: pwa-microservices-template, then the npm packages, each engine-*, its package repository
 # and the organization mirrors. Each step needs the success of the one before it. A push to master publishes what a merged pull
-# request brought; template-deploy and release --deploy dispatch it for any other update. A CD runs only for the
-# deploy_id a dispatch names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
+# request brought; template-deploy dispatches it for any other update. A CD runs only for the deploy_id a dispatch
+# names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
 on:
   push:
     branches: ['master']

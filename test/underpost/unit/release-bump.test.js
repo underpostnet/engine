@@ -25,12 +25,10 @@ const recordGit = vi.hoisted(
 vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   cloneRepository: recordGit('clone'),
-  commitChanges: recordGit('commit'),
   firstParentRevision: vi.fn(() => ''),
   headRevision: vi.fn(() => 'f'.repeat(40)),
   isReachable: vi.fn(() => gitState.reachable),
   pullRepository: recordGit('pull'),
-  pushRepository: recordGit('push'),
   remoteUrl: vi.fn(() => 'https://github.com/fixture-org/engine'),
 }));
 vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOriginal) => ({
@@ -40,17 +38,6 @@ vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOr
 }));
 const gitOperations = (operation) => gitState.calls.filter((call) => call.operation === operation);
 beforeEach(() => Object.assign(gitState, { calls: [], history: [], reachable: true }));
-
-// No dispatch reaches GitHub: each one is recorded.
-const dispatches = vi.hoisted(() => []);
-vi.mock('../../../packages/underpost-cli/src/server/github/github-client.js', async (importOriginal) => ({
-  ...(await importOriginal()),
-  dispatchWorkflow: vi.fn(async (params) => {
-    dispatches.push(params);
-    return { runId: null };
-  }),
-}));
-beforeEach(() => dispatches.splice(0));
 
 // The template share changes host accounts, owners and ACLs: each one is recorded.
 const shares = vi.hoisted(() => []);
@@ -221,7 +208,7 @@ describe('release pipeline commands', () => {
     // File operations join the command log: no real path is touched.
     vi.spyOn(fs, 'removeSync').mockImplementation((target) => commands.push(`remove ${target}`));
     vi.spyOn(fs, 'moveSync').mockImplementation((from, to) => commands.push(`move ${from} ${to}`));
-    // `release build` and `release deploy` load dd-cron's production env with
+    // The release commands load dd-cron's production env with
     // `override: true`; on a checkout that carries it, that would replace this
     // process's own environment with live deploy credentials.
     vi.spyOn(dotenv, 'config').mockReturnValue({ parsed: {} });
@@ -489,45 +476,6 @@ describe('release pipeline commands', () => {
     it('falls back to a generic message', async () => {
       const { triggerCmd } = await UnderpostRelease.API.pwa('');
       expect(triggerCmd).to.include('Update pwa-microservices-template repository');
-    });
-  });
-
-  describe('deploy', () => {
-    it('syncs the secrets, commits and pushes both repositories', async () => {
-      const previous = process.env.GITHUB_USERNAME;
-      process.env.GITHUB_USERNAME = 'fixture-org';
-      try {
-        await UnderpostRelease.API.deploy('3.3.0');
-        // Host configuration, loaded by domain rather than by a hardcoded env-file path.
-        expect(commands).to.include('node bin host load');
-        expect(gitOperations('commit').map(({ path, message }) => [path, message])).to.deep.equal([
-          [
-            '.',
-            'ci(package-pwa-microservices-template): ⚙️ New release v:3.3.0\n\n' +
-              'Change-Summary: {"schema":1,"source":{},"entries":[{"subject":"New release v:3.3.0"}]}',
-          ],
-          [
-            './engine-private',
-            'ci(package-pwa-microservices-template): ⚙️ CI pipeline changes (GitHub Actions, runners, caching)',
-          ],
-        ]);
-        // Each checkout is pushed to the remote its branch tracks.
-        expect(gitOperations('push')).to.deep.equal([
-          { operation: 'push', path: '.' },
-          { operation: 'push', path: './engine-private' },
-        ]);
-        // A direct push to master publishes nothing: the release dispatches the pipeline with its summary.
-        expect(dispatches).to.deep.equal([
-          {
-            repository: 'fixture-org/engine',
-            workflow: 'npmpkg.ci.yml',
-            inputs: { change_summary: '{"schema":1,"source":{},"entries":[{"subject":"New release v:3.3.0"}]}' },
-          },
-        ]);
-      } finally {
-        if (previous === undefined) delete process.env.GITHUB_USERNAME;
-        else process.env.GITHUB_USERNAME = previous;
-      }
     });
   });
 });

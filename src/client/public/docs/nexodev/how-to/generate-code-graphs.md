@@ -168,8 +168,7 @@ commits only two files of `docs/graphify-out`: `GRAPH_REPORT.md` and `graph.stam
 | `underpost release --build`               | Builds the graph as its last step, after all other regenerations      |
 | `underpost release --build --no-graphify` | Builds the release without the graph                                  |
 
-`release --build --dry-run` does not touch the graph. `release --deploy` commits the graph files with
-the release.
+`release --build --dry-run` does not touch the graph. Commit the graph files with the release.
 
 The root `.graphifyignore` keeps the graph directory out of the scan. All other files that `.gitignore`
 does not exclude are inputs, so the release changes make the graph stale, and each release builds it

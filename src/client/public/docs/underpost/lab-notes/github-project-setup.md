@@ -136,9 +136,7 @@ The development type is the Issue label (step 10). The repository is the built-i
 
 1. **Ruleset name**: `master`. **Enforcement status**: **Active**.
 2. **Target branches**: **Add target** → **Include default branch**.
-3. **Bypass list**: **Add bypass** → add **Repository admin**. `release --deploy` commits and pushes the
-   release to `master` directly; the bypass lets it. Leave the list empty when releases go through a
-   pull request.
+3. **Bypass list**: leave it empty. A release reaches `master` through a pull request, as every other change.
 4. Check these rules:
    - **Restrict deletions**.
    - **Block force pushes**.

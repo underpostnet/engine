@@ -121,9 +121,9 @@ branch GitHub links to an Issue, and the Status of the Issue in the Project of `
 
 `npmpkg.ci.yml` starts on a push to `master` that a merged pull request brought, and on dispatch. Its
 job `merged-pull-request` asks GitHub for the merged pull request of the pushed commit; the commit
-message never decides the run. A direct push, such as `release --deploy` or the publish mode of
-`template-deploy`, publishes through the dispatch its sender makes. The push summary covers the commits
-after `github.event.before`, so a squash, a merge commit and a rebase each give their own entries.
+message never decides the run. The publish mode of `template-deploy` pushes `master` directly, then
+dispatches the run. The push summary covers the commits after `github.event.before`, so a squash, a merge
+commit and a rebase each give their own entries.
 
 The same run then builds each engine, its package repository and its organization mirror: see
 [Release through public integration](../how-to/release-through-public-integration.md#the-public-chain).

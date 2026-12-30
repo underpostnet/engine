@@ -3274,11 +3274,6 @@ program
       'uncommitted changes first; it commits nothing.',
   )
   .option(
-    '--deploy',
-    'Deprecated legacy flow: syncs secrets, commits and pushes to remote repositories. It is not the release ' +
-      'authority: use `underpost run template-deploy`, whose publication and production stages are gated.',
-  )
-  .option(
     '--ci-push <deploy-id>',
     'Local equivalent of engine.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. ' +
       'Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop".',
@@ -3361,17 +3356,10 @@ program
   .description(
     'Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change ' +
       'summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is ' +
-      'the release and deployment lifecycle. --deploy is a deprecated legacy flow.',
+      'the release and deployment lifecycle.',
   )
   .action(async (version, options) => {
-    if (options.deploy)
-      process.emitWarning(
-        'underpost release --deploy is a legacy flow and is removed in the next major version: ' +
-          'use underpost run template-deploy (--plan, --execute, --deploy-plan).',
-        { type: 'DeprecationWarning', code: 'UNDERPOST_DEP_RELEASE_FLOW' },
-      );
     if (options.build) return Underpost.release.build(version, options);
-    if (options.deploy) return Underpost.release.deploy(version, options);
     if (options.ciPush) return Underpost.release.ci(options.ciPush, options.message, options);
     if (options.pwaBuild) return Underpost.release.pwa(options.message, options);
     if (options.cliDocs) return Underpost.release.cliDocs(version);
@@ -3382,7 +3370,7 @@ program
     if (options.checkWorkflows) return Underpost.release.checkWorkflows();
     if (options.deploymentInventory) return Underpost.release.deploymentInventory();
     throw new Error(
-      'Specify --build, --deploy, --ci-push, --pwa-build, --cli-docs, --changelog, --change-summary, ' +
+      'Specify --build, --ci-push, --pwa-build, --cli-docs, --changelog, --change-summary, ' +
         '--cluster-manifests, --generic-target, --check-workflows or --deployment-inventory ' +
         '(see underpost release --help)',
     );

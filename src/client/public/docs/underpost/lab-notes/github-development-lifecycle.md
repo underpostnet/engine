@@ -234,8 +234,8 @@ The merge pushes `master`, and the push starts `npmpkg.ci.yml`:
    the commit before the push), builds the template, commits it with the summary, and pushes it.
 3. Then the same run builds each engine with the same summary.
 
-The commit message never decides the run. A push to `master` that no merged pull request brought,
-such as `release --deploy`, starts no publication: its sender dispatches `npmpkg.ci.yml` itself.
+The commit message never decides the run. A push to `master` that no merged pull request brought starts no
+publication: the publish mode of `template-deploy` dispatches `npmpkg.ci.yml` itself.
 
 | Merge type   | Commits of the push             | Entries of the summary                                       |
 | ------------ | ------------------------------- | ------------------------------------------------------------ |

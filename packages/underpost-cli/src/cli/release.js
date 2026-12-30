@@ -1,9 +1,6 @@
 /**
- * Release orchestrator module for managing version builds and deployments of the Underpost CLI.
- *
- * Provides automated workflows for building new versions (bumping version numbers across
- * all package files, manifests, and configurations) and deploying releases (committing,
- * pushing, and syncing secrets to remote repositories).
+ * Release helpers of the Underpost CLI: the version of the engine and of its npm packages, the local equivalents of
+ * the CI pushes, the CLI reference, the changelog, the change summaries and the workflow checks.
  *
  * @module packages/underpost-cli/src/cli/release.js
  * @namespace UnderpostRelease
@@ -16,12 +13,9 @@ import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { shellExec } from '../server/runtime/process.js';
 import { importProvider } from '../server/runtime/provider.js';
 import { pbcopy } from '../server/ops/clipboard.js';
-import { cloneRepository, commitChanges, pullRepository, pushRepository } from '@underpostnet/runtime/git';
+import { cloneRepository, pullRepository } from '@underpostnet/runtime/git';
 import { discardChanges } from '../server/git/git.js';
-import { commitMessageFactory } from '../server/release/commit-message.js';
-import { dispatchWorkflow } from '../server/github/github-client.js';
 import { appendGithubEnv } from '../server/github/workflow-env.js';
-import { rootRepository } from '../server/github/development-lifecycle.js';
 import {
   changeMarkdown,
   changeMessage,
@@ -656,10 +650,8 @@ const buildCliDoc = (oldVersion, newVersion) => {
 
 /**
  * @class UnderpostRelease
- * @description Orchestrates version builds and release deployments for the Underpost CLI.
- * This class provides static methods to automate the full release lifecycle:
- * building a new version (testing, bumping versions, rebuilding manifests)
- * and deploying a release (syncing secrets, committing, and pushing to remotes).
+ * @description Sets the version of the engine and holds the release helpers. The release and deployment lifecycle is
+ * `underpost run template-deploy`.
  * @memberof UnderpostRelease
  */
 class UnderpostRelease {
@@ -870,44 +862,6 @@ class UnderpostRelease {
       return {
         triggerCmd: `node bin push . ${shellArgumentFactory(`${githubOrg}/engine`)} && cd /home/dd/pwa-microservices-template && git commit -m ${shellArgumentFactory(commitMsg)} && node ../engine/bin push . ${shellArgumentFactory(`${githubOrg}/pwa-microservices-template`)}`,
       };
-    },
-
-    /**
-     * Deploys a new version release to remote repositories.
-     *
-     * Performs the release deployment pipeline:
-     * 1. Loads production environment from dd-cron.
-     * 2. Syncs Underpost secrets from the production env file.
-     * 3. Stages all changes in both engine and engine-private repositories.
-     * 4. Commits with a release message including the version tag.
-     * 5. Pushes both repositories to their respective GitHub remotes.
-     * 6. Dispatches `npmpkg.ci.yml` with the release change summary: a direct push publishes nothing.
-     *
-     * @method deploy
-     * @param {string} [version] - The version string for the release commit message (e.g., "3.1.4").
-     * @param {object} [options] - Commander options object (unused, reserved for future flags).
-     * @memberof UnderpostRelease
-     */
-    async deploy(version, options) {
-      dotenv.config({ path: `./engine-private/conf/dd-cron/.env.production`, override: true });
-      killDevServers();
-      shellExec(`node bin host load`);
-      shellExec(`git add . && cd ./engine-private && git add .`);
-      const scope = 'package-pwa-microservices-template';
-      // The release subject starts the section of the version in the changelog.
-      const summary = resolveChangeSummary(`New release v:${version}`);
-      commitChanges({
-        path: '.',
-        message: commitMessageFactory({ type: 'ci', scope, description: changeMessage(summary) }),
-      });
-      commitChanges({ path: './engine-private', message: commitMessageFactory({ type: 'ci', scope }) });
-      pushRepository({ path: '.' });
-      pushRepository({ path: './engine-private' });
-      await dispatchWorkflow({
-        repository: rootRepository('.'),
-        workflow: 'npmpkg.ci.yml',
-        inputs: { change_summary: serializeChangeSummary(summary) },
-      });
     },
 
     /**
