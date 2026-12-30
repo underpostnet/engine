@@ -940,18 +940,19 @@ const clusterCommand = Underpost.namespace
   )
   .option(
     '--reset',
-    'Removes the cluster runtime of this host: the kubeadm or K3s state, or with --kind the one Kind cluster ' +
-      '--kind-cluster names.',
+    'Removes one cluster of this host: the Kind cluster --kind-cluster names, or with --kubeadm or --k3s the state ' +
+      'of that runtime.',
   )
   .option(
     '--kind-cluster <name>',
-    'For --reset --kind: the one Kind cluster to delete. The current context must be kind-<name> and reach its API ' +
+    'For --reset: the one Kind cluster to delete (default kind). The context must be kind-<name> and reach its API ' +
       'server; no other Kind cluster changes.',
   )
   .option(
     '--reset-mongodb',
     `Performs a hard cleanup of only MongoDB-related resources (StatefulSet, PVCs/PVs, Secrets, ConfigMaps, caches) without restarting the whole node. ` +
-      `Combined with --mongodb it instead wipes the retained hostPath volumes as part of that deploy, so the replica set starts from empty data.`,
+      `Combined with --mongodb it instead wipes the retained hostPath volumes as part of that deploy, so the replica set starts from empty data. ` +
+      `Combined with --reset of a Kind cluster, the MongoDB data of this host goes with the cluster; without it, that data stays.`,
   )
   .option('--mariadb', 'Initializes the cluster with a MariaDB statefulset.')
   .option('--mysql', 'Initializes the cluster with a MySQL statefulset.')
@@ -992,6 +993,7 @@ const clusterCommand = Underpost.namespace
     "Installs cert-manager and reconciles the Let's Encrypt ClusterIssuer (node bin tls issuer reconcile).",
   )
   .option('--dedicated-gpu', 'Initializes the cluster with dedicated GPU base resources and environment settings.')
+  .option('--kind', 'Acts on a Kind cluster: the default without --kubeadm and --k3s.')
   .option('--kubeadm', 'Initializes the cluster using kubeadm for control plane management.')
   .option(
     '--pod-network-cidr <cidr>',
@@ -2113,12 +2115,18 @@ Underpost.namespace
     '<operation>',
     'up: create the Kind cluster when it is missing, provision MongoDB and Valkey when they are missing, and hold ' +
       'their loopback forwards until Ctrl+C; dev: up, then the API, client and path proxy development servers of ' +
-      '--deploy-id; status: the identity, session and service checks (JSON); down: stop the session.',
+      '--deploy-id; status: the identity, session and service checks (JSON); down: stop the session and keep the ' +
+      'cluster; reset: stop the session and delete the Kind cluster.',
   )
   .argument('[cluster-name]', 'The Kind cluster of the Development Sandbox.', 'kind')
   .option(
     '--namespace <namespace>',
     'The namespace of the sandbox services; without it, the development section of conf.cluster.json places each one.',
+  )
+  .option(
+    '--reset-mongodb',
+    'For reset: also removes the MongoDB data of the cluster from this host. Without it, that data stays and the ' +
+      'next up starts on it.',
   )
   .option('--ipfs', 'For up: also provision and expose the IPFS Cluster (API 5001, Cluster API 9094, gateway 8080).')
   .option('--deploy-id <deploy-id>', 'For dev: the deployment (default dd-default).')
@@ -2130,8 +2138,8 @@ Underpost.namespace
   .option('--dev-proxy-port-offset <offset>', 'For dev: writes DEV_PROXY_PORT_OFFSET to the development env file.')
   .option('--tls', 'For dev: serves the path proxy over TLS.')
   .description(
-    'The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. It never resets a ' +
-      'cluster, a database or a volume, and never stops a process it did not start.',
+    'The Development Sandbox: a local Kind cluster with MongoDB and Valkey, exposed on 127.0.0.1. Only reset removes ' +
+      'a cluster or data, and nothing stops a process the sandbox did not start.',
   )
   .action(Underpost.sandbox.callback);
 
@@ -2576,11 +2584,6 @@ program
   .option('--pod-name <pod-name>', 'Waits for this cluster object to reach --pod-status instead of running tests.')
   .option('--pod-status <pod-status>', 'Status --pod-name waits for (default: "Running").')
   .option('--kind-type <kind-type>', 'Kind --pod-name queries (default: "pods").')
-  .option(
-    '--playwright <script>',
-    'Runs this Playwright script in the cluster and copies the file it writes to the host, instead of running tests.',
-  )
-  .option('--artifact <pod-path[,host-path]>', 'For --playwright: the file the script writes, and its host copy.')
   .description('Runs the test projects locally, inside deployment pods, or as a cluster Job with Allure reporting.')
   .action(Underpost.test.callback);
 

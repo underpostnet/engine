@@ -1086,6 +1086,22 @@ describe('the decision of an operation', () => {
     expect(reasons({ nodeRole: 'worker', capabilities: ['nfs-root-storage'] })).toEqual([]);
   });
 
+  it('confirms a sandbox reset one time, for the cluster and for the MongoDB data it names', () => {
+    const ids = (path, args, options = {}) =>
+      operationsOf({ path, args, options, node: 'laptop' }).map(({ operation }) => operation);
+    for (const operation of ['up', 'dev', 'status', 'down'])
+      expect(ids('sandbox', [operation, 'kind']), operation).toEqual(['sandbox.run']);
+    expect(ids('sandbox', ['reset', 'kind'])).toEqual(['cluster.reset']);
+    expect(ids('sandbox', ['reset', 'kind'], { resetMongodb: true })).toEqual([
+      'cluster.reset',
+      'cluster.datastore-reset',
+    ]);
+    expect(ids('cluster', [], { dev: true, kind: true, reset: true })).toEqual(['cluster.reset']);
+    expect(ids('cluster', [], { dev: true, kind: true })).toEqual(ids('cluster', [], { dev: true }));
+    for (const id of ['cluster.reset', 'cluster.datastore-reset'])
+      expect(OPERATIONS[id]).toMatchObject({ risk: 'destructive', confirmation: true });
+  });
+
   it('gives each --apply of baremetal the operation of what it changes', () => {
     const ids = (options, args = []) =>
       operationsOf({ path: 'baremetal', args, options, node: 'node-1' }).map(({ operation }) => operation);

@@ -1,5 +1,5 @@
-// Requires mongod (UNDERPOST_MONGOD_BIN), Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can
-// name its module path; CYBERIA_UI_SCREENSHOTS a directory for the screenshots of each step.
+// Requires mongod (UNDERPOST_MONGOD_BIN) and a browser on the host: `npx pwa-builder browser install`.
+// CYBERIA_UI_SCREENSHOTS names a directory for the screenshots of each step.
 // The routers are the real ones on a real MongoDB. Like production, a request without the session token
 // in its header is refused, and a stub game server records the hot reloads.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { build } from 'esbuild';
 import express from 'express';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import { mongodBinary } from '../../support/mongod.js';
 import { resolveEntityDefaultBuild } from '../../../src/api/cyberia-server-defaults/cyberia-server-defaults.js';
 import { CyberiaEntityTypeDefaultService } from '../../../src/api/cyberia-entity-type-default/cyberia-entity-type-default.service.js';
@@ -35,8 +35,7 @@ import {
 } from '../../../src/projects/cyberia/procedural/population/working-graph.js';
 import { startTestApi } from '../../support/api-module.js';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const TOKEN = 'browser-test';
 const manifest = {
   schema: 1,
@@ -74,7 +73,7 @@ const entity = (entityType, objectLayerItemIds, x, y) => ({
   color: 'rgba(90, 160, 110, 1)',
 });
 
-describe.skipIf(!driver || !browserBinary || !mongodBinary)('the working graph in the Studios, on the real API', () => {
+describe.skipIf(!browserBinary || !mongodBinary)('the working graph in the Studios, on the real API', () => {
   const errors = [];
   const reloads = [];
   const refused = [];
@@ -273,7 +272,7 @@ describe.skipIf(!driver || !browserBinary || !mongodBinary)('the working graph i
       startedAt: now,
       lastSeen: now,
     });
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
   }, 120000);

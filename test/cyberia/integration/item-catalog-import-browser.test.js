@@ -1,14 +1,13 @@
-// Requires Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name its module path.
+// Requires a browser on the host: `npx pwa-builder browser install`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import { sourceFromDirectionFrames, toWire } from '../../../src/client/components/objectlayer-studio/RenderSource.js';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const manifest = {
   schema: 1,
   application: 'cyberia-portal',
@@ -78,7 +77,7 @@ const GLOBAL_ROWS = [
   },
 ];
 
-describe.skipIf(!driver || !browserBinary)('Import from Object Layer in a browser', () => {
+describe.skipIf(!browserBinary)('Import from Object Layer in a browser', () => {
   let browser, server, page;
   const imports = [];
   const documents = [];
@@ -189,7 +188,7 @@ describe.skipIf(!driver || !browserBinary)('Import from Object Layer in a browse
       return send({ data: [], total: 0, page: 1, totalPages: 0 });
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/`);

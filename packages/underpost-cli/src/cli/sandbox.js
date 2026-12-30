@@ -20,6 +20,7 @@ import { MongoBootstrap } from '../server/storage/mongo-bootstrap.js';
 import { MONGODB_DEFAULT_PORT, MONGODB_STATEFULSET_NAME } from '@underpostnet/runtime/mongodb';
 import { roleHasCapability } from '@underpostnet/runtime/edge';
 import { loggerFactory } from '@underpostnet/runtime/logging';
+import { KIND_DEFAULT_CLUSTER } from '../server/cluster/kind-target.js';
 import { HOST_LOCK_DIRECTORY, acquireHostLock, hostLockHolders } from '../server/runtime/host-lock.js';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import { shellExec } from '../server/runtime/process.js';
@@ -33,11 +34,14 @@ import { awaitDeployMonitor } from '../server/runtime/conf.js';
 
 const logger = loggerFactory(import.meta);
 
+/**
+ * The operations of `underpost sandbox`.
+ * @memberof UnderpostSandbox
+ */
+export const SANDBOX_OPERATIONS = Object.freeze(['up', 'dev', 'status', 'down', 'reset']);
+
 /** The directory of the session records. */
 const SANDBOX_DIRECTORY = nodePath.join(os.tmpdir(), 'underpost-sandbox');
-
-/** The Kind cluster `underpost cluster` creates. */
-const SANDBOX_DEFAULT_CLUSTER = 'kind';
 
 /** The loopback address every forward listens on. */
 const SANDBOX_ADDRESS = '127.0.0.1';
@@ -204,6 +208,28 @@ const recordPath = (directory, sandboxId) => nodePath.join(directory, `${sandbox
 
 const assertName = (clusterName) => {
   if (!NAME.test(`${clusterName}`)) throw refusal(`Invalid Kind cluster name: ${clusterName}`);
+};
+
+/** Refuses a host that may not run a sandbox. */
+const assertSandboxHost = ({ nodeName, role }) => {
+  if (roleHasCapability(role, 'fleet-member'))
+    throw refusal(
+      `${nodeName} is a ${role} node, a fleet member: a Development Sandbox runs on a workstation or on a host with ` +
+        'no node document',
+    );
+};
+
+/** Every kubectl of this command, and of each command it starts, reaches the sandbox. */
+const pinSandbox = (kubeContext) => {
+  const { context } = Underpost.namespace.cluster({ environment: 'development' });
+  if (context && context !== kubeContext)
+    throw refusal(`conf.cluster.json names the development context ${context}, not the sandbox ${kubeContext}`);
+  Underpost.namespace.pin({
+    environment: 'development',
+    context: kubeContext,
+    source: 'the sandbox',
+    runtime: 'kind',
+  });
 };
 
 /** The namespace of each component, from the development placement and the overrides of the command. */
@@ -388,7 +414,7 @@ class UnderpostSandbox {
      * @throws {Error} When the cluster or its context cannot be identified on this host.
      * @memberof UnderpostSandbox
      */
-    resolve({ clusterName = SANDBOX_DEFAULT_CLUSTER, options = {} } = {}) {
+    resolve({ clusterName = KIND_DEFAULT_CLUSTER, options = {} } = {}) {
       assertName(clusterName);
       const provider = SANDBOX_PROVIDERS.kind;
       if (!provider.clusters().includes(clusterName))
@@ -433,11 +459,7 @@ class UnderpostSandbox {
      * @memberof UnderpostSandbox
      */
     assertOperable(descriptor) {
-      if (roleHasCapability(descriptor.node.role, 'fleet-member'))
-        throw refusal(
-          `${descriptor.node.nodeName} is a ${descriptor.node.role} node, a fleet member: a Development Sandbox runs ` +
-            'on a workstation or on a host with no node document',
-        );
+      assertSandboxHost(descriptor.node);
       const current = kubectlRead('config current-context');
       if (current !== descriptor.kubeContext)
         throw refusal(
@@ -667,28 +689,17 @@ class UnderpostSandbox {
      * @returns {Promise<Object>} The session of {@link UnderpostSandbox.openSession}, with `descriptor`.
      * @memberof UnderpostSandbox
      */
-    async up({ clusterName = SANDBOX_DEFAULT_CLUSTER, options = {}, ipfs = false } = {}) {
+    async up({ clusterName = KIND_DEFAULT_CLUSTER, options = {}, ipfs = false } = {}) {
       assertName(clusterName);
       if (!SANDBOX_PROVIDERS.kind.clusters().includes(clusterName)) {
-        if (clusterName !== SANDBOX_DEFAULT_CLUSTER)
+        if (clusterName !== KIND_DEFAULT_CLUSTER)
           throw refusal(
             `No Kind cluster ${clusterName} on this host: create it with kind create cluster --name ${clusterName}`,
           );
         await Underpost.cluster.createKind({ underpostRoot: resourceRootFactory() });
       }
       const identity = Underpost.sandbox.resolve({ clusterName, options });
-      const { context } = Underpost.namespace.cluster({ environment: 'development' });
-      if (context && context !== identity.kubeContext)
-        throw refusal(
-          `conf.cluster.json names the development context ${context}, not the sandbox ${identity.kubeContext}`,
-        );
-      // Every kubectl of this command, and of each command it starts, reaches the sandbox.
-      Underpost.namespace.pin({
-        environment: 'development',
-        context: identity.kubeContext,
-        source: 'the sandbox',
-        runtime: 'kind',
-      });
+      pinSandbox(identity.kubeContext);
       Underpost.sandbox.assertOperable(identity);
       const wanted = Object.keys(SANDBOX_COMPONENTS).filter(
         (id) => SANDBOX_COMPONENTS[id].default || (id === 'ipfs' && ipfs),
@@ -736,7 +747,7 @@ class UnderpostSandbox {
      * @returns {Promise<Object>}
      * @memberof UnderpostSandbox
      */
-    async status({ clusterName = SANDBOX_DEFAULT_CLUSTER, options = {} } = {}) {
+    async status({ clusterName = KIND_DEFAULT_CLUSTER, options = {} } = {}) {
       let sandbox = null;
       let error = '';
       try {
@@ -795,7 +806,7 @@ class UnderpostSandbox {
      * @throws {Error} When the session does not stop in time or belongs to another user.
      * @memberof UnderpostSandbox
      */
-    async down({ clusterName = SANDBOX_DEFAULT_CLUSTER } = {}) {
+    async down({ clusterName = KIND_DEFAULT_CLUSTER } = {}) {
       const [holder] = hostLockHolders(lockName(clusterName));
       if (!holder) return { stopped: false };
       try {
@@ -813,6 +824,28 @@ class UnderpostSandbox {
       if (hostLockHolders(lockName(clusterName)).length)
         throw new Error(`The session of sandbox ${clusterName} (pid ${holder.pid}) did not stop in time`);
       return { stopped: true, pid: holder.pid };
+    },
+
+    /**
+     * Removes a sandbox: stops its session, then deletes its Kind cluster through
+     * {@link UnderpostCluster.safeResetKind}, which proves it first.
+     * @param {{clusterName?:string, options?:Object}} [params] - `options.resetMongodb` also removes the MongoDB data
+     *   of this host; `options` carry the namespace overrides.
+     * @returns {Promise<{deleted:string, mongodb:'kept'|'removed', stopped:boolean}>}
+     * @throws {Error} On a fleet member, or when nothing proves the cluster.
+     * @memberof UnderpostSandbox
+     */
+    async reset({ clusterName = KIND_DEFAULT_CLUSTER, options = {} } = {}) {
+      assertName(clusterName);
+      assertSandboxHost(readNodeIdentity());
+      pinSandbox(SANDBOX_PROVIDERS.kind.contextOf(clusterName));
+      const { stopped } = await Underpost.sandbox.down({ clusterName });
+      const removed = await Underpost.cluster.safeResetKind({
+        clusterName,
+        resetMongodb: options.resetMongodb === true,
+        namespace: namespacesOf(options).mongodb,
+      });
+      return { ...removed, stopped };
     },
 
     /**
@@ -861,14 +894,16 @@ class UnderpostSandbox {
 
     /**
      * The `underpost sandbox` command.
-     * @param {'up'|'status'|'down'|'dev'} operation
+     * @param {'up'|'status'|'down'|'dev'|'reset'} operation
      * @param {string} [clusterName]
-     * @param {{namespace?:string, ipfs?:boolean}} [options] - And the options of {@link UnderpostSandbox.dev}.
+     * @param {{namespace?:string, ipfs?:boolean, resetMongodb?:boolean}} [options] - And the options of {@link UnderpostSandbox.dev}.
      * @memberof UnderpostSandbox
      */
-    async callback(operation, clusterName = SANDBOX_DEFAULT_CLUSTER, options = {}) {
+    async callback(operation, clusterName = KIND_DEFAULT_CLUSTER, options = {}) {
       const params = { clusterName, options, ipfs: options.ipfs === true };
       try {
+        if (options.resetMongodb && operation !== 'reset')
+          throw refusal('--reset-mongodb takes the reset operation: underpost sandbox reset --reset-mongodb');
         if (operation === 'dev') return await Underpost.sandbox.dev(params);
         if (operation === 'status') return console.log(JSON.stringify(await Underpost.sandbox.status(params), null, 2));
         if (operation === 'down') {
@@ -879,7 +914,11 @@ class UnderpostSandbox {
               : `Sandbox ${clusterName} has no session`,
           );
         }
-        if (operation !== 'up') throw refusal(`Unknown operation ${operation}: up, dev, status or down`);
+        if (operation === 'reset') {
+          const { mongodb } = await Underpost.sandbox.reset(params);
+          return logger.info(`Deleted the sandbox ${clusterName}`, { mongodbData: mongodb });
+        }
+        if (operation !== 'up') throw refusal(`Unknown operation ${operation}: ${SANDBOX_OPERATIONS.join(', ')}`);
         const session = await Underpost.sandbox.up(params);
         for (const forward of session.record().forwards)
           logger.info(

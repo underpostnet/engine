@@ -30,6 +30,7 @@
     "./icons": "./src/client-icons.js",
     "./local-bundle": "./src/local-bundle.js",
     "./manifest": "./src/build-manifest.js",
+    "./playwright": "./src/playwright.js",
     "./ssr": "./src/ssr.js",
     "./static": "./src/static.js"
   },
@@ -48,6 +49,14 @@
     "fs-extra": "^11.4.1",
     "html-minifier-terser": "^7.2.0",
     "sitemap": "^10.0.0"
+  },
+  "peerDependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "chai": "^6.3.0",

@@ -1,6 +1,6 @@
 /**
- * The command line of a standalone Builder: `pwa-builder build`, `static` and `bundle`, run in an application root
- * without Underpost. Each command names the capabilities it lacks before it starts.
+ * The command line of a standalone Builder: `pwa-builder build`, `static`, `bundle` and `browser`, run in an
+ * application root without Underpost. Each command names the capabilities it lacks before it starts.
  * @module @underpostnet/pwa-builder/cli
  * @namespace BuilderCli
  */
@@ -13,6 +13,7 @@ import { buildClient } from './client-build.js';
 import { docsPlanFactory } from './client-build-docs.js';
 import { clientBundleHostFilter, pullClientBundle, pushClientBundle } from './client-bundle.js';
 import { writeLocalBundle } from './local-bundle.js';
+import { installBrowser } from './playwright.js';
 import { projectDirectoryFactory } from './project.js';
 import { generateStaticPage, staticOptionsFactory, writeStaticConfigTemplate } from './static.js';
 
@@ -84,6 +85,11 @@ const COMMANDS = Object.freeze({
       image: { type: 'string', description: 'push: the runtime image the release deploys.' },
       reference: { type: 'string', description: 'pull: the exact bundle.' },
     },
+  },
+  browser: {
+    summary: 'Installs the Playwright browser of this host, for the journeys of an application.',
+    positionals: 'install',
+    options: { help: COMMON.help },
   },
 });
 
@@ -188,6 +194,10 @@ const run = {
     if (action === 'push')
       return pushClientBundle({ ...common, split: values.split, releaseId: values.release, image: values.image });
     return pullClientBundle({ ...common, reference: values.reference });
+  },
+  browser: async ([action]) => {
+    if (action !== 'install') throw new Error('[pwa-builder] browser takes one action: install');
+    console.log(await installBrowser());
   },
 };
 

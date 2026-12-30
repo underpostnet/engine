@@ -89,6 +89,7 @@ import {
 } from '../src/projects/cyberia/content/release-content.js';
 import { stackAddresses } from '../src/projects/cyberia/compose-stack.js';
 import {
+  LOCAL_RUNTIMES,
   STACK_BUILDER_STAGE,
   STACK_IMAGE_IDS,
   STACK_WORKDIR,
@@ -7439,11 +7440,12 @@ try {
 
   /**
    * Sends every probe of the running stack.
+   * @param {string} [runtime] - A key of `LOCAL_RUNTIMES`.
    * @returns {Promise<boolean>} Whether every probe got the answer it expects.
    */
-  const probeStack = async () => {
+  const probeStack = async (runtime) => {
     const results = await Promise.all(
-      stackProbes().map(async (probe) => ({ ...probe, ...(await requestProbe(probe)) })),
+      stackProbes(runtime).map(async (probe) => ({ ...probe, ...(await requestProbe(probe)) })),
     );
     for (const { name, url, status, ok } of results) logger[ok ? 'info' : 'error'](`${name}: ${status} ${url}`);
     return results.every(({ ok }) => ok);
@@ -7496,21 +7498,50 @@ try {
     });
   });
 
+  /** Runs one end-to-end suite of Cyberia against the running stack its environment names. */
+  const runLiveSuite = (name, env) =>
+    runUnderpostCommand(
+      ['test', 'cyberia:e2e', '--product-context', 'dd-cyberia', '--no-coverage', '--grep', name],
+      { env: { ...process.env, ...env } },
+    );
+
   runner
     .command('test')
     .option('--n-con <connections>', 'Number of concurrent WebSocket connections')
     .option('--duration <ms>', 'Load test duration in milliseconds')
     .option('--tap-freq <seconds>', 'Frequency of tap events in seconds')
     .action((options) => {
-      runUnderpostCommand(['test', 'cyberia', '--grep', 'Cyberia load'], {
-        env: {
-          ...process.env,
-          CYBERIA_LOAD_WS_URL: `${stackAddresses('dd-cyberia').worlds[0].server.replace(/^http/, 'ws')}/ws`,
-          CYBERIA_LOAD_CONNECTIONS: `${options.nCon ?? 40}`,
-          CYBERIA_LOAD_TAP_FREQUENCY: `${options.tapFreq ?? 5}`,
-          CYBERIA_LOAD_DURATION_MS: `${options.duration ?? 1000 * 60 * 30}`,
-        },
+      runLiveSuite('Cyberia load', {
+        CYBERIA_LOAD_WS_URL: `${stackAddresses('dd-cyberia').worlds[0].server.replace(/^http/, 'ws')}/ws`,
+        CYBERIA_LOAD_CONNECTIONS: `${options.nCon ?? 40}`,
+        CYBERIA_LOAD_TAP_FREQUENCY: `${options.tapFreq ?? 5}`,
+        CYBERIA_LOAD_DURATION_MS: `${options.duration ?? 1000 * 60 * 30}`,
       });
+    });
+
+  runner
+    .command('e2e <runtime>')
+    .description(
+      'Check that the stack of this host serves, then play and author on it as a person, in a visible browser. ' +
+        `<runtime> is ${Object.keys(LOCAL_RUNTIMES).join(' or ')}: the processes of cyberia debug, or the containers ` +
+        'of dev-env. Signs in with DEFAULT_ADMIN_EMAIL and DEFAULT_ADMIN_PASSWORD of the env file of the runtime',
+    )
+    .action(async (runtime) => {
+      try {
+        const envFile = LOCAL_RUNTIMES[runtime];
+        if (!envFile) throw new Error(`${runtime} is no runtime; use ${Object.keys(LOCAL_RUNTIMES).join(' or ')}`);
+        if (!(await probeStack(runtime))) throw new Error(`The ${runtime} stack does not serve yet`);
+        const { hosts, dataPlane } = stackAddresses('dd-cyberia');
+        const account = dotenv.parse(fs.readFileSync(envFile, 'utf8'));
+        runLiveSuite('Cyberia human journey', {
+          CYBERIA_JOURNEY_URL: hosts[dataPlane],
+          CYBERIA_JOURNEY_EMAIL: account.DEFAULT_ADMIN_EMAIL,
+          CYBERIA_JOURNEY_PASSWORD: account.DEFAULT_ADMIN_PASSWORD,
+        });
+      } catch (error) {
+        logger.error(error.message);
+        process.exit(1);
+      }
     });
 
   for (const cmd of Object.keys(cyberiaCatalog.packageScripts))

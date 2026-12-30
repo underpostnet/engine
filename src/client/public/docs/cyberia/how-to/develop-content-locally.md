@@ -108,14 +108,14 @@ is fast development mode.
 `node bin/cyberia debug` runs each process of the development topology in its own terminal, on
 this host. Without a target, it lists the processes:
 
-| Terminal                                          | Listens on                               | Serves                       |
-| ------------------------------------------------- | ---------------------------------------- | ---------------------------- |
-| `node bin/cyberia debug engine-cyberia`           | `localhost:4004`, gRPC `localhost:50051` | The engine                   |
-| `node bin/cyberia debug gateway`                  | `localhost:8083`, `localhost:8082`       | The game origins             |
-| `node bin/cyberia debug cyberia-server /`         | `localhost:8093`                         | `http://localhost:8083`      |
-| `node bin/cyberia debug cyberia-server /test`     | `localhost:8103`                         | `http://localhost:8083/test` |
-| `node bin/cyberia debug cyberia-client / --build` | `localhost:8092`                         | `http://localhost:8082`      |
-| `node bin/cyberia debug cyberia-client /test`     | `localhost:8102`                         | `http://localhost:8082/test` |
+| Terminal                                                   | Listens on                               | Serves                                    |
+| ---------------------------------------------------------- | ---------------------------------------- | ----------------------------------------- |
+| `node bin/cyberia debug engine-cyberia`                    | `localhost:4004`, gRPC `localhost:50051` | The engine                                |
+| `node bin/cyberia debug gateway`                           | `localhost:8083`, `localhost:8082`       | The game origins                          |
+| `node bin/cyberia debug cyberia-server /`                  | `localhost:8093`                         | `http://localhost:8083`                   |
+| `node bin/cyberia debug cyberia-server /beneath-leviathan` | `localhost:8103`                         | `http://localhost:8083/beneath-leviathan` |
+| `node bin/cyberia debug cyberia-client / --build`          | `localhost:8092`                         | `http://localhost:8082`                   |
+| `node bin/cyberia debug cyberia-client /beneath-leviathan` | `localhost:8102`                         | `http://localhost:8082/beneath-leviathan` |
 
 Each game process runs the development env that `instance-build-manifest` writes for its world:
 `engine-private/conf/dd-cyberia/instances/<id>/env/development.env`. The builder of that env sets
@@ -125,8 +125,8 @@ port, and no container status reports. The first world of a runtime listens on t
 of the runtime plus 10, the second plus 20.
 
 The gateway answers the development origins of `conf.instances.json` and sends each world path to
-its process, over HTTP and WebSocket, as the cluster gateway does. The client of `/test` opens
-`ws://localhost:8083/test/ws`. The engine sends the hot-reload gRPC trigger (`:50052`) to the world
+its process, over HTTP and WebSocket, as the cluster gateway does. The client of
+`/beneath-leviathan` opens `ws://localhost:8083/beneath-leviathan/ws`. The engine sends the hot-reload gRPC trigger (`:50052`) to the world
 at `/` only. A world under a path gets the REST trigger through the gateway. A world path whose
 process does not run answers 504 with the command that starts it.
 
@@ -142,7 +142,8 @@ Create it in the Studio universe editor and select its worlds.
 
 Open the portal at `http://localhost:4004` and press Play: the launch bridge opens
 `http://localhost:8082` with a ticket. A direct visit to `http://localhost:8082` offers Continue as
-guest and Sign in. **TRAVEL** in the universe map opens `http://localhost:8082/test`. A world
+guest and Sign in. **TRAVEL** in the universe map opens
+`http://localhost:8082/beneath-leviathan`. A world
 whose server does not run shows as offline.
 
 ## Daily development

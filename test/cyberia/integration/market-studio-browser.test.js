@@ -1,14 +1,13 @@
-// Requires Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name its module path.
+// Requires a browser on the host: `npx pwa-builder browser install`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import { MARKET_CONTRACT } from '../../../src/api/cyberia-server-defaults/cyberia-server-defaults.js';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const profile = {
   _id: 'market-wods',
   code: 'wods',
@@ -70,7 +69,7 @@ const manifest = {
   runtime: { basePath: '/', apiBasePath: 'api/v1' },
 };
 
-describe.skipIf(!driver || !browserBinary)('Market Studio in a browser', () => {
+describe.skipIf(!browserBinary)('Market Studio in a browser', () => {
   let browser, server, page, base, script;
   const puts = [];
   const errors = [];
@@ -132,7 +131,7 @@ describe.skipIf(!driver || !browserBinary)('Market Studio in a browser', () => {
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
     base = `http://127.0.0.1:${server.address().port}`;
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`${base}/?marketCode=wods`);

@@ -35,6 +35,12 @@ const storageEnv = {
   ),
   // The host configuration store of a run: a test and each child it starts read no store of the host.
   UNDERPOST_CONFIG_DIR: nodePath.join(storageRoots, 'host-config'),
+  // On Linux, Playwright finds its installed browser through XDG_CACHE_HOME: a run uses the browser of the operator.
+  ...(process.platform === 'linux' && {
+    PLAYWRIGHT_BROWSERS_PATH:
+      process.env.PLAYWRIGHT_BROWSERS_PATH ||
+      nodePath.join(process.env.XDG_CACHE_HOME || nodePath.join(os.homedir(), '.cache'), 'ms-playwright'),
+  }),
 };
 
 // Spread into every tier: a Vitest project inherits nothing from the root

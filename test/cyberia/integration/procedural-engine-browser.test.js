@@ -1,16 +1,15 @@
-// Requires Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name its module path.
+// Requires a browser on the host: `npx pwa-builder browser install`.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 import { writeProceduralArtifact } from '../support/procedural-content.js';
 import { DEFAULT_PROFILES } from '../../../src/projects/cyberia/procedural/profiles/registry.js';
 import { paletteDefaults, proceduralConfig } from '../../../src/projects/cyberia/procedural/spec.js';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const manifest = {
   schema: 1,
   application: 'cyberia-portal',
@@ -22,7 +21,7 @@ const models = {
   CyberiaProceduralProfile: { resolve: async (id) => DEFAULT_PROFILES.find(({ profileId }) => profileId === id) },
 };
 
-describe.skipIf(!driver || !browserBinary)('Item Generation in a browser', () => {
+describe.skipIf(!browserBinary)('Item Generation in a browser', () => {
   let browser, server, page, script, config;
   const posted = [];
   const errors = [];
@@ -93,7 +92,7 @@ describe.skipIf(!driver || !browserBinary)('Item Generation in a browser', () =>
       return send({ data: [], total: 0, page: 1, totalPages: 0 });
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/?workflow=items`);

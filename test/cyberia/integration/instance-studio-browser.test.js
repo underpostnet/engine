@@ -1,13 +1,12 @@
-// Requires Playwright and UNDERPOST_BROWSER_BIN. CYBERIA_BROWSER_DRIVER can name its module path.
+// Requires a browser on the host: `npx pwa-builder browser install`.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { findBinary } from '../../support/binary.js';
+import { browserExecutable, launchBrowser } from '@underpostnet/pwa-builder/playwright';
 
-const driver = await import(process.env.CYBERIA_BROWSER_DRIVER || 'playwright').catch(() => null);
-const browserBinary = findBinary('chromium', 'UNDERPOST_BROWSER_BIN');
+const browserBinary = await browserExecutable();
 const manifest = {
   schema: 1,
   application: 'cyberia-portal',
@@ -67,7 +66,7 @@ const topologyDraft = {
 delete topologyDraft.populationRevision;
 delete topologyDraft.map;
 
-describe.skipIf(!driver || !browserBinary)('Instance Studio in a draft context in a browser', () => {
+describe.skipIf(!browserBinary)('Instance Studio in a draft context in a browser', () => {
   let browser, server, page, base, script, grid;
   let draftBase = 3;
   const errors = [];
@@ -252,7 +251,7 @@ describe.skipIf(!driver || !browserBinary)('Instance Studio in a draft context i
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
     base = `http://127.0.0.1:${server.address().port}`;
-    browser = await driver.chromium.launch({ executablePath: browserBinary, headless: true, args: ['--no-sandbox'] });
+    browser = await launchBrowser({ headless: true });
     page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('pageerror', (error) => errors.push(error.message));
   });

@@ -524,7 +524,7 @@ const TEST_PROJECTS = [
       'terminals, listings and settlement, the server registry ' +
       'and universes — the product CLI, the audio seed and the map ' +
       'preview refresh, and the Market, Universe, Instance, Player Studio, Item Generation and Map Population editors in a browser. The database suites need a mongod ' +
-      'binary (UNDERPOST_MONGOD_BIN or PATH), the browser suites Playwright and UNDERPOST_BROWSER_BIN, the content suites ' +
+      'binary (UNDERPOST_MONGOD_BIN or PATH), the browser suites a host browser (`npx pwa-builder browser install`), the content suites ' +
       'a built cyberia-content artifact (CYBERIA_CONTENT_ROOT or ./cyberia-content); each skips without its ' +
       'requirement.',
   },
@@ -546,7 +546,8 @@ const TEST_PROJECTS = [
     description:
       'Public routes driven in a real browser against a real database: direct navigation, refresh, ' +
       'in-app navigation, history, share links, the sanitizer and the root document state. Needs puppeteer-core, a Firefox ' +
-      'binary, a mongod binary and a built client; skipped without them.',
+      'binary, a mongod binary and a built client. The human journey walks the menu of the application at ' +
+      'UNDERPOST_JOURNEY_URL in a visible host browser. Each skips without its requirement.',
   },
   {
     name: 'cyberia:e2e',
@@ -554,8 +555,9 @@ const TEST_PROJECTS = [
     groupOrder: 10,
     sources: ['src/api/cyberia-server-defaults/*.js'],
     description:
-      'Controlled WebSocket load against a running cyberia-server, so a real client session is ' +
-      'measured end to end. Needs a reachable server; skipped without one.',
+      'A running stack end to end: the human journey of a player and author in a visible host browser ' +
+      '(`cyberia run-workflow e2e`), controlled WebSocket load against a cyberia-server (`cyberia run-workflow test`), ' +
+      'and the routing of the public hosts. Each skips without the address of its stack.',
   },
   {
     name: 'item-ledger:contract',

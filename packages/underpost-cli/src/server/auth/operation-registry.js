@@ -1392,6 +1392,7 @@ const ROUTES = Object.freeze({
     },
     otherwise: 'cluster.init',
     modifiers: [
+      'kind',
       'kindCluster',
       'kubernetesVersion',
       'crioVersion',
@@ -1798,7 +1799,21 @@ const ROUTES = Object.freeze({
     modifiers: ALL_OPTIONS,
     scope: ({ args }) => ({ deployIds: listOf(args[0]) }),
   },
-  sandbox: { otherwise: 'sandbox.run', modifiers: ALL_OPTIONS },
+  sandbox: {
+    verb: 0,
+    verbs: {
+      up: 'sandbox.run',
+      dev: 'sandbox.run',
+      status: 'sandbox.run',
+      down: 'sandbox.run',
+      reset: choose(['cluster.reset', 'cluster.datastore-reset'], ({ options }) => [
+        'cluster.reset',
+        ...(options.resetMongodb ? ['cluster.datastore-reset'] : []),
+      ]),
+    },
+    modifiers: ALL_OPTIONS,
+    scope: here,
+  },
   namespace: {
     verb: 0,
     verbs: {
@@ -1874,7 +1889,6 @@ const ROUTES = Object.freeze({
       dashboard: 'test.cluster',
       deployList: 'test.cluster',
       podName: 'image.cluster-read',
-      playwright: 'test.cluster',
     },
     otherwise: 'test.local',
     modifiers: [
@@ -1897,7 +1911,6 @@ const ROUTES = Object.freeze({
       'dryRun',
       'podStatus',
       'kindType',
-      'artifact',
     ],
     scope: ({ options, node }) => ({ nodeIds: oneOf(options.nodeName ?? node) }),
   },

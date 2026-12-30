@@ -46,7 +46,8 @@ this decision, nothing named that cluster:
    `control`, `worker`) runs no sandbox: `underpost sandbox up` refuses it. A host with no node
    document may run one.
 2. **Kind is a provider of the sandbox.** Underpost owns the sandbox in `packages/underpost-cli/src/cli/sandbox.js`:
-   `underpost sandbox up | status | down`. The provider table holds Kind only; another provider adds
+   `underpost sandbox up | status | down | reset`. Only `reset` deletes the cluster, with a signed confirmation, and only
+   with `--reset-mongodb` the MongoDB data of the host. The provider table holds Kind only; another provider adds
    a row, and no product changes. The sandbox id is the name of its Kind cluster, `kind` by default,
    the cluster `underpost cluster` creates. A product name in the id would put a product in the
    platform.

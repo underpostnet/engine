@@ -9,13 +9,15 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import { program } from '../../../packages/underpost-cli/src/cli/index.js';
+import { program, resolveInvocation } from '../../../packages/underpost-cli/src/cli/index.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { DOMAIN_ACTIONS, DOMAIN_STORE_OPERATORS } from '../../../packages/underpost-cli/src/cli/domains.js';
 import { TLS_OPERATIONS } from '../../../packages/underpost-cli/src/cli/tls.js';
 import { INGRESS_OPERATIONS } from '../../../packages/underpost-cli/src/cli/ingress.js';
 import { NAMESPACE_OPERATIONS } from '../../../packages/underpost-cli/src/cli/namespace.js';
 import { LIFECYCLE_OPERATIONS } from '../../../packages/underpost-cli/src/cli/lifecycle.js';
+import { clusterTypeFactory } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
+import { SANDBOX_OPERATIONS } from '../../../packages/underpost-cli/src/cli/sandbox.js';
 import { decide } from '../../../packages/underpost-cli/src/server/auth/authorization.js';
 import {
   ALL_OPTIONS,
@@ -87,11 +89,23 @@ describe('the CLI operation catalog', () => {
     expect(verbs('ingress')).toEqual([...INGRESS_OPERATIONS].sort());
     expect(verbs('namespace')).toEqual([...NAMESPACE_OPERATIONS].sort());
     expect(verbs('cluster lifecycle')).toEqual([...LIFECYCLE_OPERATIONS].sort());
+    expect(verbs('sandbox')).toEqual([...SANDBOX_OPERATIONS].sort());
     const actions = DOMAIN_ACTIONS.map(({ name }) => name);
     for (const domain of ['secret', 'app']) expect(verbs(domain)).toEqual([...actions].sort());
     for (const domain of ['host', 'state'])
       expect(verbs(domain)).toEqual([...actions, ...DOMAIN_STORE_OPERATORS].sort());
     expect([...CRON_JOBS].sort()).toEqual(Object.keys(Underpost.cron.JOB).sort());
+  });
+
+  it('takes a Kind cluster with --kind and with no runtime option, and names it kind by default', async () => {
+    const optionsOf = async (line) => (await resolveInvocation(line.split(' '))).options;
+    expect(clusterTypeFactory(await optionsOf('cluster --dev --reset'))).toBe('kind');
+    expect(clusterTypeFactory(await optionsOf('cluster --dev --reset --kind'))).toBe('kind');
+    expect(clusterTypeFactory(await optionsOf('cluster --dev --reset --kubeadm'))).toBe('kubeadm');
+    expect(clusterTypeFactory(await optionsOf('cluster --dev --reset --k3s'))).toBe('k3s');
+    expect(await optionsOf('cluster --dev --reset --kind-cluster e2e-1')).toMatchObject({ kindCluster: 'e2e-1' });
+    const reset = await resolveInvocation(['sandbox', 'reset', '--reset-mongodb']);
+    expect(reset).toMatchObject({ path: 'sandbox', args: ['reset', 'kind'], options: { resetMongodb: true } });
   });
 
   it('names only catalogued operations, and catalogues none that no route, executor action or product reaches', async () => {
@@ -372,6 +386,7 @@ describe('the CLI operation catalog', () => {
       'private-release': 'privateRelease',
       push: 'repo',
       run: 'run',
+      sandbox: 'sandbox',
       secret: 'secret',
       'source-release': 'sourceRelease',
       ssh: 'ssh',

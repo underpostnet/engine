@@ -11,6 +11,7 @@ pwa-builder build <deploy-id> [--root <dir>] [--conf <dir>] [--env production|de
 pwa-builder static --page <ssr-component> --output-path <file> [--build-path /] [--title <title>]
 pwa-builder bundle <deploy-id> [--root <dir>] [--conf <dir>] [--out <dir>]
 pwa-builder bundle push|pull <deploy-id>
+pwa-builder browser install
 ```
 
 `build` reads `conf.client.json`, `conf.server.json`, `conf.ssr.json` and the optional `conf.instances.json` from
@@ -20,6 +21,8 @@ pwa-builder bundle push|pull <deploy-id>
 archive digest. The same trees give the same bytes. `bundle push` and `bundle pull` publish and restore a release
 bundle through a host. The Underpost CLI runs the same Builder with its own capabilities:
 `underpost pwa build|static|bundle`.
+
+`browser install` downloads the Chromium of the `playwright-core` that the application installs, for the user that runs it.
 
 ## Entry points
 
@@ -35,6 +38,7 @@ bundle through a host. The Underpost CLI runs the same Builder with its own capa
 | `@underpostnet/pwa-builder/manifest`  | `buildManifestFactory`, `buildManifestHead`, `writeBuildManifest`                    |
 | `@underpostnet/pwa-builder/ssr`       | `ssrFactory`                                                                         |
 | `@underpostnet/pwa-builder/icons`     | `buildIcons`, `rebaseIconManifests`                                                  |
+| `@underpostnet/pwa-builder/playwright` | `launchBrowser`, `openJourney`, `browserExecutable`, `installBrowser`               |
 | `@underpostnet/pwa-builder/formatted` | `srcFormatted`, `JSONweb`, `transformClientJs`                                       |
 
 No other path is exported.
@@ -62,6 +66,26 @@ adds `archive`, and a TypeDoc build adds `documentation`, `publication` and `tas
 without its documentation when no host gives it. The local `bundle` needs `identity`, `logging` and `project` only;
 `bundle-push` and `bundle-pull` need `archive`, `publication`, `release` and `transport`, and the push adds `tasks`. A
 missing capability refuses the operation before it starts, with the capability and the work that needs it.
+
+## Browser journeys
+
+`openJourney` opens a page in a visible browser of the host. `person` moves the pointer, clicks and types at the pace of a
+person, and acts only on what the page shows. `step` names each part in the log, and a step that fails leaves a screenshot.
+The application installs `playwright-core`; `UNDERPOST_BROWSER_BIN` selects another Chromium.
+
+```js
+import { openJourney } from '@underpostnet/pwa-builder/playwright';
+
+const { page, person, step, close } = await openJourney({ name: 'shop', url: 'http://localhost:4001' });
+await step('Search', async () => {
+  await person.type('.search', 'lamp');
+  await person.press('Enter');
+  await page.locator('.result').first().waitFor();
+});
+await close();
+```
+
+`launchBrowser({ headless: true })` starts a hidden browser for a test that no person watches.
 
 ## Application contract
 

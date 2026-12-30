@@ -44,6 +44,7 @@ const PROTECTED_USE_CASES = Object.freeze({
   privateRelease: ['callback'],
   repo: ['new', 'push'],
   run: ['callback'],
+  sandbox: ['reset'],
   secret: DOMAIN_USE_CASES,
   sourceRelease: ['callback'],
   ssh: ['callback'],

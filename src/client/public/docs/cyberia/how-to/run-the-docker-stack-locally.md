@@ -94,8 +94,9 @@ its address to the [server registry](../explanation/server-registry.md) of the e
 ## Addresses
 
 Every address is `localhost:<port>`, published on the loopback of this host only. The stack has no reverse proxy
-and no domain alias, and the workflow never reads or writes `/etc/hosts`. Containers reach each other by service
-name.
+and no domain alias, and the workflow never reads or writes `/etc/hosts`. Containers reach the data services by service
+name. The game servers share the network of the engine container, so `localhost:8083` is the same server for a browser
+and for the engine: a hot reload uses the address that the server registry gives.
 
 | Address                                    | Serves                                                                |
 | ------------------------------------------ | --------------------------------------------------------------------- |
@@ -139,10 +140,10 @@ The instances of the [release content](../explanation/content-artifact.md#releas
 serves. `/` is first, and it serves `DEFAULT_INSTANCE_CODE` of `SharedDefaultsCyberia.js`, which the
 portal reads too.
 
-| Path    | Instance code               |
-| ------- | --------------------------- |
-| `/`     | `amethyst-strata-expansion` |
-| `/test` | `test`                      |
+| Path                 | Instance code               |
+| -------------------- | --------------------------- |
+| `/`                  | `amethyst-strata-expansion` |
+| `/beneath-leviathan` | `beneath-leviathan`         |
 
 The same module checks the release content and applies it:
 
@@ -150,7 +151,7 @@ The same module checks the release content and applies it:
   `mmo-client` in `conf.instances.json`.
 - Each game instance env file gets `INSTANCE_CODE` or `CYBERIA_INSTANCE_CODE` from its path, and
   the origins of its environment. Every manifest build writes both env files.
-- The compose stack runs one game server and one game client for each instance.
+- The compose stack runs one game server for each instance, and one game client for all of them.
 - A content release and `content workspace import` import the release sagas, then these
   instances, and no other saga or instance of the artifact.
 
