@@ -19,7 +19,7 @@
  * @namespace CyberiaProceduralWorker
  */
 import { randomUUID } from 'node:crypto';
-import { loggerFactory } from '../../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { counter, gauge } from '../../../../server/ops/metrics.js';
 import { SYSTEM_ACTOR } from '../../../../api/cyberia-procedural-audit/cyberia-procedural-audit.model.js';
 import { EMPTY_REVIEW } from '../../../../api/cyberia-procedural-job-item/cyberia-procedural-job-item.model.js';

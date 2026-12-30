@@ -14,7 +14,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { resolveHostKeyContext } from '../../server/runtime/conf.js';
 import { CacheService } from '../../server/storage/cache.js';
 import {

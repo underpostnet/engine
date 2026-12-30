@@ -16,7 +16,7 @@
  * @namespace ObjectLayerPurge
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { CacheService } from '../../server/storage/cache.js';
 import { AtlasSpriteSheetStore } from '../atlas-sprite-sheet/atlas-sprite-sheet.store.js';
 import { IpfsClient } from '../ipfs/ipfs.client.js';

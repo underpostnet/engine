@@ -6,12 +6,12 @@ import { projectionBoundaryFactory } from '../../../src/server/release/package-p
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 
 /**
- * The imports that still leave the sources of each package projection The sources move into their
- * workspace when this reaches zero: a cut lowers the count here, and no change may add an import across the boundary.
+ * The imports that still leave the sources of each package projection. The runtime package has none; the Core and
+ * Builder sources move into their workspaces when theirs reach zero. A cut lowers a count; no change may add one.
  */
 const BOUNDARY = {
   underpost: {
-    edges: 61,
+    edges: 24,
     targets: [
       'src/api/document/document.service.js',
       'src/api/file/file.ref.js',
@@ -20,19 +20,19 @@ const BOUNDARY = {
       'src/client/components/objectlayer-studio/ObjectLayerProtocol.js',
       'src/db/data-operations.js',
       'src/db/database-provider.js',
-      'src/db/mongo/mongo-bootstrap.js',
-      'src/db/mongo/mongo-express.js',
-      'src/db/mongo/mongo-topology.js',
       'src/db/mongo/mongoose-db.js',
       'src/mailer/mailer-interceptor.js',
       'src/mailer/mailer-provider.js',
       'src/projects/underpost/catalog-underpost.js',
-      'src/runtime/nginx/nginx.js',
       'underpost.cluster.config.js',
       'underpost.config.js',
     ],
   },
   'pwa-builder': {
+    edges: 0,
+    targets: [],
+  },
+  'underpost-runtime': {
     edges: 0,
     targets: [],
   },

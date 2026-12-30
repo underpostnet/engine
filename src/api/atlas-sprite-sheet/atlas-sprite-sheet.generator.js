@@ -7,7 +7,7 @@
 
 import { PNG } from 'pngjs';
 import sharp from 'sharp';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import {
   RENDER_SOURCE_MAX_COLORS,
   hexToRgba,

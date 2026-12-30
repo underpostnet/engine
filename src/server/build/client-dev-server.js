@@ -7,7 +7,7 @@ import fs from 'fs-extra';
 import dotenv from 'dotenv';
 import { shellExec } from '../runtime/process.js';
 import { exitOnSignals, watchRunnerFactory } from '../runtime/watch-runner.js';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../../index.js';
 
 const logger = loggerFactory(import.meta);

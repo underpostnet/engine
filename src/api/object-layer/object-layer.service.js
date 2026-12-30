@@ -11,7 +11,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { ObjectLayerRenderFramesDto } from '../object-layer-render-frames/object-layer-render-frames.model.js';
 import { toWire } from '../../client/components/objectlayer-studio/RenderSource.js';
 import { AtlasSpriteSheetStore } from '../atlas-sprite-sheet/atlas-sprite-sheet.store.js';

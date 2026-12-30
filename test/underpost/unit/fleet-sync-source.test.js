@@ -5,9 +5,17 @@ import Underpost from '../../../src/index.js';
 import { hostAddressesFactory } from '../../../src/cli/wireguard.js';
 
 const syncPrivateConfMock = vi.hoisted(() => vi.fn());
-vi.mock('../../../src/server/git/git.js', async (importOriginal) => ({
+vi.mock('@underpost/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: () => 'main',
+}));
+// The deploy manifest regenerates in the private configuration tree: never the real one here.
+const syncDeployPackagesMock = vi.hoisted(() =>
+  vi.fn(async ({ deployIds }) => deployIds.map((deployId) => ({ deployId }))),
+);
+vi.mock('../../../src/server/build/package.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  syncDeployPackages: syncDeployPackagesMock,
 }));
 vi.mock('../../../src/server/runtime/conf.js', async (importOriginal) => ({
   ...(await importOriginal()),

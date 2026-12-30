@@ -12,7 +12,7 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { auditRuntimeDependencies } from '../server/build/package.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import SocketSecurityService, {
   npmAudit,
   packageAlerts,

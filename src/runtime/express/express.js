@@ -12,14 +12,13 @@ import compression from 'compression';
 import * as promClient from 'prom-client';
 import { createServer } from 'http';
 
-import { loggerFactory, loggerMiddleware } from '../../server/ops/logger.js';
+import { loggerFactory, loggerMiddleware } from '@underpost/runtime/logging';
 import { getCapVariableName, newInstance } from '../../client/components/core/CommonJs.js';
 import { MailerProvider } from '../../mailer/mailer-provider.js';
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { createPeerServer } from '../../server/network/peer.js';
 import { createValkeyConnection } from '../../db/valkey/valkey.js';
 import { applySecurity } from '../../server/security/auth.js';
-import { ssrMiddlewareFactory } from '../../server/build/pwa-builder.js';
 
 import { Config, devProxyHostFactory, isDevProxyContext, isTlsDevProxy } from '../../server/runtime/conf.js';
 import { developmentOrigins } from '../../server/network/router.js';
@@ -43,9 +42,10 @@ import {
 } from '../../server/domain/api-document.js';
 import { apiExtensionUrl, consumedApisOf } from '../../server/domain/consumed-api.js';
 import { buildApiModule } from '../../server/domain/api-module.js';
-import { latchRuntimeError } from '../../server/runtime/runtime-status.js';
+import { latchRuntimeError } from '@underpost/runtime/status';
 
 import Underpost from '../../index.js';
+import { ssrMiddlewareFactory } from '../../server/build/pwa-builder.js';
 
 const logger = loggerFactory(import.meta);
 

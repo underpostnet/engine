@@ -8,7 +8,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import UnderpostFileStorage from '../../../src/cli/fs.js';
 import UnderpostRepository from '../../../src/cli/repository.js';
 import Downloader from '../../../src/server/storage/downloader.js';
-import { runCommandSync } from '../../../src/server/runtime/process.js';
+import { runCommandSync } from '@underpost/runtime/process';
 import { program } from '../../../src/cli/index.js';
 import { clearTerminalStringColor } from '../../../src/client/components/core/CommonJs.js';
 
@@ -20,16 +20,16 @@ vi.mock('cloudinary', () => ({
     utils: { download_archive_url: vi.fn() },
   },
 }));
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => {
+vi.mock('@underpost/runtime/process', async (importOriginal) => {
   const original = await importOriginal();
-  return {
-    ...original,
-    runCommandSync: vi.fn(original.runCommandSync),
-    shellExec: vi.fn(() => {
-      throw new Error('Storage must not run shell commands.');
-    }),
-  };
+  return { ...original, runCommandSync: vi.fn(original.runCommandSync) };
 });
+vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  shellExec: vi.fn(() => {
+    throw new Error('Storage must not run shell commands.');
+  }),
+}));
 
 const api = UnderpostFileStorage.API;
 const options = { deployId: 'test' };

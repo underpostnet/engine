@@ -1,9 +1,9 @@
 'use strict';
 
 import dotenv from 'dotenv';
-import { loggerFactory } from './server/ops/logger.js';
-import { buildRuntime } from './server/runtime/runtime.js';
-import { ProcessController } from './server/runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { buildRuntime } from '@underpost/runtime/launcher';
+import { ProcessController } from '@underpost/runtime/process';
 import { Config, buildApiConf } from './server/runtime/conf.js';
 
 dotenv.config();

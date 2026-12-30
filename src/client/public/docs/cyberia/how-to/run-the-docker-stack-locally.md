@@ -68,7 +68,7 @@ written by hand.
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `compose.env`                                     | The operator: credentials, images and public origins                                                               |
 | `docker-compose.yml`                              | `src/projects/cyberia/compose-stack.js`, from `conf.server.json`, `PORT` of `.env.<env>` and the release instances |
-| `nginx.conf`                                      | The same stack, through the primitives of `src/runtime/nginx/nginx.js`                                             |
+| `nginx.conf`                                      | The same stack, through the primitives of `src/server/network/nginx.js`                                             |
 | `mongodb/entrypoint.sh`, `ipfs/configure-ipfs.sh` | The platform init scripts of `node bin docker-compose`                                                             |
 
 ```bash

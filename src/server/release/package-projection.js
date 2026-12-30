@@ -8,8 +8,9 @@
 import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
+import os from 'node:os';
 import { importMetafileFactory, importReachFactory } from '../build/package.js';
-import { githubSlug, headRevision, remoteUrl, runGit } from '../git/git.js';
+import { githubSlug, headRevision, remoteUrl, runGit } from '@underpost/runtime/git';
 import { runCommandSync } from '../runtime/process.js';
 import { channelRepository } from './source-release.js';
 
@@ -31,6 +32,14 @@ const PACKAGE_PROJECTIONS = Object.freeze([
     // The engine modules that move into the workspace, and the entry points of the package.
     sources: Object.freeze(['bin/index.js', 'src/index.js', 'src/cli/', 'src/server/']),
     entryPoints: Object.freeze(['bin/index.js']),
+  }),
+  Object.freeze({
+    id: 'underpost-runtime',
+    name: '@underpost/runtime',
+    path: 'packages/underpost-runtime',
+    repository: 'underpostnet/underpost-runtime',
+    sources: Object.freeze(['packages/underpost-runtime/src/']),
+    entryPoints: Object.freeze(['packages/underpost-runtime/src/*.js']),
   }),
   Object.freeze({
     id: 'pwa-builder',
@@ -110,11 +119,14 @@ const exportPackageProjection = ({ root, out, id, projection = packageProjection
   if (!fs.existsSync(nodePath.join(workspace, 'package.json')))
     throw stop(`${projection.path} is not a workspace: it has no package.json`);
   const target = nodePath.resolve(out);
-  const parent = fs.realpathSync(fs.existsSync(target) ? target : nodePath.dirname(target));
+  let existing = target;
+  while (!fs.existsSync(existing)) existing = nodePath.dirname(existing);
+  const parent = fs.realpathSync(existing);
   if (parent === checkout || parent.startsWith(`${checkout}${nodePath.sep}`))
     throw stop(`${target} is inside the checkout: a preview goes outside it`);
   if (fs.existsSync(target) && fs.readdirSync(target).length > 0) throw stop(`${target} is not empty`);
 
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
   const listed = runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', projection.path], {
     cwd: checkout,
   })
@@ -158,8 +170,36 @@ const exportPackageProjection = ({ root, out, id, projection = packageProjection
   return { out: target, files: files.length, export: record };
 };
 
+/**
+ * Writes the lockfile of a package projection: npm resolves the package manifest alone, in a scratch directory with no
+ * install script, as the projection repository resolves it.
+ * @param {{root: string, id: string}} params
+ * @returns {{lockfile: string, sha256: string, resolved: number}}
+ * @memberof PackageProjection
+ */
+const lockPackageProjection = ({ root, id }) => {
+  const workspace = nodePath.join(root, packageProjection(id).path);
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-projection-lock-'));
+  try {
+    fs.copySync(nodePath.join(workspace, 'package.json'), nodePath.join(scratch, 'package.json'));
+    runCommandSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
+      cwd: scratch,
+    });
+    const lockfile = nodePath.join(workspace, 'package-lock.json');
+    fs.copySync(nodePath.join(scratch, 'package-lock.json'), lockfile);
+    return {
+      lockfile: nodePath.relative(root, lockfile),
+      sha256: sha256(lockfile),
+      resolved: Object.keys(fs.readJsonSync(lockfile).packages ?? {}).filter(Boolean).length,
+    };
+  } finally {
+    fs.removeSync(scratch);
+  }
+};
+
 export {
   EXPORT_SCHEMA_VERSION,
+  lockPackageProjection,
   PACKAGE_PROJECTIONS,
   exportPackageProjection,
   packageProjection,

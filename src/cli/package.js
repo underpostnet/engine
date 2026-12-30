@@ -19,8 +19,8 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { evidenceStampFactory } from '../server/build/evidence.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { loadDeployCatalog } from '../server/build/catalog.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { loadDeployCatalog } from '@underpost/runtime/catalog';
 import {
   dependencyInventoryFactory,
   deployPackagePathFactory,
@@ -32,8 +32,12 @@ import {
   setPackageRepository,
   syncDeployPackages,
 } from '../server/build/package.js';
-import { exportPackageProjection, projectionBoundaryFactory } from '../server/release/package-projection.js';
-import { storageRootsFactory } from '../server/runtime/storage-roots.js';
+import {
+  exportPackageProjection,
+  lockPackageProjection,
+  projectionBoundaryFactory,
+} from '../server/release/package-projection.js';
+import { storageRootsFactory } from '@underpost/runtime/storage';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -64,6 +68,15 @@ class UnderpostPackage {
       if (options.dependencyInventory) return UnderpostPackage.API.dependencyInventory(options);
       if (options.boundary) return UnderpostPackage.API.boundary(options.boundary, options);
       if (options.export) return UnderpostPackage.API.exportProjection(options.export, options);
+      if (options.lockPackage) {
+        const result = lockPackageProjection({ root: process.cwd(), id: options.lockPackage });
+        console.log(
+          options.json
+            ? JSON.stringify(result, null, 2)
+            : `${options.lockPackage}: ${result.lockfile} (${result.resolved} packages, sha256 ${result.sha256})`,
+        );
+        return result;
+      }
       if (options.plan || options.lock || options.imageContext)
         return UnderpostPackage.API.dependencyPlan(deployId, options);
       const deployIds = `${deployId ?? ''}`

@@ -9,18 +9,12 @@ import {
   importReachFactory,
   productDependencyPlanFactory,
 } from '../../../src/server/build/package.js';
-import { runtimeRegistryFactory } from '../../../src/server/runtime/runtime-module.js';
+import { runtimeRegistryFactory } from '@underpost/runtime/launcher';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 
-/** What the LAMP product never loads: the Core CLI, the Builder, another product, and the Workbox packages. */
-const FORBIDDEN = [
-  /^src\/index\.js$/,
-  /^src\/cli\//,
-  /^bin\//,
-  /^packages\/pwa-builder\//,
-  /^src\/projects\/(?!lampp\/)/,
-];
+/** The LAMP graph holds its own modules only: the platform reaches it as the `@underpost/runtime` package. */
+const FORBIDDEN = [/^(?!src\/projects\/lampp\/)/];
 
 // The real resolved graph, dynamic imports followed, from the catalog entry point and every runtime it declares.
 describe('LAMP product runtime boundary', () => {
@@ -45,20 +39,13 @@ describe('LAMP product runtime boundary', () => {
     ]);
   });
 
-  it('reaches no Core CLI, Builder or other product module', () => {
+  it('reaches no engine module outside its product directory: no Core, Builder or other product', () => {
     const forbidden = [...reach.files].filter((file) => FORBIDDEN.some((pattern) => pattern.test(file)));
     expect(forbidden).to.deep.equal([]);
   });
 
-  it('loads only its own packages: no Workbox, Express, Mongoose or Builder package', () => {
-    expect(Object.keys(reach.packages).sort()).to.deep.equal([
-      'colors',
-      'dotenv',
-      'fs-extra',
-      'json-colorizer',
-      'shelljs',
-      'winston',
-    ]);
+  it('loads only its own packages and the runtime package: no Core, Workbox, Express, Mongoose or Builder', () => {
+    expect(Object.keys(reach.packages).sort()).to.deep.equal(['@underpost/runtime', 'dotenv', 'fs-extra']);
   });
 
   it('has a complete plan: every package declared, every computed import resolved', async () => {
@@ -69,6 +56,6 @@ describe('LAMP product runtime boundary', () => {
     });
     expect(plan).to.deep.include({ complete: true, undeclared: [] });
     expect(plan.unresolved).to.deep.equal({ runtimes: [], computedImports: [] });
-    expect(plan.counts).to.deep.include({ packages: 6, direct: 6 });
+    expect(plan.counts).to.deep.include({ packages: 3, direct: 3 });
   }, 60000);
 });

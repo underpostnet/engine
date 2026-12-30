@@ -1,13 +1,13 @@
 /**
  * Nginx reverse-proxy configuration primitives: maps, servers and their locations, rendered into
  * one `conf.d` document. The Docker Compose stacks write their gateway with them.
- * @module src/runtime/nginx/nginx.js
+ * @module src/server/network/nginx.js
  * @namespace NginxService
  */
 
 import fs from 'fs-extra';
 import path from 'path';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 
@@ -125,7 +125,7 @@ class NginxService {
    * @returns {string}
    * @memberof NginxService
    */
-  render({ origin = 'src/runtime/nginx/nginx.js' } = {}) {
+  render({ origin = 'src/server/network/nginx.js' } = {}) {
     const maps = [
       { source: '$http_upgrade', variable: '$connection_upgrade', entries: { default: 'upgrade', "''": 'close' } },
       ...this.maps,

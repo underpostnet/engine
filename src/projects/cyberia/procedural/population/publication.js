@@ -38,7 +38,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import canonicalize from 'canonicalize';
 import { Types } from 'mongoose';
-import { loggerFactory } from '../../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { CacheService } from '../../../../server/storage/cache.js';
 import { revisionGuard } from '../../../../server/storage/revision.js';
 import { instanceCache } from '../../../../api/cyberia-instance/cyberia-instance.service.js';

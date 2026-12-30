@@ -12,9 +12,8 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory, traceOperation } from '../ops/logger.js';
-import { githubCredential } from './github-credential.js';
-import { githubSlug, remoteUrlFactory } from '../git/git.js';
+import { loggerFactory, traceOperation } from '@underpost/runtime/logging';
+import { githubCredential, githubSlug, remoteUrlFactory } from '@underpost/runtime/git';
 
 const logger = loggerFactory(import.meta);
 

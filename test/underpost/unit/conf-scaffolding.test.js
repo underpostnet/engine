@@ -4,14 +4,8 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  addApiConf,
-  addWsConf,
-  buildApiSrc,
-  buildReplicaId,
-  buildWsSrc,
-  getDataDeploy,
-} from '../../../src/server/runtime/conf.js';
+import { addApiConf, addWsConf, buildApiSrc, buildWsSrc, getDataDeploy } from '../../../src/server/runtime/conf.js';
+import { buildReplicaId } from '@underpost/runtime/config';
 import Underpost from '../../../src/index.js';
 
 // The generators read and write paths relative to the engine root, so every case runs in a fixture tree of its own.

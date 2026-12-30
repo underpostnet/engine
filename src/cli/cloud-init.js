@@ -7,7 +7,7 @@
 
 import { removeHostPath, shellExec } from '../server/runtime/process.js';
 import fs from 'fs-extra';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { resourceRootFactory } from '../server/runtime/environment.js';
 import Underpost from '../index.js';
 

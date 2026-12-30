@@ -1,4 +1,4 @@
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { EmailRender } from './email-render.js';
 import { apiPathOf } from '../server/domain/api-contract.js';
 

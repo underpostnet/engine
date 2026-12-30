@@ -9,7 +9,7 @@ import mongoose from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Underpost from '../../../src/index.js';
 import { MongooseDB } from '../../../src/db/mongo/mongoose-db.js';
-import { MongoBootstrap } from '../../../src/db/mongo/mongo-bootstrap.js';
+import { MongoBootstrap } from '../../../src/server/storage/mongo-bootstrap.js';
 import { DR_BACKUP_PROFILE } from '../../../src/cli/db.js';
 import { recordVerification, writeBackup } from '../../../src/server/storage/backup.js';
 import { objectStore } from '../../../src/server/storage/object-store.js';
@@ -48,12 +48,12 @@ import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { installSandbox, mongoSandboxSession } from '../../support/sandbox.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
+vi.mock('@underpost/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));
 /** A child process reads the container of the host that runs the suite. */
-const { isOciRuntime: insideContainer } = await vi.importActual('../../../src/server/runtime/environment.js');
+const { isOciRuntime: insideContainer } = await vi.importActual('@underpost/runtime/status');
 
 // A content lifecycle on a real replica set: the journal, its projection, the stage verifiers on the
 // records each domain owns, and the CLI on two nodes. Needs `mongod` (`UNDERPOST_MONGOD_BIN`) and git.

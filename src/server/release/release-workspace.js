@@ -13,8 +13,9 @@
  */
 import fs from 'fs-extra';
 import path from 'node:path';
-import { shellArgumentFactory, shellExec } from '../runtime/process.js';
-import { gitOutput, remoteUrlFactory, runGit } from '../git/git.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
+import { gitOutput, remoteUrlFactory, runGit } from '@underpost/runtime/git';
 import { RELEASE_ID_PATTERN, assertReleaseId, assertSourceRevision } from './source-release.js';
 
 /** The release store of a node: `UNDERPOST_RELEASE_STORE`, else `/home/dd/release-store`. */

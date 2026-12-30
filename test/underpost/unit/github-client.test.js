@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { githubCredential, isGithubHttpsUrl } from '../../../src/server/github/github-credential.js';
+import { githubCredential, isGithubHttpsUrl, githubSlug, remoteUrl } from '@underpost/runtime/git';
 import {
   branchPullRequests,
   dispatchWorkflow,
@@ -15,14 +15,6 @@ import {
   repositoryMetadata,
 } from '../../../src/server/github/github-client.js';
 import UnderpostGithub from '../../../src/cli/github.js';
-import { githubSlug, remoteUrl } from '../../../src/server/git/git.js';
-
-// The Underpost env store is the last credential source: the tests decide what it holds.
-const store = vi.hoisted(() => ({ token: '' }));
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
-  ...(await importOriginal()),
-  environmentValueFactory: (key) => (key === 'GITHUB_TOKEN' ? store.token : ''),
-}));
 
 const TOKEN = 'ghp_fixturefixturefixturefixture0001';
 
@@ -49,7 +41,6 @@ const github = (routes) => {
 };
 
 beforeEach(() => {
-  store.token = '';
   vi.stubEnv('GITHUB_TOKEN', '');
   vi.stubEnv('GH_TOKEN', '');
 });
@@ -61,10 +52,9 @@ afterEach(() => {
 });
 
 describe('GitHub credential', () => {
-  it('resolves in one order: explicit, GITHUB_TOKEN, GH_TOKEN, then the Underpost env store', () => {
+  // The CLI loads its host configuration store into the environment at startup: the environment is the one source.
+  it('resolves in one order: explicit, GITHUB_TOKEN, then GH_TOKEN', () => {
     expect(githubCredential()).to.equal(null);
-    store.token = 'store-token';
-    expect(githubCredential()).to.deep.equal({ token: 'store-token', source: 'underpost-env' });
     vi.stubEnv('GH_TOKEN', 'gh-token');
     expect(githubCredential()).to.deep.equal({ token: 'gh-token', source: 'GH_TOKEN' });
     vi.stubEnv('GITHUB_TOKEN', ' actions-token ');

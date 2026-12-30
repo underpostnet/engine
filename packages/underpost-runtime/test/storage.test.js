@@ -5,20 +5,23 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { execFileSync } from 'node:child_process';
-import {
-  contentDigest,
-  storageRootsFactory,
-  storageScopeFactory,
-  writeStorageFile,
-} from '../../../src/server/runtime/storage-roots.js';
-import { containerStateLocation } from '../../../src/server/runtime/container-state.js';
+import { contentDigest, storageRootsFactory, storageScopeFactory, writeStorageFile } from '@underpost/runtime/storage';
+import { containerStateLocation } from '@underpost/runtime/state';
 
-const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
+const STATE_MODULE = new URL('../src/state.js', import.meta.url).href;
 
 describe('storage roots', () => {
   let scratch;
   const saved = {};
-  const keys = ['XDG_STATE_HOME', 'XDG_DATA_HOME', 'SUDO_USER', 'SUDO_UID', 'SUDO_GID', 'UNDERPOST_CONFIG_DIR'];
+  const keys = [
+    'XDG_STATE_HOME',
+    'XDG_DATA_HOME',
+    'SUDO_USER',
+    'SUDO_UID',
+    'SUDO_GID',
+    'UNDERPOST_LEGACY_STATE_FILE',
+    'UNDERPOST_CONTAINER_STATE_FILE',
+  ];
 
   beforeEach(() => {
     scratch = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-roots-')));
@@ -80,13 +83,15 @@ describe('storage roots', () => {
     expect(contentDigest(a)).to.not.equal(before);
   });
 
-  it('keeps the container state in the state root, bridged to the legacy store of a host configuration root', () => {
-    process.env.UNDERPOST_CONFIG_DIR = nodePath.join(scratch, 'etc');
+  it('keeps the container state in the state root, and names the legacy file only from the environment', () => {
+    process.env.UNDERPOST_LEGACY_STATE_FILE = nodePath.join(scratch, 'etc/.state');
     expect(containerStateLocation()).to.deep.equal({
       path: nodePath.join(storageRootsFactory().stateRoot, 'container-state.env'),
       legacy: nodePath.join(scratch, 'etc/.state'),
     });
-    // npm is not on this PATH: no global installation.
+    process.env.UNDERPOST_CONTAINER_STATE_FILE = nodePath.join(scratch, 'state.env');
+    expect(containerStateLocation().path).to.equal(nodePath.join(scratch, 'state.env'));
+    // A child with no npm on its PATH and no bridge variable: the state root only.
     fs.mkdirpSync(nodePath.join(scratch, 'bin'));
     fs.symlinkSync(process.execPath, nodePath.join(scratch, 'bin/node'));
     const location = execFileSync(
@@ -94,7 +99,7 @@ describe('storage roots', () => {
       [
         '--input-type=module',
         '-e',
-        `const m = await import(${JSON.stringify(`${ROOT}/src/server/runtime/container-state.js`)});` +
+        `const m = await import(${JSON.stringify(STATE_MODULE)});` +
           'console.log(JSON.stringify(m.containerStateLocation()));',
       ],
       {

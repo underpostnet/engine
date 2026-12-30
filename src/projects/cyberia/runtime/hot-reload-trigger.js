@@ -19,7 +19,7 @@
  */
 
 import * as grpc from '@grpc/grpc-js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { serverApiKey } from './server-key.js';
 
 const logger = loggerFactory(import.meta);

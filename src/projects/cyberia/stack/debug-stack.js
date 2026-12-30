@@ -12,14 +12,10 @@ import http from 'node:http';
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
 import { createProxyServer } from 'httpxy';
-import {
-  instanceEnvFilePath,
-  loadConfInstances,
-  readConfJson,
-  sortInstancesByPath,
-} from '../../../server/runtime/conf.js';
+import { instanceEnvFilePath, loadConfInstances, sortInstancesByPath } from '../../../server/runtime/conf.js';
+import { readConfJson } from '@underpost/runtime/config';
 import { proxyErrorStatusFactory, proxyTargetFactory } from '../../../server/network/proxy.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { buildInstanceEnv } from '../instance-data.js';
 import { gameOrigins } from '../runtime/game-origins.js';
 

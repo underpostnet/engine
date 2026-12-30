@@ -230,7 +230,7 @@ describe('host configuration store access boundary', () => {
 describe('container state store', () => {
   const cliSource = fs.readFileSync(new URL('../../../../src/cli/index.js', import.meta.url), 'utf8');
   const statusSource = fs.readFileSync(
-    new URL('../../../../src/server/runtime/runtime-status.js', import.meta.url),
+    new URL('../../../../packages/underpost-runtime/src/status.js', import.meta.url),
     'utf8',
   );
 
@@ -248,7 +248,7 @@ describe('container state store', () => {
     // production deployment is serving — both host-domain operations that know nothing about it.
     const confSource = fs.readFileSync(new URL('../../../../src/server/runtime/conf.js', import.meta.url), 'utf8');
     const runtimeSource = fs.readFileSync(
-      new URL('../../../../src/server/runtime/runtime.js', import.meta.url),
+      new URL('../../../../packages/underpost-runtime/src/launcher.js', import.meta.url),
       'utf8',
     );
     for (const [name, source] of [
@@ -361,7 +361,7 @@ describe('container status read', () => {
 
   it('prints nothing for an absent key so an empty read is unambiguous', () => {
     const storeSource = fs.readFileSync(
-      new URL('../../../../src/server/runtime/dotenv-store.js', import.meta.url),
+      new URL('../../../../packages/underpost-runtime/src/state.js', import.meta.url),
       'utf8',
     );
     expect(storeSource).to.include("console.log(stored ?? '')");

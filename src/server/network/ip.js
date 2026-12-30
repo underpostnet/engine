@@ -7,9 +7,10 @@
 import axios from 'axios';
 import dns from 'node:dns';
 import os from 'node:os';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { systemctlCommandFactory, systemdRunCommandFactory } from '../ops/systemd.js';
-import { shellArgumentFactory, shellExec, sleepSync } from '../runtime/process.js';
+import { shellArgumentFactory, sleepSync } from '@underpost/runtime/process';
+import { shellExec } from '../runtime/process.js';
 import { pbcopy } from '../ops/clipboard.js';
 import { Firewall } from './firewall.js';
 

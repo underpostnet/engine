@@ -6,7 +6,7 @@
 'use strict';
 
 import { Server } from 'socket.io';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { socketPathOf } from '../server/domain/api-contract.js';
 import Underpost from '../index.js';
 

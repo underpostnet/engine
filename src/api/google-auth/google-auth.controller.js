@@ -1,5 +1,5 @@
 import { serviceHandler } from '../../server/network/middlewares.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { GOOGLE_AUTH_STATUS, GoogleAuthService, returnPath } from './google-auth.service.js';
 
 const logger = loggerFactory(import.meta);

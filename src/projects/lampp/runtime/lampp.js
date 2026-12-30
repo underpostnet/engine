@@ -6,9 +6,10 @@
  */
 
 import fs from 'fs-extra';
-import { getRootDirectory, runCommandSync, shellCd, shellExec } from '../../../server/runtime/process.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
-import { initLocalRepo, provisionSiteRoot } from '../../../server/git/site-root.js';
+import { runCommandSync } from '@underpost/runtime/process';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { initLocalRepo } from '@underpost/runtime/git';
+import { provisionSiteRoot } from './site-root.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -81,8 +82,7 @@ class LamppService {
    * @memberof LamppService
    */
   stop() {
-    if (this.enabled())
-      runCommandSync(LAMPP_SCRIPT, ['stop'], { privileged: 'stops the XAMPP services', silentOnError: true });
+    if (this.enabled()) runCommandSync(LAMPP_SCRIPT, ['stop'], { silentOnError: true });
   }
 
   /**
@@ -140,10 +140,7 @@ class LamppService {
     if (this.patchInstalledScript())
       logger.warn(`${LAMPP_SCRIPT} got its edits at start: rebuild the image from src/projects/lampp/image`);
 
-    const started = runCommandSync(LAMPP_SCRIPT, ['start'], {
-      privileged: 'starts the XAMPP services',
-      silentOnError: true,
-    });
+    const started = runCommandSync(LAMPP_SCRIPT, ['start'], { silentOnError: true });
     if (started.code !== 0)
       logger.error('XAMPP did not start every service', { code: started.code, stderr: `${started.stderr}`.trim() });
   }
@@ -215,58 +212,6 @@ class LamppService {
   }
 
   /**
-   * Installs and configures the Lampp service on Linux.
-   * This includes downloading the installer, running it, and setting up initial configurations.
-   * Only runs on the 'linux' platform.
-   *
-   * @method install
-   * @returns {Promise<void>}
-   * @memberof LamppService
-   */
-  async install() {
-    if (process.platform === 'linux') {
-      if (!fs.existsSync(`./engine-private/setup`)) fs.mkdirSync(`./engine-private/setup`, { recursive: true });
-
-      shellCd(`./engine-private/setup`);
-
-      if (!process.argv.includes(`server`)) {
-        // Download and run the XAMPP installer (PHP 8.2)
-        shellExec(
-          `curl -Lo xampp-linux-installer.run https://sourceforge.net/projects/xampp/files/XAMPP%20Linux/8.2.12/xampp-linux-x64-8.2.12-0-installer.run`,
-        );
-        fs.chmodSync('xampp-linux-installer.run', 0o755);
-        shellExec(
-          `sudo ./xampp-linux-installer.run --mode unattended && \\` +
-            // Create symlink for easier access
-            `ln -sf /opt/lampp/lampp /usr/bin/lampp && \\` +
-            // Allow all access to xampp config (security measure override)
-            `sed -i.bak s'/Require local/Require all granted/g' /opt/lampp/etc/extra/httpd-xampp.conf && \\` +
-            // Enable display errors in PHP
-            `sed -i.bak s'/display_errors=Off/display_errors=On/g' /opt/lampp/etc/php.ini && \\` +
-            // Allow including custom Apache configuration files
-            `mkdir /opt/lampp/apache2/conf.d && \\` +
-            `echo "IncludeOptional /opt/lampp/apache2/conf.d/*.conf" >> /opt/lampp/etc/httpd.conf && \\` +
-            // Create /www directory and symlink it to htdocs
-            `mkdir /www && \\` +
-            `ln -s /www /opt/lampp/htdocs`,
-        );
-      }
-
-      // Copy log files to standard names for easier consumption
-      if (fs.existsSync(`/opt/lampp/logs/access_log`))
-        fs.copySync(`/opt/lampp/logs/access_log`, `/opt/lampp/logs/access.log`);
-      if (fs.existsSync(`/opt/lampp/logs/error_log`))
-        fs.copySync(`/opt/lampp/logs/error_log`, `/opt/lampp/logs/error.log`);
-      if (fs.existsSync(`/opt/lampp/logs/php_error_log`))
-        fs.copySync(`/opt/lampp/logs/php_error_log`, `/opt/lampp/logs/php_error.log`);
-      if (fs.existsSync(`/opt/lampp/logs/ssl_request_log`))
-        fs.copySync(`/opt/lampp/logs/ssl_request_log`, `/opt/lampp/logs/ssl_request.log`);
-
-      await this.initService({ daemon: true });
-    }
-  }
-
-  /**
    * Creates and appends a new Apache VirtualHost entry to the router configuration for a web application.
    * The router is then applied by calling {@link LamppService#initService}.
    *
@@ -291,7 +236,7 @@ class LamppService {
     if (!this.ports.includes(port)) this.ports.push(port);
     if (resetRouter) this.removeRouter();
 
-    const documentRoot = directory ? directory : `${getRootDirectory()}${rootHostPath}`;
+    const documentRoot = directory ? directory : `${process.cwd()}${rootHostPath}`;
 
     if (repository) {
       const { accessible } = provisionSiteRoot({ host, siteRoot: documentRoot, repository });

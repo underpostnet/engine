@@ -10,7 +10,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import catalog from '../catalog-lampp.js';
-import { runCommandSync } from '../../../server/runtime/process.js';
+import { runCommandSync } from '@underpost/runtime/process';
 
 /** The directory the image build writes the verified artifacts to. */
 const IMAGE_ARTIFACT_ROOT = '/opt/underpost/lampp';

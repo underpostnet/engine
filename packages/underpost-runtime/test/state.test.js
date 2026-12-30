@@ -5,12 +5,8 @@ import dotenv from 'dotenv';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import {
-  CONTAINER_STATE_SCHEMA,
-  containerStateLocation,
-  containerStateStore as store,
-} from '../../../src/server/runtime/container-state.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { CONTAINER_STATE_SCHEMA, containerStateLocation, containerStateStore as store } from '@underpost/runtime/state';
 
 const AWAIT = 'await-deploy';
 
@@ -44,7 +40,8 @@ describe('container state contract and bridge', () => {
 
   beforeEach(() => {
     scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-container-state-'));
-    for (const key of ['UNDERPOST_CONFIG_DIR', 'XDG_STATE_HOME', AWAIT]) saved[key] = process.env[key];
+    for (const key of ['UNDERPOST_LEGACY_STATE_FILE', 'UNDERPOST_CONTAINER_STATE_FILE', 'XDG_STATE_HOME', AWAIT])
+      saved[key] = process.env[key];
     process.env.XDG_STATE_HOME = nodePath.join(scratch, 'state');
     delete process.env[AWAIT];
   });
@@ -58,7 +55,7 @@ describe('container state contract and bridge', () => {
   describe('with a legacy store (an image with a global installation)', () => {
     let legacy;
     beforeEach(() => {
-      process.env.UNDERPOST_CONFIG_DIR = nodePath.join(scratch, 'global');
+      process.env.UNDERPOST_LEGACY_STATE_FILE = nodePath.join(scratch, 'global/.state');
       legacy = legacyCli(containerStateLocation().legacy);
     });
 
@@ -107,7 +104,7 @@ describe('container state contract and bridge', () => {
 
   // A child process with no npm on its PATH: no global installation, so no legacy store.
   describe('without a legacy store (an image that starts its own entry point)', () => {
-    const MODULE = new URL('../../../src/server/runtime/container-state.js', import.meta.url).href;
+    const MODULE = new URL('../src/state.js', import.meta.url).href;
     const child = (body) => {
       fs.mkdirpSync(nodePath.join(scratch, 'bin'));
       if (!fs.existsSync(nodePath.join(scratch, 'bin/node')))
@@ -147,5 +144,41 @@ describe('container state contract and bridge', () => {
       fs.outputFileSync(nodePath.join(scratch, 'state'), 'not a directory');
       expect(child("store.set('await-deploy', 'now');").status).to.not.equal(0);
     });
+  });
+
+  it('loses no update when several processes write the store at once', async () => {
+    const MODULE = new URL('../src/state.js', import.meta.url).href;
+    const file = nodePath.join(scratch, 'concurrent/container-state.env');
+    const writer = (id) =>
+      new Promise((resolve) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `const { containerStateStore } = await import(${JSON.stringify(MODULE)});` +
+              `for (let n = 0; n < 15; n++) containerStateStore.set('k-${id}-' + n, 'v');`,
+          ],
+          {
+            env: { ...process.env, UNDERPOST_CONTAINER_STATE_FILE: file, UNDERPOST_LEGACY_STATE_FILE: '' },
+            stdio: 'ignore',
+          },
+        );
+        child.on('exit', resolve);
+      });
+    const codes = await Promise.all([0, 1, 2, 3].map(writer));
+    expect(codes).to.deep.equal([0, 0, 0, 0]);
+    const keys = Object.keys(dotenv.parse(fs.readFileSync(file))).filter((key) => key.startsWith('k-'));
+    expect(keys).to.have.length(60);
+    expect(fs.existsSync(`${file}.lock`)).to.equal(false);
+  }, 60000);
+
+  it('removes a stale lock that a killed writer left', () => {
+    const file = nodePath.join(scratch, 'stale/container-state.env');
+    fs.mkdirpSync(`${file}.lock`);
+    fs.writeFileSync(`${file}.lock/owner`, '999999');
+    process.env.UNDERPOST_CONTAINER_STATE_FILE = file;
+    store.set(AWAIT, 'now');
+    expect(store.get(AWAIT, undefined, { disableLog: true })).to.equal('now');
   });
 });

@@ -7,7 +7,7 @@
  * @namespace CyberiaSagaWorker
  */
 import { randomUUID } from 'node:crypto';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { drainSagaRuns } from './saga-auto-run.js';
 import { drainGenerations } from './saga-generation.js';
 import { assessRepair } from './saga-metadata-run.js';

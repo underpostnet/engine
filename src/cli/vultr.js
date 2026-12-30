@@ -32,7 +32,7 @@ import { environmentValueFactory } from '../server/runtime/environment.js';
 import { FORWARD_PROXY, fetchViaForwardProxy } from '../server/network/forward-proxy.js';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
 import Underpost from '../index.js';
 

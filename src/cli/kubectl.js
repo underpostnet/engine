@@ -10,10 +10,11 @@ import net from 'node:net';
 import fs from 'fs-extra';
 import { loadAll } from 'js-yaml';
 import { schedulePodTemplate } from '../server/runtime/pod-scheduling.js';
-import { loggerFactory, redactSensitiveText } from '../server/ops/logger.js';
-import { shellArgumentFactory, shellExec, shellSpawn, sleepSync } from '../server/runtime/process.js';
-import { timer } from '../client/components/core/CommonJs.js';
+import { loggerFactory, redactSensitiveText } from '@underpost/runtime/logging';
+import { shellArgumentFactory, sleepSync } from '@underpost/runtime/process';
+import { shellExec, shellSpawn } from '../server/runtime/process.js';
 import Underpost from '../index.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -383,7 +384,7 @@ class UnderpostKubectl {
           },
         );
         if (`${found || ''}`.trim()) return true;
-        await timer(intervalMs);
+        await delay(intervalMs);
       }
       return false;
     },
@@ -542,7 +543,7 @@ class UnderpostKubectl {
           throw new Error(`Client pod ${name} is ${state}: another run holds it. Wait for it, or delete the pod`);
         logger.warn('Removing a client pod a stopped run left', { name, state });
         remove();
-        await timer(5000);
+        await delay(5000);
         created = await create();
       }
       if (created.code !== 0)

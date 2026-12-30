@@ -7,9 +7,10 @@
  */
 
 import Underpost from '../../index.js';
-import { getConfFolder, loadConfServerJson, normalizeInstanceTopology } from '../../server/runtime/conf.js';
+import { normalizeInstanceTopology } from '../../server/runtime/conf.js';
+import { getConfFolder, loadConfServerJson } from '@underpost/runtime/config';
 import { deployHostPortsFactory } from '../../server/network/router.js';
-import { hostPortsFactory } from '../../server/runtime/listen.js';
+import { hostPortsFactory } from '@underpost/runtime/http';
 import { RELEASE_CONTENT, buildCyberiaMmoInstanceEnv } from './content/release-content.js';
 
 /** The API whose host is the Cyberia data plane: the WASM client's `/api/` and the game servers' engine. */
@@ -99,7 +100,7 @@ const pathLocations = (prefix, target) =>
  * @param {string} context.deployId
  * @param {string} context.env - `development` or `production`: the default images and environments, and
  *   the env file whose base port the engine ports start from.
- * @param {import('../../runtime/nginx/nginx.js').NginxService} context.nginx
+ * @param {import('../../server/network/nginx.js').NginxService} context.nginx
  * @returns {object} The compose document.
  * @memberof CyberiaComposeStack
  */

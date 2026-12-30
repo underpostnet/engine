@@ -4,9 +4,9 @@
  * @namespace UnderpostSecret
  */
 
-import { shellArgumentFactory, shellExec, writeHostFile } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec, writeHostFile } from '../server/runtime/process.js';
 import { installHostBinary } from '../server/ops/host-tooling.js';
-import { generateRandomPasswordSelection } from '../client/components/core/CommonJs.js';
 import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'node:path';
@@ -14,11 +14,12 @@ import dotenv from 'dotenv';
 import Underpost from '../index.js';
 import { domainContextFactory, parseDomainList } from './domains.js';
 import { readDeployRoutes, resolveDeployList } from '../server/network/router.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { activeExecutionProfile } from '../server/build/execution.js';
 import { scopeValuesFactory } from '../server/runtime/config-scope.js';
 import { assertRoleCapability } from '../server/network/node-capability.js';
 import { ENVIRONMENTS, environmentOf } from './namespace.js';
+import { generateSecurePassword } from '../server/runtime/conf.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -283,7 +284,7 @@ const generateSeedValue = (key) => {
       /\r?\n/g,
       '',
     );
-  return generateRandomPasswordSelection(24);
+  return generateSecurePassword(24);
 };
 
 /**

@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
 
-const MODULE = new URL('../../../src/server/runtime/conf-reader.js', import.meta.url).href;
+const MODULE = new URL('../src/config.js', import.meta.url).href;
 
 // The reader runs in a child process: it resolves the configuration from its working directory.
 describe('server configuration replicas', () => {

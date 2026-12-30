@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import nodePath from 'node:path';
 import { Readable } from 'node:stream';
 import fs from 'fs-extra';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../../index.js';
 import { loadCronDeployEnv } from '../ops/cron.js';
 import { UNDERPOST_MONITORING } from '../ops/monitoring.js';

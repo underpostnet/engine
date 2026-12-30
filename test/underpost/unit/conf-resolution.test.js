@@ -8,9 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import shell from 'shelljs';
 import {
-  DEFAULT_DEPLOY_ID,
   awaitDeployMonitor,
-  buildReplicaId,
   clientPublicTreesFactory,
   clusterContextFactory,
   clusterTypeFactory,
@@ -22,9 +20,6 @@ import {
   exposePortPlanFactory,
   exposeTcpPortsFactory,
   generateSecurePassword,
-  getConfFilePath,
-  getConfFolder,
-  getInstanceContext,
   getPathsSSR,
   getTlsHosts,
   gitOriginRepositoryName,
@@ -32,8 +27,6 @@ import {
   isTlsDevProxy,
   pruneTemplateWorkTree,
   publicClientIdFactory,
-  readConfJson,
-  resolveConfSecrets,
   resolveHostKeyContext,
   resolveReplicaCount,
   syncDeployIdSources,
@@ -44,33 +37,45 @@ import {
   updatePrivateTemplateRepo,
   waitForPort,
 } from '../../../src/server/runtime/conf.js';
-import { containerStateStore } from '../../../src/server/runtime/container-state.js';
-import { cloneRepository } from '../../../src/server/git/git.js';
+import {
+  DEFAULT_DEPLOY_ID,
+  buildReplicaId,
+  getConfFilePath,
+  getConfFolder,
+  getInstanceContext,
+  readConfJson,
+  resolveConfSecrets,
+} from '@underpost/runtime/config';
+import { containerStateStore } from '@underpost/runtime/state';
+import { cloneRepository } from '@underpost/runtime/git';
 
 // The Git runtime records what the conf flows ask of it; no repository is touched.
 const gitState = vi.hoisted(() => ({ calls: [], status: '', origin: '' }));
-vi.mock('../../../src/server/git/git.js', async (importOriginal) => {
-  const record = (operation) =>
+const recordGit = vi.hoisted(
+  () => (operation) =>
     vi.fn((params) => {
       gitState.calls.push({ operation, ...params });
       return {};
-    });
-  return {
-    ...(await importOriginal()),
-    cloneRepository: record('clone'),
-    commitChanges: record('commit'),
-    declareSafeDirectory: vi.fn(),
-    discardChanges: record('discard'),
-    gitOutput: vi.fn((args) => (args[0] === 'status' ? gitState.status : '')),
-    pullRepository: record('pull'),
-    pushRepository: record('push'),
-    remoteUrl: vi.fn(() => gitState.origin),
-    runGit: vi.fn((args) => {
-      gitState.calls.push({ operation: 'git', args });
-      return { code: 0, stdout: '', stderr: '' };
     }),
-  };
-});
+);
+vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+  ...(await importOriginal()),
+  cloneRepository: recordGit('clone'),
+  commitChanges: recordGit('commit'),
+  declareSafeDirectory: vi.fn(),
+  gitOutput: vi.fn((args) => (args[0] === 'status' ? gitState.status : '')),
+  pullRepository: recordGit('pull'),
+  pushRepository: recordGit('push'),
+  remoteUrl: vi.fn(() => gitState.origin),
+  runGit: vi.fn((args) => {
+    gitState.calls.push({ operation: 'git', args });
+    return { code: 0, stdout: '', stderr: '' };
+  }),
+}));
+vi.mock('../../../src/server/git/git.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  discardChanges: recordGit('discard'),
+}));
 const gitOperations = (operation) => gitState.calls.filter((call) => call.operation === operation);
 beforeEach(() => Object.assign(gitState, { calls: [], status: '', origin: '' }));
 

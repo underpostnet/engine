@@ -19,7 +19,7 @@ import MongoExpress, {
   mongoExpressManifestPathFactory,
   mongoExpressNodePortManifestFactory,
   parseMongodArgs,
-} from '../../../../src/db/mongo/mongo-express.js';
+} from '../../../../src/server/storage/mongo-express.js';
 
 const MONGODB_AUTH_ARGS = load(fs.readFileSync('./manifests/mongodb/statefulset.yaml', 'utf8')).spec.template.spec
   .containers[0].args;

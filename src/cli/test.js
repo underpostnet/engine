@@ -12,10 +12,10 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { timer } from '../client/components/core/CommonJs.js';
 import { getUnderpostRootPath, shellEnvFactory } from '../server/runtime/environment.js';
-import { actionInitLog, loggerFactory, setUpInfo } from '../server/ops/logger.js';
-import { packageBinPath, shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { actionInitLog, loggerFactory, setUpInfo } from '@underpost/runtime/logging';
+import { packageBinPath, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { INTERRUPT_SIGNALS, runManagedProcess } from '../server/runtime/managed-process.js';
 import { hostCapacityFactory, megabytes, reserveOverrideNotice } from '../server/runtime/resource-governor.js';
 import { loadProductContexts } from '../server/build/catalog.js';
@@ -43,6 +43,7 @@ import {
   vitestEnvFactory,
 } from '../server/build/testing.js';
 import Underpost from '../index.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -579,7 +580,7 @@ class UnderpostTest {
       if (!kindType) kindType = 'pods';
       logger.info(`Loading instance`, { podName, status, kindType, deltaMs, maxAttempts });
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        await timer(deltaMs);
+        await delay(deltaMs);
         const pods = Underpost.kubectl.get(podName, kindType);
         const reached = pods.find(
           (pod) => pod.STATUS === status || (status === 'Running' && pod.STATUS === 'Completed'),

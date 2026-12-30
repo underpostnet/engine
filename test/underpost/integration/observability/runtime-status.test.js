@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import Underpost from '../../../../src/index.js';
-import { containerStateStore } from '../../../../src/server/runtime/container-state.js';
+import { containerStateStore } from '@underpost/runtime/state';
 import {
   RUNTIME_STATUS,
   containerStatusValue,
@@ -16,7 +16,7 @@ import {
   runtimeTelemetryPayload,
   setRuntimeStatus,
   stopInternalStatusServer,
-} from '../../../../src/server/runtime/runtime-status.js';
+} from '@underpost/runtime/status';
 
 /** Binds a port on all interfaces and frees it again; rejects while another listener holds it. */
 const bindOnce = (port = 0) =>

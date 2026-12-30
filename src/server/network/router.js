@@ -17,20 +17,17 @@
  */
 
 import fs from 'fs-extra';
-import { newInstance, orderArrayFromAttrInt, range } from '../../client/components/core/CommonJs.js';
-import { loggerFactory } from '../ops/logger.js';
-import { hostPortsFactory } from '../runtime/listen.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { hostPortsFactory } from '@underpost/runtime/http';
 import { API_BASE_PATH } from '../domain/api-contract.js';
 import {
   Config,
-  DEFAULT_DEPLOY_ID,
   deployBasePortFactory,
   devProxyHostFactory,
   isDevProxyContext,
   isTlsDevProxy,
-  loadConfServerJson,
-  readConfJson,
 } from '../runtime/conf.js';
+import { DEFAULT_DEPLOY_ID, loadConfServerJson, readConfJson } from '@underpost/runtime/config';
 
 const logger = loggerFactory(import.meta);
 
@@ -187,7 +184,7 @@ const developmentOrigins = (confServer, origins = []) => {
  * @memberof ServerRouter
  */
 const buildProxyRouter = () => {
-  const confServer = newInstance(Config.default.server);
+  const confServer = structuredClone(Config.default.server);
   const ports = hostPortsFactory(confServer);
   const proxyRouter = {};
   for (const host of Object.keys(confServer)) {
@@ -211,7 +208,7 @@ const buildProxyRouter = () => {
       }
       if (confServer[host][path].peer) {
         const peerPath = path === '/' ? `/peer` : `${path}/peer`;
-        confServer[host][peerPath] = newInstance(confServer[host][path]);
+        confServer[host][peerPath] = structuredClone(confServer[host][path]);
         confServer[host][peerPath].port = ports[`${host}${peerPath}`];
         for (const port of confServer[host][path].proxy) {
           if (!(port in proxyRouter)) proxyRouter[port] = {};
@@ -319,7 +316,7 @@ const deployRangePortFactory = (router) => {
  * @memberof ServerRouter
  */
 const buildKindPorts = (from, to) =>
-  range(parseInt(from), parseInt(to))
+  Array.from({ length: parseInt(to) - parseInt(from) + 1 }, (_, index) => parseInt(from) + index)
     .map(
       (port) => `    - name: 'tcp-${port}'
       protocol: TCP
@@ -415,7 +412,7 @@ const buildPortProxyRouter = (
 
   if (orderByPathLength === true) {
     const reOrderRouter = {};
-    for (const absoluteHostKey of orderArrayFromAttrInt(Object.keys(router), 'length'))
+    for (const absoluteHostKey of Object.keys(router).sort((a, b) => b.length - a.length))
       reOrderRouter[absoluteHostKey] = router[absoluteHostKey];
     return reOrderRouter;
   }

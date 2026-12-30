@@ -1,5 +1,5 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { DataQuery } from '../../server/storage/data-query.js';
 import { loadSagaAssociations } from '../../projects/cyberia/saga/saga-associations.js';
 import { syncSaga } from '../../projects/cyberia/saga/saga-sync.js';

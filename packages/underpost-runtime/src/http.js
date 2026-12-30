@@ -1,25 +1,22 @@
 /**
  * The listeners of a runtime: each host path binds its port here and records its address in the runtime network.
- * @module src/server/runtime/listen.js
- * @namespace RuntimeListen
+ * @module @underpost/runtime/http
  */
 'use strict';
 
-import { actionInitLog, loggerFactory } from '../ops/logger.js';
+import { actionInitLog, loggerFactory } from './logging.js';
 
 const logger = loggerFactory(import.meta);
 
 /**
  * The addresses this process listens on, by host and path.
  * @constant {Object<string, Object<string, object>>}
- * @memberof RuntimeListen
  */
 const RUNTIME_NETWORK = {};
 
 /**
  * Logs the public address and the local address of each host path.
  * @returns {void}
- * @memberof RuntimeListen
  */
 const logRuntimeRouter = () => {
   const displayLog = {};
@@ -33,7 +30,6 @@ const logRuntimeRouter = () => {
  * A server whose `listen` runs a function, then calls the listen callback. It holds the process for one month at most.
  * @param {Function} [logic] - Runs when the server listens.
  * @returns {{listen: Function}}
- * @memberof RuntimeListen
  */
 const listenServerFactory = (logic = async () => {}) => ({
   listen: async (...args) => {
@@ -58,7 +54,6 @@ const listenServerFactory = (logic = async () => {}) => ({
  * @param {number|string} port - The port, or `:`.
  * @param {{host: string, path: string, client: string, runtime: string, meta: object, apis?: string[]}} metadata
  * @returns {Promise<boolean>} True when the server listens.
- * @memberof RuntimeListen
  */
 const listenPortController = async (server, port, metadata) =>
   new Promise((resolve) => {
@@ -102,7 +97,6 @@ const listenPortController = async (server, port, metadata) =>
  * @param {object} confServer - Server conf, host → path → entry.
  * @param {number} [firstPort=PORT + 1] - Port of the first host path.
  * @returns {Object<string,number>} `${host}${path}` → port; a peer server is `${host}${peerPath}`.
- * @memberof RuntimeListen
  */
 const hostPortsFactory = (confServer, firstPort = parseInt(process.env.PORT) + 1) => {
   const ports = {};

@@ -9,7 +9,7 @@ import {
   loggerMiddleware,
   redactSensitiveText,
   serializeLogValue,
-} from '../../../src/server/ops/logger.js';
+} from '@underpost/runtime/logging';
 
 const renderLog = (message, metadata) => {
   const stream = new PassThrough();

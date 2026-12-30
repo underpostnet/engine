@@ -4,7 +4,8 @@
  * @namespace UnderpostMonitor
  */
 
-import { loadReplicas, loadConfServerJson, etcHostFactory, clusterTypeFactory } from '../server/runtime/conf.js';
+import { clusterTypeFactory, etcHostFactory, generateSecurePassword } from '../server/runtime/conf.js';
+import { loadReplicas, loadConfServerJson } from '@underpost/runtime/config';
 import {
   deployRangePortFactory,
   deployRoutesExists,
@@ -13,15 +14,14 @@ import {
   resolveDeployList,
 } from '../server/network/router.js';
 import { cronDeployIdResolve, loadCronDeployEnv, processDeployEnvResolve } from '../server/ops/cron.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { timer, generateRandomPasswordSelection } from '../client/components/core/CommonJs.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import {
   RUNTIME_STATUS,
   INTERNAL_STATUS_PATH,
   INTERNAL_TELEMETRY_PATH,
   normalizeContainerStatus,
   deployStatusPort,
-} from '../server/runtime/runtime-status.js';
+} from '@underpost/runtime/status';
 import {
   UNDERPOST_MONITORING,
   alertRulesFactory,
@@ -47,11 +47,13 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import fs from 'fs-extra';
 import net from 'node:net';
-import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../server/runtime/process.js';
 import { cli } from '../server/build/execution.js';
 import { deployEnvFactory } from '../server/runtime/environment.js';
 import { domainContextFactory } from './domains.js';
 import Underpost from '../index.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -467,7 +469,7 @@ class UnderpostMonitor {
         process.env.UNDERPOST_EVENT_TOKEN ||
         Underpost.host.store.get('UNDERPOST_EVENT_TOKEN', undefined, { disableLog: true });
       if (shared) return shared;
-      const token = generateRandomPasswordSelection(48);
+      const token = generateSecurePassword(48);
       Underpost.host.store.set('UNDERPOST_EVENT_TOKEN', token);
       logger.warn('Minted a machine-local event webhook token', {
         hint: `persist it as UNDERPOST_EVENT_TOKEN in ${Underpost.host.sourceLabel(processDeployEnvResolve())}`,
@@ -642,7 +644,7 @@ EOF
                 }
               }
             }
-            await timer(350);
+            await delay(350);
           }
           authenticationDiagnostics = diagnostics;
           return null;
@@ -924,7 +926,7 @@ EOF
             const probed = new Set(active.filter((labels) => labels.underpost_event).map((labels) => labels.instance));
             current = probed.size === rendered.size && [...rendered].every((target) => probed.has(target));
           } catch (_) {}
-          if (!current && Date.now() < deadline) await timer(2000);
+          if (!current && Date.now() < deadline) await delay(2000);
         } while (!current && Date.now() < deadline);
         if (!active) throw new Error('[observability] Prometheus did not answer through kubectl port-forward');
         if (!current)
@@ -1059,7 +1061,7 @@ EOF
             projected = true;
             break;
           }
-          await timer(3000);
+          await delay(3000);
         }
         if (!projected) {
           logger.warn('Configuration has not reached the pod yet; skipping reload', { name, file });
@@ -1448,7 +1450,7 @@ EOF
       shellExec(
         `kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/high-availability-1.21+.yaml`,
       );
-      await timer(2000);
+      await delay(2000);
 
       // Idempotent: the JSON patch appends the flag, so re-running would add a
       // duplicate. Checked first rather than made unconditional.
@@ -1773,7 +1775,7 @@ EOF
         const readable = observations.every((observation) => observation.read);
         const ok = readable && observations.every((observation) => observation.success === expect);
         if (ok || Date.now() >= deadline) return { ok, readable, elapsedMs: Date.now() - startedAt, observations };
-        await timer(intervalMs);
+        await delay(intervalMs);
       } while (true);
     },
 
@@ -1928,7 +1930,7 @@ EOF
             return { ok: true, status: normalizeContainerStatus(raw) ?? raw, payload: res.data };
           } catch (error) {
             lastError = error;
-            await timer(350);
+            await delay(350);
           }
         }
         return { ok: false, transportError: lastError?.code || lastError?.message || 'transport_failed' };
@@ -2036,7 +2038,7 @@ EOF
 
         if (allPods.length === 0) {
           emit('pending');
-          await timer(delayMs);
+          await delay(delayMs);
           continue;
         }
         emit('pod_scheduled');
@@ -2113,7 +2115,7 @@ EOF
           return result;
         }
 
-        await timer(delayMs);
+        await delay(delayMs);
       }
 
       emit('timeout');

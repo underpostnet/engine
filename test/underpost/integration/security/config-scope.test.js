@@ -164,6 +164,13 @@ describe('cron cannot see what it does not own', () => {
       expect(rules.join(' '), environmentName).to.not.include(`.env.${environmentName}`);
   });
 
+  it('mirrors the sources of the workspace packages that node_modules links to', () => {
+    const rules = engineMirrorContentsFactory();
+    for (const rule of ['/packages/*/package.json', '/packages/*/src/**'])
+      expect(rules).to.include(`--include=${rule}`);
+    expect(rules.join(' ')).to.not.include('/packages/*/node_modules');
+  });
+
   it('mirrors the configuration documents, which hold references rather than values', () => {
     const rules = engineMirrorContentsFactory();
     expect(rules).to.include('--include=/engine-private/conf/*/conf.*.json');

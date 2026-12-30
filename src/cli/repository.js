@@ -10,9 +10,10 @@
  * @namespace UnderpostRepository
  */
 
-import { shellArgumentFactory, shellExec } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from '../server/runtime/process.js';
 import { pbcopy } from '../server/ops/clipboard.js';
-import { actionInitLog, loggerFactory } from '../server/ops/logger.js';
+import { actionInitLog, loggerFactory } from '@underpost/runtime/logging';
 import path from 'path';
 import fs from 'fs-extra';
 import {
@@ -22,9 +23,9 @@ import {
   CLUSTER_CONF_PATH,
   Config,
   confManifestPath,
-  readConfJson,
   readConfInstances,
 } from '../server/runtime/conf.js';
+import { readConfJson } from '@underpost/runtime/config';
 import {
   confDraftFactory,
   deployConfFolder,
@@ -36,25 +37,28 @@ import {
 import { readDeployRoutes, registerDeployRoute } from '../server/network/router.js';
 import { assertSourceChannel, channelRepository } from '../server/release/source-release.js';
 import { getNpmRootPath } from '../server/runtime/environment.js';
-import { githubCredential } from '../server/github/github-credential.js';
-import { repositoryIdentityFactory } from '../server/storage/repository.js';
-import { gitIdentity, initLocalRepo, provisionSiteRoot } from '../server/git/site-root.js';
 import {
+  githubCredential,
+  repositoryIdentityFactory,
+  gitIdentity,
+  initLocalRepo,
   cloneRepository,
   commitChanges,
-  commitHistory,
   currentBranch,
   declareSafeDirectory,
-  discardChanges,
   fetchRepository,
   gitOutput,
   githubSlug,
   isReachable,
-  mergeDependabot,
   pullRepository,
   pushRepository,
   remoteUrl,
   remoteUrlFactory,
+} from '@underpost/runtime/git';
+import {
+  commitHistory,
+  discardChanges,
+  mergeDependabot,
   syncRepository,
   undoCommits,
   unpushedCommits,
@@ -943,27 +947,6 @@ Prevent build private config repo.`,
      * @memberof UnderpostRepository
      */
     initLocalRepo,
-
-    /**
-     * Materializes a runtime's document root from the repository its conf route declares.
-     *
-     * Shared by every repository-backed runtime — {@link WpService} for WordPress site roots and
-     * {@link LamppService} for static Apache document roots — so one deployment can serve many
-     * repositories on the same host through a single provisioning contract.
-     *
-     * Idempotent: an existing directory is left alone, and the clone lands on a temporary path
-     * first so an interrupted run never leaves a partial tree at the document root.
-     *
-     * @param {object} opts
-     * @param {string} opts.host - Virtual-host name, for logging.
-     * @param {string} opts.siteRoot - Absolute path the checkout must occupy.
-     * @param {string} opts.repository - Repository URL or `owner/repo` short form.
-     * @param {string} [opts.owner='daemon:daemon'] - Filesystem owner of the served tree.
-     * @returns {{accessible: boolean, cloned: boolean}} Whether the remote answered, and whether
-     *   this call created the checkout.
-     * @memberof UnderpostRepository
-     */
-    provisionSiteRoot,
 
     /**
      * Resolves the in-pod site-root directory where a conf route's repository lives.

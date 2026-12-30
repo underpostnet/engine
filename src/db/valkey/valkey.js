@@ -13,9 +13,9 @@
  * @namespace ValkeyService
  */
 import Valkey from 'iovalkey';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../../index.js';
-import { recordConnectionFailure, recordConnectionSuccess } from '../../server/runtime/runtime-status.js';
+import { recordConnectionFailure, recordConnectionSuccess } from '@underpost/runtime/status';
 
 const logger = loggerFactory(import.meta);
 

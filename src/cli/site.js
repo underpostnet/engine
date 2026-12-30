@@ -12,9 +12,8 @@
 
 import fs from 'fs-extra';
 import underpostConfig from '../../underpost.config.js';
-import { getCapVariableName } from '../client/components/core/CommonJs.js';
 import { readDeployRoutes } from '../server/network/router.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { clientRoutesPlan, cloneClientPlan } from '../server/site/site-clients.js';
 import {
   componentIdFactory,
@@ -36,6 +35,7 @@ import {
 } from '../server/site/site-routes.js';
 import { applyChangeSet } from '../server/storage/file-change-set.js';
 import Underpost from '../index.js';
+import { getCapVariableName } from '../server/runtime/conf.js';
 
 const logger = loggerFactory(import.meta);
 

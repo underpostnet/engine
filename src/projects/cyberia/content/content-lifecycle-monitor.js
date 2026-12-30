@@ -19,7 +19,7 @@ import {
   tunnelAddressFactory,
 } from '../../../cli/wireguard.js';
 import { roleHasCapability } from '../../../server/network/node-capability.js';
-import { isOciRuntime } from '../../../server/runtime/environment.js';
+import { isOciRuntime } from '@underpost/runtime/status';
 import { DataQuery } from '../../../server/storage/data-query.js';
 import { checkoutGit, optionalContentArtifact } from './content-artifact.js';
 import { SHARE_ENV, lifecyclePlan, lifecycleSummary, readLifecycle } from './content-lifecycle.js';

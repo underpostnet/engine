@@ -7,11 +7,10 @@
 
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
-import { capFirst, getCapVariableName, getDirname, newInstance, timer } from '../../client/components/core/CommonJs.js';
 import * as dir from 'path';
 import net from 'net';
 import crypto from 'crypto';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import {
   DEFAULT_DEPLOY_ID,
   buildReplicaId,
@@ -22,22 +21,32 @@ import {
   loadReplicas,
   readConfJson,
   resolveConfSecrets,
-} from './conf-reader.js';
-import { isOciRuntime, renderEnv, writeEnv } from './environment.js';
+} from '@underpost/runtime/config';
+import {
+  isOciRuntime,
+  clearAwaitDeploy,
+  getRuntimeStatus,
+  isAwaitingDeploy,
+  latchAwaitDeploy,
+  RUNTIME_STATUS,
+} from '@underpost/runtime/status';
+import { renderEnv, writeEnv } from '@underpost/runtime/state';
 import { configRejectionFactory } from './config-scope.js';
-import { shellArgumentFactory, shellExec } from './process.js';
+import { CLI_ROOT } from './environment.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
+import { shellExec } from './process.js';
 import {
   cloneRepository,
   commitChanges,
   declareSafeDirectory,
-  discardChanges,
   gitOutput,
   pullRepository,
   pushRepository,
   remoteUrl,
   remoteUrlFactory,
   runGit,
-} from '../git/git.js';
+} from '@underpost/runtime/git';
+import { discardChanges } from '../git/git.js';
 import { commitMessageFactory } from '../release/commit-message.js';
 import { statusPageAssetPathFactory } from '../network/underpost-gateway.js';
 import { COVERAGE_BUNDLE_DIRECTORY } from '../build/coverage.js';
@@ -45,14 +54,8 @@ import underpostConfig from '../../../underpost.config.js';
 import { readDeployRoutes } from '../network/router.js';
 import { servablePublicRoutesOf } from '../network/public-route-renderers.js';
 import Underpost from '../../index.js';
-import {
-  clearAwaitDeploy,
-  getRuntimeStatus,
-  isAwaitingDeploy,
-  latchAwaitDeploy,
-  RUNTIME_STATUS,
-} from './runtime-status.js';
 import { cronDeployIdResolve } from '../ops/cron.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -483,7 +486,7 @@ const loadConf = (deployId = DEFAULT_DEPLOY_ID, subConf) => {
     let srcConf;
     if (fs.existsSync(confPath)) srcConf = fs.readFileSync(confPath, 'utf8');
     else {
-      Config.default[typeConf] = newInstance(underpostConfig[typeConf]);
+      Config.default[typeConf] = structuredClone(underpostConfig[typeConf]);
       continue;
     }
     // Same precedence as getConfFilePath, so loadConf and every later read agree on which file
@@ -801,7 +804,7 @@ const validateTemplatePath = (absolutePath = '') => {
     absolutePath.match('/client') &&
     absolutePath.match('.index.js') &&
     !absolutePath.match('/offline') &&
-    !clients.find((p) => absolutePath.match(`src/client/${capFirst(p)}.index.js`))
+    !clients.find((p) => absolutePath.match(`src/client/${`${p.charAt(0).toUpperCase()}${p.slice(1)}`}.index.js`))
   ) {
     return false;
   }
@@ -823,7 +826,7 @@ const validateTemplatePath = (absolutePath = '') => {
 const awaitDeployMonitor = async (isFinal = false, deltaMs = 1000, callback = false) => {
   if (!callback) latchAwaitDeploy();
   if (isFinal) logger.info('Final deployment running (no replica)');
-  await timer(deltaMs);
+  await delay(deltaMs);
   if (getRuntimeStatus() === RUNTIME_STATUS.ERROR) return false;
   if (isAwaitingDeploy()) return await awaitDeployMonitor(false, deltaMs, true);
   return true;
@@ -870,6 +873,20 @@ const resolveReplicaCount = (input, fallback = 1) => {
  * @returns {string} The generated password.
  * @memberof ServerConfBuilder
  */
+/**
+ * The PascalCase name of a kebab-case id (`my-app` → `MyApp`): the name of its client files.
+ * @param {string} [value='default']
+ * @returns {string}
+ * @memberof ServerConfBuilder
+ */
+const getCapVariableName = (value = 'default') =>
+  value
+    .replaceAll('-', ' ')
+    .toLowerCase()
+    .split(' ')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join('');
+
 const generateSecurePassword = (length = 16) => {
   const size = Math.max(8, length);
   const lower = 'abcdefghijklmnopqrstuvwxyz';
@@ -2338,7 +2355,7 @@ const waitForPort = async ({
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if ((await probe()) === open) return true;
-    await timer(intervalMs);
+    await delay(intervalMs);
   }
   logger.warn(`Port ${host}:${port} was not ${open ? 'reachable' : 'closed'} within timeout`, { timeoutMs });
   return false;
@@ -2650,7 +2667,7 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   const walk = (await import('ignore-walk')).default;
   const { TEMPLATE_RESTORE_PATHS, TEMPLATE_PRESERVED_ENTRIES, TEMPLATE_KEYWORDS, TEMPLATE_DESCRIPTION, ENGINE_GRAPH } =
     await import('../../projects/underpost/catalog-underpost.js');
-  const { loadProductCatalogs } = await import('../build/catalog.js');
+  const { loadProductCatalogs } = await import('@underpost/runtime/catalog');
   const githubUsername = process.env.GITHUB_USERNAME;
 
   logger.info('Build template', { srcPath, toPath });
@@ -2672,7 +2689,7 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
     const absolutePath = `${srcPath}/${copyPath}`;
     if (!validateTemplatePath(absolutePath)) continue;
 
-    const folder = getDirname(`${toPath}/${copyPath}`);
+    const folder = dir.dirname(`${toPath}/${copyPath}`);
     if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
 
     logger.info('build', `${toPath}/${copyPath}`);
@@ -2687,7 +2704,7 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   for (const checkoutPath of ['README.md', 'package.json']) shellExec(`cd ${toPath} && git checkout ${checkoutPath}`);
 
   // Drop every path a product owns, then the engine-only workflows, deploy tree and code graph.
-  for (const productPath of (await loadProductCatalogs()).flatMap((catalog) => catalog.templatePaths))
+  for (const productPath of (await loadProductCatalogs(CLI_ROOT)).flatMap((catalog) => catalog.templatePaths))
     fs.removeSync(`${toPath}${productPath}`);
   for (const path of ['.github', 'deploy', ENGINE_GRAPH.out]) fs.removeSync(`${toPath}/${path}`);
   const deploymentManifests = `${toPath}/manifests/deployment`;
@@ -2718,7 +2735,7 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   // ── package-lock.json: mirror engine packages, keep template name/version on the root entry. ──
   const originPackageLockJson = JSON.parse(fs.readFileSync('./package-lock.json', 'utf8'));
   const templatePackageLockJson = JSON.parse(fs.readFileSync(`${toPath}/package-lock.json`, 'utf8'));
-  const originBasePackageLock = newInstance(templatePackageLockJson.packages['']);
+  const originBasePackageLock = structuredClone(templatePackageLockJson.packages['']);
   templatePackageLockJson.name = templateName;
   templatePackageLockJson.version = originPackageLockJson.version;
   templatePackageLockJson.packages = originPackageLockJson.packages;
@@ -2896,7 +2913,6 @@ export {
   publicClientIdFactory,
   selectConfInstances,
   undeclaredInstanceBuildsFactory,
-  loadReplicas,
   getCapVariableName,
   buildApiSrc,
   addApiConf,
@@ -2904,12 +2920,10 @@ export {
   buildWsSrc,
   getDataDeploy,
   validateTemplatePath,
-  buildReplicaId,
   getPathsSSR,
   generateSecurePassword,
   resolveReplicaCount,
   awaitDeployMonitor,
-  getInstanceContext,
   buildApiConf,
   buildClientStaticConf,
   isDevProxyContext,
@@ -2917,10 +2931,6 @@ export {
   isTlsDevProxy,
   getTlsHosts,
   resolveHostKeyContext,
-  resolveConfSecrets,
-  loadConfServerJson,
-  getConfFolder,
-  getConfFilePath,
   deployEnvContentFactory,
   deployBasePortFactory,
   deployOciEnvFilePath,
@@ -2929,10 +2939,8 @@ export {
   CLUSTER_MIGRATIONS_PATH,
   ociEnvContentFactory,
   OCI_ENV_SUFFIX,
-  readConfJson,
   CONF_MANIFEST_BASENAME,
   confManifestPath,
-  DEFAULT_DEPLOY_ID,
   clusterContextFactory,
   clusterTypeFactory,
   exposeTcpPortsFactory,

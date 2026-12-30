@@ -20,7 +20,7 @@ import {
 } from '../../../src/server/build/package.js';
 import path from 'node:path';
 import os from 'node:os';
-import { loadDeployCatalog } from '../../../src/server/build/catalog.js';
+import { loadDeployCatalog } from '@underpost/runtime/catalog';
 
 // Through the resolver, never a static import: the base template ships no product module, and a
 // checkout that carries none has to load the suite rather than fail to import it.
@@ -386,6 +386,7 @@ describe('the package command is the one entry point to these manifests', () => 
       '--boundary',
       '--export',
       '--out',
+      '--lock-package',
       '--json',
     ]);
     expect(command.registeredArguments.map((argument) => argument.name())).to.deep.equal(['deploy-id']);

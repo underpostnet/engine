@@ -3,7 +3,8 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fetchRepository, pushRepository, setOrigin, unpushedCommits } from '../../../src/server/git/git.js';
+import { fetchRepository, pushRepository, setOrigin } from '@underpost/runtime/git';
+import { unpushedCommits } from '../../../src/server/git/git.js';
 import {
   ReleaseWorkspace,
   pruneReleaseStore,

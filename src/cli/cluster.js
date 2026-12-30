@@ -7,16 +7,16 @@
 import { clusterTypeFactory, resolveReplicaCount } from '../server/runtime/conf.js';
 import { deployEnvFactory, HOST_VOLUME_ROOT, resourceRootFactory } from '../server/runtime/environment.js';
 import { HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import {
   invokingUser,
   makeHostDirectory,
   removeHostPath,
   runCommand,
-  shellArgumentFactory,
   shellExec,
   writeHostFile,
 } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { CRICTL_PRIVILEGE, crictlCommandFactory, resolveCriSocket } from '../server/ops/cri.js';
 import {
   controlHostService,
@@ -47,9 +47,9 @@ import {
   underpostIngressHostMapFactory,
   underpostIngressManifestsFactory,
 } from '../server/network/underpost-ingress.js';
-import { MONGODB_DEFAULT_REPLICA_COUNT } from '../db/mongo/mongo-topology.js';
-import { MongoBootstrap } from '../db/mongo/mongo-bootstrap.js';
-import { MongoExpress } from '../db/mongo/mongo-express.js';
+import { MONGODB_DEFAULT_REPLICA_COUNT } from '@underpost/runtime/mongodb';
+import { MongoBootstrap } from '../server/storage/mongo-bootstrap.js';
+import { MongoExpress } from '../server/storage/mongo-express.js';
 import os from 'os';
 import path from 'node:path';
 import fs from 'fs-extra';

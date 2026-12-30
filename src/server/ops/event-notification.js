@@ -1,6 +1,6 @@
 import fs from 'fs-extra';
-import { resolveConfSecrets } from '../runtime/conf.js';
-import { loggerFactory } from './logger.js';
+import { resolveConfSecrets } from '@underpost/runtime/config';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { MailerProvider } from '../../mailer/mailer-provider.js';
 
 /**

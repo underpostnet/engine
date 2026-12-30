@@ -14,11 +14,13 @@ import {
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 describe('package projections', () => {
-  it('distributes Core and Builder from their workspaces to their own repositories', () => {
+  it('distributes Core, Runtime and Builder from their workspaces to their own repositories', () => {
     expect(PACKAGE_PROJECTIONS.map(({ id, path }) => [id, path])).to.deep.equal([
       ['underpost', 'packages/underpost-cli'],
+      ['underpost-runtime', 'packages/underpost-runtime'],
       ['pwa-builder', 'packages/pwa-builder'],
     ]);
+    expect(projectionRepository('underpost-runtime', 'private')).to.equal('underpostnet/underpost-runtime-private');
     expect(projectionRepository('underpost', 'private')).to.equal('underpostnet/underpost-private');
     expect(projectionRepository('pwa-builder', 'public')).to.equal('underpostnet/pwa-builder');
   });
@@ -107,9 +109,9 @@ describe('package projections', () => {
     });
   });
 
-  it('locks the builder package alone, as its projection resolves it', () => {
-    const lock = fs.readJsonSync(new URL('../../../packages/pwa-builder/package-lock.json', import.meta.url));
-    const manifest = fs.readJsonSync(new URL('../../../packages/pwa-builder/package.json', import.meta.url));
+  it('locks the runtime package alone, as its projection resolves it', () => {
+    const lock = fs.readJsonSync(new URL('../../../packages/underpost-runtime/package-lock.json', import.meta.url));
+    const manifest = fs.readJsonSync(new URL('../../../packages/underpost-runtime/package.json', import.meta.url));
     expect(lock.packages[''].dependencies).to.deep.equal(manifest.dependencies);
     expect(lock.packages[''].devDependencies).to.deep.equal(manifest.devDependencies);
     expect(Object.keys(lock.packages).filter((path) => path.includes('@underpost/'))).to.deep.equal([]);
@@ -126,4 +128,5 @@ describe('package projections', () => {
     expect(ignored).to.include('packages/*/node_modules');
     expect(ignored).to.not.include('/packages');
   });
+
 });

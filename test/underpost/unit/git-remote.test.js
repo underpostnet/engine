@@ -1,7 +1,8 @@
 'use strict';
 
 import { expect } from 'chai';
-import { gitAuth, githubSlug, remoteUrlFactory, syncScript } from '../../../src/server/git/git.js';
+import { gitAuth, githubSlug, remoteUrlFactory } from '@underpost/runtime/git';
+import { syncScript } from '../../../src/server/git/git.js';
 
 const store = vi.hoisted(() => ({ token: '' }));
 vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({

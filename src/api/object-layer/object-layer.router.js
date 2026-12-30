@@ -1,4 +1,4 @@
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { ObjectLayerController } from './object-layer.controller.js';
 import express from 'express';
 import { sendError } from '../../server/network/middlewares.js';

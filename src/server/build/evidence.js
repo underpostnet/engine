@@ -8,7 +8,8 @@
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { githubSlug, headRevision, remoteUrl, workingTreeChanges } from '../git/git.js';
+import { githubSlug, headRevision, remoteUrl } from '@underpost/runtime/git';
+import { workingTreeChanges } from '../git/git.js';
 import { identityFactory } from '../runtime/environment.js';
 import { runCommandSync } from '../runtime/process.js';
 

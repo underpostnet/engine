@@ -25,7 +25,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import mongoose from 'mongoose';
 import Underpost from '../../../index.js';
-import { loggerFactory } from '../../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
 import { fileRefApis, fileRefFields } from '../../../api/file/file.ref.js';
 import {

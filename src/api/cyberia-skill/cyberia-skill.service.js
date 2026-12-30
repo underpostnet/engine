@@ -1,5 +1,5 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { DataQuery } from '../../server/storage/data-query.js';
 
 const logger = loggerFactory(import.meta);

@@ -20,7 +20,7 @@ import UnderpostWireguard, {
 import Underpost from '../../../../src/index.js';
 import UnderpostEvent from '../../../../src/cli/event.js';
 // A remote reports `master` as its default branch.
-vi.mock('../../../../src/server/git/git.js', async (importOriginal) => ({
+vi.mock('@underpost/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: () => 'master',
 }));

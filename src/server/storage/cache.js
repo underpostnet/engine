@@ -27,7 +27,7 @@
 import crypto from 'crypto';
 import { ValkeyAPI } from '../../db/valkey/valkey.js';
 import { contentDataKey } from '../../db/served-databases.js';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { counter, histogram } from '../ops/metrics.js';
 
 const logger = loggerFactory(import.meta);

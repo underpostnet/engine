@@ -105,6 +105,7 @@ const TEST_DOMAINS = Object.freeze({
   cyberia: 'Cyberia runtime, Game Studio, engine and CLI: content, instances, releases and atlases.',
   cryptokoyn: 'CKY finance hub: wallet surface, account record and signature identity.',
   lampp: 'LAMP and WordPress workload: the Apache, PHP and MariaDB runtime, site provisioning and its credentials.',
+  runtime: 'Runtime foundation package (@underpost/runtime): logging, process, configuration, launcher, state, Git.',
   'pwa-builder': 'PWA Builder package (@underpost/pwa-builder): host services, application contract, client builds.',
   ecosystem: 'Cross-domain contracts and the integration boundaries between domains.',
 });
@@ -197,7 +198,7 @@ const TEST_PROJECTS = [
       'src/client/components/core/ShellLayout.js',
       'src/client/components/core/ShellNavigation.js',
       'src/projects/underpost/*.js',
-      'src/runtime/nginx/nginx.js',
+      'src/server/network/nginx.js',
       'src/server/build/docs.js',
       'src/server/build/publication.js',
       'src/server/domain/api-assets.js',
@@ -205,7 +206,7 @@ const TEST_PROJECTS = [
       'src/server/domain/api-module.js',
       'src/server/github/*.js',
       'src/server/network/path-routes.js',
-      'src/server/ops/logger.js',
+      'packages/underpost-runtime/src/logging.js',
       'src/server/ops/metrics.js',
       'src/server/release/change-summary.js',
       'src/server/release/commit-message.js',
@@ -307,6 +308,15 @@ const TEST_PROJECTS = [
     description: 'Wallet identity: provider choice, the embedded vault, signatures and the account record.',
   },
   {
+    name: 'runtime:unit',
+    directory: 'packages/underpost-runtime/test',
+    groupOrder: 2,
+    parallel: true,
+    sources: ['packages/underpost-runtime/src/*.js'],
+    description:
+      'The runtime package through its public subpaths: API, state concurrency, storage roots, configuration.',
+  },
+  {
     name: 'pwa-builder:unit',
     directory: 'packages/pwa-builder/test',
     groupOrder: 2,
@@ -362,7 +372,7 @@ const TEST_PROJECTS = [
     name: 'underpost:integration:cluster',
     directory: 'test/underpost/integration/cluster',
     groupOrder: 6,
-    sources: ['src/cli/docker-compose.js', 'src/db/mongo/mongo-express.js', 'src/server/runtime/conf.js'],
+    sources: ['src/cli/docker-compose.js', 'src/server/storage/mongo-express.js', 'src/server/runtime/conf.js'],
     description: 'Instance clustering, node assignment and compute scheduling.',
   },
   {
@@ -389,7 +399,7 @@ const TEST_PROJECTS = [
       'src/server/ops/cron.js',
       'src/server/ops/event-notification.js',
       'src/server/ops/monitoring.js',
-      'src/server/runtime/runtime-status.js',
+      'packages/underpost-runtime/src/status.js',
     ],
     description: 'Monitoring stack, deploy monitor, notifications and remediation.',
   },
@@ -1462,6 +1472,8 @@ const TEST_IMPACT = [
     domains: ['cyberia'],
   },
   { match: ['src/projects/lampp/', 'src/runtime/lampp/', 'src/runtime/wp/'], domains: ['lampp'] },
+  // Every runtime and the CLI load the runtime package.
+  { match: ['packages/underpost-runtime/'], domains: ALL_DOMAINS },
   { match: ['packages/pwa-builder/'], domains: ['pwa-builder', 'underpost', 'cyberia', 'ecosystem'] },
   {
     match: [

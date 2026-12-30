@@ -11,7 +11,7 @@
 import nodePath from 'node:path';
 import { ENGINE_GRAPH } from '../projects/underpost/catalog-underpost.js';
 import { checkGraph, writeGraph } from '../server/release/graphify.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

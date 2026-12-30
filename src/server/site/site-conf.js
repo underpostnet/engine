@@ -7,7 +7,7 @@
 import fs from 'fs-extra';
 import { domainToASCII } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { buildReplicaId } from '../runtime/conf.js';
+import { buildReplicaId } from '@underpost/runtime/config';
 import { jsonFileChange } from '../storage/file-change-set.js';
 
 const CONF_ROOT = './engine-private/conf';

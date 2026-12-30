@@ -10,7 +10,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import { environmentValueFactory } from '../runtime/environment.js';
-import { loggerFactory, loggerMiddleware } from '../ops/logger.js';
+import { loggerFactory, loggerMiddleware } from '@underpost/runtime/logging';
 import {
   nodeCandidatesFactory,
   nodeProbeCommandFactory,

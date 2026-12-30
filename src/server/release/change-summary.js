@@ -18,7 +18,8 @@
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { commitHistory, firstParentRevision, githubSlug, headRevision, isAncestor, remoteUrl } from '../git/git.js';
+import { commitHistory, isAncestor } from '../git/git.js';
+import { firstParentRevision, githubSlug, headRevision, remoteUrl } from '@underpost/runtime/git';
 import { COMMIT_TYPES, conventionalSubject } from './commit-message.js';
 
 /** @memberof ChangeSummary */

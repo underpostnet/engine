@@ -13,7 +13,7 @@ import {
   refreshMapPreview,
   renderMapPreviewPng,
 } from '../../projects/cyberia/instance/map-preview-generator.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

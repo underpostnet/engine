@@ -9,7 +9,7 @@
 
 import { PeerServer } from 'peer';
 import dotenv from 'dotenv';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import Underpost from '../../index.js';
 
 /**

@@ -11,12 +11,12 @@ import {
   installHostFile,
   makeHostDirectory,
   removeHostPath,
-  shellArgumentFactory,
   shellExec,
   writeHostFile,
 } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { pbcopy } from '../server/ops/clipboard.js';
-import { loggerFactory, loggerMiddleware } from '../server/ops/logger.js';
+import { loggerFactory, loggerMiddleware } from '@underpost/runtime/logging';
 import { downloadDirectory } from '../server/github/github-client.js';
 import {
   controlHostService,
@@ -29,10 +29,11 @@ import path from 'path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import Downloader from '../server/storage/downloader.js';
-import { newInstance, range, s4, timer } from '../client/components/core/CommonJs.js';
 import Underpost from '../index.js';
 import { MaasDatabaseProvider } from './maas-database.js';
 import { assertRoleCapability } from '../server/network/node-capability.js';
+import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
@@ -1530,7 +1531,7 @@ class UnderpostBaremetal {
         // NetworkManager may re-apply the static profile, resetting in-flight TCP
         // connections. Let the network settle before driving the long node setup.
         logger.info('Deployed OS SSH is up; letting the network settle before node setup...', { ipAddress });
-        await timer(30000);
+        await delay(30000);
       } else {
         logger.info('--resume-infra-setup: SSH already up, skipping port close/reopen wait', { ipAddress });
       }
@@ -1942,18 +1943,14 @@ class UnderpostBaremetal {
      */
     macAddressFactory(options = { mac: '' }) {
       const len = 6;
-      const defaultMac = range(1, len)
-        .map(() => '00')
-        .join(':');
+      const defaultMac = Array.from({ length: len }, () => '00').join(':');
       if (options) {
         if (!options.mac) options.mac = defaultMac;
         if (options.mac === 'hardware') {
           // Return null to indicate hardware MAC should be used (no spoofing)
           options.mac = null;
         } else if (options.mac === 'random') {
-          options.mac = range(1, len)
-            .map(() => s4().toLowerCase().substring(0, 2))
-            .join(':');
+          options.mac = Array.from({ length: len }, () => crypto.randomBytes(1).toString('hex')).join(':');
         }
       } else options = { mac: defaultMac };
       return options;
@@ -3247,7 +3244,7 @@ fi
       // cmd.push('---');
       const cmdStr = cmd.join(' ');
       logger.info('Constructed kernel command line');
-      console.log(newInstance(cmdStr).bgRed.bold.black);
+      console.log(cmdStr.bgRed.bold.black);
       return { cmd: cmdStr };
     },
 
@@ -3285,7 +3282,7 @@ fi
             remainingSec,
           });
         }
-        await timer(intervalMs);
+        await delay(intervalMs);
       }
       logger.warn(`Timed out waiting for bootstrap stage '${stage}' from ${hostname}`, {
         stagesSeen: (UnderpostBaremetal.bootstrapStatusEvents.get(hostname) || []).map((e) => e.stage),
@@ -3318,7 +3315,7 @@ fi
               ? discovery.mac_organization
               : discovery.domain
                 ? discovery.domain
-                : `generic-host-${s4()}${s4()}`;
+                : `generic-host-${crypto.randomBytes(2).toString('hex')}${crypto.randomBytes(2).toString('hex')}`;
 
           console.log(discoverHostname.bgBlue.bold.white);
           console.log('ip target:'.green + ipAddress, 'ip discovered:'.green + discovery.ip);
@@ -3432,7 +3429,7 @@ fi
             return { discovery, machine };
           }
         }
-        await timer(1000);
+        await delay(1000);
         return await Underpost.baremetal.commissionMonitor({
           macAddress,
           ipAddress,
@@ -3580,7 +3577,7 @@ fi
         logger.info('Commissioning MAC', mac);
         return;
       }
-      await timer(1000);
+      await delay(1000);
       await Underpost.baremetal.macMonitor({ nfsHostPath });
     },
 
@@ -3767,7 +3764,7 @@ EOF`,
             );
           }
           logger.info(`nfsMountCallback recall attempt ${currentRecall + 1}/${maxRecalls} for hostname: ${hostname}`);
-          await timer(1000);
+          await delay(1000);
           return await Underpost.baremetal.nfsMountCallback(
             { hostname, nfsHostPath, workflowId, mount, unmount },
             currentRecall + 1,

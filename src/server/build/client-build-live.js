@@ -6,8 +6,8 @@
 
 import fs from 'fs-extra';
 import { Config, loadConf } from '../runtime/conf.js';
-import { readConfJson } from '../runtime/conf-reader.js';
-import { loggerFactory } from '../ops/logger.js';
+import { readConfJson } from '@underpost/runtime/config';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { buildClient } from './pwa-builder.js';
 
 const logger = loggerFactory(import.meta);

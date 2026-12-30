@@ -10,11 +10,12 @@ import fs from 'fs-extra';
 import { builtinModules } from 'node:module';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { loggerFactory } from '../ops/logger.js';
-import { runCommandSync, shellArgumentFactory, shellExec } from '../runtime/process.js';
+import { loggerFactory } from '@underpost/runtime/logging';
+import { runCommandSync, shellExec } from '../runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { CLI_ROOT } from '../runtime/environment.js';
-import { loadDeployCatalog, loadProductCatalogs } from './catalog.js';
-import { runtimeRegistryFactory } from '../runtime/runtime-module.js';
+import { loadDeployCatalog, loadProductCatalogs } from '@underpost/runtime/catalog';
+import { runtimeRegistryFactory } from '@underpost/runtime/launcher';
 
 const logger = loggerFactory(import.meta);
 const STAGED_CLI_PACKAGE = 'underpost-cli.tgz';
@@ -921,15 +922,61 @@ const productImageDirectory = (deployId) => `src/projects/${deployId.slice('dd-'
  * @returns {object}
  * @memberof PackageBuilder
  */
-const productImageManifestFactory = ({ plan, overrides = {} }) => ({
+const productImageManifestFactory = ({ plan, overrides = {}, vendored = {} }) => ({
   name: `${plan.deployId}-image`,
   version: '0.0.0',
   private: true,
   type: 'module',
   ...(plan.nodeVersion ? { engines: { node: plan.nodeVersion } } : {}),
-  dependencies: plan.dependencies,
+  dependencies: { ...plan.dependencies, ...vendored },
   ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
 });
+
+/**
+ * The workspace packages a root manifest declares, by package name.
+ * @param {string} root
+ * @param {object} packageJson - The root manifest.
+ * @returns {Record<string, {directory: string, version: string}>}
+ * @memberof PackageBuilder
+ */
+const workspacePackagesFactory = (root, packageJson) =>
+  Object.fromEntries(
+    (packageJson.workspaces ?? [])
+      .flatMap((pattern) => fs.globSync(pattern, { cwd: root }))
+      .filter((directory) => fs.existsSync(nodePath.join(root, directory, 'package.json')))
+      .map((directory) => {
+        const { name, version } = readManifest(nodePath.join(root, directory, 'package.json'));
+        return [name, { directory, version }];
+      }),
+  );
+
+/** The tarball file name `npm pack` gives a package version. */
+const packFileName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+
+/** The npm integrity of a file: `sha512-<base64>`. */
+const fileIntegrity = (path) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path)).digest('base64')}`;
+
+/**
+ * Packs each workspace package a plan depends on into `<out>/vendor`: an image installs it from its tarball, by a
+ * `file:` dependency, with no registry.
+ * @param {{plan: object, root: string, packageJson: object, out: string}} params
+ * @returns {Record<string, string>} The `file:vendor/<tarball>` dependency of each workspace package.
+ * @memberof PackageBuilder
+ */
+const packWorkspaceDependencies = ({ plan, root, packageJson, out }) => {
+  const workspaces = workspacePackagesFactory(root, packageJson);
+  const vendor = nodePath.join(out, 'vendor');
+  fs.mkdirpSync(vendor);
+  const vendored = {};
+  for (const name of Object.keys(plan.dependencies).filter((name) => workspaces[name])) {
+    runCommandSync('npm', ['pack', '--pack-destination', vendor, '--ignore-scripts', '--silent'], {
+      cwd: nodePath.join(root, workspaces[name].directory),
+      disableLog: true,
+    });
+    vendored[name] = `file:vendor/${packFileName(name, workspaces[name].version)}`;
+  }
+  return vendored;
+};
 
 /** The package names of a lockfile tree. */
 const lockfileNames = (lock) =>
@@ -941,8 +988,8 @@ const lockfileNames = (lock) =>
 
 /**
  * Writes the manifest and the lockfile of a product image from its plan. npm resolves the lockfile in a scratch
- * directory with no install script; a root override joins only when its package is in the resolved tree. Only the two
- * files of the image directory change.
+ * directory with no install script; a root override joins only when its package is in the resolved tree; a workspace
+ * package resolves from its packed tarball. Only the two files of the image directory change.
  * @param {object} params
  * @param {object} params.plan - A complete {@link productDependencyPlanFactory} output.
  * @param {string} [params.root] - Package root.
@@ -961,10 +1008,11 @@ const lockProductImage = ({
     });
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-lock-'));
   try {
+    const vendored = packWorkspaceDependencies({ plan, root, packageJson, out: scratch });
     const resolve = (overrides) => {
       fs.writeFileSync(
         nodePath.join(scratch, 'package.json'),
-        `${JSON.stringify(productImageManifestFactory({ plan, overrides }), null, 2)}\n`,
+        `${JSON.stringify(productImageManifestFactory({ plan, overrides, vendored }), null, 2)}\n`,
       );
       fs.removeSync(nodePath.join(scratch, 'package-lock.json'));
       runCommandSync('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
@@ -996,7 +1044,8 @@ const lockProductImage = ({
 
 /**
  * Writes the build context of a product image: the modules of its plan, every file of its image directory (the
- * Dockerfile, the locked manifest and their helpers), `artifacts.json` from the catalog pins, and
+ * Dockerfile, the locked manifest and their helpers), the packed tarball of each workspace package it depends on
+ * (`vendor/`, checked against the lockfile integrity), `artifacts.json` from the catalog pins, and
  * `image-manifest.json` with the source, the plan hashes and each file hash. It refuses a manifest or a lockfile that
  * does not match the plan: the image installs with `npm ci` and never resolves a new version.
  * @param {object} params
@@ -1007,7 +1056,13 @@ const lockProductImage = ({
  * @returns {{out: string, files: number, lockfile: string}}
  * @memberof PackageBuilder
  */
-const productImageContextFactory = ({ plan, out, source, root = CLI_ROOT }) => {
+const productImageContextFactory = ({
+  plan,
+  out,
+  source,
+  root = CLI_ROOT,
+  packageJson = readManifest(nodePath.join(root, 'package.json')),
+}) => {
   const stop = (message) => Object.assign(new Error(`[package] ${message}`), { expected: true });
   if (!plan.complete) throw stop(`the plan of ${plan.deployId} is not complete: read --plan`);
   const directory = nodePath.join(root, productImageDirectory(plan.deployId));
@@ -1017,12 +1072,19 @@ const productImageContextFactory = ({ plan, out, source, root = CLI_ROOT }) => {
     throw stop(`${directory}/artifacts.json exists: the catalog is its only source`);
   const manifest = readManifest(nodePath.join(directory, 'package.json'));
   const lock = readManifest(nodePath.join(directory, 'package-lock.json'));
-  if (JSON.stringify(manifest.dependencies) !== JSON.stringify(plan.dependencies))
+  if (fs.existsSync(out) && fs.readdirSync(out).length > 0) throw stop(`${out} is not empty`);
+  const vendored = packWorkspaceDependencies({ plan, root, packageJson, out });
+  if (JSON.stringify(manifest.dependencies) !== JSON.stringify({ ...plan.dependencies, ...vendored }))
     throw stop(`${directory}/package.json does not match the plan of ${plan.deployId}: run --lock`);
   if (JSON.stringify(lock.packages?.['']?.dependencies) !== JSON.stringify(manifest.dependencies))
     throw stop(`${directory}/package-lock.json does not match its manifest: run --lock`);
-  if (fs.existsSync(out) && fs.readdirSync(out).length > 0) throw stop(`${out} is not empty`);
   const record = [];
+  for (const [name, spec] of Object.entries(vendored)) {
+    const tarball = nodePath.join(out, spec.slice('file:'.length));
+    if (lock.packages?.[`node_modules/${name}`]?.integrity !== fileIntegrity(tarball))
+      throw stop(`${name} changed after its lockfile: run --lock`);
+    record.push({ path: nodePath.relative(out, tarball), sha256: fileDigest(tarball) });
+  }
   for (const file of plan.modules) {
     fs.copySync(nodePath.join(root, file), nodePath.join(out, file));
     record.push({ path: file, sha256: fileDigest(nodePath.join(root, file)) });
@@ -1094,7 +1156,7 @@ const dependencyInventoryFactory = async ({
   );
   const catalogPins = Object.assign(
     {},
-    ...(catalogs ?? (await loadProductCatalogs())).map((catalog) => catalog.packageDependencies ?? {}),
+    ...(catalogs ?? (await loadProductCatalogs(root))).map((catalog) => catalog.packageDependencies ?? {}),
   );
   const declared = {
     ...Object.fromEntries(Object.entries(catalogPins).map(([name, version]) => [name, { version, type: 'catalog' }])),
@@ -1173,7 +1235,7 @@ const auditRuntimeDependencies = async ({
   const devDependencies = packageJson.devDependencies ?? {};
   const catalogDependencies = Object.assign(
     {},
-    ...(catalogs ?? (await loadProductCatalogs())).map((catalog) => catalog.packageDependencies ?? {}),
+    ...(catalogs ?? (await loadProductCatalogs(root))).map((catalog) => catalog.packageDependencies ?? {}),
   );
   const declaredIn = (name) =>
     dependencies[name]

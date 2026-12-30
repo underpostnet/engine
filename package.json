@@ -5,7 +5,8 @@
     "underpost": "bin/index.js"
   },
   "workspaces": [
-    "packages/pwa-builder"
+    "packages/pwa-builder",
+    "packages/underpost-runtime"
   ],
   "name": "underpost-engine",
   "version": "4.5.0",
@@ -71,6 +72,7 @@
     "@grpc/proto-loader": "^0.8.1",
     "@neodrag/vanilla": "^2.3.1",
     "@underpost/pwa-builder": "file:packages/pwa-builder",
+    "@underpost/runtime": "file:packages/underpost-runtime",
     "ag-grid-community": "^36.3.0",
     "axios": "^1.21.1",
     "canonicalize": "^5.1.0",

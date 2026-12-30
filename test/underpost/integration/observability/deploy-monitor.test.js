@@ -38,8 +38,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import Underpost from '../../../../src/index.js';
 import { shellExec } from '../../../../src/server/runtime/process.js';
-import { containerStateLocation } from '../../../../src/server/runtime/container-state.js';
-import { startInternalStatusServer, stopInternalStatusServer } from '../../../../src/server/runtime/runtime-status.js';
+import { containerStateLocation } from '@underpost/runtime/state';
+import { startInternalStatusServer, stopInternalStatusServer } from '@underpost/runtime/status';
 
 const node = process.execPath;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');

@@ -6,7 +6,7 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { spawn } from 'node:child_process';
-import { loggerFactory } from '../ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

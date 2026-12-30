@@ -9,16 +9,17 @@
 import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { loadDeployCatalog } from '../build/catalog.js';
+import { loadDeployCatalog } from '@underpost/runtime/catalog';
 import {
   buildDeployPackageJson,
   productDependencyPlanFactory,
   productImageContextFactory,
   productImageDirectory,
 } from '../build/package.js';
-import { currentBranch, githubSlug, headRevision, remoteUrl, workingTreeChanges } from '../git/git.js';
+import { currentBranch, githubSlug, headRevision, remoteUrl } from '@underpost/runtime/git';
+import { workingTreeChanges } from '../git/git.js';
 import { runCommandSync } from '../runtime/process.js';
-import { contentDigest, storageRootsFactory, writeStorageFile } from '../runtime/storage-roots.js';
+import { contentDigest, storageRootsFactory, writeStorageFile } from '@underpost/runtime/storage';
 import { PACKAGE_PROJECTIONS, projectionRepository } from './package-projection.js';
 import { SOURCE_LOCK_FILE, readSourceLockFile } from './source-lock.js';
 import { assertSourceChannel, channelRepository } from './source-release.js';

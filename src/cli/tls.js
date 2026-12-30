@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
 import { load as yamlLoad } from 'js-yaml';
-import { loggerFactory } from '../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { environmentValueFactory } from '../server/runtime/environment.js';
 import { SSL_RENEW_MS, TLS } from '../server/network/tls.js';
 import { CERT_MANAGER_RELEASES } from './cluster.js';

@@ -10,14 +10,16 @@ import {
   commitChanges,
   declareSafeDirectory,
   defaultBranch,
-  discardChanges,
   fetchRepository,
   isReachable,
-  mergeDependabot,
   pullRepository,
   pushRepository,
   remoteHead as remoteBranchHead,
   setOrigin,
+} from '@underpost/runtime/git';
+import {
+  discardChanges,
+  mergeDependabot,
   syncRepository,
   trackedFiles,
   undoCommits,
@@ -27,7 +29,7 @@ import { changeSummaryFactory, changelogFactory, writeChangelog } from '../../..
 
 // Every Git process the runtime starts, as it starts it.
 const started = vi.hoisted(() => []);
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => {
+vi.mock('@underpost/runtime/process', async (importOriginal) => {
   const original = await importOriginal();
   return {
     ...original,
@@ -37,11 +39,6 @@ vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => {
     }),
   };
 });
-// The Underpost env store holds no credential: each test sets the one it needs.
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
-  ...(await importOriginal()),
-  environmentValueFactory: () => '',
-}));
 
 const TOKEN = 'ghp_runtimefixturefixturefixture0001';
 

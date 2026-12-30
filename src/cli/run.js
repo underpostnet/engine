@@ -10,22 +10,23 @@ import {
   hostOwner,
   makeHostDirectory,
   removeHostPath,
-  shellArgumentFactory,
   shellExec,
   shellSpawn,
 } from '../server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { pbcopy } from '../server/ops/clipboard.js';
 import { activeExecutionTarget, cli, withExecutionProfile } from '../server/build/execution.js';
 import { syncDeployPackages } from '../server/build/package.js';
-import { RUNTIME_STATUS } from '../server/runtime/runtime-status.js';
+import { RUNTIME_STATUS } from '@underpost/runtime/status';
 import { admissionRefusals, HOSTNAME_LABEL } from '../server/runtime/pod-scheduling.js';
 import { controllerData, storageRefusals, volumeRecord } from '../server/runtime/storage-placement.js';
 import {
   awaitDeployMonitor,
   clusterContextFactory,
+  clusterInstancesFactory,
   clusterTypeFactory,
-  dispatchBuildInstanceEnv,
   deployHostsFactory,
+  dispatchBuildInstanceEnv,
   etcHostFactory,
   exposePartialMatchesFactory,
   exposePathPartsFactory,
@@ -33,39 +34,33 @@ import {
   exposePortPlanFactory,
   exposeTcpPortsFactory,
   generateSecurePassword,
+  hostRenderInstancesFactory,
+  instanceEnvFilePath,
   instanceHttpRouteRulesFactory,
   instanceInterceptStatusesFactory,
-  instanceEnvFilePath,
   instancePortFactory,
+  instanceProjectPathFactory,
   instanceProxyRoutesFactory,
   instanceStatusPageEntriesFactory,
-  instanceProjectPathFactory,
+  instanceTrafficPlanFactory,
+  isTrafficServingFactory,
   loadConfInstances,
   loadProjectInstanceEnvBuilder,
-  loadConfServerJson,
+  nextTrafficFactory,
+  redeployPlanFactory,
   resolveEnvScoped,
   resolveReplicaCount,
   selectConfInstances,
-  undeclaredInstanceBuildsFactory,
-  clusterInstancesFactory,
-  hostRenderInstancesFactory,
-  instanceTrafficPlanFactory,
-  isTrafficServingFactory,
-  nextTrafficFactory,
-  redeployPlanFactory,
   stopPlanFactory,
+  undeclaredInstanceBuildsFactory,
 } from '../server/runtime/conf.js';
+import { loadConfServerJson } from '@underpost/runtime/config';
 import { buildKindPorts, deployRoutesExists, readDeployRoutes, resolveDeployList } from '../server/network/router.js';
 import { cronDeployIdResolve, loadCronDeployEnv } from '../server/ops/cron.js';
-import { deployEnvFactory, resourceRootFactory, writeEnv } from '../server/runtime/environment.js';
-import {
-  currentBranch,
-  discardChanges,
-  githubSlug,
-  pushRepository,
-  remoteUrl,
-  syncRepository,
-} from '../server/git/git.js';
+import { deployEnvFactory, resourceRootFactory } from '../server/runtime/environment.js';
+import { writeEnv } from '@underpost/runtime/state';
+import { currentBranch, githubSlug, pushRepository, remoteUrl } from '@underpost/runtime/git';
+import { discardChanges, syncRepository } from '../server/git/git.js';
 import { dispatchWorkflow, repositoryMetadata } from '../server/github/github-client.js';
 import { publishPullRequest, rootRepository } from '../server/github/development-lifecycle.js';
 import { changeMessage, changeSummaryFactory, serializeChangeSummary } from '../server/release/change-summary.js';
@@ -81,7 +76,7 @@ import {
   saveLifecyclePlan,
   validationDeployGate,
 } from '../server/release/lifecycle.js';
-import { actionInitLog, loggerFactory } from '../server/ops/logger.js';
+import { actionInitLog, loggerFactory } from '@underpost/runtime/logging';
 import { controlHostService, installHostTool, updateHostPackages } from '../server/ops/host-tooling.js';
 import {
   TRAFFIC_PROBE_DEFAULTS,
@@ -94,7 +89,6 @@ import {
 } from '../server/ops/traffic-report.js';
 
 import fs from 'fs-extra';
-import { range, s4, setPad, timer } from '../client/components/core/CommonJs.js';
 
 import os from 'os';
 import nodePath from 'node:path';
@@ -103,8 +97,8 @@ import { ensureInotifyLimits } from './cluster.js';
 import { KUBECTL_SERVER_SIDE_APPLY } from './kubectl.js';
 import Underpost from '../index.js';
 import dotenv from 'dotenv';
-import { MongoBootstrap } from '../db/mongo/mongo-bootstrap.js';
-import { MongoExpress } from '../db/mongo/mongo-express.js';
+import { MongoBootstrap } from '../server/storage/mongo-bootstrap.js';
+import { MongoExpress } from '../server/storage/mongo-express.js';
 import {
   UNDERPOST_GATEWAY,
   assertStaticAssets,
@@ -118,6 +112,8 @@ import {
   writeHostInstanceRegistry,
   writeHostServerConf,
 } from '../server/network/underpost-gateway.js';
+import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 const logger = loggerFactory(import.meta);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
@@ -2198,7 +2194,7 @@ EOF
         logger.error(`No deploy key found at ${sourcePath}; run: node bin ssh --user ${options.user} --user-add`);
         return;
       }
-      const targetPath = `/home/dd/tmp/${prefix}_${s4()}${s4()}`;
+      const targetPath = `/home/dd/tmp/${prefix}_${crypto.randomBytes(2).toString('hex')}${crypto.randomBytes(2).toString('hex')}`;
       fs.mkdirSync('/home/dd/tmp', { recursive: true });
       fs.copyFileSync(sourcePath, targetPath);
       logger.info(`Copied deploy key to ${targetPath}`);
@@ -2888,9 +2884,9 @@ EOF
       const baseClusterCommand = options.dev ? ' --dev' : '';
       const clusterType = clusterTypeFactory(options, 'kubeadm');
       shellExec(`${baseCommand} cluster${baseClusterCommand} --reset --${clusterType}`);
-      await timer(5000);
+      await delay(5000);
       shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType}`);
-      await timer(5000);
+      await delay(5000);
       const runtimeImage = options.runtimeImage || 'express';
       const instanceListId = options.instanceId || '';
       // shellExec(
@@ -2900,7 +2896,7 @@ EOF
       // );
       const deployList = options.deployId ? resolveDeployList(options.deployId) : readDeployRoutes();
       if (deployList.length === 0) logger.warn('No deploy list provided');
-      await timer(5000);
+      await delay(5000);
       // --reset-mongodb wipes the retained hostPath volumes before the rollout.
       // This workflow already tore the node down and re-imports every database
       // from its git backup a few lines below, so inheriting the previous
@@ -2911,14 +2907,14 @@ EOF
         shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType} --pull-image --ipfs --replicas 1`);
 
       if (runtimeImage === 'lampp') {
-        await timer(5000);
+        await delay(5000);
         shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType} --pull-image --mariadb`);
       }
-      await timer(5000);
+      await delay(5000);
       for (const deployId of deployList) {
         shellExec(`${baseCommand} db ${deployId} --import --drop --preserveUUID${Underpost.namespace.flags(options)}`);
       }
-      await timer(5000);
+      await delay(5000);
       shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType} --pull-image --valkey`);
       // Exactly one ingress stack is installed, because the two cannot coexist
       // on this node: Contour's Envoy DaemonSet declares hostPort 80/443, so the
@@ -2929,7 +2925,7 @@ EOF
       // which looks exactly like a gateway that is not listening at all.
       const gatewayApi = Underpost.ingress.provider({ environment: env, options }) === 'gateway-api';
       const gatewayApiFlags = Underpost.deploy.gatewayApiFlagsFactory(options);
-      await timer(5000);
+      await delay(5000);
       if (gatewayApi) {
         shellExec(
           `${baseCommand} cluster${baseClusterCommand} --${clusterType} --gateway-api${
@@ -2942,7 +2938,7 @@ EOF
           `kubectl rollout status deployment/${UNDERPOST_GATEWAY.name} -n ${namespaceOf(options, 'platform')} --timeout=5m`,
         );
       if (env === 'production') {
-        await timer(5000);
+        await delay(5000);
         shellExec(`${baseCommand} cluster${baseClusterCommand} --${clusterType} --cert-manager`);
       }
 
@@ -3244,7 +3240,7 @@ EOF
       for (let attempt = 0; attempt < 30; attempt++) {
         hostListeners = capture(`sudo ss -lntupH 2>/dev/null | ${listenerFilter}`);
         if (/:443\s/.test(hostListeners)) break;
-        await timer(2000);
+        await delay(2000);
       }
       const servesHttps = /:443\s/.test(hostListeners);
       logger.info('[gateway-status] Host listeners on 80/443/10080/10443\n' + (hostListeners || '(none)'));
@@ -3965,7 +3961,7 @@ EOF
                 const checkAwaitPath = '/await';
                 while (!Underpost.kubectl.existsFile({ podName, path: checkAwaitPath })) {
                   logger.info('monitor', checkAwaitPath);
-                  await timer(1000);
+                  await delay(1000);
                 }
 
                 return {
@@ -3992,7 +3988,7 @@ EOF
                   const checkAwaitPath = `/home/dd/docs${checkPath}`;
                   while (!Underpost.kubectl.existsFile({ podName, path: checkAwaitPath })) {
                     logger.info('waiting for', checkAwaitPath);
-                    await timer(1000);
+                    await delay(1000);
                   }
                 }
 
@@ -4002,8 +3998,8 @@ EOF
                   shellExec(`kubectl cp ${nameSpace}/${podName}:${basePath}/docs${checkPath} ${toPath}`);
                 }
 
-                for (let i of range(1, 10)) {
-                  const fileName = `image_at_epoch_${setPad(i, '0', 4)}.png`;
+                for (let i = 1; i <= 10; i++) {
+                  const fileName = `image_at_epoch_${`${i}`.padStart(4, '0')}.png`;
                   const fromPath = `/${fileName}`;
                   const toPath = `${labDir}/${fileName}`;
                   outsPaths.push(toPath);
@@ -4074,7 +4070,7 @@ EOF
           let [port, sumPortOffSet] = _path.split('+');
           port = parseInt(port);
           sumPortOffSet = parseInt(sumPortOffSet);
-          for (const sumPort of range(0, sumPortOffSet))
+          for (let sumPort = 0; sumPort <= sumPortOffSet; sumPort++)
             shellExec(
               `PIDS=$(lsof -t -i:${parseInt(port) + parseInt(sumPort)}); [ -n "$PIDS" ] && sudo kill -9 $PIDS || true`,
               {
@@ -4177,7 +4173,7 @@ EOF
         while (!exists()) {
           if (Date.now() > deadline)
             throw new Error(`playwright: ${artifactPath} not written in pod ${podName} within the timeout`);
-          await timer(1000);
+          await delay(1000);
         }
         shellExec(
           `kubectl cp ${shellArgumentFactory(`${namespace}/${podName}:${artifactPath}`)} ${shellArgumentFactory(hostPath)}`,

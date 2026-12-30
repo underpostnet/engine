@@ -26,7 +26,7 @@ import {
   findGlobalDefaults,
   runtimeEntityDefaults,
 } from '../../api/cyberia-entity-type-default/cyberia-entity-type-default.service.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { resolveMapOwner } from './instance/map-registry.js';
 import { playerSpawnConfig } from './instance/entry-spawn.js';
 import { domainOrigin } from '../../server/domain/domain-client.js';

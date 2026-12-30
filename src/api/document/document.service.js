@@ -7,7 +7,7 @@
  * @namespace DocumentService
  */
 
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { DocumentDto } from './document.model.js';
 import { isValidStableSlug } from '../../client/components/core/CommonJs.js';

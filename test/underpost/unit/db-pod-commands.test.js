@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import Underpost from '../../../src/index.js';
-import { shellArgumentFactory } from '../../../src/server/runtime/process.js';
+import { shellArgumentFactory } from '@underpost/runtime/process';
 import { clientPodManifestFactory } from '../../../src/cli/kubectl.js';
 import {
   backupStreamName,

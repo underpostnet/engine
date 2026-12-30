@@ -1,6 +1,6 @@
 import { strToDateUTC } from '../../client/components/core/CommonJs.js';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

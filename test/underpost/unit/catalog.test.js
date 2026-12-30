@@ -2,7 +2,8 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import { EMPTY_CATALOG, loadProductCatalogs, loadProductContexts } from '../../../src/server/build/catalog.js';
+import { EMPTY_CATALOG, loadProductCatalogs } from '@underpost/runtime/catalog';
+import { loadProductContexts } from '../../../src/server/build/catalog.js';
 import { TEST_PROJECTS, productContextOf } from '../../../src/server/build/testing.js';
 import { validateTemplatePath } from '../../../src/server/runtime/conf.js';
 import { unslicedTree } from '../../support/tree.js';
@@ -13,7 +14,7 @@ import { unslicedTree } from '../../support/tree.js';
 // A base template has had every product stripped out, including the catalogs
 // that describe the strip — there is nothing left to assert against, and the
 // paths these check are the ones it legitimately no longer carries.
-const catalogs = await loadProductCatalogs();
+const catalogs = await loadProductCatalogs(fs.realpathSync(new URL('../../..', import.meta.url)));
 const describeProducts = describe.skipIf(catalogs.length === 0);
 
 // A product template keeps its own catalog but has every other product sliced away, so only

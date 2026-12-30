@@ -13,11 +13,6 @@ export default {
   entryPoints: ['src/projects/lampp/runtime/server.js'],
   runtimes: { lampp: 'runtime/lampp.js', wp: 'runtime/wp.js' },
   dynamicImports: [],
-  // Modules with a computed import that the plan resolves: the runtime loader loads the runtimes of the configuration.
-  computedImports: {
-    'src/server/runtime/runtime-module.js': 'loads the runtime modules the deploy configuration names',
-    'src/server/build/catalog.js': 'loads the product catalogs of the package root',
-  },
   // `role`: runtime (in the production image), build (image build only), test, operator (host CLI only).
   systemTools: [
     {

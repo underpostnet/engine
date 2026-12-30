@@ -1,5 +1,5 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '../../server/ops/logger.js';
+import { loggerFactory } from '@underpost/runtime/logging';
 import { DataQuery } from '../../server/storage/data-query.js';
 import { connectPortals, portalTopology } from './cyberia-portal-connector.js';
 import { contentArtifact, ignoredSagas } from '../../projects/cyberia/content/content-artifact.js';

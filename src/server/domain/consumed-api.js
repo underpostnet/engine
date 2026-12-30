@@ -10,7 +10,7 @@
  * @namespace ConsumedApi
  */
 import fs from 'fs-extra';
-import { loadConfServerJson } from '../runtime/conf.js';
+import { loadConfServerJson } from '@underpost/runtime/config';
 
 /** A domain is named by the API its owner host serves: lowercase words joined by hyphens. */
 const DOMAIN_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
