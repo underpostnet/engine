@@ -65,7 +65,7 @@
   },
   "devDependencies": {
     "chai": "^6.3.0",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "peerDependenciesMeta": {
     "@underpostnet/pwa-builder": {
