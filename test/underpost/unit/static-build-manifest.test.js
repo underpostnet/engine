@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'os';
 import nodePath from 'path';
-import UnderpostStatic from '../../../src/cli/static.js';
+import UnderpostStatic from '../../../packages/underpost-cli/src/cli/static.js';
 import { BUILD_MANIFEST_ELEMENT_ID, BUILD_MANIFEST_REL } from '../../../src/client/components/core/BuildManifest.js';
 
 const PAGE = './src/client/ssr/body/CustomPage.js';

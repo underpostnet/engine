@@ -4,8 +4,9 @@
 // the LXD daemon.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import UnderpostLxd from '../../../src/cli/lxd.js';
-import Underpost from '../../../src/index.js';
+import UnderpostLxd from '../../../packages/underpost-cli/src/cli/lxd.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { CLI_ROOT } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 
 const elevated = (call) => /^'?sudo'? /.test(call);
@@ -145,7 +146,7 @@ describe('the LXD client', () => {
     expect(harness.ran('sudo')).toBe(false);
     expect(lxcCalls()).toContain(
       "lxc 'exec' 'worker' '--' 'bash' '-s' '--' '--engine-root=/home/dd/engine' '--worker' " +
-        "'--control-ip=10.250.250.21' '--token=K10token' < './scripts/k3s-node-setup.sh'",
+        `'--control-ip=10.250.250.21' '--token=K10token' < '${CLI_ROOT}/scripts/k3s-node-setup.sh'`,
     );
     const label = lxcCalls().find((call) => call.includes('kubectl label node worker'));
     expect(label).toMatch(/^lxc 'exec' 'control' '--' 'bash' '-c' 'for i in/);

@@ -5,13 +5,17 @@ import { execFileSync } from 'node:child_process';
 import { Command } from 'commander';
 import JSZip from 'jszip';
 import { v2 as cloudinary } from 'cloudinary';
-import UnderpostFileStorage from '../../../src/cli/fs.js';
-import UnderpostRepository from '../../../src/cli/repository.js';
-import Downloader from '../../../src/server/storage/downloader.js';
-import { runCommandSync } from '@underpost/runtime/process';
-import { program } from '../../../src/cli/index.js';
+import UnderpostFileStorage from '../../../packages/underpost-cli/src/cli/fs.js';
+import UnderpostRepository from '../../../packages/underpost-cli/src/cli/repository.js';
+import { runCommandSync } from '@underpostnet/runtime/process';
+import { downloadToFile } from '../../../packages/underpost-runtime/src/http.js';
+import { program } from '../../../packages/underpost-cli/src/cli/index.js';
 import { clearTerminalStringColor } from '../../../src/client/components/core/CommonJs.js';
 
+vi.mock('../../../packages/underpost-runtime/src/http.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  downloadToFile: vi.fn(),
+}));
 vi.mock('cloudinary', () => ({
   v2: {
     config: vi.fn(),
@@ -20,11 +24,11 @@ vi.mock('cloudinary', () => ({
     utils: { download_archive_url: vi.fn() },
   },
 }));
-vi.mock('@underpost/runtime/process', async (importOriginal) => {
+vi.mock('@underpostnet/runtime/process', async (importOriginal) => {
   const original = await importOriginal();
   return { ...original, runCommandSync: vi.fn(original.runCommandSync) };
 });
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   shellExec: vi.fn(() => {
     throw new Error('Storage must not run shell commands.');
@@ -65,7 +69,7 @@ beforeEach(() => {
   cloudinary.uploader.upload.mockImplementation(async (key) => ({ public_id: key, type: 'private', bytes: 6 }));
   cloudinary.api.delete_resources.mockImplementation(async ([key]) => ({ deleted: { [key]: 'deleted' } }));
   cloudinary.utils.download_archive_url.mockImplementation(({ type }) => `https://example.test/${type}`);
-  download = vi.spyOn(Downloader, 'downloadFile').mockImplementation(async (_url, target) => {
+  download = vi.mocked(downloadToFile).mockImplementation(async (_url, target) => {
     const zip = new JSZip();
     zip.file('remote-asset', 'remote');
     fs.writeFileSync(target, await zip.generateAsync({ type: 'nodebuffer' }));

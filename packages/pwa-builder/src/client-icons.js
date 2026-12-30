@@ -1,6 +1,6 @@
 /**
  * Module for building client-side icons
- * @module @underpost/pwa-builder/icons
+ * @module @underpostnet/pwa-builder/icons
  * @namespace clientIcons
  */
 import { favicons } from 'favicons';

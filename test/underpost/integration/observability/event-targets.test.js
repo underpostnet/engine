@@ -4,18 +4,23 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import http from 'node:http';
 import os from 'node:os';
-import Underpost from '../../../../src/index.js';
-import UnderpostEvent from '../../../../src/cli/event.js';
-import UnderpostMonitor from '../../../../src/cli/monitor.js';
-import UnderpostSSH from '../../../../src/cli/ssh.js';
-import { EDGE_TOPOLOGY_PATH } from '../../../../src/cli/wireguard.js';
-import { UNDERPOST_MONITORING } from '../../../../src/server/ops/monitoring.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostEvent from '../../../../packages/underpost-cli/src/cli/event.js';
+import UnderpostMonitor from '../../../../packages/underpost-cli/src/cli/monitor.js';
+import UnderpostSSH from '../../../../packages/underpost-cli/src/cli/ssh.js';
+import { EDGE_TOPOLOGY_PATH } from '../../../../packages/underpost-cli/src/cli/wireguard.js';
+import { UNDERPOST_MONITORING } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
+import {
+  EVENT_CONF_PATH,
+  NOTIFICATION_PROVIDER_TYPES,
+} from '../../../../packages/underpost-cli/src/server/ops/event-notification.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
 const HUB_HOST = '203.0.113.10';
 const KEY_PATH = './engine-private/deploy/users/fixture/id_rsa';
+const EVENT_UNIT_PATH = '/etc/systemd/system/underpost-event.service';
 
 const TOPOLOGY = {
   [HUB_HOST]: {
@@ -1037,10 +1042,91 @@ describe('alertmanager webhook receiver', () => {
     expect(await UnderpostMonitor.API.verifyEventWebhook({ webhookUrl, token: TOKEN })).to.deep.equal({
       status: 202,
       accepted: true,
+      current: true,
     });
     await expect(UnderpostMonitor.API.verifyEventWebhook({ webhookUrl, token: 'rotated' })).rejects.toThrow(
       'refuses the token Alertmanager presents',
     );
+  });
+
+  describe('sync report', () => {
+    const { syncPath, path } = UNDERPOST_MONITORING.eventWebhook;
+    const SYNC_CONF = {
+      'notification-providers': {
+        smtp: {
+          type: 'mailer',
+          payload: { sender: { email: 'sender@example.com' }, transport: { host: 'smtp.example.com' } },
+        },
+      },
+      events: {
+        'observability-sync': {
+          notifications: [
+            { 'notification-provider-id': 'smtp', payload: { subscribers: [{ email: 'ops@example.com' }] } },
+          ],
+        },
+      },
+    };
+    // The contract is private data and the transport reaches a real SMTP server: both are replaced.
+    const stubEventConf = (conf) => {
+      const exists = fs.existsSync;
+      const read = fs.readFileSync;
+      vi.spyOn(fs, 'existsSync').mockImplementation((file) => file === EVENT_CONF_PATH || exists(file));
+      vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) =>
+        file === EVENT_CONF_PATH ? JSON.stringify(conf) : read(file, ...rest),
+      );
+    };
+    const syncContext = (events = [{ id: 'wireguard-spoke-down' }]) => ({
+      namespace: 'underpost-observability',
+      deployIds: ['dd-core'],
+      appTargets: [{}],
+      extraTargets: [],
+      events,
+      webhookUrl: `${address}${path}`,
+      token: TOKEN,
+      dispatcher: 'unchanged, on this revision',
+    });
+
+    it('refuses a report without a subject or a text', async () => {
+      expect((await post({ subject: 'only a subject' }, { path: syncPath })).status).to.equal(400);
+    });
+
+    it('is mailed by the dispatcher before it answers', async () => {
+      stubEventConf(SYNC_CONF);
+      const deliver = vi.spyOn(NOTIFICATION_PROVIDER_TYPES.mailer, 'deliver').mockResolvedValue(true);
+      const result = await UnderpostMonitor.API.notifyObservabilitySync({
+        context: syncContext(),
+        grafanaUrl: 'http://192.0.2.1:32300',
+      });
+      expect(result).to.include({ ok: true });
+      const [{ subject, text, recipients }] = deliver.mock.calls[0];
+      expect(subject).to.equal('[underpost] observability-sync — underpost-observability — synced');
+      expect(text).to.include('dispatcher:     unchanged, on this revision');
+      expect(text).to.include('grafana:        http://192.0.2.1:32300');
+      expect(recipients.map(({ email }) => email)).to.deep.equal(['ops@example.com']);
+    });
+
+    it('fails the sync when the dispatcher cannot mail it', async () => {
+      stubEventConf(SYNC_CONF);
+      vi.spyOn(NOTIFICATION_PROVIDER_TYPES.mailer, 'deliver').mockResolvedValue(false);
+      await expect(UnderpostMonitor.API.notifyObservabilitySync({ context: syncContext() })).rejects.toThrow(
+        'did not mail the sync report: smtp: transport rejected the message',
+      );
+    });
+
+    it('is skipped without a declared route or a provisioned event', async () => {
+      stubEventConf({ ...SYNC_CONF, events: {} });
+      const deliver = vi.spyOn(NOTIFICATION_PROVIDER_TYPES.mailer, 'deliver');
+      expect(await UnderpostMonitor.API.notifyObservabilitySync({ context: syncContext() })).to.equal(undefined);
+      expect(await UnderpostMonitor.API.notifyObservabilitySync({ context: syncContext([]) })).to.equal(undefined);
+      expect(deliver.mock.calls.length).to.equal(0);
+    });
+  });
+
+  it('reports a dispatcher that runs another revision than this checkout', async () => {
+    const webhookUrl = `${address}${UNDERPOST_MONITORING.eventWebhook.path}`;
+    expect(
+      await UnderpostMonitor.API.verifyEventWebhook({ webhookUrl, token: TOKEN, revision: 'not-the-served-revision' }),
+    ).to.deep.equal({ status: 202, accepted: true, current: false });
   });
 
   it('reports an unreachable dispatcher without failing the sync', async () => {
@@ -1247,6 +1333,36 @@ describe('dispatcher service reconciliation', () => {
     } finally {
       process.exitCode = previousExitCode;
     }
+  });
+
+  it('reports the latest dispatches and notification outcomes without following the journal', () => {
+    vi.spyOn(UnderpostEvent.API, 'serviceState').mockReturnValue({
+      active: 'active',
+      enabled: 'enabled',
+      settled: true,
+    });
+    vi.spyOn(UnderpostEvent.API, 'serviceJournal').mockReturnValue(
+      '[event.js] 2026-12-04 10:00:01:1 info Dispatching event: {\n}\n' +
+        '[event-notification.js] 2026-12-04 10:00:02:2 info Event notification delivered: {\n}\n',
+    );
+    expect(UnderpostEvent.API.service({ serviceStatus: true }).dispatches).to.have.lengthOf(2);
+    expect(UnderpostEvent.API.serviceJournal.mock.calls[0][1]).to.deep.equal({ cat: true });
+  });
+
+  it('leaves the dispatcher alone where no unit is installed or the role does not run it', () => {
+    const service = vi.spyOn(UnderpostEvent.API, 'service').mockReturnValue({ active: 'active' });
+    eventFixture({ hostname: 'control-node' });
+    expect(UnderpostEvent.API.serviceReconcile()).to.equal(undefined);
+    eventFixture({ files: { ...FILES, [EVENT_UNIT_PATH]: '' }, hostname: 'hub-node' });
+    expect(UnderpostEvent.API.serviceReconcile()).to.equal(undefined);
+    expect(service.mock.calls.length).to.equal(0);
+  });
+
+  it('reconciles an installed dispatcher on the control node', () => {
+    const service = vi.spyOn(UnderpostEvent.API, 'service').mockReturnValue({ active: 'active', changed: true });
+    eventFixture({ files: { ...FILES, [EVENT_UNIT_PATH]: '' }, hostname: 'control-node' });
+    expect(UnderpostEvent.API.serviceReconcile()).to.deep.equal({ active: 'active', changed: true });
+    expect(service.mock.calls.length).to.equal(1);
   });
 
   it('withdraws the unit and the firewall rule it opened', () => {

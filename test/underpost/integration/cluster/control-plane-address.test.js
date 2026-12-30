@@ -1,7 +1,7 @@
 'use strict';
 
 import { expect } from 'chai';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 
 // A control plane binds its node address into certificates and leases. The bring-up is stopped at
 // the first host step after the binding, so the assertion is over the order, not the cluster.

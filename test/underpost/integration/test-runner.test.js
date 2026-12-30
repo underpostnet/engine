@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { UNDERPOST_TESTING } from '../../../src/server/build/testing.js';
+import { UNDERPOST_TESTING } from '../../../packages/underpost-cli/src/server/build/testing.js';
 
 const engineRoot = process.cwd();
 
@@ -30,7 +30,8 @@ describe('batch runner', { timeout: 120000 }, () => {
       nodePath.join(tree, 'vitest.config.js'),
       fs
         .readFileSync(nodePath.join(engineRoot, 'vitest.config.js'), 'utf8')
-        .replaceAll("'./src/", `'${engineRoot}/src/`),
+        .replaceAll("'./src/", `'${engineRoot}/src/`)
+        .replaceAll("'./packages/", `'${engineRoot}/packages/`),
     );
     const files = {
       'src/projects/underpost/fixture.js': ['one', 'two', 'three', 'four']

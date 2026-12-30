@@ -24,7 +24,7 @@ import {
   isMaterialItemId,
 } from '../../../api/cyberia-instance/cyberia-instance-items.js';
 import { STAT_TYPES } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { revisionGuard } from '../../../server/storage/revision.js';
+import { revisionGuard } from '../../../runtime/express/storage/revision.js';
 import {
   bindItem,
   composeItemDefinition,

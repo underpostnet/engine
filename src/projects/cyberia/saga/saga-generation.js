@@ -19,7 +19,7 @@
  * @module src/projects/cyberia/saga/saga-generation.js
  * @namespace CyberiaSagaGeneration
  */
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { ACTIVE_GENERATION } from '../../../api/cyberia-saga-workflow/cyberia-saga-workflow.model.js';
 import { AUTO_RUN_HOLDS, SAGA_OPERATIONS } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { contentArtifact, contentCheckoutRevision, ignoredSagas } from '../content/content-artifact.js';

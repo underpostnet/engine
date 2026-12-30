@@ -1,4 +1,4 @@
-import { pictureHandler, serviceHandler } from '../../server/network/middlewares.js';
+import { pictureHandler, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaSagaWorkflowService as Service } from './cyberia-saga-workflow.service.js';
 
 const CyberiaSagaWorkflowController = {

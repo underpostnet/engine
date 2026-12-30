@@ -1,4 +1,4 @@
-import { buildCrudController, pictureHandler, serviceHandler } from '../../server/network/middlewares.js';
+import { buildCrudController, pictureHandler, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaMapService } from './cyberia-map.service.js';
 
 const CyberiaMapController = buildCrudController(CyberiaMapService, {

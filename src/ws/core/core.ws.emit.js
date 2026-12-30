@@ -3,7 +3,7 @@
  * @module ws/core/core.ws.emit
  */
 
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

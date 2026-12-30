@@ -1,22 +1,22 @@
 'use strict';
 
 import { expect } from 'chai';
-import Underpost from '../../../src/index.js';
-import { shellArgumentFactory } from '@underpost/runtime/process';
-import { clientPodManifestFactory } from '../../../src/cli/kubectl.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { shellArgumentFactory } from '@underpostnet/runtime/process';
+import { clientPodManifestFactory } from '../../../packages/underpost-cli/src/cli/kubectl.js';
 import {
   backupStreamName,
   backupStreamsOf,
   databaseEntryOf,
   databaseRenamesOf,
   drillMongodCommandFactory,
-  inventoryDefects,
   mongoDumpCommandFactory,
   mongoReplicaHostsFactory,
   mongoRestoreCommandFactory,
   mongoShellCommandFactory,
   renamedDatabase,
-} from '../../../src/cli/db.js';
+} from '../../../packages/underpost-cli/src/cli/db.js';
+import { inventoryDefects } from '@underpostnet/runtime/mongo-archive';
 
 // The pod shell is the boundary: the suite reads the commands kubectl would send, never a pod.
 const PASSWORD = `Zq'x$9;k "Wv`;

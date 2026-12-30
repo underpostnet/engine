@@ -10,7 +10,7 @@ vi.mock('../../../src/api/object-layer/object-layer.purge.js', () => ({
     return { objectLayers: filter.cid.$in.length - kept.length, kept };
   },
 }));
-vi.mock('../../../src/server/domain/object-layer-resolver.js', () => ({
+vi.mock('../../../src/runtime/express/domain/object-layer-resolver.js', () => ({
   purgeObjectLayer: async (cid) => {
     if (cid === 'unreachable') throw Object.assign(new Error('the authority does not answer'), { status: 503 });
     calls.authority.push(cid);

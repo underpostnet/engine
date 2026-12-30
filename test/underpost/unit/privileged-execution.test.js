@@ -16,8 +16,8 @@ import {
   runCommand,
   shellExec,
   writeHostFile,
-} from '../../../src/server/runtime/process.js';
-import { withExecutionProfile } from '../../../src/server/build/execution.js';
+} from '../../../packages/underpost-cli/src/server/runtime/process.js';
+import { withExecutionProfile } from '../../../packages/underpost-cli/src/server/build/execution.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const HOME_KUBECONFIG = nodePath.join(os.homedir(), '.kube', 'config');

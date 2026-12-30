@@ -1,9 +1,9 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import shell from 'shelljs';
-import { program } from '../../../src/cli/index.js';
+import { program } from '../../../packages/underpost-cli/src/cli/index.js';
+import { STAGED_CLI_PACKAGE } from '../../../packages/underpost-runtime/src/release.js';
 import {
-  STAGED_CLI_PACKAGE,
   deployDependencySpecsFactory,
   packageRepositoryFactory,
   renamePackage,
@@ -17,10 +17,10 @@ import {
   publishedProductPackageJson,
   stagePackageArchive,
   syncDeployPackages,
-} from '../../../src/server/build/package.js';
+} from '../../../packages/underpost-cli/src/server/build/package.js';
 import path from 'node:path';
 import os from 'node:os';
-import { loadDeployCatalog } from '@underpost/runtime/catalog';
+import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
 
 // Through the resolver, never a static import: the base template ships no product module, and a
 // checkout that carries none has to load the suite rather than fail to import it.
@@ -180,7 +180,7 @@ describe('generated deploy package manifests', () => {
     const manifest = buildDeployPackageJson({ deployId: 'dd-new', enginePackageJson });
 
     expect(manifest.name).to.equal('new');
-    expect(manifest.scripts.start).to.equal('node --max-old-space-size=8192 src/server dd-new');
+    expect(manifest.scripts.start).to.equal('node --max-old-space-size=8192 src/runtime/express/server.js dd-new');
     expect(manifest.scripts.fix).to.equal('npm audit fix --force');
     expect(manifest.dependencies).to.deep.equal({ express: '5.2.1' });
     expect(manifest.overrides).to.deep.equal({ ws: '^8.20.2' });
@@ -220,7 +220,7 @@ describe('generated deploy package manifests', () => {
           catalog: cyberiaCatalog,
           productIdentity: true,
         }).bin,
-      ).to.deep.equal({ cyberia: 'bin/index.js', underpost: 'bin/index.js' });
+      ).to.deep.equal({ cyberia: 'bin/index.js' });
     },
   );
 
@@ -236,7 +236,7 @@ describe('generated deploy package manifests', () => {
     // Without the exact dependencies the generator keeps the engine start.
     expect(
       buildDeployPackageJson({ deployId: 'dd-lampp', enginePackageJson, catalog: { runtime: 'lampp' } }).scripts.start,
-    ).to.equal('node --max-old-space-size=8192 src/server dd-lampp');
+    ).to.equal('node --max-old-space-size=8192 src/runtime/express/server.js dd-lampp');
   });
 
   it('keeps a start script the deploy already declared', () => {
@@ -384,9 +384,16 @@ describe('the package command is the one entry point to these manifests', () => 
       '--lock',
       '--image-context',
       '--boundary',
+      '--edges',
       '--export',
       '--out',
       '--lock-package',
+      '--application-template',
+      '--template-version',
+      '--stage-cli',
+      '--write-manifest',
+      '--runtime-map',
+      '--switch-plan',
       '--json',
     ]);
     expect(command.registeredArguments.map((argument) => argument.name())).to.deep.equal(['deploy-id']);

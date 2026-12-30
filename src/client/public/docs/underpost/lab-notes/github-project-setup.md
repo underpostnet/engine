@@ -39,8 +39,9 @@ For a new application:
 
 ```bash
 npm install -g underpost
-underpost new my-app            # starts the development server: stop it with Ctrl+C
+underpost new my-app --template ./application-template-1.0.0.tar.gz
 cd my-app
+underpost install               # npm ci against the lockfile of the application
 ```
 
 For a deployment of the engine, from the engine checkout:
@@ -170,7 +171,7 @@ Issues off. Each form sets the label, a Conventional title prefix and the branch
 | `chore.yml`      | `type: chore`      | `chore:`     | `chore/<slug>` |
 | `experiment.yml` | `type: experiment` | `feat:`      | `exp/<slug>`   |
 
-The table comes from `DEVELOPMENT_TYPES` of `src/server/github/development-lifecycle.js`. A test keeps
+The table comes from `DEVELOPMENT_TYPES` of `packages/underpost-cli/src/server/github/development-lifecycle.js`. A test keeps
 the forms equal to it. For a new repository, copy the directory.
 
 A form can add its Issues to a Project: add `projects: ["underpost/<number>"]` at the top of each form.

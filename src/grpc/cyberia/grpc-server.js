@@ -2,7 +2,7 @@
  * gRPC transport of the Cyberia Engine.
  *
  * Runs beside Express on its own port (default 50051) and serves two services:
- *   CyberiaDataService   — thin adapter over src/projects/cyberia/instance-data.js, the same
+ *   CyberiaDataService   — thin adapter over src/projects/cyberia/instance/world-data.js, the same
  *                          assembly the REST fallback at /api/v1/cyberia-instance/boot/* serves.
  *   CyberiaPlayerService — thin adapter over src/projects/cyberia/player. Every call must carry the
  *                          server key; the service runs only on a host that loads the player APIs.
@@ -15,7 +15,7 @@ import * as protoLoader from '@grpc/proto-loader';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { activateContentRelease, watchContentRelease } from '../../projects/cyberia/content/content-release.js';
 import {
   buildFallbackConfig,
@@ -27,7 +27,7 @@ import {
   fetchObjectLayerBatch,
   getInstanceModels,
   pingData,
-} from '../../projects/cyberia/instance-data.js';
+} from '../../projects/cyberia/instance/world-data.js';
 import { SERVER_API_KEY_HEADER, isServerApiKey } from '../../projects/cyberia/runtime/server-key.js';
 import { commitState, commitStates } from '../../projects/cyberia/player/player-state.js';
 import { listWorldDrops } from '../../projects/cyberia/player/world-drops.js';
@@ -44,7 +44,7 @@ import {
   releaseSession,
 } from '../../projects/cyberia/player/player-session.js';
 import { listFriends, updateFriendship, updateStatusNote } from '../../projects/cyberia/player/social.js';
-import { counter, histogram } from '../../server/ops/metrics.js';
+import { counter, histogram } from '../../runtime/express/ops/metrics.js';
 
 const logger = loggerFactory(import.meta);
 

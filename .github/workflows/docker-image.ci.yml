@@ -4,6 +4,7 @@ on:
 
 jobs:
   build:
+    if: github.repository_owner == 'underpostnet'
     runs-on: ubuntu-latest
     permissions:
       packages: write

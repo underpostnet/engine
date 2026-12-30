@@ -51,10 +51,10 @@ the tracked and untracked files of each working tree. Ignored files stay out.
 
 A `clone` run passes the repositories to `Dockerfile.dev` as build args, resolved from the channel:
 
-| `--channel`         | Engine                | Deployment and content |
-| ------------------- | --------------------- | ---------------------- |
-| `public`            | `engine-cyberia`      | `<name>`               |
-| `private` (default) | `engine-test-cyberia` | `<name>-private`       |
+| `--channel`         | Engine                   | Deployment and content |
+| ------------------- | ------------------------ | ---------------------- |
+| `public`            | `engine-cyberia`         | `<name>`               |
+| `private` (default) | `engine-cyberia-private` | `<name>-private`       |
 
 The engine build takes the content at the revision the lock pins, then verifies it against the
 lock. The private channel needs `GITHUB_TOKEN`. The build reads it as a build secret and scrubs it.
@@ -68,7 +68,7 @@ written by hand.
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `compose.env`                                     | The operator: credentials, images and public origins                                                               |
 | `docker-compose.yml`                              | `src/projects/cyberia/compose-stack.js`, from `conf.server.json`, `PORT` of `.env.<env>` and the release instances |
-| `nginx.conf`                                      | The same stack, through the primitives of `src/server/network/nginx.js`                                             |
+| `nginx.conf`                                      | The same stack, through the primitives of `packages/underpost-cli/src/server/network/nginx.js`                                             |
 | `mongodb/entrypoint.sh`, `ipfs/configure-ipfs.sh` | The platform init scripts of `node bin docker-compose`                                                             |
 
 ```bash

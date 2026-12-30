@@ -16,14 +16,12 @@ jobs:
     # Deliberately not the engine repository: two coverage workflows on one commit
     # are two Coveralls builds, and the badge then shows whichever landed last
     # rather than the tree's coverage. The engine is served by coverall.ci.yml.
+    # Not the private source channel either: a publication to it starts no job and uploads nothing.
     if: |
       github.actor != 'dependabot[bot]' &&
       (github.repository == 'underpostnet/engine-cyberia' ||
-       github.repository == 'underpost/engine-cyberia' ||
        github.repository == 'underpostnet/engine-ghpkg-cyberia' ||
-       github.repository == 'underpost/engine-ghpkg-cyberia' ||
-       github.repository == 'underpostnet/engine-test-cyberia' ||
-       github.repository == 'underpost/engine-test-cyberia')
+       github.repository == 'underpost/engine-ghpkg-cyberia')
     runs-on: ubuntu-latest
     container:
       image: quay.io/rockylinux/rockylinux:9
@@ -68,7 +66,7 @@ jobs:
 
       # A pull request runs what its change can break, and a push to the release
       # branch runs the whole platform: the selector comes from the canonical impact
-      # model in `src/server/build/testing.js`, never from a path list of its own.
+      # model in `packages/underpost-cli/src/server/build/testing.js`, never from a path list of its own.
       - name: Resolve the test selection
         id: selection
         run: |
@@ -106,11 +104,8 @@ jobs:
       !cancelled() &&
       github.actor != 'dependabot[bot]' &&
       (github.repository == 'underpostnet/engine-cyberia' ||
-       github.repository == 'underpost/engine-cyberia' ||
        github.repository == 'underpostnet/engine-ghpkg-cyberia' ||
-       github.repository == 'underpost/engine-ghpkg-cyberia' ||
-       github.repository == 'underpostnet/engine-test-cyberia' ||
-       github.repository == 'underpost/engine-test-cyberia')
+       github.repository == 'underpost/engine-ghpkg-cyberia')
     runs-on: ubuntu-latest
     steps:
       # Coveralls reads the commit and branch metadata from the checkout.
@@ -141,11 +136,8 @@ jobs:
       !cancelled() &&
       github.actor != 'dependabot[bot]' &&
       (github.repository == 'underpostnet/engine-cyberia' ||
-       github.repository == 'underpost/engine-cyberia' ||
        github.repository == 'underpostnet/engine-ghpkg-cyberia' ||
-       github.repository == 'underpost/engine-ghpkg-cyberia' ||
-       github.repository == 'underpostnet/engine-test-cyberia' ||
-       github.repository == 'underpost/engine-test-cyberia')
+       github.repository == 'underpost/engine-ghpkg-cyberia')
     runs-on: ubuntu-latest
     steps:
       - name: Notify Coveralls Finished

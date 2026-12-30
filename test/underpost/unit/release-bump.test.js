@@ -7,11 +7,11 @@ import dotenv from 'dotenv';
 import fs from 'fs-extra';
 import shell from 'shelljs';
 
-import UnderpostGraphify from '../../../src/cli/graphify.js';
-import UnderpostRelease, { buildCliDoc, bumpAuxiliaryFiles } from '../../../src/cli/release.js';
-import UnderpostRepository from '../../../src/cli/repository.js';
-import { Ip } from '../../../src/server/network/ip.js';
-import { isReachable } from '@underpost/runtime/git';
+import UnderpostGraphify from '../../../packages/underpost-cli/src/cli/graphify.js';
+import UnderpostRelease, { buildCliDoc, bumpAuxiliaryFiles } from '../../../packages/underpost-cli/src/cli/release.js';
+import UnderpostRepository from '../../../packages/underpost-cli/src/cli/repository.js';
+import { Ip } from '../../../packages/underpost-cli/src/server/network/ip.js';
+import { isReachable } from '@underpostnet/runtime/git';
 
 // The Git runtime records what the release flows ask of it and answers from a fixture history.
 const gitState = vi.hoisted(() => ({ calls: [], history: [], reachable: true }));
@@ -22,7 +22,7 @@ const recordGit = vi.hoisted(
       return {};
     }),
 );
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   cloneRepository: recordGit('clone'),
   commitChanges: recordGit('commit'),
@@ -33,7 +33,7 @@ vi.mock('@underpost/runtime/git', async (importOriginal) => ({
   pushRepository: recordGit('push'),
   remoteUrl: vi.fn(() => 'https://github.com/fixture-org/engine'),
 }));
-vi.mock('../../../src/server/git/git.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOriginal) => ({
   ...(await importOriginal()),
   commitHistory: vi.fn(() => gitState.history),
   discardChanges: recordGit('discard'),
@@ -43,7 +43,7 @@ beforeEach(() => Object.assign(gitState, { calls: [], history: [], reachable: tr
 
 // No dispatch reaches GitHub: each one is recorded.
 const dispatches = vi.hoisted(() => []);
-vi.mock('../../../src/server/github/github-client.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/github/github-client.js', async (importOriginal) => ({
   ...(await importOriginal()),
   dispatchWorkflow: vi.fn(async (params) => {
     dispatches.push(params);
@@ -51,6 +51,17 @@ vi.mock('../../../src/server/github/github-client.js', async (importOriginal) =>
   }),
 }));
 beforeEach(() => dispatches.splice(0));
+
+// The template share changes host accounts, owners and ACLs: each one is recorded.
+const shares = vi.hoisted(() => []);
+vi.mock('../../../packages/underpost-cli/src/server/ops/shared-directory.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  shareDirectory: vi.fn(({ dir }) => {
+    shares.push(dir);
+    return { dir, plan: [], dryRun: false };
+  }),
+}));
+beforeEach(() => shares.splice(0));
 
 const DOC_ROOT = 'src/client/public';
 const VERSION_HEADER = /\*\*(?:Current )?[Vv]ersion:\*\* (\d+\.\d+\.\d+)/;
@@ -332,6 +343,9 @@ describe('release pipeline commands', () => {
       expect(templateEnv).to.include('ENABLE_FILE_LOGS=true');
 
       expect(commands).to.include('node bin --help');
+      expect(shares).to.deep.equal(['../pwa-microservices-template']);
+      // A fresh process builds the cluster manifests from the bumped files.
+      expect(commands).to.include('node bin release --cluster-manifests');
       expect(writes.get('CHANGELOG.md')).to.equal('# Changelog\n\nNo changelog entries found.\n');
       // The template smoke test starts and ends on both engine checkouts without changes.
       expect(gitOperations('discard').map(({ path, force, root }) => [path, force, root])).to.deep.equal([
@@ -386,7 +400,10 @@ describe('release pipeline commands', () => {
       const devCommand = commands.find((command) => command.includes('npm run dev'));
       expect(devCommand).to.include('env -i HOME="$HOME" PATH="$PATH"');
       expect(devCommand).to.include('ENABLE_FILE_LOGS=true');
-      expect(commands.filter((command) => command.startsWith('node bin run kill')).length).to.equal(8);
+      // The dev servers stop before and after the template run: four ports, twice.
+      expect(commands.filter((command) => /PIDS=\$\(lsof -t -i:(4001|4002|4003|3000)\)/.test(command)).length).to.equal(
+        8,
+      );
     });
   });
 

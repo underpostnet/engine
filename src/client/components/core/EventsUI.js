@@ -1,5 +1,5 @@
-import { LoadingAnimation } from '../core/LoadingAnimation.js';
-import { loggerFactory } from '../core/Logger.js';
+import { LoadingAnimation } from './LoadingAnimation.js';
+import { loggerFactory } from './Logger.js';
 import { cssEffect } from './Css.js';
 import { NotificationManager } from './NotificationManager.js';
 import { s, isActiveElement } from './VanillaJs.js';

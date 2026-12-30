@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DataQuery } from '../../../src/server/storage/data-query.js';
+import { DataQuery } from '../../../src/runtime/express/storage/data-query.js';
 
 describe('DataQuery filter models', () => {
   it('reads a filter model from its JSON string or itself, and nothing else', () => {

@@ -175,7 +175,7 @@ deploy path and no `--build`.
 | No `--issue`, an unknown or a closed Issue           | Refused before any write.                                                                                  |
 | A branch outside `feat chg fix chore exp`            | Refused.                                                                                                   |
 | `origin` is not the root repository                  | Refused.                                                                                                   |
-| Uncommitted changes, or unpublished `engine-private` | Refused: commit or discard them; publish private configuration from `master` in deploy mode.               |
+| Uncommitted changes, or unpublished `engine-private` | Refused: commit or discard them; publish private configuration from `master` in publish mode.              |
 | `origin` ahead of the branch                         | Refused: `underpost pull .` first.                                                                         |
 | The branch and `origin` diverged                     | Refused. `--force` replaces the remote branch while it holds what the checkout fetched (force-with-lease). |
 | An open pull request exists                          | Updated: the managed block of the body only. The title and the rest of the body stay.                      |
@@ -262,16 +262,28 @@ CD runs only on request. A merge builds and packages; it deploys nothing. Reques
 
 ```bash
 git switch master && underpost pull .
-node bin run template-deploy sync-engine-cyberia     # build chain, then CD sync-and-deploy
-node bin run template-deploy init-engine-core        # build chain, then CD init
-node bin run ssh-deploy sync-engine-core             # CD only, on the published build
+node bin run template-deploy                                      # build chain only, no CD
+node bin run template-deploy --cd --deploy-id dd-cyberia --sync   # build chain, then CD sync-and-deploy
+node bin run template-deploy --cd --deploy-id dd-core --init      # build chain, then CD init
+node bin run ssh-deploy --deploy-id dd-core --sync                # CD only, on the published build
+node bin run ssh-deploy --deploy-id dd-core --deployment <id>     # CD only: reconcile one verified deployment
 ```
 
-Deploy mode publishes `master` only. On any other branch it stops before the secrets scan, the push
+`--deploy-id` names a runtime deployment, never a repository or a configuration id. Without `--sync` and
+`--init` the operation is `deploy`: the published state, deployed again. `--sync` is `sync-and-deploy`. `--init`
+is the first deployment of a target that has none. The targets and the effect of each operation are in
+[the cluster lifecycle reference](../../nexodev/reference/cluster-lifecycle.md#deployment-targets-and-operations).
+
+Publish mode publishes `master` only. On any other branch it stops before the secrets scan, the push
 and the dispatch. It pushes `engine-private` only to a private repository. `--force` replaces a remote
-branch only while it holds what the checkout fetched. The dispatch carries `change_summary`,
-`deploy_conf_id` and `deploy_type`. The engine CI of `deploy_conf_id` runs with `sync=true` and
-dispatches `engine-<conf-id>.cd.yml` after its build. A `release.cd.yml` run starts only from
+branch only while it holds what the checkout fetched. The dispatch carries `change_summary` and, with `--cd`,
+`deploy_id`, `deploy_conf_id` and `deploy_operation`. Only the engine CI of `deploy_conf_id` receives the
+`deploy_id`, and it dispatches `engine-<conf-id>.cd.yml` after its build. `ssh-deploy` dispatches that CD
+workflow alone, in the workload source repository; `--engine-workflow` dispatches the one of the engine repository.
+Before it dispatches, also with `--dry-run`, it reads the workflow file on the default branch and refuses a dispatch
+the file does not take. A changed CD workflow therefore needs one `template-deploy` before `ssh-deploy` can use it.
+`--plan`, `--execute` and `--deploy-plan` are stages of a stored release plan, not deployment
+operations. A `release.cd.yml` run starts only from
 `publish.ci.yml`, after the npm publish of a version tag.
 
 ## 17. Close the lifecycle

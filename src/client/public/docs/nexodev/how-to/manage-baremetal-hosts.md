@@ -77,7 +77,7 @@ empties only the NFS root of the host it builds, hidden files included.
 `--nfs-sh` copies a `sudo chroot …` command to the clipboard. It is an instruction for you: the command does
 not run it.
 
-`scripts/maas-setup.sh`, `scripts/maas-nat-firewalld.sh` and `scripts/packer-setup.sh` run as root and check
+`packages/underpost-cli/scripts/maas-setup.sh`, `packages/underpost-cli/scripts/maas-nat-firewalld.sh` and `packages/underpost-cli/scripts/packer-setup.sh` run as root and check
 it. To run one by hand, use `sudo bash scripts/<name>.sh`. The PostgreSQL database of MAAS (`--control-server-db-*`)
 keeps its own `sudo` commands. [ADR 0013](../../underpost/adr/0013-command-execution-and-privileges.md)
 records the privilege boundary.

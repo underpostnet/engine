@@ -4,6 +4,21 @@
  * @namespace EmailRenderService
  */
 
+import fs from 'fs-extra';
+import vm from 'node:vm';
+
+/**
+ * Loads an email component: a script that assigns `SSRComponent`, with `html` and `css` template tags.
+ * @param {string} path - The component file.
+ * @returns {Function} The component.
+ */
+const emailComponentFactory = (path) => {
+  const context = { SSRComponent: () => {} };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path, 'utf8').replace(/(?<=[\s({[,;=+!?:^])(html|css)`/g, '`'), context);
+  return context.SSRComponent;
+};
+
 /**
  * @class
  * @alias EmailRenderService
@@ -84,7 +99,7 @@ class EmailRenderService {
   }
 
   /**
-   * Loads and renders email templates using the SSR factory.
+   * Loads and renders the email templates.
    *
    * @async
    * @param {object} [options] - Options containing the template names.
@@ -95,8 +110,7 @@ class EmailRenderService {
     const templates = {};
     for (const templateKey of Object.keys(options.templates)) {
       const ssrEmailComponent = options.templates[templateKey];
-      const { ssrFactory } = await import('../server/build/pwa-builder.js');
-      const SSRComponent = await ssrFactory(`./src/client/ssr/mailer/${ssrEmailComponent}.js`);
+      const SSRComponent = emailComponentFactory(`./src/client/ssr/mailer/${ssrEmailComponent}.js`);
       templates[templateKey] = SSRComponent(this, options);
     }
     return templates;

@@ -13,8 +13,8 @@ import fs from 'fs-extra';
 import net from 'node:net';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../src/index.js';
-import { sandboxPlan } from '../../src/cli/sandbox.js';
+import Underpost from '../../packages/underpost-cli/src/index.js';
+import { sandboxPlan } from '../../packages/underpost-cli/src/cli/sandbox.js';
 
 // Like sudo, it survives a SIGTERM from its own process group and returns when its command ends.
 const SUDO = `#!/bin/sh

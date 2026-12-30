@@ -22,14 +22,14 @@ import {
   createNonce,
   parseSiweMessage,
   verifySiweMessage,
-} from '../../../src/server/security/siwe.js';
+} from '../../../src/runtime/express/security/siwe.js';
 import {
   TYPED_ACTIONS,
   buildTypedData,
   recoverTypedSigner,
   typedDataDomain,
   verifyTypedAction,
-} from '../../../src/server/security/typed-data.js';
+} from '../../../src/runtime/express/security/typed-data.js';
 import {
   FORBIDDEN_FIELDS,
   WalletAccountDto,
@@ -42,6 +42,7 @@ import { objectLayerIdentity } from '../../../src/api/object-layer/object-layer.
 
 const CHAIN_ID = 777771;
 const CONTRACT = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+const PRODUCT = { name: 'Cyberia', version: '1' };
 // BIP-39 test vector. The address of m/44'/60'/0'/0/0 is fixed by the standard.
 const PHRASE = 'test test test test test test test test test test test junk';
 const PHRASE_ACCOUNT_0 = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
@@ -188,7 +189,7 @@ describe('account abstraction', () => {
     const external = externalWalletProvider({ provider: fakeInjectedProvider(signer) });
     EmbeddedWallet.signer = signer;
     const embedded = EmbeddedWallet.provider({ chainId: CHAIN_ID });
-    const domain = typedDataDomain({ chainId: CHAIN_ID, verifyingContract: CONTRACT });
+    const domain = typedDataDomain({ ...PRODUCT, chainId: CHAIN_ID, verifyingContract: CONTRACT });
     const message = {
       account: PHRASE_ACCOUNT_0,
       actionCode: 'craft-hatchet',
@@ -468,7 +469,7 @@ describe('SIWE challenge lifecycle', () => {
 
 describe('EIP-712 action authorization', () => {
   const signer = HDNodeWallet.fromPhrase(PHRASE, undefined, accountPath(0));
-  const domain = typedDataDomain({ chainId: CHAIN_ID, verifyingContract: CONTRACT });
+  const domain = typedDataDomain({ ...PRODUCT, chainId: CHAIN_ID, verifyingContract: CONTRACT });
   const transfer = {
     from: PHRASE_ACCOUNT_0,
     to: PHRASE_ACCOUNT_1,
@@ -524,10 +525,37 @@ describe('EIP-712 action authorization', () => {
       });
 
     expect(await verify({ account: PHRASE_ACCOUNT_1 })).toBe(false);
-    expect(await verify({ domain: typedDataDomain({ chainId: 1, verifyingContract: CONTRACT }) })).toBe(false);
-    expect(await verify({ domain: typedDataDomain({ chainId: CHAIN_ID, verifyingContract: PHRASE_ACCOUNT_1 }) })).toBe(
+    expect(await verify({ domain: typedDataDomain({ ...PRODUCT, chainId: 1, verifyingContract: CONTRACT }) })).toBe(
       false,
     );
+    expect(
+      await verify({ domain: typedDataDomain({ ...PRODUCT, chainId: CHAIN_ID, verifyingContract: PHRASE_ACCOUNT_1 }) }),
+    ).toBe(false);
+  });
+
+  it('binds a signature to the product that names the domain, and needs that name', async () => {
+    const signature = await sign('ItemTransfer', transfer);
+    const other = typedDataDomain({
+      name: 'Another product',
+      version: '1',
+      chainId: CHAIN_ID,
+      verifyingContract: CONTRACT,
+    });
+    expect(other).toEqual({ ...domain, name: 'Another product' });
+    expect(
+      await verifyTypedAction({
+        action: 'ItemTransfer',
+        domain: other,
+        message: transfer,
+        signature,
+        account: PHRASE_ACCOUNT_0,
+        now: 1999999000,
+      }),
+    ).toBe(false);
+    expect(() => typedDataDomain({ chainId: CHAIN_ID, verifyingContract: CONTRACT })).toThrow(
+      'An EIP-712 domain needs name, version',
+    );
+    expect(() => typedDataDomain({ ...PRODUCT, chainId: 0, verifyingContract: CONTRACT })).toThrow(/positive integer/);
   });
 
   it('never lets the signature of one action authorize another', async () => {
@@ -648,8 +676,8 @@ describe('key safety', () => {
       'src/client/services/wallet-account/WalletAccountService.js',
       'src/api/wallet-account/wallet-account.service.js',
       'src/api/wallet-account/wallet-account.model.js',
-      'src/server/security/siwe.js',
-      'src/server/security/typed-data.js',
+      'src/runtime/express/security/siwe.js',
+      'src/runtime/express/security/typed-data.js',
     ]) {
       expect(source(path)).not.toMatch(secretField);
     }

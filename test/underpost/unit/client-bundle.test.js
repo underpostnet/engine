@@ -20,7 +20,7 @@ const {
   clientBundleReferenceOf,
   clientBundleSplitMb,
   clientBundleTreeProblems,
-} = await import('../../../src/server/build/pwa-builder.js');
+} = await import('../../../packages/underpost-cli/src/server/build/pwa-builder.js');
 const { BUILD_MANIFEST_FILE } = await import('../../../src/client/components/core/BuildManifest.js');
 
 const CONF_SERVER = {

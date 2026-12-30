@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "id": "sandbox.state",
+  "description": "The Development Sandbox sessions of this host with their loopback forwards, a check of each forward when asked, the endpoint of one service of the live session, and the session that serves an address. Reads the session records and probes the forwards; changes nothing.",
+  "readOnly": true,
+  "idempotent": true,
+  "requires": {
+    "workingDirectory": "none",
+    "privilege": "none",
+    "network": "loopback, to probe the forwards"
+  },
+  "timeoutMs": 20000,
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "probe": { "type": "boolean" },
+      "endpoint": { "type": "string", "minLength": 1 },
+      "serving": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "port"],
+        "properties": { "host": { "type": "string", "minLength": 1 }, "port": { "type": "string", "minLength": 1 } }
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["sessions", "endpoint", "serving"],
+    "properties": {
+      "sessions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sandboxId": { "type": "string" },
+            "pid": { "type": "integer" },
+            "startedAt": { "type": "string" },
+            "descriptor": { "type": "object" },
+            "forwards": { "type": "array", "items": { "type": "object" } }
+          }
+        }
+      },
+      "endpoint": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": { "host": { "type": "string" }, "port": { "type": "integer" } }
+      },
+      "serving": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": { "sandboxId": { "type": "string" }, "forward": { "type": "string" } }
+      }
+    }
+  }
+}

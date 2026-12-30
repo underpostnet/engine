@@ -11,7 +11,7 @@ import * as grpc from '@grpc/grpc-js';
 import mongoose from 'mongoose';
 import express from 'express';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
-import { hashToken, jwtSign } from '../../../src/server/security/auth.js';
+import { hashToken, jwtSign } from '../../../src/runtime/express/security/auth.js';
 import { ApiModule as CyberiaSocialModule } from '../../../src/api/cyberia-social/cyberia-social.router.js';
 import { ApiModule as CyberiaSocialProfileModule } from '../../../src/api/cyberia-social-profile/cyberia-social-profile.router.js';
 import { ApiModule as CyberiaPlayerModule } from '../../../src/api/cyberia-player/cyberia-player.router.js';

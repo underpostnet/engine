@@ -6,7 +6,11 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { CONTAINER_STATE_SCHEMA, containerStateLocation, containerStateStore as store } from '@underpost/runtime/state';
+import {
+  CONTAINER_STATE_SCHEMA,
+  containerStateLocation,
+  containerStateStore as store,
+} from '@underpostnet/runtime/state';
 
 const AWAIT = 'await-deploy';
 
@@ -172,6 +176,33 @@ describe('container state contract and bridge', () => {
     expect(keys).to.have.length(60);
     expect(fs.existsSync(`${file}.lock`)).to.equal(false);
   }, 60000);
+
+  it('keeps the last complete store when a writer dies during its write', () => {
+    const MODULE = new URL('../src/state.js', import.meta.url).href;
+    const file = nodePath.join(scratch, 'killed/container-state.env');
+    process.env.UNDERPOST_CONTAINER_STATE_FILE = file;
+    store.set(AWAIT, 'before');
+    const { signal } = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const fs = (await import('node:fs')).default;` +
+          // The first rename takes the lock; the second one replaces the store.
+          `let renames = 0; const rename = fs.renameSync;` +
+          `fs.renameSync = (...args) => (++renames === 2 ? process.kill(process.pid, 'SIGKILL') : rename(...args));` +
+          `const { containerStateStore } = await import(${JSON.stringify(MODULE)});` +
+          `containerStateStore.set('await-deploy', 'during');`,
+      ],
+      { env: { ...process.env, UNDERPOST_CONTAINER_STATE_FILE: file, UNDERPOST_LEGACY_STATE_FILE: '' } },
+    );
+    expect(signal).to.equal('SIGKILL');
+    expect(fs.existsSync(`${file}.lock`)).to.equal(true);
+    expect(dotenv.parse(fs.readFileSync(file))[AWAIT]).to.equal('before');
+    store.set(AWAIT, 'after');
+    expect(store.get(AWAIT, undefined, { disableLog: true })).to.equal('after');
+    expect(fs.readdirSync(nodePath.dirname(file)).filter((name) => name.endsWith('.tmp'))).to.have.length.at.most(1);
+  });
 
   it('removes a stale lock that a killed writer left', () => {
     const file = nodePath.join(scratch, 'stale/container-state.env');

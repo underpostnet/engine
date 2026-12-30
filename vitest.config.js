@@ -11,8 +11,8 @@ import {
   testFootprintFactory,
   testProjectsFactory,
   vitestProjectSelector,
-} from './src/server/build/testing.js';
-import { loadProductContexts } from './src/server/build/catalog.js';
+} from './packages/underpost-cli/src/server/build/testing.js';
+import { loadProductContexts } from './packages/underpost-cli/src/server/build/catalog.js';
 
 const allureResultsDirectory = process.env[UNDERPOST_TESTING.allureResultsEnvKey];
 const batchReport = process.env[UNDERPOST_TESTING.batchReportEnvKey];
@@ -25,12 +25,16 @@ const coverageReportDirectory = coverageReportKey(vitestProjectSelector(process.
 
 // The storage roots of a run: no test reads or writes the XDG directories of the operator.
 const storageRoots = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-test-roots-'));
-const storageEnv = Object.fromEntries(
-  ['XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'].map((key) => [
-    key,
-    nodePath.join(storageRoots, key.toLowerCase()),
-  ]),
-);
+const storageEnv = {
+  ...Object.fromEntries(
+    ['XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'].map((key) => [
+      key,
+      nodePath.join(storageRoots, key.toLowerCase()),
+    ]),
+  ),
+  // The host configuration store of a run: a test and each child it starts read no store of the host.
+  UNDERPOST_CONFIG_DIR: nodePath.join(storageRoots, 'host-config'),
+};
 
 // Spread into every tier: a Vitest project inherits nothing from the root
 // `test` block, and only `coverage` and `reporters` are read from it.
@@ -67,7 +71,7 @@ export default defineConfig({
       // report a deploy declares is the run it names and never the last run made.
       reporter: ['text', 'lcovonly', 'json', ['html', { subdir: coverageReportDirectory }]],
       // The directory holds one report per selection, so a run must not empty it; the
-      // runner (`src/cli/test.js`) clears its own selection's report before it starts.
+      // runner (`packages/underpost-cli/src/cli/test.js`) clears its own selection's report before it starts.
       clean: false,
       // Written even when the run fails: the coverage workflows upload the report
       // from a job the threshold step is meant to fail, and without it the badge

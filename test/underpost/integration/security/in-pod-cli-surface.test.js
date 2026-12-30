@@ -32,7 +32,7 @@ const inPodCommands = (source) => [
 ];
 
 const sources = () =>
-  [...globSync('deploy/**/*.sh'), ...globSync('src/cli/*.js')].map((file) => ({
+  [...globSync('deploy/**/*.sh'), ...globSync('packages/underpost-cli/src/cli/*.js')].map((file) => ({
     file,
     // Comments describe the surface; only executable lines have to respect the baseline.
     source: fs
@@ -84,7 +84,7 @@ describe('in-pod CLI surface', () => {
   });
 
   it('keeps the pod entry command to `start` alone', () => {
-    const deploySource = fs.readFileSync(new URL('../../../../src/cli/deploy.js', import.meta.url), 'utf8');
+    const deploySource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url), 'utf8');
     const block = deploySource.slice(deploySource.indexOf('if (!cmd)'), deploySource.indexOf('const packageJson'));
     expect([...new Set([...block.matchAll(/`underpost ([a-z-]+)/g)].map((m) => m[1]))]).to.deep.equal(['start']);
   });

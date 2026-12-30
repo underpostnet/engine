@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 describe('deploy node resolution', () => {
   let fixturePath;

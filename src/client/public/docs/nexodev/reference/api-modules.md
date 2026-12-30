@@ -105,7 +105,7 @@ assets: {
 },
 ```
 
-`src/server/domain/api-assets.js` reads each asset once per process, at module start, never on a
+`src/runtime/express/domain/api-assets.js` reads each asset once per process, at module start, never on a
 request. A request names an asset by its declared name only; another name answers 404 and never
 reaches the file system. A handler that returns an asset answers it with its `Content-Type`,
 `Cache-Control: public, max-age=86400, must-revalidate`, its `ETag` (304 when the client holds it) and

@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import { UserDto } from './user.model.js';
 import { ValkeyAPI } from '../../db/valkey/valkey.js';
-import { jwtSign } from '../../server/security/auth.js';
-import { counter } from '../../server/ops/metrics.js';
+import { jwtSign } from '../../runtime/express/security/auth.js';
+import { counter } from '../../runtime/express/ops/metrics.js';
 
 /**
  * Minutes a guest identity and its token live without use: `GUEST_SESSION_MINUTES`, default 60.

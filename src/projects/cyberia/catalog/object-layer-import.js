@@ -41,7 +41,7 @@ import {
   definitionDocumentProblems,
 } from '../../../client/components/cyberia/ObjectLayerProfileCyberia.js';
 import { toWire } from '../../../client/components/objectlayer-studio/RenderSource.js';
-import { domainHost, domainRead } from '../../../server/domain/domain-client.js';
+import { domainHost, domainRead } from '../../../runtime/express/domain/domain-client.js';
 import { bindItem } from './object-layer-catalog.js';
 import { isGlobalContent, registerGlobalContent } from './global-content.js';
 

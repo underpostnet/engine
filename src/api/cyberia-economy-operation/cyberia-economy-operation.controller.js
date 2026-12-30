@@ -1,4 +1,4 @@
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaEconomyOperationService } from './cyberia-economy-operation.service.js';
 
 class CyberiaEconomyOperationController {

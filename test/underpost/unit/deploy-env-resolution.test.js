@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { deployEnvFactory } from '../../../src/server/runtime/environment.js';
+import { deployEnvFactory } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
 
 describe('deploy environment resolution', () => {
   const originalNodeEnv = process.env.NODE_ENV;
@@ -42,7 +42,8 @@ describe('deploy environment resolution', () => {
 });
 
 describe('CLI env file', () => {
-  const environment = new URL('../../../src/server/runtime/environment.js', import.meta.url).href;
+  const environment = new URL('../../../packages/underpost-cli/src/server/runtime/environment.js', import.meta.url).href;
+  const runtimeProcess = new URL('../../../packages/underpost-runtime/src/process.js', import.meta.url).href;
   let dir;
 
   beforeEach(() => {
@@ -59,7 +60,8 @@ describe('CLI env file', () => {
         [
           '--input-type=module',
           '-e',
-          `const { loadCliEnv, shellEnvFactory } = await import(${JSON.stringify(environment)});
+          `const { loadCliEnv } = await import(${JSON.stringify(environment)});
+          const { shellEnvFactory } = await import(${JSON.stringify(runtimeProcess)});
           loadCliEnv();
           const pick = (env) => Object.fromEntries(['A', 'B', 'C'].filter((key) => key in env).map((key) => [key, env[key]]));
           process.stdout.write(JSON.stringify({ process: pick(process.env), shell: pick(shellEnvFactory()) }));`,

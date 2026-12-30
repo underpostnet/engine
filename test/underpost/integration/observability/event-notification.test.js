@@ -12,7 +12,7 @@ import {
   deliverEventNotification,
   eventNotificationRoutes,
   readEventConf,
-} from '../../../../src/server/ops/event-notification.js';
+} from '../../../../packages/underpost-cli/src/server/ops/event-notification.js';
 
 const CONF = {
   'notification-providers': {

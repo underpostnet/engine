@@ -1,4 +1,4 @@
-import { buildCrudController, serviceHandler } from '../../server/network/middlewares.js';
+import { buildCrudController, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaEconomicItemPolicyService } from './cyberia-economic-item-policy.service.js';
 
 const CyberiaEconomicItemPolicyController = buildCrudController(CyberiaEconomicItemPolicyService, {

@@ -2,11 +2,14 @@
 
 ## Status
 
-Accepted as the working baseline on 2026-12-01; the Phase 0B answers of 2026-12-02 close its open decisions.
+Accepted as the working baseline on 2026-12-01; the Phase 0B answers of 2026-12-02 close its open decisions. [ADR 0023](0023-product-boundary-and-package-identities.md)
+supersedes its package names and repositories.
 Every gated operation stays open until its own approval: token revocation, permission repair, credential
 rotation, production manifests, repository creation and rulesets, publication, renames and deprecations, and
 deployment. It extends [ADR 0019](0019-cli-execution-context-and-core-boundary.md) and
-supersedes part of it (see Supersession).
+supersedes part of it (see Supersession). The package names and repositories of this record are superseded by
+[ADR 0023](0023-product-boundary-and-package-identities.md): `@underpostnet/runtime` and `@underpostnet/pwa-builder`, in
+`underpostnet/underpost`.
 
 ## Context
 
@@ -60,11 +63,20 @@ supersedes part of it (see Supersession).
    A product runtime depends on the runtime foundation, never on the CLI. The foundation is a third package,
    `@underpost/runtime` (`packages/underpost-runtime/`), with its own version, lockfile, tests and projection
    (`underpostnet/underpost-runtime`). Its subpaths are `logging`, `process`, `config`, `http`, `launcher`, `catalog`,
-   `status`, `state`, `storage` and `git`; no other path is exported. Core and each product runtime depend on it; it
-   depends on no other Underpost package, takes every root explicitly and grants no host-admin operation: `sudo`
-   elevation, shell strings and host file operations stay in Core, which installs its execution policy into the
-   runtime command runner. The Builder does not depend on it. The ownership map of the 17 shared modules is in the
-   private engineering context (`engineering/inventory/runtime-foundation-ownership.json`).
+   `status`, `state`, `storage`, `git` and `mongodb`; no other path is exported. Core and each product runtime depend
+   on it; it depends on no other Underpost package, takes every root explicitly and grants no host-admin operation:
+   `sudo` elevation, shell strings and host file operations stay in Core, which installs its execution policy into the
+   runtime command runner. Reviewed on 2026-12-03:
+   - `process` runs an argument vector, never a shell string, with an optional directory, environment, timeout and
+     abort signal, and a bound on its output (`MAX_OUTPUT_BYTES`, or `maxOutputBytes`).
+   - `git` takes its credential from an explicit token, else `GITHUB_TOKEN` or `GH_TOKEN`, and sends it only to an
+     HTTPS GitHub host, as a header of one command; a remote URL loses its credential. The operations only Core calls
+     (pull, fetch, default branch, first parent) stay beside the product ones: one implementation scopes the credential.
+   - `mongodb` is how a client reaches the replica set: the service and StatefulSet names, the port, the replica set,
+     the authentication database and the member hosts. Core provisions to it, and the Express data layer and the
+     Cyberia CLI connect by it. It holds no credential, loads no driver and provisions nothing: the storage class,
+     the data root and the database name rule are in Core (`mongo-bootstrap.js`). The Builder does not depend on it. The ownership map of the 17 shared modules is in the
+     private engineering context (`engineering/inventory/runtime-foundation-ownership.json`).
 
    The platform owns the `nodejs` runtime; a product catalog declares its own (`runtimes`), and the launcher checks
    the id, keeps the module inside the product directory, refuses a runtime of another product and checks
@@ -123,6 +135,11 @@ audit` reports a private file there that another user can read.
    `morgan`, `split-file` and the `mariadb` driver were removed on 2026-12-01: nothing loads them in the engine,
    in the LAMP workload or in the Cyberia repositories.
 
+   Every Core subpath imports with no provider installed. A feature loads its provider through
+   `server/runtime/provider.js` and, without it, stops with `ERR_UNDERPOST_PROVIDER`: the feature, the package,
+   the range of the Core `peerDependencies` and the install command. The live client build, the documentation
+   index (`marked`) and the development proxy (`express`) load their providers this way (2026-12-03).
+
 6. **The builder is an extension and a tool.** `@underpost/pwa-builder` has a programmatic API, a
    `pwa-builder` binary that works without Core, and an extension entry that adds `underpost pwa build`,
    `pwa static` and `pwa bundle`. The runtime consumes a versioned build artifact (schema version, project,
@@ -130,13 +147,18 @@ audit` reports a private file there that another user can read.
    asset paths, service worker metadata) and imports no build module. `client`, `static` and the bundle runners
    stay as adapters: without the extension they name the package and the install command, and install nothing.
 
-   The Builder imports no host module. `@underpost/pwa-builder/host` holds its port: a host installs its services
-   (`installBuilderHost`), and the Builder reads each one at call time; standalone, it has console logs, its
-   process version and no host lock, and every other service refuses with its name. The Builder conforms to the
-   application it builds: `loadApplicationContract(root)` loads the build manifest contract and the naming helpers
-   from the client tree of that application. In the engine, `src/server/build/pwa-builder.js` installs the CLI
-   services, loads the contract from the CLI root, and is the only module of Core that imports the Builder.
-   The `pwa-builder` binary waits for standalone services: configuration reading, archives, origins, status pages.
+   The Builder imports no host module. `@underpost/pwa-builder/host` holds its port: ten named capabilities, each
+   with the members of its contract (`CAPABILITIES`), and the capabilities each operation needs (`OPERATIONS`). A
+   host installs whole capabilities (`installBuilderHost`), and the Builder reads each one at call time. Standalone,
+   it has `identity`, `logging`, `locks` (none) and `project` (the configuration directory of the application); an
+   operation that needs another one refuses before it starts, with its name. A basic build needs no Git, object
+   store, release id, host lock or deployment service. The Builder conforms to the application it builds:
+   `loadApplicationContract(root)` loads the build manifest contract, the naming helpers, the API path and the
+   view routes from that application, and refuses a build manifest schema it does not write. In the engine,
+   `packages/underpost-cli/src/server/build/pwa-builder.js` installs the CLI capabilities, loads the contract from the CLI root, and is the
+   only module of Core that imports the Builder. The Builder owns static generation and its preview
+   (`@underpost/pwa-builder/static`); `underpost static` is its adapter. `underpost pwa build|static|bundle` runs
+   the Builder with the CLI capabilities, through the `client`, `static` and bundle adapters.
 
 7. **The extension contract and its trust boundary.**
    - **Manifest.** The `underpost` field of the extension `package.json` names `extensionApi` (an integer),
@@ -162,6 +184,16 @@ audit` reports a private file there that another user can read.
    from the working directory and the changes of it; the kernel stops changing the working directory when the
    count reaches zero. A versioned workspace manifest becomes the workspace marker, with the current markers
    kept during the migration.
+
+   Core reads a workspace through one contract. `packages/underpost-cli/src/server/runtime/workspace-contract.js` names the
+   workspace modules Core reads: the configuration (`underpost.config.js`, `underpost.cluster.config.js`), the
+   Underpost catalog, the documentation anchors, the data services provider (`src/db/`, the file references) and the
+   notifications provider (`src/mailer/`). Core imports none of them statically; an operation loads one when it
+   needs it, from the root it names, else the working directory, else the workspace that holds the CLI. A workspace
+   without it refuses that operation, with its name. `underpost package --boundary` lists the forbidden imports (a
+   file outside the sources, a private subpath of a workspace package), the allowed public imports by package, and
+   the modules that compute an import.
+
 9. **Storage roots.**
 
    | Domain             | System scope                           | User scope                            |
@@ -221,12 +253,26 @@ audit` reports a private file there that another user can read.
     catalog pins the downloads of an image (`artifacts`: a SHA-256 pin and the digest the publisher publishes); the
     context carries them as `artifacts.json`, and the Dockerfile names none. The lifecycle `--execute` writes the
     catalog-exact manifest of each complete plan, and its difference from `engine-private/conf/<id>/package.json`,
-    to its run directory. Pending: the switch of those manifests; it waits for the images to start their own entry
-    point, because a pod that runs the published CLI first needs the engine dependencies.
+    to its run directory. The cron deploy runs the Core Job runtime (`src/runtime/core-job/`): an image of
+    `underpost` and its job entry only (105 resolved packages), selected by the `deployList` of its catalog. Each
+    workload starts its own image; `underpost package --runtime-map` prints the map from the catalogs, and
+    `--switch-plan <dir>` writes the switched manifests, their diff and their checks outside the checkout.
+    Pending: the switch itself; it waits for image digests and a validation deployment (Iteration 3).
 13. **One lifecycle orchestrator.** `run template-deploy` is the only one. Its PR mode creates or updates the
-    branch and the pull request and never publishes or deploys; its deploy mode publishes the default branch.
-    `--plan --channel <c> --environment <e>` reads every input and stores only its record; `--execute --plan-id`
-    runs the local stages of a fresh plan; `--deploy` checks a validation deployment and applies nothing. The
+    branch and the pull request and never publishes or deploys; its publish mode publishes the default branch.
+    `--plan --channel <c> --env <e>` reads every input and stores only its record; `--execute --plan-id`
+    runs the local stages of a fresh plan; `--deploy-plan` checks a validation deployment and applies nothing. A plan
+    of uncommitted sources is `local-dirty` with the digest of its changes, never an exact source release. A run
+    records its state after each stage change, with an event log that rebuilds the record. A stage is `pending`,
+    `running`, `succeeded`, `failed`, `skipped`, `cancelled` or `uncertain`; a run is `succeeded` only when every
+    stage succeeded, and `partial` when a stage was not requested. A signal stops the stage that runs and its process
+    group (SIGTERM, a grace time, then SIGKILL) and cancels the later stages. `--resume <run-id>` keeps a stage only
+    when its inputs and artifacts verify; an external stage that stopped while it ran is queried, never repeated. The
+    plan validates three layers apart (packages, images, deployments), and the release manifest binds the set
+    (`release-manifest.js`). A validation deployment record holds the
+    actor, the environment, the source, the image digest, the previous ready digest, the readiness result and the
+    rollback result; `--rollback` names the newest earlier ready digest. `--apply` is absent by default and refuses
+    until the deployment manifests start the product images (decision 12). The
     channel and the environment are two inputs: the private channel applies to `validation` only, and publication
     and production deployment are never stages of it. No
     `run template` alias exists until the stage plan exists: PR, validation, build, export, release and deploy as
@@ -293,13 +339,43 @@ Done on 2026-12-02, outside production:
   digests their publishers publish, the XAMPP script patched at build time, `wp-config.php` at 0640 for root and
   the Apache group, and no download at start. The lifecycle `--execute` of a `dd-lampp` plan built it by digest.
 
+Done on 2026-12-03, outside production:
+
+- `underpost package --boundary` reports 0 forbidden imports for Core, the runtime package and the Builder. Core
+  reads the workspace through its contract (decision 8).
+- The `pwa-builder` binary built an application with no Underpost module, from its own configuration directory, and
+  generated a static page; each option that needs a host capability refused with its name.
+
+Done on 2026-12-03, continuation, outside production:
+
+- The Express runtime starts from `src/runtime/express/server.js` and reads its configuration only. Its modules left
+  Core for `src/runtime/express/`; the route contracts that Core and the runtime share (API, socket and metrics
+  paths, view routes, path routes), the retry policy and the Source Release contract are subpaths of the runtime
+  package. From its entry point, every API (Cyberia included) and the gRPC server, the runtime reaches 0 modules of
+  Core, of the Builder and of the LAMP runtime; the audit declares each of its computed imports.
+- `pwa-builder bundle <deploy-id>` writes a deterministic archive of the built clients with a manifest of each file
+  digest, with no host; `bundle push` and `bundle pull` refuse with the capabilities they lack.
+- Core moved into `packages/underpost-cli/` with its scripts, manifest templates and workflows. The root manifest
+  is private and depends on each workspace by a SemVer range. Core starts with 8 packages: `mongoose`,
+  `cloudinary` and `jszip` load with their commands as optional peer dependencies, and system tools replace
+  `clipboardy`. The product operator tools import Core by its exported subpaths.
+
+- The export previews of Core, the runtime package and the Builder: each tarball matches its `export.json`; the
+  runtime and Builder previews pass their tests after `npm ci` outside the checkout; Core installs into an empty
+  application from the tarball set with no optional provider, and `--help` and `--version` answer. A dirty preview
+  records `local-dirty` and the digest of its files.
+- The `dd-core` image context installs with `npm ci` from its lockfile outside the checkout, and its Express entry
+  serves the built client, answers readiness and stops on `SIGTERM`.
+- The application template archive (`underpost package --application-template`): the same files give the same
+  bytes. `underpost new <app> --template` wrote it into an empty directory with its record; `underpost install`
+  installed it with `npm ci`; the standalone Builder built and bundled it, and its Express entry served it.
+- `run template-deploy --execute` of a `dd-lampp` and `dd-core` plan ran every local stage, the template included.
+
 Pending:
 
-- The move of the Core sources into their workspace: `underpost package --boundary underpost` reports 24 imports
-  across the boundary (2026-12-02). Then a clean-room install of its tarball.
-- The standalone `pwa-builder` binary and the `underpost pwa` extension commands.
-- The static generation of `underpost static`, which the Builder owns, still in Core.
+- The lockfiles of Core and of the template: `@underpost/runtime` and `@underpost/pwa-builder` resolve from no
+  registry until the private artifact channel exists. The clean rooms used a registry fixture of the tarballs.
 - The workflow changes of 2026-12-01 (`npm ci`, the exact `safe.directory`, `--github-env`) and the Node 26 lane in
   an Actions run.
-- The Cyberia images from catalog-declared dependencies only, and the Cyberia runtime without the CLI.
+- The Express and Cyberia images from their contexts, and the switch of the deployment manifests to the images.
 - An image digest in a release manifest, its SBOM and provenance, and a rollback to an earlier digest.

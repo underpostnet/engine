@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import axios from 'axios';
 import dns from 'node:dns';
 import os from 'node:os';
-import { Ip, UnderpostIp } from '../../../../src/server/network/ip.js';
+import { Ip, UnderpostIp } from '../../../../packages/underpost-cli/src/server/network/ip.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 // The suite replaces the shell, HTTP and DNS resolver boundaries: it asserts the
@@ -129,6 +129,20 @@ describe('host IP addresses', () => {
         [IFACE]: [{ family: 'IPv4', address: '10.0.0.8', mac: '00:11:22:33:44:55' }],
       });
       expect(await dispatch({ dhcp: true })).to.equal('10.0.0.8');
+    });
+
+    it('prints the network tables, and reads the NAT table through the privilege boundary', async () => {
+      harness = shellHarness([]);
+      expect(await dispatch({ tables: true })).to.deep.equal({
+        printed: ['Interfaces and links', 'IP addresses', 'Kernel routing table', 'Active NAT flows'],
+        unread: [],
+      });
+      expect(harness.calls).to.have.length(4);
+      for (const rows of ['ip -br link show', 'ip -br addr show', 'ip route show'])
+        expect(harness.calls.some((command) => command.startsWith('(echo') && command.includes(rows))).to.equal(true);
+      const nat = harness.calls.find((command) => command.includes('nft list table ip nat'));
+      expect(nat.startsWith("'sudo'"), nat).to.equal(true);
+      expect(nat).to.not.include('sudo nft');
     });
 
     it('prints the public address by default', async () => {

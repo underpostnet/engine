@@ -11,12 +11,12 @@
  *
  * Each operation logs one trace record (see {@link traceOperation}); a failure throws a
  * {@link GitError} whose `reason` classifies it.
- * @module @underpost/runtime/git
+ * @module @underpostnet/runtime/git
  */
 
 import fs from 'fs-extra';
 import nodePath from 'node:path';
-import { ShellExecError, runCommandSync, shellArgumentFactory } from './process.js';
+import { ShellExecError, runCommandSync } from './process.js';
 import { loggerFactory, redactSensitiveText, traceOperation } from './logging.js';
 
 const logger = loggerFactory(import.meta);
@@ -268,6 +268,44 @@ const gitOutput = (args, options) => {
 };
 
 /** A branch name Git accepts, never read as an option. */
+/**
+ * Runs git in a repository that this process did not create, whoever owns it: `safe.directory` names only that
+ * repository.
+ * @param {string} cwd - The repository.
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string} The trimmed output.
+ */
+const safeGitOutput = (cwd, args, env) =>
+  gitOutput(['-c', `safe.directory=${nodePath.resolve(cwd)}`, ...args], { cwd, env });
+
+/**
+ * {@link runGit} in a repository whatever its owner, with the output untrimmed: file contents read back exactly.
+ * @param {string} cwd - The repository.
+ * @param {string[]} args
+ * @param {object} [options] - {@link runGit} options.
+ * @returns {{code: number, stdout: string, stderr: string}}
+ */
+const safeRunGit = (cwd, args, options = {}) =>
+  runGit(['-c', `safe.directory=${nodePath.resolve(cwd)}`, ...args], { ...options, cwd });
+
+/**
+ * Fetches exactly one revision of a repository into `dir` and checks it out detached. The credential reaches the
+ * fetch only; no remote is configured.
+ * @param {string} dir - An empty directory.
+ * @param {string} repository - `owner/repo`, a clone URL or a path.
+ * @param {string} revision - A commit, or `HEAD` for the default branch tip.
+ */
+const fetchRevision = (dir, repository, revision) => {
+  const url = remoteUrlFactory(repository);
+  safeGitOutput(dir, ['init', '-q']);
+  runGit(['-c', `safe.directory=${nodePath.resolve(dir)}`, 'fetch', '-q', '--depth', '1', '--', url, revision], {
+    cwd: dir,
+    remote: url,
+  });
+  safeGitOutput(dir, ['checkout', '-q', '--detach', 'FETCH_HEAD']);
+};
+
 const refName = (name, what = 'branch') => {
   const value = `${name ?? ''}`.trim();
   if (!value || value.startsWith('-') || /\.\.|[\s~^:?*[\\]|@\{|\.lock$|\/$/.test(value))
@@ -738,6 +776,7 @@ export {
   declareSafeDirectory,
   defaultBranch,
   fetchRepository,
+  fetchRevision,
   firstParentRevision,
   gitAuth,
   gitIdentity,
@@ -762,5 +801,7 @@ export {
   repositoryIdentityFactory,
   repositoryRoot,
   runGit,
+  safeGitOutput,
+  safeRunGit,
   setOrigin,
 };

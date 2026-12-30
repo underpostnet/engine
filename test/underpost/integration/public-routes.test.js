@@ -24,8 +24,8 @@ import { ApiModule as DocumentModule } from '../../../src/api/document/document.
 import { ApiModule as UserModule } from '../../../src/api/user/user.router.js';
 import { testApiContext } from '../../support/api-module.js';
 import { UserController } from '../../../src/api/user/user.controller.js';
-import { publicRouteFallbackFactory } from '../../../src/server/network/middlewares.js';
-import { jwtSign } from '../../../src/server/security/auth.js';
+import { publicRouteFallbackFactory } from '../../../src/runtime/express/network/middlewares.js';
+import { jwtSign } from '../../../src/runtime/express/security/auth.js';
 
 const context = { host: 'public-routes.test', path: '/' };
 

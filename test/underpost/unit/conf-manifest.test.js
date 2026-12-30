@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import underpostConfig from '../../../underpost.config.js';
 import { shellHarness } from '../../support/shell-harness.js';
 

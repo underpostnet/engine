@@ -8,12 +8,12 @@ import {
   importMetafileFactory,
   importReachFactory,
   productDependencyPlanFactory,
-} from '../../../src/server/build/package.js';
-import { runtimeRegistryFactory } from '@underpost/runtime/launcher';
+} from '../../../packages/underpost-cli/src/server/build/package.js';
+import { runtimeRegistryFactory } from '@underpostnet/runtime/launcher';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 
-/** The LAMP graph holds its own modules only: the platform reaches it as the `@underpost/runtime` package. */
+/** The LAMP graph holds its own modules only: the platform reaches it as the `@underpostnet/runtime` package. */
 const FORBIDDEN = [/^(?!src\/projects\/lampp\/)/];
 
 // The real resolved graph, dynamic imports followed, from the catalog entry point and every runtime it declares.
@@ -45,7 +45,7 @@ describe('LAMP product runtime boundary', () => {
   });
 
   it('loads only its own packages and the runtime package: no Core, Workbox, Express, Mongoose or Builder', () => {
-    expect(Object.keys(reach.packages).sort()).to.deep.equal(['@underpost/runtime', 'dotenv', 'fs-extra']);
+    expect(Object.keys(reach.packages).sort()).to.deep.equal(['@underpostnet/runtime', 'dotenv', 'fs-extra']);
   });
 
   it('has a complete plan: every package declared, every computed import resolved', async () => {

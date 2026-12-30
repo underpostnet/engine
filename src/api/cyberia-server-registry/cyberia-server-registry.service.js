@@ -16,7 +16,7 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { CONTENT_CODE_PATTERN } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { RELOAD_MODES, SERVER_STATES, SERVER_TTL_SECONDS } from './cyberia-server-registry.model.js';
-import { RELEASE_ID_PATTERN } from '../../server/release/source-release.js';
+import { RELEASE_ID_PATTERN } from '@underpostnet/runtime/release';
 
 const MAX_URL_LENGTH = 512;
 const SERVER_LIST_LIMIT = 1000;

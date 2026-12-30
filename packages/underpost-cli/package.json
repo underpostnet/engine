@@ -1,0 +1,99 @@
+{
+  "name": "underpost",
+  "version": "4.5.0",
+  "description": "The Underpost infrastructure CLI: hosts, clusters, deployments, releases, data and the operator commands of the platform.",
+  "type": "module",
+  "license": "MIT",
+  "author": "https://github.com/underpostnet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/underpostnet/underpost.git",
+    "directory": "packages/underpost-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/underpostnet/underpost/issues"
+  },
+  "homepage": "https://github.com/underpostnet/underpost/tree/main/packages/underpost-cli#readme",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "underpost": "bin/index.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./server/build/coverage": "./src/server/build/coverage.js",
+    "./server/build/docs": "./src/server/build/docs.js",
+    "./server/build/package": "./src/server/build/package.js",
+    "./server/network/router": "./src/server/network/router.js",
+    "./server/runtime/conf": "./src/server/runtime/conf.js",
+    "./server/runtime/process": "./src/server/runtime/process.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/",
+    "manifests/",
+    "baremetal/",
+    "packer/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@underpostnet/runtime": "^4.5.0",
+    "axios": "^1.21.1",
+    "commander": "^15.1.0",
+    "dotenv": "^18.0.10",
+    "fs-extra": "^11.4.1",
+    "ignore-walk": "^9.0.1",
+    "js-yaml": "^5.4.1",
+    "shelljs": "0.10.0"
+  },
+  "peerDependencies": {
+    "@underpostnet/pwa-builder": "^4.5.0",
+    "bumpp": "^12.3.0",
+    "cloudinary": "^2.11.0",
+    "esbuild": "^0.28.2",
+    "express": "^5.3.0",
+    "httpxy": "^0.5.6",
+    "jszip": "^3.10.2",
+    "marked": "^18.2.1",
+    "mongoose": "^9.12.1"
+  },
+  "devDependencies": {
+    "chai": "^6.3.0",
+    "vitest": "5.1.1"
+  },
+  "peerDependenciesMeta": {
+    "@underpostnet/pwa-builder": {
+      "optional": true
+    },
+    "bumpp": {
+      "optional": true
+    },
+    "cloudinary": {
+      "optional": true
+    },
+    "esbuild": {
+      "optional": true
+    },
+    "express": {
+      "optional": true
+    },
+    "httpxy": {
+      "optional": true
+    },
+    "jszip": {
+      "optional": true
+    },
+    "marked": {
+      "optional": true
+    },
+    "mongoose": {
+      "optional": true
+    }
+  }
+}

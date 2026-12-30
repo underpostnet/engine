@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import { Types } from 'mongoose';
-import { jwtSign } from '../../../src/server/security/auth.js';
+import { jwtSign } from '../../../src/runtime/express/security/auth.js';
 import { ApiModule as CyberiaProceduralAuditModule } from '../../../src/api/cyberia-procedural-audit/cyberia-procedural-audit.router.js';
 import { ApiModule as CyberiaProceduralJobItemModule } from '../../../src/api/cyberia-procedural-job-item/cyberia-procedural-job-item.router.js';
 import { ApiModule as CyberiaProceduralJobModule } from '../../../src/api/cyberia-procedural-job/cyberia-procedural-job.router.js';

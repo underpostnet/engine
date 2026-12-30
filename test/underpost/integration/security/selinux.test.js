@@ -12,8 +12,8 @@ import SELinuxService, {
   selinuxSshContextCommandsFactory,
   selinuxSshPortCommandsFactory,
   shellArgumentFactory,
-} from '../../../../src/server/security/selinux.js';
-import { shellExec } from '../../../../src/server/runtime/process.js';
+} from '../../../../packages/underpost-cli/src/server/security/selinux.js';
+import { shellExec } from '../../../../packages/underpost-cli/src/server/runtime/process.js';
 
 describe('SELinux utilities', () => {
   it('provides one canonical class API with named factory aliases', () => {

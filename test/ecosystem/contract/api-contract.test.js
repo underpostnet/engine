@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { API_BASE_PATH, DOMAIN_API_VERSION, apiPathOf } from '../../../src/server/domain/api-contract.js';
+import { API_BASE_PATH, DOMAIN_API_VERSION, apiPathOf } from '@underpostnet/runtime/routes';
 
 const root = new URL('../../..', import.meta.url).pathname;
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -54,7 +54,7 @@ describe('the versioned API contract', () => {
       ...files('cyberia-server', /\.(go|md)$/),
       ...files('cyberia-client/src', /\.[ch]$/),
       ...['cyberia-client/README.md'].filter(exists),
-    ].filter((file) => file !== 'src/cli/monitor.js'); // Grafana's own `/api/user`.
+    ].filter((file) => file !== 'packages/underpost-cli/src/cli/monitor.js'); // Grafana's own `/api/user`.
     const offenders = sources.filter((file) => UNVERSIONED.test(read(file)));
     expect(offenders).toEqual([]);
   });

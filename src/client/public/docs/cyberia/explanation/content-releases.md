@@ -119,7 +119,7 @@ once. The stage ends after `CYBERIA_RELEASE_PUBLISH_DEADLINE_MS` (20 min); what 
 state, and the release cannot validate until every definition is canonical. The next build resumes the
 tasks that did not complete. `DOMAIN_API_WRITE_TIMEOUT_MS` sets the budget of one write.
 
-A task is one entry of `tasks` in the ledger row (`src/server/release/release-tasks.js`). A claim is
+A task is one entry of `tasks` in the ledger row (`src/projects/cyberia/content/release-tasks.js`). A claim is
 one conditional update on its generation: one execution wins and holds a lease. An execution whose
 lease expired and whose task another one claimed again writes nothing.
 

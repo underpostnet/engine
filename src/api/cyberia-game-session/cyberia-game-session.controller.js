@@ -1,4 +1,4 @@
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaGameSessionService } from './cyberia-game-session.service.js';
 
 class CyberiaGameSessionController {

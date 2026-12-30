@@ -6,7 +6,7 @@
  * @namespace CyberiaProceduralAuditService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CyberiaProceduralAuditDto } from './cyberia-procedural-audit.model.js';
 
 /** The query parameters that filter a list by one field. */

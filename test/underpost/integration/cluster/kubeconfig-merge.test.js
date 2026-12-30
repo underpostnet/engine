@@ -7,7 +7,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { findBinary } from '../../../support/binary.js';
 
 const kubeconfig = (name, server) => `apiVersion: v1

@@ -39,7 +39,7 @@ node bin host load
 ```
 
 `sync` replaces the checkout with the engine release, for example
-`underpostnet/engine-test-cyberia`. `npm install` installs the packages its manifest declares:
+`underpostnet/engine-cyberia-private`. `npm install` installs the packages its manifest declares:
 without them, the CLI does not load (`Cannot find package 'pngjs'`). `host load` loads the
 production host configuration.
 
@@ -264,7 +264,7 @@ reviewed change. Then, with the share still open:
 node bin/cyberia content lifecycle verify source-review --cycle <cycle-id>
 node bin/cyberia release build --commit --cycle <cycle-id>
 node bin/cyberia release lock --commit --cycle <cycle-id>
-node bin/cyberia release publish --private --cycle <cycle-id>
+node bin/cyberia release publish --channel private --cycle <cycle-id>
 node bin/cyberia content lifecycle verify source-release --cycle <cycle-id>
 ```
 

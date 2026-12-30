@@ -8,10 +8,10 @@ it means, and the two execution primitives a profile may use.
 
 A source channel selects only the repository a revision is fetched from:
 
-| Channel   | Product repository            | Engine source repository        |
-| --------- | ----------------------------- | ------------------------------- |
-| `public`  | `underpostnet/<name>`         | `underpostnet/engine-<id>`      |
-| `private` | `underpostnet/<name>-private` | `underpostnet/engine-test-<id>` |
+| Channel   | Product repository            | Engine source repository           |
+| --------- | ----------------------------- | ---------------------------------- |
+| `public`  | `underpostnet/<name>`         | `underpostnet/engine-<id>`         |
+| `private` | `underpostnet/<name>-private` | `underpostnet/engine-<id>-private` |
 
 The channel is provenance. It is never a lifecycle, an environment or a target: a release from
 the private channel is a production release. One resolver names the product repository of a
@@ -50,20 +50,20 @@ A repository never pins itself, so the deployment repository holds the lock and 
 }
 ```
 
-| Field            | Holds                                                                   |
-| ---------------- | ----------------------------------------------------------------------- |
-| `lockVersion`    | The version of the document: `2`                                        |
-| `sources.<name>` | One entry per repository, by repository name, in name order             |
-| `repository`     | The public `owner/name`; the source channel resolves the private mirror |
-| `revision`       | The exact 40-character commit                                           |
-| `artifact`       | For a repository that builds an artifact: its `sha256` `digest`         |
+| Field            | Holds                                                                        |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `lockVersion`    | The version of the document: `2`                                             |
+| `sources.<name>` | One entry per repository, by repository name, in name order                  |
+| `repository`     | The public `owner/name`; the source channel resolves the private counterpart |
+| `revision`       | The exact 40-character commit                                                |
+| `artifact`       | For a repository that builds an artifact: its `sha256` `digest`              |
 
 A revision and a digest are the identity of a source. A version label is not: the revision fixes the
 package version, and two builds of one version can differ. Repositories released together never share
 a version number.
 
 The lock names no channel: the same lock deploys from either channel. A reader refuses an unknown
-field, a moving reference and a private repository name. `src/server/release/source-lock.js` reads,
+field, a moving reference and a private repository name. `packages/underpost-runtime/src/release.js` reads,
 writes and checks it; a product CLI writes it from its checkouts and checks an installed artifact
 against it.
 
@@ -101,35 +101,37 @@ A `package-release` never deploys an application, and a publication never starts
 
 ## Package projections
 
-The Core and Builder packages are npm workspaces of the engine. A repository of their own distributes each one, and the
-channel resolver names it like any product repository:
+The Core, Runtime and Builder packages are npm workspaces of the engine. One product repository distributes the
+three, each from the directory of its workspace (`repository.directory` of its manifest), and the channel resolver
+names it like any product repository:
 
-| Package                  | Workspace                    | Public repository                | Private repository                       |
-| ------------------------ | ---------------------------- | -------------------------------- | ---------------------------------------- |
-| `underpost`              | `packages/underpost-cli`     | `underpostnet/underpost`         | `underpostnet/underpost-private`         |
-| `@underpost/runtime`     | `packages/underpost-runtime` | `underpostnet/underpost-runtime` | `underpostnet/underpost-runtime-private` |
-| `@underpost/pwa-builder` | `packages/pwa-builder`       | `underpostnet/pwa-builder`       | `underpostnet/pwa-builder-private`       |
+| Package                     | Workspace                    | Public repository        | Private repository               |
+| --------------------------- | ---------------------------- | ------------------------ | -------------------------------- |
+| `underpost`                 | `packages/underpost-cli`     | `underpostnet/underpost` | `underpostnet/underpost-private` |
+| `@underpostnet/runtime`     | `packages/underpost-runtime` | `underpostnet/underpost` | `underpostnet/underpost-private` |
+| `@underpostnet/pwa-builder` | `packages/pwa-builder`       | `underpostnet/underpost` | `underpostnet/underpost-private` |
 
 A release records the engine commit it projects from and the revision of the projection, apart. The engine-source
-pair of a deploy id (`engine-test-<id>`) is not the mapping of a package. `src/server/release/package-projection.js`
+pair of a deploy id (`engine-<id>-private`) is not the mapping of a package. `packages/underpost-cli/src/server/release/package-projection.js`
 holds the table.
 
 ## The release lifecycle
 
-`underpost run template-deploy` is the one lifecycle orchestrator. Besides its pull request and deploy modes, it has
-three modes that take the channel and the environment as two separate inputs:
+`underpost run template-deploy` is the one lifecycle orchestrator. Besides its pull request and publish modes, it has
+three stored plan modes that take the channel and the environment as two separate inputs. They are stages of a plan,
+not [deployment operations](../reference/cluster-lifecycle.md#deployment-targets-and-operations):
 
 ```bash
-underpost run template-deploy --plan --channel private --environment validation --all-configs
+underpost run template-deploy --plan --channel private --env validation --all-configs
 underpost run template-deploy --execute --plan-id <plan-id> [--build-images]
-underpost run template-deploy --deploy --plan-id <plan-id> --deploy-id <deploy-id> --environment validation
+underpost run template-deploy --deploy-plan --plan-id <plan-id> --deploy-id <deploy-id> --env validation
 ```
 
-| Mode        | Does                                                                                                                                                          | Writes                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `--plan`    | Resolves every source to its revision through the channel, plans each deploy from its catalog, lists every stage and what it writes                           | The plan record in the state root         |
-| `--execute` | Refuses a stale plan, then runs the local stages: deploy manifests and their diff, image build contexts, local images, package dry runs, the release manifest | A run directory of the plan; local images |
-| `--deploy`  | Checks a validation deployment: a plan for validation from a clean commit, a run that built the image, a validation target                                    | Nothing                                   |
+| Mode            | Does                                                                                                                                                          | Writes                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `--plan`        | Resolves every source to its revision through the channel, plans each deploy from its catalog, lists every stage and what it writes                           | The plan record in the state root         |
+| `--execute`     | Refuses a stale plan, then runs the local stages: deploy manifests and their diff, image build contexts, local images, package dry runs, the release manifest | A run directory of the plan; local images |
+| `--deploy-plan` | Checks a validation deployment: a plan for validation from a clean commit, a run that built the image, a validation target                                    | Nothing                                   |
 
 The plan id is the digest of its inputs; a commit, a working-tree change, a lockfile or a catalog change makes a new
 plan. A blocked plan (an incomplete dependency plan, a stale image lockfile) does not execute. The private channel

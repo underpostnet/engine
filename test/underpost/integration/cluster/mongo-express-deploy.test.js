@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import { dump, load } from 'js-yaml';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import MongoExpress, {
   MONGO_EXPRESS_BASE_URL,
   MONGO_EXPRESS_IMAGE,
@@ -19,12 +19,13 @@ import MongoExpress, {
   mongoExpressManifestPathFactory,
   mongoExpressNodePortManifestFactory,
   parseMongodArgs,
-} from '../../../../src/server/storage/mongo-express.js';
+} from '../../../../packages/underpost-cli/src/server/storage/mongo-express.js';
 
-const MONGODB_AUTH_ARGS = load(fs.readFileSync('./manifests/mongodb/statefulset.yaml', 'utf8')).spec.template.spec
-  .containers[0].args;
-const MONGODB_4_4_ARGS = load(fs.readFileSync('./manifests/mongodb-4.4/statefulset.yaml', 'utf8')).spec.template.spec
-  .containers[0].args;
+const MONGODB_AUTH_ARGS = load(fs.readFileSync('./packages/underpost-cli/manifests/mongodb/statefulset.yaml', 'utf8'))
+  .spec.template.spec.containers[0].args;
+const MONGODB_4_4_ARGS = load(
+  fs.readFileSync('./packages/underpost-cli/manifests/mongodb-4.4/statefulset.yaml', 'utf8'),
+).spec.template.spec.containers[0].args;
 
 const readYaml = (path) => load(fs.readFileSync(path, 'utf8'));
 const manifestDir = (authEnabled) => mongoExpressManifestPathFactory({ authEnabled });
@@ -140,10 +141,10 @@ describe('mongo-express manifests', () => {
 });
 
 describe('mongo-express cluster wiring', () => {
-  const clusterSource = fs.readFileSync('./src/cli/cluster.js', 'utf8');
+  const clusterSource = fs.readFileSync('./packages/underpost-cli/src/cli/cluster.js', 'utf8');
 
   it('registers the flag on the cluster command', () => {
-    expect(fs.readFileSync('./src/cli/index.js', 'utf8')).to.include("'--mongo-express'");
+    expect(fs.readFileSync('./packages/underpost-cli/src/cli/index.js', 'utf8')).to.include("'--mongo-express'");
   });
 
   it('deploys the client after the statefulset branches', () => {
@@ -151,10 +152,15 @@ describe('mongo-express cluster wiring', () => {
     expect(clusterSource.indexOf('options.mongoExpress')).to.be.greaterThan(clusterSource.indexOf('options.mongodb4'));
   });
 
-  it('keeps one deploy path shared with the service runner', () => {
-    const runSource = fs.readFileSync('./src/cli/run.js', 'utf8');
-    expect(runSource).to.include('MongoExpress.deploy(');
-    expect(runSource).to.not.include('manifests/deployment/mongo-express/deployment.yaml');
+  it('keeps one deploy path: the cluster command', () => {
+    const sources = fs
+      .readdirSync('./packages/underpost-cli/src', { recursive: true })
+      .filter((file) => `${file}`.endsWith('.js'))
+      .map((file) => [file, fs.readFileSync(`./packages/underpost-cli/src/${file}`, 'utf8')]);
+    const callers = sources.filter(([, source]) => source.includes('MongoExpress.deploy(')).map(([file]) => file);
+    expect(callers).to.deep.equal(['cli/cluster.js']);
+    for (const [file, source] of sources)
+      expect(source, file).to.not.include('manifests/deployment/mongo-express/deployment.yaml');
   });
 });
 
@@ -181,7 +187,7 @@ describe('mongo-express rollout', () => {
   const applied = () =>
     JSON.parse(/<<'EOF'\n([\s\S]*)\nEOF/.exec(commands.find((command) => command.startsWith('kubectl apply -n ')))[1])
       .items[0].spec.template.spec;
-  const nodePort = mongoExpressNodePortManifestFactory({ underpostRoot: '.' });
+  const nodePort = mongoExpressNodePortManifestFactory();
 
   afterEach(() => vi.restoreAllMocks());
 

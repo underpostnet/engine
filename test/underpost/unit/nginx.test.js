@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import NginxService from '../../../src/server/network/nginx.js';
+import NginxService from '../../../packages/underpost-cli/src/server/network/nginx.js';
 
 const blockOf = (conf, head) => conf.slice(conf.indexOf(head), conf.indexOf('\n}', conf.indexOf(head)) + 2);
 

@@ -21,7 +21,7 @@
 import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { liveServers } from '../../../api/cyberia-server-registry/cyberia-server-registry.service.js';
 import { LISTED_STATUS } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { getInstanceModels, worldItemIds } from '../instance-data.js';
+import { getInstanceModels, worldItemIds } from '../instance/world-data.js';
 import { portalEntities } from '../instance/world-topology.js';
 import { populationModels } from '../procedural/population/map-context.js';
 import { entityTypeDefaultKey } from '../content/content-artifact.js';

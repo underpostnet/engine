@@ -32,7 +32,7 @@ vi.mock('../../../src/api/object-layer/object-layer.publication.js', () => ({
   isObjectLayerAuthority: () => true,
   objectLayerCache: () => ({ instance: {}, prefix: 'cache:test', label: 'test', ttlMs: 0 }),
 }));
-vi.mock('../../../src/server/storage/cache.js', () => ({ CacheService: { invalidate: async () => {} } }));
+vi.mock('../../../src/runtime/express/storage/cache.js', () => ({ CacheService: { invalidate: async () => {} } }));
 // The IPFS bundle of every written definition, by cid, after its materializations.
 const bundles = vi.hoisted(() => []);
 vi.mock('../../../src/api/object-layer/object-layer.ipfs.js', () => ({

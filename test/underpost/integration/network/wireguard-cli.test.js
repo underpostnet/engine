@@ -6,8 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import UnderpostWireguard, {
   EDGE_TOPOLOGY_PATH,
-  UNDERPOST_EDGE,
-  hostAddressesFactory,
   hubLivePeersFactory,
   peerPoliciesFactory,
   peerPolicyRulesFactory,
@@ -16,20 +14,20 @@ import UnderpostWireguard, {
   readTopology,
   startOnlyConfFactory,
   wireguardServerConfFactory,
-} from '../../../../src/cli/wireguard.js';
-import Underpost from '../../../../src/index.js';
-import UnderpostEvent from '../../../../src/cli/event.js';
+} from '../../../../packages/underpost-cli/src/cli/wireguard.js';
+import { UNDERPOST_EDGE, hostAddressesFactory } from '../../../../packages/underpost-runtime/src/edge.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostEvent from '../../../../packages/underpost-cli/src/cli/event.js';
 // A remote reports `master` as its default branch.
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: () => 'master',
 }));
-import { FORWARD_PROXY } from '../../../../src/server/network/forward-proxy.js';
+import { FORWARD_PROXY } from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
-// Emitted only when this checkout ships the script it names, so the case needs a tree that
-// carries the deploy: the base template restores no deploy id of its own.
-const shipsCyberiaPackageScript = fs.existsSync('./deploy/dd-cyberia/package.sh');
+// The package operation of a deploy runs through the deploy entry point of the checkout.
+const shipsDeployEntryPoint = fs.existsSync('./deploy/target.sh');
 
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
@@ -1014,7 +1012,7 @@ describe('edge host provisioning', () => {
       }
     });
 
-    it.skipIf(!shipsCyberiaPackageScript)(
+    it.skipIf(!shipsDeployEntryPoint)(
       'installs the deploy manifest on what the switches landed, before the CLI is used',
       () => {
         // Regression: the node's CLI ran before the switches and refused the configuration the conf
@@ -1026,13 +1024,15 @@ describe('edge host provisioning', () => {
         process.env.GITHUB_TOKEN = 'fixture-token';
         try {
           const steps = UnderpostWireguard.API.syncCommands({
-            repoEngine: 'fixture-org/engine-test-cyberia',
+            repoEngine: 'fixture-org/engine-cyberia-private',
             nodeRole: 'control',
           });
           const commands = steps.map(({ command }) => command);
-          const packageStep = 'bash ./deploy/dd-cyberia/package.sh';
+          const packageStep = 'bash ./deploy/target.sh dd-cyberia package';
 
-          expect(steps[0].label).to.equal('switch ./engine-private to fixture-org/engine-cyberia-private master');
+          expect(steps[0].label).to.equal(
+            'switch ./engine-private to fixture-org/engine-cyberia-config-private master',
+          );
           expect(commands.slice(0, 3).some((command) => command.startsWith('node bin'))).to.equal(false);
           expect(commands).to.not.include('npm link --force');
           const last = commands.lastIndexOf(packageStep);
@@ -1047,7 +1047,7 @@ describe('edge host provisioning', () => {
             repoEngine: 'fixture-org/engine',
             nodeRole: 'control',
           }).map(({ command }) => command);
-          expect(monorepo.every((command) => !command.includes('package.sh') && !/<[a-z-]+>/.test(command))).to.equal(
+          expect(monorepo.every((command) => !command.includes('target.sh') && !/<[a-z-]+>/.test(command))).to.equal(
             true,
           );
           expect(monorepo).to.include('npm install');

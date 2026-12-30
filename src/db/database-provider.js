@@ -1,15 +1,14 @@
 import { MongooseDB } from './mongo/mongoose-db.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { getCapVariableName } from '../client/components/core/CommonJs.js';
-import { resolveHostKeyContext } from '../server/runtime/conf.js';
-import Underpost from '../index.js';
+import { resolveHostKeyContext } from '../runtime/express/host-key.js';
 import {
   CONNECTION_FAILURE_TOLERANCE,
   latchRuntimeError,
   recordConnectionFailure,
   recordConnectionSuccess,
   runtimeStatusWritable,
-} from '@underpost/runtime/status';
+} from '@underpostnet/runtime/status';
 import { recordServedDatabases, servedSignature } from './served-databases.js';
 
 /**

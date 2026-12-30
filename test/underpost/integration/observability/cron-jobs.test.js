@@ -11,13 +11,13 @@ import UnderpostCron, {
   parseList,
   resolveDeployId,
   resolveJobDeployList,
-} from '../../../../src/server/ops/cron.js';
-import Underpost from '../../../../src/index.js';
-import UnderpostImage from '../../../../src/cli/image.js';
-import UnderpostSecret from '../../../../src/cli/secrets.js';
-import { Dns } from '../../../../src/server/network/dns.js';
-import { podSchedulingFactory } from '../../../../src/server/runtime/pod-scheduling.js';
-import { SCOPE_ENTITLEMENTS } from '../../../../src/server/runtime/config-scope.js';
+} from '../../../../packages/underpost-cli/src/server/ops/cron.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostImage from '../../../../packages/underpost-cli/src/cli/image.js';
+import UnderpostSecret from '../../../../packages/underpost-cli/src/cli/secrets.js';
+import { Dns } from '../../../../packages/underpost-cli/src/server/network/dns.js';
+import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
+import { SCOPE_ENTITLEMENTS } from '../../../../packages/underpost-cli/src/server/runtime/config-scope.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const CRON_ID_PATH = './engine-private/deploy/dd.cron';

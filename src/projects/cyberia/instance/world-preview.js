@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { FileFactory } from '../../../api/file/file.service.js';
 import { hasWorldOrigin, resolveGraphLayout } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { mapRects, mapsTouch } from './instance-map-layout.js';

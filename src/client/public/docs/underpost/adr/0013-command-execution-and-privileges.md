@@ -15,7 +15,7 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
 
 ## Decisions
 
-1. **One privilege boundary.** `src/server/runtime/process.js` is the only module that elevates. A command
+1. **One privilege boundary.** `packages/underpost-cli/src/server/runtime/process.js` is the only module that elevates. A command
    runs as the invoking user. A host operation that needs root passes `privileged: '<reason>'` to
    `shellExec` or `runCommand`:
    - In a root process, the command runs as it is. Nothing calls `sudo` again.
@@ -41,7 +41,7 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
      root, so the ownership does not change.
 3. **One subprocess boundary.** The boundary applies the execution profile and the cluster target
    ([ADR 0010](0010-namespace-placement.md), decision 7) to every command before it runs.
-   `src/server/build/execution.js` decides and never executes. A privileged command is at least a host
+   `packages/underpost-cli/src/server/build/execution.js` decides and never executes. A privileged command is at least a host
    write, so a hermetic build elides it. A caller declares what a command needs (`privileged`), never how
    it elevates or which cluster it reaches.
 4. **Root is not Kubernetes RBAC.** A Kubernetes API operation uses the kubeconfig and the RBAC of the
@@ -63,7 +63,7 @@ a reason. The host installed its tools from unpinned scripts, and an install cou
    embeds no `sudo`. A script that builds as the invoking user (`ipxe-setup.sh`) installs nothing: the CLI
    installs its packages through the boundary first. A command shown to the operator, such as the
    `sudo chroot` the clipboard receives, keeps its `sudo`.
-8. **One host tooling table.** `src/server/ops/host-tooling.js` holds the repositories, packages,
+8. **One host tooling table.** `packages/underpost-cli/src/server/ops/host-tooling.js` holds the repositories, packages,
    services, files and release binaries of a Kubernetes host, and the cluster runtimes that use each tool.
    `cluster --init-host` installs the tools of the runtime that `--kubeadm` or `--k3s` names, or of every
    runtime. `cluster --uninstall-host` removes them from the same table. A release binary has a pinned

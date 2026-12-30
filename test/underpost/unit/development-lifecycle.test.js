@@ -14,8 +14,8 @@ import {
   pullRequestFindings,
   pullRequestTitle,
   replaceDevelopmentBlock,
-} from '../../../src/server/github/development-lifecycle.js';
-import { COMMIT_TYPES } from '../../../src/server/release/commit-message.js';
+} from '../../../packages/underpost-cli/src/server/github/development-lifecycle.js';
+import { COMMIT_TYPES } from '../../../packages/underpost-cli/src/server/release/commit-message.js';
 import { unslicedTree } from '../../support/tree.js';
 
 const issue = { repository: 'underpostnet/engine', number: 12, reference: 'underpostnet/engine#12' };

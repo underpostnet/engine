@@ -1,23 +1,40 @@
 {
-  "name": "@underpost/pwa-builder",
-  "version": "0.1.0",
-  "description": "Builds Underpost progressive web applications: client bundles, server-side rendering, the build manifest, icons, documentation and release bundles. A host gives its services; it depends on no other Underpost package.",
+  "name": "@underpostnet/pwa-builder",
+  "version": "4.5.0",
+  "description": "Builds Underpost progressive web applications: client bundles, server-side rendering, the build manifest, icons, static pages, documentation and release bundles, standalone or with the capabilities of a host; it depends on no other Underpost package.",
   "type": "module",
   "license": "MIT",
+  "author": "https://github.com/underpostnet",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/underpostnet/underpost.git",
+    "directory": "packages/pwa-builder"
+  },
+  "bugs": {
+    "url": "https://github.com/underpostnet/underpost/issues"
+  },
+  "homepage": "https://github.com/underpostnet/underpost/tree/main/packages/pwa-builder#readme",
   "engines": {
     "node": ">=24"
+  },
+  "bin": {
+    "pwa-builder": "bin/pwa-builder.js"
   },
   "exports": {
     "./build": "./src/client-build.js",
     "./bundle": "./src/client-bundle.js",
+    "./cli": "./src/cli.js",
     "./docs": "./src/client-build-docs.js",
     "./formatted": "./src/client-formatted.js",
     "./host": "./src/builder-host.js",
     "./icons": "./src/client-icons.js",
+    "./local-bundle": "./src/local-bundle.js",
     "./manifest": "./src/build-manifest.js",
-    "./ssr": "./src/ssr.js"
+    "./ssr": "./src/ssr.js",
+    "./static": "./src/static.js"
   },
   "files": [
+    "bin/",
     "src/",
     "README.md",
     "LICENSE"

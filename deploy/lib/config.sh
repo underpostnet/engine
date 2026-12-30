@@ -1,4 +1,4 @@
-# Shared deploy constants for deploy/<deploy-id>/*.sh. Sourced by lib/host.sh and lib/state.sh,
+# Shared deploy constants of the deploy scripts. Sourced by lib/host.sh and lib/state.sh,
 # never executed directly.
 #
 # One home for every value more than one deploy script needs, so renaming a node or moving a
@@ -14,7 +14,3 @@ ENGINE_ROOT="${ENGINE_ROOT:-/home/dd/engine}"
 
 # The key the sync and instance steps ship volume data with.
 DEPLOY_SSH_KEY_PATH="${DEPLOY_SSH_KEY_PATH:-/home/dd/tmp/897as9dxhaskd9}"
-
-# The published image the WordPress deploys run. Pinned rather than derived from the checkout's
-# version: a tag is only deployable once the release workflow has published it.
-DEPLOY_WP_IMAGE="${DEPLOY_WP_IMAGE:-underpost/wp:v4.5.0}"

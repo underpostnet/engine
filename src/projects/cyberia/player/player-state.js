@@ -31,7 +31,7 @@ import { integrityFailure, runTransaction } from './transaction.js';
 import { CONTAINER_CAPACITY } from '../../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { CONTAINERS, HELD_REASONS, PROFILE_CONTAINERS } from '../../../api/cyberia-player/cyberia-player.model.js';
 import { QUEST_STATUSES } from '../../../api/cyberia-quest-progress/cyberia-quest-progress.model.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

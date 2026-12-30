@@ -1,4 +1,4 @@
-import { pictureHandler, serviceHandler } from '../../server/network/middlewares.js';
+import { pictureHandler, serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaProceduralPopulationService as Service } from './cyberia-procedural-population.service.js';
 
 const CyberiaProceduralPopulationController = {

@@ -5,20 +5,21 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { PULL_REQUEST_TEMPLATE, publishPullRequest } from '../../../src/server/github/development-lifecycle.js';
-import { commitMessageFactory } from '../../../src/server/release/commit-message.js';
+import { PULL_REQUEST_TEMPLATE, publishPullRequest } from '../../../packages/underpost-cli/src/server/github/development-lifecycle.js';
+import { commitMessageFactory } from '../../../packages/underpost-cli/src/server/release/commit-message.js';
 import {
   changeMessage,
   changeSummaryFactory,
   resolveChangeSummary,
-} from '../../../src/server/release/change-summary.js';
-import UnderpostRun from '../../../src/cli/run.js';
+} from '../../../packages/underpost-cli/src/server/release/change-summary.js';
+import UnderpostRun from '../../../packages/underpost-cli/src/cli/run.js';
 import { shellHarness } from '../../support/shell-harness.js';
+import { cdWorkflow } from '../support/cd-workflow.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // The Underpost env store: the tests decide what it holds, so no workstation value leaks in.
 const store = vi.hoisted(() => ({ values: {} }));
-vi.mock('../../../src/server/runtime/environment.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/environment.js', async (importOriginal) => ({
   ...(await importOriginal()),
   environmentValueFactory: (key) => store.values[key] ?? '',
 }));
@@ -31,7 +32,9 @@ const ISSUE_TITLE = 'feat(cyberia): add spatial entity indexing';
 /**
  * A GitHub stand-in for one repository: its metadata, Issues, pull requests, linked branches and Project
  * items, answered over REST and GraphQL. Every request is recorded; `createLinkedBranch` creates the
- * branch in the bare remote, as GitHub does.
+ * branch in the bare remote, as GitHub does. `repositories` names each other repository it knows, with what
+ * differs from the first one; a workflow dispatch of a known repository starts a run. `files` holds the text of
+ * each file a repository serves, by `<repository>:<path>`.
  */
 const githubFake = ({ remote }) => {
   const state = {
@@ -50,6 +53,8 @@ const githubFake = ({ remote }) => {
     pulls: [],
     linked: {},
     projectItems: [],
+    repositories: {},
+    files: {},
     failures: {},
   };
   const requests = [];
@@ -76,6 +81,19 @@ const githubFake = ({ remote }) => {
         return answer(200, { data: { repository: { issue: { projectItems: { nodes: state.projectItems } } } } });
     }
     if (method === 'GET' && pathname === `/repos/${REPOSITORY}`) return answer(200, state.repository);
+    const [, holder, file] = /^\/repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(pathname) ?? [];
+    if (method === 'GET' && holder)
+      return Object.hasOwn(state.files, `${holder}:${file}`)
+        ? answer(200, state.files[`${holder}:${file}`])
+        : answer(404, { message: 'Not Found' });
+    const [, other] = /^\/repos\/([^/]+\/[^/]+)$/.exec(pathname) ?? [];
+    if (method === 'GET' && state.repositories[other])
+      return answer(200, { ...state.repository, full_name: other, ...state.repositories[other] });
+    const [, dispatched] = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/[\w.-]+\/dispatches$/.exec(pathname) ?? [];
+    if (method === 'POST' && (dispatched === REPOSITORY || state.repositories[dispatched])) {
+      const run = requests.filter((request) => request.url.endsWith('/dispatches')).length;
+      return answer(200, { workflow_run_id: run, html_url: `https://github.com/${dispatched}/actions/runs/${run}` });
+    }
     const issue = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(pathname);
     if (method === 'GET' && issue) {
       const found = state.issues[`${issue[1]}#${issue[2]}`];
@@ -129,7 +147,8 @@ const githubFake = ({ remote }) => {
       const body = init.body ? JSON.parse(init.body) : undefined;
       requests.push({ method, url: relative, body, headers: init.headers });
       const { status, body: payload } = route(method, relative, body);
-      const bytes = Buffer.from(payload === undefined ? '' : JSON.stringify(payload));
+      const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      const bytes = Buffer.from(payload === undefined ? '' : text);
       return { ok: status < 300, status, headers: new Headers(), arrayBuffer: async () => bytes };
     }),
   );
@@ -205,7 +224,7 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
     git(seed, 'commit', '-q', '-m', 'chore: seed');
     git(seed, 'push', '-q', 'origin', 'master');
     work = checkout('work', 'feat/spatial-index');
-    commit(work, 'src/index.js', 'export default 1;\n', 'feat(cyberia): add spatial entity indexing');
+    commit(work, 'packages/underpost-cli/src/index.js', 'export default 1;\n', 'feat(cyberia): add spatial entity indexing');
     github = githubFake({ remote });
   });
 
@@ -264,7 +283,7 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
     const [pull] = github.state.pulls;
     pull.title = 'feat(cyberia): add spatial entity indexing by cell';
     pull.body = `${pull.body}\n\nReviewer note: measured on the sample world.`;
-    commit(work, 'src/index.js', 'export default 2;\n', 'test(cyberia): cover spatial entity indexing');
+    commit(work, 'packages/underpost-cli/src/index.js', 'export default 2;\n', 'test(cyberia): cover spatial entity indexing');
     const updated = await publish();
     expect(updated.pullRequest).to.deep.include({ action: 'updated', number: 1 });
     expect(github.state.pulls).to.have.length(1);
@@ -480,40 +499,77 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
 
   describe('as template-deploy', () => {
     let harness;
+    let privateRemote;
+    let privateCheckout;
+    const PRIVATE_REPOSITORY = 'underpostnet/engine-private';
+    const template = (options, target) => UnderpostRun.RUNNERS['template-deploy'](target, options);
+    const dispatches = () => github.requests.filter(({ url }) => url.endsWith('/dispatches'));
+    const privateHead = () =>
+      execFileSync('git', ['--git-dir', privateRemote, 'rev-parse', 'master'], { encoding: 'utf8' }).trim();
+    /**
+     * The master checkout with its private configuration, each one commit ahead of its remote, and the CD
+     * workflow that declares dd-core.
+     */
+    const publishable = () => {
+      git(work, 'switch', '-q', 'master');
+      privateRemote = path.join(base, 'engine-private.git');
+      git(base, 'init', '-q', '--bare', '-b', 'master', privateRemote);
+      privateCheckout = path.join(work, 'engine-private');
+      git(base, 'clone', '-q', `file://${privateRemote}`, privateCheckout);
+      git(privateCheckout, 'config', 'user.name', 'fixture');
+      git(privateCheckout, 'config', 'user.email', 'fixture@example.test');
+      commit(privateCheckout, 'conf/dd-core/conf.server.json', '{}', 'chore: conf');
+      git(privateCheckout, 'push', '-q', 'origin', 'master');
+      const privateOrigin = `https://github.com/${PRIVATE_REPOSITORY}.git`;
+      git(privateCheckout, 'config', `url.file://${privateRemote}.insteadOf`, privateOrigin);
+      git(privateCheckout, 'remote', 'set-url', 'origin', privateOrigin);
+      commit(privateCheckout, 'conf/dd-core/conf.client.json', '{}', 'chore: unpublished conf');
+      commit(work, '.github/workflows/engine-core.cd.yml', cdWorkflow(), 'ci(engine-core): declare the target');
+      github.state.repositories[PRIVATE_REPOSITORY] = { visibility: 'private' };
+      return { engine: remoteHead('master'), private: privateHead() };
+    };
+
     beforeEach(() => {
       process.chdir(work);
+      vi.stubEnv('GITHUB_USERNAME', 'underpostnet');
       harness = shellHarness();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
     });
     afterEach(() => {
       harness.restore();
-      vi.mocked(console.log).mockRestore?.();
+      vi.mocked(console.log).mockRestore();
     });
 
     it('publishes the pull request, runs the secrets scan, and dispatches no workflow', async () => {
-      vi.spyOn(console, 'log').mockImplementation(() => {});
-      const result = await UnderpostRun.RUNNERS['template-deploy']('', { pr: true, issue: '7' });
+      const result = await template({ pr: true, issue: '7' });
       expect(result.pullRequest.action).to.equal('created');
       expect(harness.ran('npm run security:secrets')).to.equal(true);
-      expect(harness.ran('push-bundle')).to.equal(false);
-      expect(harness.ran('shared-dir')).to.equal(false);
-      expect(github.requests.some(({ url }) => url.includes('/dispatches'))).to.equal(false);
+      expect(harness.ran('pwa bundle push')).to.equal(false);
+      expect(harness.ran('permissions share')).to.equal(false);
+      expect(dispatches()).to.deep.equal([]);
       expect(hasRemoteBranch('master') && remoteHead('master')).to.equal(git(work, 'rev-parse', 'origin/master'));
     });
 
-    it('takes no deploy path and no --build in pull request mode', async () => {
-      for (const [target, options] of [
-        ['sync-engine-core', { pr: true, issue: '7' }],
-        ['', { pr: true, issue: '7', build: true }],
+    it('takes no path, no CD request and no stored plan mode in pull request mode', async () => {
+      for (const [options, target, message] of [
+        [{ pr: true, issue: '7' }, 'sync-engine-core', 'template-deploy takes no positional path'],
+        [{ pr: true, issue: '7', build: true }, '', 'template-deploy takes no --build'],
+        [
+          { pr: true, issue: '7', cd: true, deployId: 'dd-core' },
+          '',
+          'template-deploy --pr takes no --cd, --deploy-id',
+        ],
+        [{ pr: true, issue: '7', sync: true }, '', 'template-deploy --pr takes no --sync'],
+        [{ pr: true, issue: '7', deployPlan: true }, '', 'template-deploy --deploy-plan takes no --pr, --issue'],
+        [{ issue: '7' }, '', 'take --pr'],
       ])
-        await expect(UnderpostRun.RUNNERS['template-deploy'](target, options)).rejects.toThrow(
-          'it takes no deploy path and no --build',
-        );
-      await expect(UnderpostRun.RUNNERS['template-deploy']('', { issue: '7' })).rejects.toThrow('take --pr');
+        await expect(template(options, target)).rejects.toThrow(message);
+      expect(harness.calls).to.deep.equal([]);
       expect(github.requests).to.deep.equal([]);
     });
 
-    it('refuses to deploy from a development branch, before it scans, pushes or dispatches', async () => {
-      await expect(UnderpostRun.RUNNERS['template-deploy']('sync-engine-core', {})).rejects.toThrow(
+    it('refuses to publish from a development branch, before it scans, pushes or dispatches', async () => {
+      await expect(template({})).rejects.toThrow(
         'template-deploy publishes master, and feat/spatial-index is checked out',
       );
       expect(harness.calls).to.deep.equal([]);
@@ -522,42 +578,241 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
     });
 
     it('refuses to push private configuration to a repository that is not private', async () => {
-      git(work, 'switch', '-q', 'master');
-      const privateRemote = path.join(base, 'engine-private.git');
-      git(base, 'init', '-q', '--bare', '-b', 'master', privateRemote);
-      const privateCheckout = path.join(work, 'engine-private');
-      git(base, 'clone', '-q', `file://${privateRemote}`, privateCheckout);
-      git(privateCheckout, 'config', 'user.name', 'fixture');
-      git(privateCheckout, 'config', 'user.email', 'fixture@example.test');
-      commit(privateCheckout, 'conf/dd-core/conf.server.json', '{}', 'chore: conf');
-      git(privateCheckout, 'push', '-q', 'origin', 'master');
-      const privateOrigin = 'https://github.com/underpostnet/engine-private.git';
-      git(privateCheckout, 'config', `url.file://${privateRemote}.insteadOf`, privateOrigin);
-      git(privateCheckout, 'remote', 'set-url', 'origin', privateOrigin);
-      commit(privateCheckout, 'conf/dd-core/conf.client.json', '{}', 'chore: unpublished conf');
-      const published = execFileSync('git', ['--git-dir', privateRemote, 'rev-parse', 'master'], { encoding: 'utf8' });
-      const metadata = github.state.repository;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (url) => {
-          const body = url.endsWith('/engine-private')
-            ? { ...metadata, full_name: 'underpostnet/engine-private' }
-            : metadata;
-          return {
-            ok: true,
-            status: 200,
-            headers: new Headers(),
-            arrayBuffer: async () => Buffer.from(JSON.stringify(body)),
-          };
-        }),
-      );
-      await expect(UnderpostRun.RUNNERS['template-deploy']('', {})).rejects.toThrow(
+      const published = publishable();
+      github.state.repositories[PRIVATE_REPOSITORY] = { visibility: 'public' };
+      await expect(template({})).rejects.toThrow(
         'underpostnet/engine-private is public: private configuration is pushed to private repositories only',
       );
-      expect(execFileSync('git', ['--git-dir', privateRemote, 'rev-parse', 'master'], { encoding: 'utf8' })).to.equal(
-        published,
+      expect({ engine: remoteHead('master'), private: privateHead() }).to.deep.equal(published);
+      expect(harness.calls).to.deep.equal([]);
+      expect(dispatches()).to.deep.equal([]);
+    });
+
+    it('refuses an invalid request before any read of GitHub, any push and any dispatch', async () => {
+      const published = publishable();
+      for (const [options, target, message] of [
+        [{}, 'sync-engine-core', 'template-deploy takes no positional path ("sync-engine-core")'],
+        [{ cd: true }, '', '--cd takes --deploy-id <id>'],
+        [{ deployId: 'dd-core' }, '', '--deploy-id takes --cd'],
+        [{ cd: true, deployId: 'dd-core', sync: true, init: true }, '', '--sync and --init'],
+        [{ cd: true, deployId: 'engine-core', init: true }, '', 'Unknown deployment "engine-core"'],
+        [{ cd: true, deployId: 'dd-core' }, '', '--cd publishes the source, then releases it: give --sync or --init'],
+        [{ cd: true, deployId: 'dd-cyberia', sync: true }, '', 'Unknown deployment "dd-cyberia"'],
+        [{ replicas: 2 }, '', 'template-deploy takes no --replicas'],
+        [{ deploy: true, planId: 'p' }, '', 'template-deploy takes no --deploy'],
+      ])
+        await expect(template(options, target), message).rejects.toThrow(message);
+      expect(harness.calls).to.deep.equal([]);
+      expect(github.requests).to.deep.equal([]);
+      expect({ engine: remoteHead('master'), private: privateHead() }).to.deep.equal(published);
+    });
+
+    it('runs the build pipeline alone without --cd: it sends no deployment input', async () => {
+      publishable();
+      const result = await template({});
+      expect(harness.ran('npm run security:secrets')).to.equal(true);
+      expect(harness.ran('permissions share')).to.equal(true);
+      expect(harness.ran('pwa bundle push')).to.equal(false);
+      expect(remoteHead('master')).to.equal(git(work, 'rev-parse', 'HEAD'));
+      expect(privateHead()).to.equal(git(privateCheckout, 'rev-parse', 'HEAD'));
+      const [dispatch, ...others] = dispatches();
+      expect(others).to.deep.equal([]);
+      expect(dispatch.url).to.equal(`/repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`);
+      expect(dispatch.body.ref).to.equal('master');
+      expect(Object.keys(dispatch.body.inputs)).to.deep.equal(['change_summary']);
+      expect(result).to.deep.include({ mode: 'publish', dryRun: false, target: null, workflow: 'npmpkg.ci.yml' });
+      expect(result.run.url).to.equal(`https://github.com/${REPOSITORY}/actions/runs/1`);
+    });
+
+    it('sends the target and the operation of --cd to the build pipeline, and dispatches no CD itself', async () => {
+      publishable();
+      await expect(template({ cd: true, deployId: 'dd-core' })).rejects.toThrow(
+        '--cd publishes the source, then releases it: give --sync or --init',
       );
-      expect(vi.mocked(fetch).mock.calls.some(([url]) => url.includes('/dispatches'))).to.equal(false);
+      for (const [flags, operation] of [
+        [{ sync: true }, 'sync-and-deploy'],
+        [{ init: true }, 'init'],
+      ]) {
+        const { target } = await template({ cd: true, deployId: 'dd-core', ...flags });
+        expect(target).to.include({ deployId: 'dd-core', deployConfId: 'engine-core', operation });
+        const dispatch = dispatches().at(-1);
+        expect(dispatch.url).to.equal(`/repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`);
+        expect(dispatch.body.inputs).to.deep.include({
+          deploy_id: 'dd-core',
+          deploy_conf_id: 'engine-core',
+          deploy_operation: operation,
+        });
+      }
+      expect(dispatches()).to.have.length(2);
+      expect(dispatches().some(({ url }) => url.includes('.cd.yml'))).to.equal(false);
+    });
+
+    it('publishes the client bundle of the target before the dispatch with --build-bundle', async () => {
+      publishable();
+      await template({ cd: true, deployId: 'dd-core', sync: true, buildBundle: true });
+      expect(harness.count('pwa bundle push --deploy-id dd-core')).to.equal(1);
+      await expect(template({ buildBundle: true })).rejects.toThrow('--build-bundle takes --cd --deploy-id <id>');
+    });
+
+    it('prints a dry run of the publication and changes nothing', async () => {
+      const published = publishable();
+      const result = await template({ cd: true, deployId: 'dd-core', sync: true, buildBundle: true, dryRun: true });
+      expect(result).to.deep.include({ mode: 'publish', dryRun: true, repository: REPOSITORY, branch: 'master' });
+      expect(result.target.inputs).to.deep.equal({
+        deploy_id: 'dd-core',
+        deploy_conf_id: 'engine-core',
+        deploy_operation: 'sync-and-deploy',
+        deployment_id: '',
+      });
+      const printed = vi.mocked(console.log).mock.calls.flat().join('\n');
+      for (const line of [
+        'publish master of underpostnet/engine',
+        'underpostnet/engine-private, underpostnet/engine',
+        'pwa bundle push --deploy-id dd-core',
+        'npmpkg.ci.yml of underpostnet/engine on master',
+        'deploy_id=dd-core deploy_conf_id=engine-core deploy_operation=sync-and-deploy',
+        'dd-core sync-and-deploy: engine-core.ci.yml dispatches engine-core.cd.yml after its build',
+        'Dry run: nothing was scanned, pushed or dispatched.',
+      ])
+        expect(printed).to.include(line);
+      expect(harness.calls).to.deep.equal([]);
+      expect(github.writes()).to.deep.equal([]);
+      expect({ engine: remoteHead('master'), private: privateHead() }).to.deep.equal(published);
+    });
+
+    it('reports a failed dispatch after a complete publication, and a second run pushes nothing', async () => {
+      publishable();
+      const dispatchRoute = `POST /repos/${REPOSITORY}/actions/workflows/npmpkg.ci.yml/dispatches`;
+      github.state.failures[dispatchRoute] = {
+        status: 422,
+        body: { message: 'Unexpected inputs provided: ["deploy_id", "deploy_operation"]' },
+      };
+      const message = await refusalOf(() => template({ cd: true, deployId: 'dd-core', sync: true }));
+      expect(message).to.include('The publication is complete');
+      expect(message).to.include('The dispatch of npmpkg.ci.yml failed');
+      const published = { engine: remoteHead('master'), private: privateHead() };
+      expect(published.engine).to.equal(git(work, 'rev-parse', 'HEAD'));
+      delete github.state.failures[dispatchRoute];
+      const { run } = await template({ cd: true, deployId: 'dd-core', sync: true });
+      expect(run.runId).to.be.a('number');
+      expect({ engine: remoteHead('master'), private: privateHead() }).to.deep.equal(published);
+    });
+  });
+
+  describe('as ssh-deploy', () => {
+    let harness;
+    const CD_REPOSITORY = 'underpostnet/engine-core';
+    const CD_WORKFLOW = '.github/workflows/engine-core.cd.yml';
+    const sshDeploy = (options, target) => UnderpostRun.RUNNERS['ssh-deploy'](target, options);
+    const dispatches = () => github.requests.filter(({ url }) => url.endsWith('/dispatches'));
+
+    beforeEach(() => {
+      process.chdir(work);
+      vi.stubEnv('GITHUB_USERNAME', 'underpostnet');
+      git(work, 'switch', '-q', 'master');
+      // The configuration of the checkout declares the target; the workflow is its projection.
+      fs.outputJsonSync(path.join(work, 'engine-private/conf/dd-core/conf.server.json'), {});
+      // The checkout is one commit ahead of its remote: a CD request publishes none of it.
+      commit(work, '.github/workflows/engine-core.cd.yml', cdWorkflow(), 'ci(engine-core): declare the target');
+      github.state.repositories[CD_REPOSITORY] = { default_branch: 'main' };
+      for (const repository of [CD_REPOSITORY, REPOSITORY])
+        github.state.files[`${repository}:${CD_WORKFLOW}`] = cdWorkflow();
+      harness = shellHarness();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      harness.restore();
+      vi.mocked(console.log).mockRestore();
+    });
+
+    it('dispatches the CD workflow of the target alone, on the default branch of its repository', async () => {
+      const published = remoteHead('master');
+      const deployment = 'dep-20261207T000000000Z-abcdef';
+      for (const [flags, operation, more] of [
+        [{ deployment }, 'deploy', { deployment_id: deployment }],
+        [{ sync: true }, 'sync-and-deploy', {}],
+        [{ init: true }, 'init', {}],
+      ]) {
+        const result = await sshDeploy({ deployId: 'dd-core', ...flags });
+        expect(result).to.deep.include({ dryRun: false, repository: CD_REPOSITORY, ref: 'main' });
+        const dispatch = dispatches().at(-1);
+        expect(dispatch.url).to.equal(`/repos/${CD_REPOSITORY}/actions/workflows/engine-core.cd.yml/dispatches`);
+        expect(dispatch.body).to.deep.equal({
+          ref: 'main',
+          inputs: { deploy_id: 'dd-core', deploy_conf_id: 'engine-core', deploy_operation: operation, ...more },
+          return_run_details: true,
+        });
+      }
+      expect(github.writes()).to.have.length(3);
+      expect(harness.calls).to.deep.equal([]);
+      expect(remoteHead('master')).to.equal(published);
+      expect(git(work, 'rev-parse', 'HEAD')).to.not.equal(published);
+    });
+
+    it('reads the workflow of the repository on its default branch before each request', async () => {
+      await sshDeploy({ deployId: 'dd-core', sync: true });
+      const reads = github.requests.filter(({ method }) => method === 'GET').map(({ url }) => url);
+      expect(reads).to.deep.equal([
+        `/repos/${CD_REPOSITORY}`,
+        `/repos/${CD_REPOSITORY}/contents/${CD_WORKFLOW}?ref=main`,
+      ]);
+    });
+
+    it('refuses a repository whose workflow does not take the dispatch, and sends nothing', async () => {
+      const earlier =
+        'on:\n  workflow_dispatch:\n    inputs:\n      job:\n        type: choice\n        options: [deploy]\n';
+      for (const [source, message] of [
+        [
+          earlier,
+          'engine-core.cd.yml of underpostnet/engine-core on main does not take this dispatch: it has no input deploy_id',
+        ],
+        [cdWorkflow({ operations: ['deploy'] }), 'deploy_operation takes deploy, not sync-and-deploy'],
+        [undefined, 'underpostnet/engine-core has no engine-core.cd.yml on main. Publish engine-core'],
+      ]) {
+        if (source === undefined) delete github.state.files[`${CD_REPOSITORY}:${CD_WORKFLOW}`];
+        else github.state.files[`${CD_REPOSITORY}:${CD_WORKFLOW}`] = source;
+        for (const dryRun of [false, true])
+          await expect(sshDeploy({ deployId: 'dd-core', sync: true, dryRun }), message).rejects.toThrow(message);
+      }
+      expect(github.writes()).to.deep.equal([]);
+    });
+
+    it('dispatches the CD workflow of the engine monorepo with --engine-workflow', async () => {
+      const result = await sshDeploy({ deployId: 'dd-core', sync: true, engineWorkflow: true });
+      expect(result).to.deep.include({ repository: REPOSITORY, ref: 'master' });
+      expect(dispatches().map(({ url }) => url)).to.deep.equal([
+        `/repos/${REPOSITORY}/actions/workflows/engine-core.cd.yml/dispatches`,
+      ]);
+    });
+
+    it('prints a dry run of the dispatch and sends nothing', async () => {
+      const result = await sshDeploy({ deployId: 'dd-core', init: true, dryRun: true });
+      expect(result).to.deep.include({ dryRun: true, repository: CD_REPOSITORY, ref: 'main' });
+      const printed = vi.mocked(console.log).mock.calls.flat().join('\n');
+      for (const line of [
+        'dd-core init',
+        'engine-core.cd.yml of underpostnet/engine-core on main',
+        'deploy_id=dd-core deploy_conf_id=engine-core deploy_operation=init',
+        'Dry run: nothing was dispatched.',
+      ])
+        expect(printed).to.include(line);
+      expect(github.writes()).to.deep.equal([]);
+    });
+
+    it('refuses an invalid request before any read of GitHub and any dispatch', async () => {
+      for (const [options, target, message] of [
+        [{}, '', 'ssh-deploy takes --deploy-id <id>'],
+        [{}, 'sync-engine-core', 'ssh-deploy takes no positional path ("sync-engine-core")'],
+        [{ deployId: 'dd-core', cd: true }, '', 'ssh-deploy dispatches the CD only: it takes no --cd'],
+        [{ deployId: 'dd-core', test: true }, '', '--engine-workflow'],
+        [{ deployId: 'dd-core', sync: true, init: true }, '', '--sync and --init'],
+        [{ deployId: 'engine-core', sync: true }, '', 'Unknown deployment "engine-core"'],
+        [{ deployId: 'dd-core' }, '', 'ssh-deploy of a deploy reconciles one verified deployment'],
+        [{ deployId: 'dd-core', force: true }, '', 'ssh-deploy takes no --force'],
+      ])
+        await expect(sshDeploy(options, target), message).rejects.toThrow(message);
+      expect(github.requests).to.deep.equal([]);
+      expect(harness.calls).to.deep.equal([]);
     });
   });
 });

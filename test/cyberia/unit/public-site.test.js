@@ -5,7 +5,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 vi.mock('../../../src/projects/cyberia/runtime/game-origins.js', () => ({
   gameOrigins: (deployId, environment) => ({
@@ -25,7 +25,7 @@ vi.mock('../../../src/projects/cyberia/content/content-artifact.js', async (impo
 const { PUBLIC_SITE_CLIENT, artifactProvenance, listedWorlds, ssrData, worldThumbnail } =
   await import('../../../src/projects/cyberia/instance/public-worlds.js');
 const { LISTED_STATUS } = await import('../../../src/client/components/cyberia/SharedDefaultsCyberia.js');
-const { ssrFactory } = await import('@underpost/pwa-builder/ssr');
+const { ssrFactory } = await import('@underpostnet/pwa-builder/ssr');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 
 const services = 'https://services.fixture.test';

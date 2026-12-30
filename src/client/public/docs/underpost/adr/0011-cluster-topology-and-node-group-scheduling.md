@@ -3,7 +3,8 @@
 ## Status
 
 Accepted. Profiles and their resolution are in [ADR 0010](0010-namespace-placement.md); the node roles
-of the fleet are in [ADR 0008](0008-workstation-and-management-plane-node-roles.md).
+of the fleet are in [ADR 0008](0008-workstation-and-management-plane-node-roles.md). Amended on
+2026-12-06: decisions 9 and 10 are withdrawn with the `run node-move` runner.
 
 ## Context
 
@@ -57,20 +58,22 @@ The private node registry already knows each machine: its host, its peer and its
    connection of its record: the management host of `conf.wireguard.json` and the SSH user of
    `conf.users.json`; a user other than root writes through `sudo`. `--ssh-key-path` replaces only the
    key of that connection, never its user or its host, and the deploy logs each replacement.
-9. **One storage planner for every move.** `src/server/runtime/storage-placement.js` reads where the data
-   of a controller lives: each host path volume of its pod template on the nodes its pods run on, and each
-   claim bound to a host path or local volume on the nodes of its node affinity, the claim of each
-   StatefulSet ordinal included. A node that does not hold that data refuses the move, and so does a
-   topology Underpost cannot read, a host path no live pod locates, and a StatefulSet whose ordinals share
-   a written volume of its pod template. A volume without a host path is attachable storage and moves.
-   Underpost moves no data between nodes.
-10. **`run node-move` keeps the scheduling it does not own.** It resolves the cluster through the target,
-    refuses a node that is not Ready, is cordoned, has a taint the pods do not tolerate, or that a
-    nodeSelector key or the required node affinity it does not set excludes, and asks the storage planner.
-    It sets its nodeSelector keys with a merge patch and records them in the
-    `underpost.net/node-placement` annotation; `--remove` removes only those keys, each after a test of its
-    value. It waits for the rollout and fails when a pod runs elsewhere or stays Pending. It moves
-    Deployments, StatefulSets, DaemonSets and the pod template of CronJobs, and refuses any other kind.
+9. **Withdrawn: one storage planner for every move.** The planner had one consumer, `run node-move`, which
+   used it to refuse a move that left data behind. With that runner removed, Underpost removed the
+   planner. `packages/underpost-cli/src/server/runtime/storage-placement.js` keeps `volumeRecord` only: the
+   capture of `namespace` reads from it the nodes that hold the data of each PersistentVolume. Decision 8
+   and the operational constraint below stay: Underpost moves no data between nodes.
+10. **Withdrawn: `run node-move`.** The runner set nodeSelector keys on live controllers and recorded them
+    only in an annotation of the cluster. `conf.cluster.json`, the resolver of decision 4 and every render
+    did not know that placement, so two sources of placement could disagree. An audit of 2026-12-06 found
+    no consumer: no script, workflow, runner selected by name, documentation example, test or workspace
+    package called it; only generated copies of the documentation named it. `namespace audit` reports a
+    pod that runs off its group (`node-mismatch`). The responsibility stays in two places:
+    - The node group of the profile places the pods. To move a workload, change its group in
+      `conf.cluster.json` and roll the workload out: the render of decision 5 moves its pods.
+    - A resource whose data lives on a node, or that changes namespace, moves through a migration of
+      [ADR 0012](0012-resource-migration-and-recreation.md), which recreates it on the nodes of its target
+      group.
 11. **Visibility.** `namespace nodes` lists each group with its records, Kubernetes nodes, peer
     connections and live node states. `namespace resolve <resource>` prints the profile, the group, the
     records, the nodes, what the latest capture observes and the migration. `namespace env` exports
@@ -98,7 +101,7 @@ The private node registry already knows each machine: its host, its peer and its
 - The dashboards group each node by the Kubernetes node its record names.
 - A live workload placed on nodes loses its hostname node selector and takes the node affinity.
 - `UNDERPOST_NODE_<CATEGORY>` is `UNDERPOST_NODES_<CATEGORY>`, separated by spaces.
-- The migration names the nodes of the data of each claim from the same planner records
+- The migration names the nodes of the data of each claim from the same volume records
   ([ADR 0012](0012-resource-migration-and-recreation.md)).
 - A single-node group is an availability boundary: the node, its host paths and the Underpost ingress on
   its host network fail together. No group is shared or highly available storage.
@@ -108,13 +111,13 @@ The private node registry already knows each machine: its host, its peer and its
 Before multi-node placement is ready for production, a disposable cluster with the production
 distribution, storage provisioner, Gateway controller, cert-manager, node labels, taints and reclaim
 policies runs: a workload group of two nodes, a datastore group of one node, a migration of one datastore,
-a pod rescheduled to its other node, a `node-move` of a local volume to another node (refused), and the
-refusals of decisions 7, 8 and 9. The tests read a fake cluster until then.
+a pod rescheduled to its other node, and the refusals of decisions 7 and 8. The tests read a fake cluster
+until then.
 
 ## Operational constraints
 
 - A workload whose data lives on a node, a host path or a local volume, moves to no node that does not
-  hold that data: `run node-move` refuses it, and Underpost moves no data between nodes.
+  hold that data: Underpost moves no data between nodes.
 
 ## Known limitations
 

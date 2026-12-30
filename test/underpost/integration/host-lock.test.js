@@ -7,13 +7,17 @@ import { spawn } from 'node:child_process';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { acquireHostLock, hostLockHolders, hostLockName } from '../../../src/server/runtime/host-lock.js';
+import {
+  acquireHostLock,
+  hostLockHolders,
+  hostLockName,
+} from '../../../packages/underpost-cli/src/server/runtime/host-lock.js';
 import {
   bootId,
   processGroupRuns,
   processStartTicks,
   processState,
-} from '../../../src/server/runtime/linux-resources.js';
+} from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
 import { alive } from '../../support/process.js';
 
 const engineRoot = process.cwd();
@@ -36,7 +40,7 @@ describe('host lock', () => {
       [
         '--input-type=module',
         '-e',
-        `const { acquireHostLock } = await import(${JSON.stringify(`${engineRoot}/src/server/runtime/host-lock.js`)});
+        `const { acquireHostLock } = await import(${JSON.stringify(`${engineRoot}/packages/underpost-cli/src/server/runtime/host-lock.js`)});
          const held = await acquireHostLock({ name: 'fixture', directory: ${JSON.stringify(directory)} });
          let group = 0;
          if (${workload}) {
@@ -195,7 +199,7 @@ describe('host lock', () => {
             [
               '--input-type=module',
               '-e',
-              `const { acquireHostLock } = await import(${JSON.stringify(`${engineRoot}/src/server/runtime/host-lock.js`)});
+              `const { acquireHostLock } = await import(${JSON.stringify(`${engineRoot}/packages/underpost-cli/src/server/runtime/host-lock.js`)});
                while (Date.now() < ${startAt}) {}
                const held = await acquireHostLock({ name: 'fixture', directory: ${JSON.stringify(directory)}, pollMs: 2 });
                const from = process.hrtime.bigint();

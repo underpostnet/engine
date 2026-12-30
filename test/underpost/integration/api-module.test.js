@@ -9,8 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { ApiModule as UserModule } from '../../../src/api/user/user.router.js';
-import { buildApiModule } from '../../../src/server/domain/api-module.js';
-import { authMiddlewareFactory, jwtSign } from '../../../src/server/security/auth.js';
+import { buildApiModule } from '../../../src/runtime/express/domain/api-module.js';
+import { authMiddlewareFactory, jwtSign } from '../../../src/runtime/express/security/auth.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 import { startTestApi } from '../../support/api-module.js';
 

@@ -13,19 +13,22 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import UnderpostCron, { cronJobYamlFactory, engineMirrorContentsFactory } from '../../../../src/server/ops/cron.js';
-import UnderpostSecret from '../../../../src/cli/secrets.js';
-import UnderpostHost from '../../../../src/cli/host.js';
+import UnderpostCron, { cronJobYamlFactory, engineMirrorContentsFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
+import UnderpostSecret from '../../../../packages/underpost-cli/src/cli/secrets.js';
+import UnderpostHost from '../../../../packages/underpost-cli/src/cli/host.js';
 import {
   CONFIG_OWNERSHIP,
   CONFIG_SCOPES,
   SCOPE_ENTITLEMENTS,
   classifyConfigKeys,
   configOwnershipFactory,
-  configRejectionFactory,
   scopeReceivesKey,
   scopeValuesFactory,
-} from '../../../../src/server/runtime/config-scope.js';
+  workloadEnvText,
+  workloadKeyClass,
+} from '../../../../packages/underpost-cli/src/server/runtime/config-scope.js';
+import dotenv from 'dotenv';
+import { configRejectionFactory } from '@underpostnet/runtime/config';
 
 // One representative credential per foreign scope, with the value a leak would expose.
 const FOREIGN_CREDENTIALS = {
@@ -318,5 +321,53 @@ describe('the host domain has one durable source per scope', () => {
     expect(() => UnderpostHost.API.writeScopes({ TOTALLY_NEW_CREDENTIAL: 'x' }, { dryRun: true })).to.throw(
       'belong to no scope',
     );
+  });
+});
+
+describe('the environment a workload pod receives', () => {
+  it('keeps the keys of the workload and the deployment location, never a host-only credential', () => {
+    for (const key of ['JWT_SECRET', 'DB_PASSWORD', 'CLOUDINARY_API_SECRET', 'SMTP_AUTH_PASS', 'DEFAULT_DEPLOY_ID'])
+      expect(workloadKeyClass(key), key).to.equal('kept');
+    for (const key of [
+      'GITHUB_TOKEN',
+      'GITHUB_USERNAME',
+      'NPM_TOKEN',
+      'DOCKER_HUB_ACCESS_TOKEN',
+      'MAAS_API_KEY',
+      'VULTR_API_KEY',
+      'DDNS_API_KEY',
+      'DEFAULT_SSH_PORT',
+      'UNDERPOST_EVENT_TOKEN',
+      'CERTBOT_LIVE_PATH',
+    ])
+      expect(workloadKeyClass(key), key).to.equal('dropped');
+  });
+
+  it('classifies a key no rule names only through the catalog, and never lets the catalog reclassify a host key', () => {
+    expect(workloadKeyClass('CYBERIA_SERVER_API_KEY')).to.equal('unclassified');
+    expect(workloadKeyClass('CYBERIA_SERVER_API_KEY', ['CYBERIA_SERVER_API_KEY'])).to.equal('kept');
+    expect(workloadKeyClass('GITHUB_TOKEN', ['GITHUB_TOKEN'])).to.equal('dropped');
+  });
+
+  it('rewrites an environment file without the dropped keys, and reads every value back unchanged', () => {
+    const source = [
+      '# comment',
+      'JWT_SECRET=value',
+      'DB_HOST="two words # not a comment"',
+      'DB_USER=\'it said "hi"\'',
+      'DB_PASSWORD="line one\nline two"',
+      'GITHUB_TOKEN=fixture-not-a-token',
+      'DEFAULT_SSH_PORT=22',
+      'FIXTURE_UNKNOWN=1',
+    ].join('\n');
+    const { text, kept, dropped, unclassified } = workloadEnvText(source);
+    expect(dropped).to.deep.equal(['GITHUB_TOKEN', 'DEFAULT_SSH_PORT']);
+    expect(kept).to.deep.equal(['JWT_SECRET', 'DB_HOST', 'DB_USER', 'DB_PASSWORD']);
+    expect(unclassified).to.deep.equal(['FIXTURE_UNKNOWN']);
+    const values = dotenv.parse(source);
+    const read = dotenv.parse(text);
+    for (const key of kept) expect(read[key], key).to.equal(values[key]);
+    expect(text).to.not.include('fixture-not-a-token');
+    expect(text).to.not.include('FIXTURE_UNKNOWN');
   });
 });

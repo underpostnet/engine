@@ -12,7 +12,7 @@ import {
   loadApiExtension,
   ownerHostOf,
   ownsApi,
-} from '../../../src/server/domain/consumed-api.js';
+} from '../../../src/runtime/express/domain/consumed-api.js';
 
 // A host mounts the APIs another domain owns and names that owner: the owner stays the source of truth.
 describe('consumed API declarations', () => {

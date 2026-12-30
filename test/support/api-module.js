@@ -1,15 +1,15 @@
 /**
  * @module test/support/api-module
- * @description Starts an API module through the runtime contract (`src/server/domain/api-module.js`):
+ * @description Starts an API module through the runtime contract (`src/runtime/express/domain/api-module.js`):
  * the context the runtime builds, the services the module declares, its start, then its router.
  * A suite replaces a service with `services`, or the token check of the auth service with
  * `authenticate`; the role checks after it stay the real ones.
  */
 
 import { DataBaseProviderService } from '../../src/db/database-provider.js';
-import { apiAssetService } from '../../src/server/domain/api-assets.js';
-import { apiContextFactory, apiModuleDefects, startApiModule } from '../../src/server/domain/api-module.js';
-import { authServiceFactory } from '../../src/server/security/auth.js';
+import { apiAssetService } from '../../src/runtime/express/domain/api-assets.js';
+import { apiContextFactory, apiModuleDefects, startApiModule } from '../../src/runtime/express/domain/api-module.js';
+import { authServiceFactory } from '../../src/runtime/express/security/auth.js';
 
 /** A mailer that records each message and delivers none; `failing` makes each delivery fail. */
 export const recordingMailer = () => {

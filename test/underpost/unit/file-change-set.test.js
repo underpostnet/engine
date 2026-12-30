@@ -4,14 +4,14 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
-import { withExecutionProfile } from '../../../src/server/build/execution.js';
-import { storageRootsFactory } from '@underpost/runtime/storage';
+import { withExecutionProfile } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import {
   applyChangeSet,
   fileChange,
   jsonFileChange,
   recoverChangeSets,
-} from '../../../src/server/storage/file-change-set.js';
+} from '../../../packages/underpost-cli/src/server/storage/file-change-set.js';
 
 describe('file change set', () => {
   const cwd = process.cwd();

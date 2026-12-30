@@ -1,7 +1,7 @@
 import { getId, isValidDate, newInstance } from './CommonJs.js';
-import { LoadingAnimation } from '../core/LoadingAnimation.js';
-import { Validator } from '../core/Validator.js';
-import { Input } from '../core/Input.js';
+import { LoadingAnimation } from './LoadingAnimation.js';
+import { Validator } from './Validator.js';
+import { Input } from './Input.js';
 import { darkTheme, ThemeEvents, subThemeManager, lightenHex, darkenHex } from './Css.js';
 import { append, copyData, escapeHtml, getDataFromInputFile, htmls, s, sa } from './VanillaJs.js';
 import { BtnIcon } from './BtnIcon.js';

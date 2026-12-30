@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import {
   UNDERPOST_GATEWAY,
   assertStaticAssets,
@@ -18,7 +18,7 @@ import {
   writeHostInstanceRegistry,
   writeHostServerConf,
   writeStaticAsset,
-} from '../../../../src/server/network/underpost-gateway.js';
+} from '../../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const HOST_ROOT = '/underpost/gateway';
@@ -393,7 +393,7 @@ describe('gateway static assets', () => {
           checks: [CHECK],
           options: { gatewayApi: true },
           label: 'deploy',
-          gatewayStatusRunner: async () => ({ programmed: false, servesHttps: false }),
+          inspect: async () => ({ programmed: false, servesHttps: false }),
         }),
       ).rejects.toThrow('not operational before application deployment');
     });
@@ -405,7 +405,7 @@ describe('gateway static assets', () => {
           checks: [CHECK],
           options: { gatewayApi: true, dev: true },
           label: 'deploy',
-          gatewayStatusRunner: async () => ({ programmed: true, servesHttps: false }),
+          inspect: async () => ({ programmed: true, servesHttps: false }),
         }),
       ).rejects.toThrow('not operational');
     });
@@ -420,7 +420,7 @@ describe('gateway static assets', () => {
         checks: [CHECK],
         options: { gatewayApi: true },
         label: 'deploy',
-        gatewayStatusRunner: async () => ({ programmed: true, servesHttps: true }),
+        inspect: async () => ({ programmed: true, servesHttps: true }),
       });
       expect(result).to.include({ passed: true, status: '502', bodyMatchesConfiguredAsset: true, attempts: 1 });
     });
@@ -433,7 +433,7 @@ describe('gateway static assets', () => {
         checks: [CHECK],
         options: { gatewayApi: true, dev: true },
         label: 'deploy',
-        gatewayStatusRunner: async () => ({ programmed: true, servesHttps: true }),
+        inspect: async () => ({ programmed: true, servesHttps: true }),
       });
       expect(result.passed).to.equal(true);
       expect(harness.ran(`--resolve ${CHECK.host}:443:127.0.0.1`)).to.equal(true);
@@ -449,7 +449,7 @@ describe('gateway static assets', () => {
           checks: [{ ...CHECK, host: 'app.fixture.test' }],
           options: { gatewayApi: true },
           label: 'deploy',
-          gatewayStatusRunner: async () => ({ programmed: true, servesHttps: true }),
+          inspect: async () => ({ programmed: true, servesHttps: true }),
         }),
       ).rejects.toThrow('fallback probes failed');
     }, 90000);

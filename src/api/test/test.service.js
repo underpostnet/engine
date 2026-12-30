@@ -1,5 +1,5 @@
 import validator from 'validator';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { TestModel } from './test.model.js';
 import { getYouTubeID, validatePassword } from '../../client/components/core/CommonJs.js';
 

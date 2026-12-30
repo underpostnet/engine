@@ -4,7 +4,7 @@
  * inside its owner's directory, refuses a runtime of another product, and checks the runtime contract: a default export
  * with `createApp(context)`, and an optional `service` with `start()`. Every path resolves from an explicit
  * application root.
- * @module @underpost/runtime/launcher
+ * @module @underpostnet/runtime/launcher
  */
 
 import fs from 'fs-extra';
@@ -142,7 +142,6 @@ const buildRuntime = async ({ root } = {}) => {
         valkey,
         apiBaseHost,
         apiBaseProxyPath,
-        useLocalSsl,
         grpc,
       } = confServer[host][path];
 
@@ -186,8 +185,7 @@ const buildRuntime = async ({ root } = {}) => {
             publicRoutes,
             origins,
             directory,
-            useLocalSsl,
-            ws,
+                ws,
             mailer,
             db,
             redirect,

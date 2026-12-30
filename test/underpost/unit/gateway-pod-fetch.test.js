@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import { gatewayPodFetch, parseRawHttpResponse } from '../../../src/server/network/underpost-gateway.js';
+import { gatewayPodFetch, parseRawHttpResponse } from '../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
 
 describe('gateway pod fetch', () => {
   let commands;
@@ -65,7 +65,7 @@ describe('gateway fetch', () => {
   };
 
   it('asks the gateway Service from this host with curl, keeping the error body', async () => {
-    const { gatewayFetch } = await import('../../../src/server/network/underpost-gateway.js');
+    const { gatewayFetch } = await import('../../../packages/underpost-cli/src/server/network/underpost-gateway.js');
     const commands = mock((command) => {
       if (command.includes('kubectl get svc underpost-gateway-service')) return '10.96.151.82\n';
       if (command.startsWith('curl ')) return 'HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\n\r\n<h1>maintenance</h1>\n';
@@ -80,7 +80,7 @@ describe('gateway fetch', () => {
   });
 
   it('falls back to the pod when the Service cannot be reached from here', async () => {
-    const { gatewayFetch } = await import('../../../src/server/network/underpost-gateway.js');
+    const { gatewayFetch } = await import('../../../packages/underpost-cli/src/server/network/underpost-gateway.js');
     mock((command) => {
       if (command.includes('kubectl get svc underpost-gateway-service')) return '10.96.151.82\n';
       if (command.includes('| nc ')) return 'HTTP/1.1 503 Service Unavailable\r\n\r\nbody';

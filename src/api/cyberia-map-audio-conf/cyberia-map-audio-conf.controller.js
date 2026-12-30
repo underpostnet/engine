@@ -3,7 +3,7 @@ import {
   controllerHandler,
   sendSuccess,
   setCrossOriginHeaders,
-} from '../../server/network/middlewares.js';
+} from '../../runtime/express/network/middlewares.js';
 import { CyberiaMapAudioConfService } from './cyberia-map-audio-conf.service.js';
 
 const context = (options) => ({ host: options.host || 'default', path: options.path || '/' });

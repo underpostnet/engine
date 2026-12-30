@@ -20,9 +20,9 @@ import {
   coverageUnavailablePage,
   deployCoverageReports,
   resolveCoverageReportPath,
-} from '../../../src/server/build/coverage.js';
-import { EXECUTION_PROFILE_ENV_KEY } from '../../../src/server/build/execution.js';
-import { isTestRuntime, runtimeStatusWritable } from '@underpost/runtime/status';
+} from '../../../packages/underpost-cli/src/server/build/coverage.js';
+import { EXECUTION_PROFILE_ENV_KEY } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import { isTestRuntime, runtimeStatusWritable } from '@underpostnet/runtime/status';
 
 describe('coverage report declaration', () => {
   it('reads each declared report with its label defaulting to the id', () => {

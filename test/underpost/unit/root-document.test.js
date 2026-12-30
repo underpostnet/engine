@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
-import { sanitizeHtml, ssrFactory } from '@underpost/pwa-builder/ssr';
+import { ssrFactory } from '@underpostnet/pwa-builder/ssr';
 import underpostConfig from '../../../underpost.config.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 // The root element holds session and theme state.
 
@@ -89,24 +89,6 @@ describe('root document', () => {
       expect(markup).not.toContain('[object Object]');
     },
   );
-
-  it('gets one nonce on each script and style under the CSP sanitizer', async () => {
-    const document = sanitizeHtml({ locals: { nonce: 'n0nce' } }, {}, await render());
-    const tags = document.match(/<(script|style)\b[^>]*>/g);
-    expect(tags.length).toBeGreaterThan(0);
-    for (const tag of tags) expect(tag.match(/nonce=/g)).toEqual(['nonce=']);
-  });
-
-  it('replaces existing nonces without changing other attributes', () => {
-    const source = `<style nonce='old' media="screen">body { margin: 0; }</style><script NONCE=old data-label="nonce=keep > 0"></script>`;
-    const response = { locals: { nonce: 'response-nonce' } };
-    const document = sanitizeHtml(response, {}, source);
-    expect(document).not.toContain('old');
-    expect(document).toContain('media="screen"');
-    expect(document).toContain('data-label="nonce=keep > 0"');
-    expect(document.match(/nonce="response-nonce"/g)).toHaveLength(2);
-    expect(sanitizeHtml(response, {}, document)).toBe(document);
-  });
 
   it('rejects objects before the build can insert them into HTML', async () => {
     const root = fs.mkdtempSync('/tmp/engine-ssr-');

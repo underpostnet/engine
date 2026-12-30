@@ -5,9 +5,9 @@ import { PublicRoutes } from '../../../src/client/components/core/CommonJs.js';
 import {
   PUBLIC_ROUTE_RENDERER_NAMES,
   publicRouteErrorsOf,
-  publicRouteRenderersFactory,
   servablePublicRoutesOf,
-} from '../../../src/server/network/public-route-renderers.js';
+} from '../../../src/runtime/express/network/public-routes.js';
+import { publicRouteRenderersFactory } from '../../../src/runtime/express/network/public-route-renderers.js';
 
 const owner = { host: 'site.test', path: '/', apis: ['document', 'user'], db: { name: 'site' } };
 

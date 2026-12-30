@@ -1,12 +1,19 @@
 'use strict';
 
 import { expect } from 'chai';
+import { vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { contentDigest, storageRootsFactory, storageScopeFactory, writeStorageFile } from '@underpost/runtime/storage';
-import { containerStateLocation } from '@underpost/runtime/state';
+import {
+  contentDigest,
+  ensureStorageDirectory,
+  storageRootsFactory,
+  storageScopeFactory,
+  writeStorageFile,
+} from '@underpostnet/runtime/storage';
+import { containerStateLocation } from '@underpostnet/runtime/state';
 
 const STATE_MODULE = new URL('../src/state.js', import.meta.url).href;
 
@@ -57,6 +64,21 @@ describe('storage roots', () => {
     expect(storageRootsFactory().stateRoot).to.equal(nodePath.join(home, '.local/state/underpost'));
     Object.assign(process.env, { SUDO_USER: 'no-such-user-underpost', SUDO_UID: '64999' });
     expect(() => storageScopeFactory()).to.throw(/home of SUDO_USER no-such-user-underpost is unknown/);
+  });
+
+  it('accepts a directory that another process creates first', () => {
+    const directory = nodePath.join(scratch, 'raced/inner');
+    const mkdir = fs.mkdirSync;
+    const spy = vi.spyOn(fs, 'mkdirSync').mockImplementation((path, options) => {
+      mkdir(path, options);
+      throw Object.assign(new Error(`EEXIST: ${path}`), { code: 'EEXIST' });
+    });
+    try {
+      expect(ensureStorageDirectory(directory)).to.equal(directory);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.statSync(directory).isDirectory()).to.equal(true);
   });
 
   it('writes a storage file owner-only, through a new owner-only directory', () => {

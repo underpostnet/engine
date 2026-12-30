@@ -4,11 +4,10 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import fs from 'fs-extra';
 import mongoose from 'mongoose';
-import Underpost from '../../../src/index.js';
+import { execFileSync } from 'node:child_process';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
-import { shellSpawn } from '../../../src/server/runtime/process.js';
-import { objectStore } from '../../../src/server/storage/object-store.js';
-import { listBackups } from '../../../src/server/storage/backup.js';
+import { objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
+import { listBackups } from '../../../packages/underpost-runtime/src/backup.js';
 import { CONTENT_PARTITION } from '../../../src/projects/cyberia/content/content-release.js';
 import {
   BASELINE_PROFILE,
@@ -24,7 +23,7 @@ import { findBinary } from '../../support/binary.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 
 // Needs `mongod` (`UNDERPOST_MONGOD_BIN`) and `mongodump` (`UNDERPOST_MONGODUMP_BIN`, or on PATH).
-// The client pod is this process: the dump runs the real tool against the source replica set.
+// The MongoDB reads of `underpost db` are this process: the dump runs the real tool against the source replica set.
 const mongodumpBinary = findBinary('mongodump', 'UNDERPOST_MONGODUMP_BIN');
 const { ObjectId } = mongoose.Types;
 const CONTENT_APIS = ['cyberia-map', 'cyberia-instance', 'cyberia-audio', 'atlas-sprite-sheet', 'object-layer'];
@@ -93,20 +92,8 @@ describe.skipIf(!mongodBinary || !mongodumpBinary)('a production content baselin
       connection: DataBaseProviderService.getConnection(host),
     };
 
-    // The client pod is this process; the tools read the source replica set directly.
-    const tools = nodePath.dirname(mongodumpBinary);
-    Underpost.db.openMongoClient = async () => ({
-      pod: { name: 'local', namespace: 'default', remove() {} },
-      hosts: [source.host],
-      image: 'local',
-      principal: () => null,
-    });
-    Underpost.kubectl.execStream = ({ command }) =>
-      shellSpawn(command, { disableLog: true, env: { ...process.env, PATH: `${tools}:${process.env.PATH}` } });
-    Underpost.db.mongoReplicaSetId = () => '';
-    Underpost.db.mongoDbHash = ({ database }) => database;
     const rs = await client.db('admin').command({ replSetGetConfig: 1 });
-    Underpost.db.mongoReplicaSetId = () => rs.config.settings.replicaSetId.toHexString();
+    replicaSetId = rs.config.settings.replicaSetId.toHexString();
   }, 120000);
 
   afterAll(async () => {
@@ -118,14 +105,38 @@ describe.skipIf(!mongodBinary || !mongodumpBinary)('a production content baselin
     await fs.remove(scratch);
   });
 
+  let replicaSetId = '';
+  let dbHash = (database) => database;
+  const mongoReads = () => ({
+    snapshot: (database, outPath) => {
+      const archive = nodePath.join(outPath, `${database}.mongodump.gz`);
+      execFileSync(mongodumpBinary, [
+        `--uri=${source.uri}`,
+        `--db=${database}`,
+        `--archive=${archive}`,
+        '--gzip',
+        '--quiet',
+      ]);
+      return {
+        database,
+        replicaSetId,
+        members: [source.host],
+        clientImage: 'local',
+        dbHash: dbHash(database),
+        archive,
+      };
+    },
+    dbHash: (database) => dbHash(database),
+  });
+
   const capture = (extra = {}) =>
     captureContentBaseline({
       deployId: 'dd-test',
       namespace: 'default',
       context,
-      entry: { user: '', password: '' },
       apis: CONTENT_APIS,
       store,
+      mongoReads,
       ...extra,
     });
 
@@ -152,12 +163,12 @@ describe.skipIf(!mongodBinary || !mongodumpBinary)('a production content baselin
 
   it('captures again when content changes in the window, and records the attempt that saw it', async () => {
     let calls = 0;
-    Underpost.db.mongoDbHash = () => (++calls === 2 ? 'changed' : 'stable');
+    dbHash = () => (++calls === 2 ? 'changed' : 'stable');
     try {
       const manifest = await capture({ attempts: 2 });
       expect(manifest.meta.consistency).toMatchObject({ before: 'stable', after: 'stable' });
     } finally {
-      Underpost.db.mongoDbHash = ({ database }) => database;
+      dbHash = (database) => database;
     }
     const statuses = (await listBackups({ store, deployId: 'dd-test', profile: BASELINE_PROFILE })).map(
       ({ status }) => status,

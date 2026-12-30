@@ -1,5 +1,5 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 
 class CyberiaSocialProfileService {
   static get = async (req, res, options) => {

@@ -5,6 +5,11 @@ import fs from 'fs-extra';
 import { load } from 'js-yaml';
 import { globSync } from 'node:fs';
 import { unslicedTree } from '../../support/tree.js';
+import {
+  DEPLOY_OPERATIONS,
+  deploymentTargetOf,
+  workflowDeployIds,
+} from '../../../packages/underpost-cli/src/server/release/deployment-target.js';
 
 const workflows = globSync('.github/workflows/*.yml').map((file) => ({
   file,
@@ -21,6 +26,21 @@ const stepIndex = (job, pattern) => job.steps.findIndex((step) => pattern.test(s
 const writes = (permissions) =>
   typeof permissions === 'string' ? permissions.includes('write') : Object.values(permissions ?? {}).includes('write');
 
+/**
+ * The deployments the CD workflows of this checkout take, each one with the declaration of its catalog. The catalog
+ * names the workflow: a file that takes a deployment of another workflow fails here.
+ */
+const deploymentTargets = async () => {
+  const targets = [];
+  for (const { name, source } of workflows.filter((entry) => entry.name.endsWith('.cd.yml')))
+    for (const deployId of workflowDeployIds(source)) {
+      const target = await deploymentTargetOf(deployId);
+      expect(target.cdWorkflow, `${name} takes ${deployId}`).to.equal(name);
+      targets.push({ ...target, workflow: name });
+    }
+  return targets;
+};
+
 describe('the publication pipeline', () => {
   const npmpkg = workflow('npmpkg.ci.yml');
   const publish = npmpkg.document.jobs['pwa-microservices-template'];
@@ -31,9 +51,15 @@ describe('the publication pipeline', () => {
     expect(npmpkg.document.on.push.branches).to.deep.equal(['master']);
     expect(Object.keys(npmpkg.document.on.workflow_dispatch.inputs)).to.deep.equal([
       'change_summary',
+      'deploy_id',
       'deploy_conf_id',
-      'deploy_type',
+      'deploy_operation',
     ]);
+    expect(npmpkg.document.on.workflow_dispatch.inputs.deploy_operation).to.deep.include({
+      type: 'choice',
+      default: 'deploy',
+      options: Object.keys(DEPLOY_OPERATIONS),
+    });
   });
 
   it('publishes a push that a merged pull request brought, whatever its commit message says', () => {
@@ -76,11 +102,36 @@ describe('the publication pipeline', () => {
     const [validate] = publish.steps;
     expect(validate.name).to.equal('Validate the dispatch inputs');
     expect(validate.env).to.deep.equal({
+      DEPLOY_ID: '${{ github.event.inputs.deploy_id }}',
       DEPLOY_CONF_ID: '${{ github.event.inputs.deploy_conf_id }}',
-      DEPLOY_TYPE: '${{ github.event.inputs.deploy_type }}',
+      DEPLOY_OPERATION: '${{ github.event.inputs.deploy_operation }}',
     });
-    expect(validate.run).to.include('^engine-[a-z0-9]+(-[a-z0-9]+)*$');
-    expect(validate.run).to.include("'' | sync-and-deploy | init) ;;");
+    expect(validate.run).to.include('case "$DEPLOY_ID:$DEPLOY_CONF_ID" in');
+    expect(validate.run).to.include("'' | deploy | sync-and-deploy | init) ;;");
+    expect(validate.run.match(/exit 1/g)).to.have.length(2);
+  });
+
+  it('gives the CD request to the engine CI of the configuration only, unchanged', () => {
+    const dispatch = publish.steps.find(({ run }) =>
+      /github dispatch underpostnet\/engine "\$\{ENGINE\}\.ci\.yml"/.test(run),
+    );
+    expect(dispatch.env).to.deep.include({
+      DEPLOY_ID: '${{ github.event.inputs.deploy_id }}',
+      DEPLOY_CONF_ID: '${{ github.event.inputs.deploy_conf_id }}',
+      DEPLOY_OPERATION: '${{ github.event.inputs.deploy_operation }}',
+    });
+    expect(dispatch.run).to.include('TARGET=""\n');
+    expect(dispatch.run).to.match(/if \[ "\$ENGINE" = "\$DEPLOY_CONF_ID" \]; then\s+TARGET="\$DEPLOY_ID"\s+fi/);
+    expect(dispatch.run).to.include('--input deploy_id="$TARGET" --input deploy_operation="$DEPLOY_OPERATION"');
+  });
+
+  inEngine('accepts in the root pipeline the targets the CD workflows take, and no other', async () => {
+    const [, pattern] = publish.steps[0].run.match(/case "\$DEPLOY_ID:\$DEPLOY_CONF_ID" in\s+([^)]+)\) ;;/);
+    const accepted = pattern.split('|').map((pair) => pair.trim());
+    expect(accepted).to.deep.equal([
+      "':'",
+      ...(await deploymentTargets()).map(({ deployId, deployConfId }) => `${deployId}:${deployConfId}`),
+    ]);
   });
 
   it('writes a multi-line value to GITHUB_ENV under a random delimiter only', () => {
@@ -91,7 +142,8 @@ describe('the publication pipeline', () => {
             expect(delimiter, `${file}#${id}`).to.match(/^\$\w+$/);
   });
 
-  inEngine('keeps every downstream engine CI and CD, and the release CD, on an explicit dispatch', () => {
+  inEngine('keeps every downstream engine CI and CD, and the release CD, on an explicit dispatch', async () => {
+    const targets = await deploymentTargets();
     const downstream = workflows.filter(({ name }) =>
       /^(engine-[\w-]+\.c[id]|cyberia-[\w-]+\.cd|release\.cd)\.yml$/.test(name),
     );
@@ -104,18 +156,62 @@ describe('the publication pipeline', () => {
     for (const name of ['engine-core', 'engine-cyberia', 'engine-lampp', 'engine-prototype', 'engine-test']) {
       const { document } = workflow(`${name}.ci.yml`);
       expect(Object.keys(document.on.workflow_dispatch.inputs), name).to.deep.equal([
-        'sync',
         'change_summary',
-        'deploy_type',
+        'deploy_id',
+        'deploy_operation',
       ]);
-      const run = Object.values(document.jobs)[0]
-        .steps.map((step) => step.run ?? '')
-        .join('\n');
-      expect(run, name).to.include(`if [ "$SHOULD_CD" = "true" ]; then`);
-      expect(run.indexOf(`bin github dispatch underpostnet/engine ${name}.cd.yml`), name).to.be.greaterThan(
-        run.indexOf('bin push .'),
+      // No CD is the default: only a dispatch that names the deployment requests one.
+      expect(document.on.workflow_dispatch.inputs.deploy_id.default, name).to.equal('');
+      const [job] = Object.values(document.jobs);
+      const [target] = targets.filter(({ deployConfId }) => deployConfId === name);
+      expect(job.steps[0].name, name).to.equal('Validate the dispatch inputs');
+      expect(job.steps[0].run, name).to.include(`[ "$DEPLOY_ID" != "${target.deployId}" ]`);
+      const run = job.steps.map((step) => step.run ?? '').join('\n');
+      expect(run, name).to.include(`if [ -n "$DEPLOY_ID" ]; then`);
+      const dispatch = run.indexOf(`bin github dispatch underpostnet/engine ${name}.cd.yml`);
+      expect(dispatch, name).to.be.greaterThan(run.indexOf('bin push .'));
+      expect(run.slice(dispatch).replace(/\s*\\\n\s*/g, ' '), name).to.include(
+        `--input deploy_id="$DEPLOY_ID" --input deploy_conf_id=${name} --input deploy_operation="$DEPLOY_OPERATION"`,
       );
     }
+  });
+
+  inEngine('routes each operation of an engine CD to its own job, behind the target validation', async () => {
+    const targets = await deploymentTargets();
+    expect(targets.map(({ deployId, deployConfId }) => `${deployId}:${deployConfId}`)).to.deep.equal([
+      'dd-core:engine-core',
+      'dd-cyberia:engine-cyberia',
+      'dd-lampp:engine-lampp',
+      'dd-prototype:engine-prototype',
+      'dd-test:engine-test',
+    ]);
+    for (const { deployId, deployConfId, workflow: name, operations } of targets) {
+      const { document } = workflow(name);
+      const { inputs } = document.on.workflow_dispatch;
+      for (const input of ['deploy_id', 'deploy_conf_id', 'deploy_operation'])
+        expect(inputs[input], `${name} ${input}`).to.deep.include({ required: true, type: 'choice' });
+      expect(operations, name).to.deep.equal(Object.keys(DEPLOY_OPERATIONS));
+      const { target, ...jobs } = document.jobs;
+      const [validate] = target.steps;
+      expect(target.steps, name).to.have.length(1);
+      expect(validate.run, name).to.include(
+        `[ "$DEPLOY_ID" != "${deployId}" ] || [ "$DEPLOY_CONF_ID" != "${deployConfId}" ]`,
+      );
+      expect(validate.run, name).to.include('deploy | sync-and-deploy | init) ;;');
+      expect(Object.keys(jobs), name).to.deep.equal(operations);
+      for (const operation of operations) {
+        expect(jobs[operation].needs, `${name}#${operation}`).to.equal('target');
+        expect(jobs[operation].if, `${name}#${operation}`).to.include(
+          `github.event.inputs.deploy_operation == '${operation}'`,
+        );
+      }
+    }
+  });
+
+  inEngine('selects no engine operation from a job, sync or deploy_type input', () => {
+    for (const { file, name, source } of workflows)
+      if (/^(engine-[\w-]+\.c[id]|npmpkg\.ci)\.yml$/.test(name))
+        expect(source, file).to.not.match(/inputs\.(job|sync|deploy_type)\b|--input (job|sync|deploy_type)=/);
   });
 
   inEngine('generates the engine-core and engine-lampp workflows from those of engine-test', () => {
@@ -224,5 +320,82 @@ describe('workflow security', () => {
       .flatMap((entry) => jobsOf(entry).map(([id, job]) => ({ id: `${entry.name}#${id}`, job })))
       .filter(({ job }) => runsInTheEngine(job) && stepIndex(job, /\bbin test\b/) >= 0);
     expect(suites.map(({ id }) => id)).to.deep.equal(['coverall.ci.yml#test']);
+  });
+});
+
+describe('the deployment workflows and their host scripts', () => {
+  const SCRIPTS = { deploy: 'deploy', 'sync-and-deploy': 'sync-deploy', init: 'init' };
+  const instanceCds = ['cyberia-client.cd.yml', 'cyberia-server.cd.yml'];
+  /** The script an operation of a deployment runs: the one its product owns, else the generic one. */
+  const scriptOf = (deployId, operation) => {
+    const own = `deploy/${deployId}/${SCRIPTS[operation]}.sh`;
+    return fs.existsSync(own) ? own : `deploy/lib/generic/${SCRIPTS[operation]}.sh`;
+  };
+
+  inEngine(
+    'runs each operation of a target in its own job, through the entry point or the script of its product',
+    async () => {
+      const targets = await deploymentTargets();
+      expect(targets.length).to.be.greaterThan(0);
+      for (const { deployId, workflow: name, operations, generic } of targets) {
+        const { document } = workflow(name);
+        expect(operations, name).to.deep.equal(Object.keys(DEPLOY_OPERATIONS));
+        for (const operation of operations) {
+          const job = document.jobs[operation];
+          expect(job?.if, `${name} ${operation}`).to.equal(`github.event.inputs.deploy_operation == '${operation}'`);
+          const steps = JSON.stringify(job.steps);
+          const entry = `bash /home/dd/engine/deploy/target.sh ${deployId} ${SCRIPTS[operation]}`;
+          const own = `bash /home/dd/engine/deploy/${deployId}/${SCRIPTS[operation]}.sh`;
+          // A generic workflow names no script of a deployment; a product workflow can name the one it owns.
+          if (generic) expect(steps, `${name} ${operation}`).to.include(entry);
+          else expect(steps.includes(entry) || steps.includes(own), `${name} ${operation}`).to.equal(true);
+          if (steps.includes(own))
+            expect(fs.existsSync(`deploy/${deployId}/${SCRIPTS[operation]}.sh`), own).to.equal(true);
+          expect(fs.existsSync(scriptOf(deployId, operation)), `${deployId} ${operation}`).to.equal(true);
+        }
+      }
+    },
+  );
+
+  inEngine('checks the state of the target before each host script changes it', async () => {
+    for (const { deployId } of await deploymentTargets()) {
+      const read = (operation) => fs.readFileSync(scriptOf(deployId, operation), 'utf8');
+      expect(read('sync-and-deploy'), deployId).to.match(/^\s+require_deploy_state --sync$/m);
+      expect(read('init'), deployId).to.match(/^\s+require_deploy_state --init$/m);
+      // The deploy runner reads the state of its target itself, and reconciles the one deployment the dispatch names.
+      expect(read('deploy'), deployId).to.include(
+        'node bin run deploy --deployment $DEPLOYMENT_ID --deploy-id $DEPLOY_ID --env $DEPLOY_ENV',
+      );
+      expect(read('deploy'), deployId).not.to.include('prepare_host');
+    }
+    expect(fs.readFileSync('deploy/lib/host.sh', 'utf8')).to.include(
+      'node bin run deploy-state --deploy-id $DEPLOY_ID --env ${DEPLOY_ENV:-production}${1:+ $1}',
+    );
+  });
+
+  inEngine('keeps the instance CDs out of the deployment targets: ssh-deploy never dispatches them', async () => {
+    const declared = new Set((await deploymentTargets()).map(({ workflow: name }) => name));
+    for (const name of instanceCds) {
+      expect(workflow(name), name).to.not.equal(undefined);
+      expect(declared.has(name), name).to.equal(false);
+      expect(workflow(name).document.on.workflow_dispatch.inputs, name).to.not.have.property('deploy_id');
+    }
+  });
+
+  inEngine('sets no pod count by default: an unset count keeps the count of the colour that serves', () => {
+    const counted = workflows.filter(({ document }) => document.on?.workflow_dispatch?.inputs?.replicas);
+    expect(counted.map(({ name }) => name).sort()).to.deep.equal([
+      'cyberia-client.cd.yml',
+      'cyberia-server.cd.yml',
+      'engine-cyberia.cd.yml',
+    ]);
+    for (const { name, source, document } of counted) {
+      const input = document.on.workflow_dispatch.inputs.replicas;
+      expect(input.default, name).to.equal('live');
+      expect(input.options[0], name).to.equal('live');
+      expect(source, name).to.include(
+        "export REPLICAS=${{ github.event.inputs.replicas != 'live' && github.event.inputs.replicas || '' }}",
+      );
+    }
   });
 });

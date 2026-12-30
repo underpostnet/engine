@@ -49,13 +49,27 @@ nvm use 24.15.0
 npm install -g underpost
 ```
 
+The global `underpost` is the operator CLI: it creates projects and runs hosts, clusters and deployments. It does
+not build an application. Each application declares its own PWA Builder (`@underpostnet/pwa-builder`) and runtime
+(`@underpostnet/runtime`) in its manifest, at the versions of its lockfile.
+
 ### 5. Create a new project
 
 ```bash
-underpost new app-name
+underpost new app-name --template ./application-template-1.0.0.tar.gz
+cd app-name
+underpost install
+npm exec -- pwa-builder build dd-default
+npm start
 ```
 
-The server starts at `http://localhost:4001` after bootstrap.
+The template is a versioned archive with a digest. `underpost new` checks the digest in the manifest beside the
+archive (`<archive>.json`), or the `--template-digest` of an archive URL, and writes the template into an empty
+directory with `underpost.template.json`. `underpost install` runs `npm ci` against the lockfile of the application.
+`underpost package --application-template <dir>` writes the archive and its manifest from a workspace.
+
+Run `npm exec -- pwa-builder` only after `underpost install`: it runs the Builder of the lockfile and downloads
+nothing. Do not use `npx pwa-builder` before the install: npx can download a package that the lockfile does not name.
 
 #### Run a command from any directory
 

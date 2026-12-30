@@ -15,8 +15,8 @@
  * @module src/api/ipfs/ipfs.client.js
  * @namespace IpfsClient
  */
-import { loggerFactory } from '@underpost/runtime/logging';
-import Underpost from '../../index.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { isOciRuntime } from '@underpostnet/runtime/status';
 const logger = loggerFactory(import.meta);
 const DEFAULT_IPFS_HTTP_TIMEOUT_MS = Number(process.env.IPFS_HTTP_TIMEOUT_MS || 10000);
 /** The most bytes one gateway read accepts unless the caller names a limit. */
@@ -110,11 +110,12 @@ const isMissingMfsPath = ({ status, body }) => status === 500 && /file does not 
 // ─────────────────────────────────────────────────────────
 //  URL helpers
 // ─────────────────────────────────────────────────────────
-/** The IPFS Cluster host of this process: loopback in development outside a container, else its Service. */
-const ipfsHost = () =>
-  process.env.NODE_ENV === 'development' && !Underpost.state.isInsideContainer()
-    ? 'localhost'
-    : Underpost.namespace.serviceHost({ resource: 'ipfs' });
+/**
+ * The IPFS Cluster host of this process when its endpoint keys are unset: loopback in development outside a container,
+ * else the Service in this namespace. In a container, Core sets `IPFS_API_URL`, `IPFS_CLUSTER_API_URL` and
+ * `IPFS_GATEWAY_URL` to the Service where the resource runs.
+ */
+const ipfsHost = () => (process.env.NODE_ENV === 'development' && !isOciRuntime() ? 'localhost' : 'ipfs-cluster');
 
 /**
  * Base URL of the Kubo RPC API (port 5001).

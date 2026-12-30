@@ -6,7 +6,7 @@ import {
   auditRuntimeDependencies,
   importPackageNameFactory,
   runtimeImportGraphFactory,
-} from '../../../src/server/build/package.js';
+} from '../../../packages/underpost-cli/src/server/build/package.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // The audit bundles the whole engine, so its time is the host's as much as the graph's.
@@ -37,7 +37,7 @@ describe('runtime dependency audit', () => {
       dependencies: { express: '^5.0.0', 'fs-extra': '^11.0.0' },
       devDependencies: { vitest: '5.0.0', bumpp: '^12.0.0' },
     });
-    fs.outputFileSync(path.join(root, 'bin/index.js'), "import '../src/cli.js';\n");
+    fs.outputFileSync(path.join(root, 'packages/underpost-cli/bin/index.js'), "import '../../../src/cli.js';\n");
     fs.outputFileSync(
       path.join(root, 'src/cli.js'),
       [
@@ -88,7 +88,7 @@ describe('runtime dependency audit', () => {
     try {
       const graph = await runtimeImportGraphFactory({ root });
       expect(graph.files).to.deep.equal([
-        'bin/index.js',
+        'packages/underpost-cli/bin/index.js',
         'src/api/user/user.router.js',
         'src/cli.js',
         'src/lib/index.js',
@@ -138,8 +138,8 @@ describe('runtime dependency audit', () => {
 
       expect(audit.misplaced).to.deep.equal([]);
       expect(audit.runtime).to.include.members([
-        '@underpost/pwa-builder',
-        '@underpost/runtime',
+        '@underpostnet/pwa-builder',
+        '@underpostnet/runtime',
         'commander',
         'express',
         'mongoose',

@@ -1,7 +1,7 @@
 'use strict';
 
 import { expect } from 'chai';
-import { githubEnvLines } from '../../../src/server/github/workflow-env.js';
+import { githubEnvLines } from '../../../packages/underpost-cli/src/server/github/workflow-env.js';
 import { parseGithubEnv } from '../support/github-env.js';
 
 describe('workflow environment file', () => {

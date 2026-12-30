@@ -11,7 +11,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { OAuth2 } from 'oauth';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
-import { apiPathOf } from '../../../src/server/domain/api-contract.js';
+import { apiPathOf } from '@underpostnet/runtime/routes';
 import { UserDto } from '../../../src/api/user/user.model.js';
 import { ApiModule as UserModule } from '../../../src/api/user/user.router.js';
 import { ApiModule as GoogleAuthModule } from '../../../src/api/google-auth/google-auth.router.js';

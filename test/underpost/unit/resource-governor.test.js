@@ -19,8 +19,8 @@ import {
   resourceIsolationFactory,
   resourceProfileFactory,
   workloadEnvFactory,
-} from '../../../src/server/runtime/resource-governor.js';
-import { cgroupEnforcedLimits, cgroupLimits, cgroupUsage } from '../../../src/server/runtime/linux-resources.js';
+} from '../../../packages/underpost-cli/src/server/runtime/resource-governor.js';
+import { cgroupEnforcedLimits, cgroupLimits, cgroupUsage } from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;

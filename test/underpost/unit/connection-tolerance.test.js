@@ -2,12 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // A live container: the status contract is writable, and each write to the container state store is recorded.
 const writes = vi.hoisted(() => []);
-vi.mock('@underpost/runtime/state', () => ({
+vi.mock('@underpostnet/runtime/state', () => ({
   containerStateStore: { get: () => undefined, set: (key, value) => writes.push([key, value]), delete: () => {} },
 }));
 
 const { CONNECTION_FAILURE_TOLERANCE, recordConnectionFailure, recordConnectionSuccess } =
-  await import('@underpost/runtime/status');
+  await import('@underpostnet/runtime/status');
 
 describe('connection failure tolerance', () => {
   beforeEach(() => {

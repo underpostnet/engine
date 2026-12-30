@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 // Named import: js-yaml's ESM build exports no default.
 import { load } from 'js-yaml';
 import { globSync } from 'node:fs';
-import { COMMIT_TYPES, commitMessageFactory, conventionalSubject } from '../../../src/server/release/commit-message.js';
+import { COMMIT_TYPES, commitMessageFactory, conventionalSubject } from '../../../packages/underpost-cli/src/server/release/commit-message.js';
 import {
   CHANGE_SUMMARY_TRAILER,
   changeMarkdown,
@@ -13,7 +13,7 @@ import {
   changeSummary,
   resolveChangeSummary,
   serializeChangeSummary,
-} from '../../../src/server/release/change-summary.js';
+} from '../../../packages/underpost-cli/src/server/release/change-summary.js';
 
 const commit = (digit) => digit.repeat(40);
 

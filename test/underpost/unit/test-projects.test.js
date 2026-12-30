@@ -16,7 +16,7 @@ import {
   testDomainNames,
   testProjectsFactory,
   vitestProjectSelector,
-} from '../../../src/server/build/testing.js';
+} from '../../../packages/underpost-cli/src/server/build/testing.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // The table declares every project the platform ships. A product build slices the
@@ -189,7 +189,7 @@ describe('product contexts', () => {
     for (const { name } of owned) expect(vitestNames).to.not.include(name);
     const include = coverageIncludeFactory([], context(false));
     expect(include).to.not.include('src/projects/cyberia/stats/stat-balance.js');
-    expect(include).to.include('src/server/build/package.js');
+    expect(include).to.include('packages/underpost-cli/src/server/build/package.js');
   });
 });
 
@@ -333,7 +333,7 @@ describe('coverage scope', () => {
       'underpost:integration:ingress',
     ]);
     expect(new Set(include).size).to.equal(include.length);
-    expect(include).to.include('src/server/runtime/conf.js');
+    expect(include).to.include('packages/underpost-cli/src/server/runtime/conf.js');
   });
 
   it('rejects a selection that matches no project', () => {

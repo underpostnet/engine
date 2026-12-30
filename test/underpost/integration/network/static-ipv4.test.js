@@ -1,7 +1,7 @@
 'use strict';
 
 import { expect } from 'chai';
-import { Ip, STATIC_IPV4 } from '../../../../src/server/network/ip.js';
+import { Ip, STATIC_IPV4 } from '../../../../packages/underpost-cli/src/server/network/ip.js';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 // NetworkManager and systemd are the host boundary: the suite answers `nmcli -t` reads with

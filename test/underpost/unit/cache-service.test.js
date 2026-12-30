@@ -36,7 +36,7 @@ vi.mock('../../../src/db/valkey/valkey.js', () => ({
   },
 }));
 
-const { CacheService, CACHE_POLICY } = await import('../../../src/server/storage/cache.js');
+const { CacheService, CACHE_POLICY } = await import('../../../src/runtime/express/storage/cache.js');
 const { recordServedDatabases } = await import('../../../src/db/served-databases.js');
 
 const options = { host: 'objectlayer.org', path: '/' };

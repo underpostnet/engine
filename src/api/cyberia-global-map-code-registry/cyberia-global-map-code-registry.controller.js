@@ -1,4 +1,4 @@
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { CyberiaGlobalMapCodeRegistryService } from './cyberia-global-map-code-registry.service.js';
 
 class CyberiaGlobalMapCodeRegistryController {

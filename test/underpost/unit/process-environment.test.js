@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shellCd, shellExec } from '../../../src/server/runtime/process.js';
+import { shellCd, shellExec } from '../../../packages/underpost-cli/src/server/runtime/process.js';
 
 describe('shell command child environment', () => {
   it('passes an isolated environment value without adding it to command text', () => {

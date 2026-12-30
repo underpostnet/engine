@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import NginxService from '../../../src/server/network/nginx.js';
-import Underpost from '../../../src/index.js';
+import NginxService from '../../../packages/underpost-cli/src/server/network/nginx.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 // Ports run from PORT+1 in declaration order: portal 4001, docs 4002 and its peer 4003, www 4004.
 const CONF_SERVER = {
@@ -10,23 +10,23 @@ const CONF_SERVER = {
 };
 const BASE_PORTS = { development: 4000, production: 3000 };
 
-vi.mock(import('../../../src/server/runtime/conf.js'), async (importOriginal) => ({
+vi.mock(import('@underpostnet/runtime/config'), async (importOriginal) => ({
   ...(await importOriginal()),
   loadConfServerJson: vi.fn(() => CONF_SERVER),
 }));
 
-vi.mock(import('../../../src/server/network/router.js'), async (importOriginal) => {
-  const router = await importOriginal();
+vi.mock(import('@underpostnet/runtime/http'), async (importOriginal) => {
+  const http = await importOriginal();
   return {
-    ...router,
-    deployHostPortsFactory: vi.fn((deployId, env) => router.hostPortsFactory(CONF_SERVER, BASE_PORTS[env] + 1)),
+    ...http,
+    deployHostPortsFactory: vi.fn((deployId, env) => http.hostPortsFactory(CONF_SERVER, BASE_PORTS[env] + 1)),
   };
 });
 
 const { composeStacks, cyberiaComposeStack, gatewayHostAliases } =
   await import('../../../src/projects/cyberia/compose-stack.js');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
-const { deployHostPortsFactory } = await import('../../../src/server/network/router.js');
+const { deployHostPortsFactory } = await import('@underpostnet/runtime/http');
 
 const [MAIN, WORLD] = RELEASE_CONTENT.instances;
 const SLUG = WORLD.path.slice(1);
@@ -59,7 +59,7 @@ describe('the dd-cyberia compose stack', () => {
       CYBERIA_BASE_PATH: WORLD.path,
       CYBERIA_PUBLIC_URL: `\${CYBERIA_SERVER_PUBLIC_ORIGIN:-http://localhost:8081}${WORLD.path}`,
     });
-    expect(services[`cyberia-client-${SLUG}`].environment.CYBERIA_INSTANCE_CODE).toBe(WORLD.instanceCode);
+    expect(services[`cyberia-client-${SLUG}`].environment).not.toHaveProperty('CYBERIA_INSTANCE_CODE');
     expect(server.container_name).toBe(`dd-fixture-server-${SLUG}`);
     expect(server.healthcheck.test[1]).toContain(`:8081${WORLD.path}/api/v1/health/ready`);
   });

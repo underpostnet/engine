@@ -4,8 +4,8 @@ import { expect } from 'chai';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import Underpost from '../../../../src/index.js';
-import { assertEventSchedules, eventSchedule } from '../../../../src/server/ops/event-notification.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { assertEventSchedules, eventSchedule } from '../../../../packages/underpost-cli/src/server/ops/event-notification.js';
 import UnderpostEvent, {
   EVENT_E2E,
   assertHubManagementConnection,
@@ -13,8 +13,9 @@ import UnderpostEvent, {
   eventCooldownKeyFactory,
   eventFirewallCommandsFactory,
   eventServicePortFactory,
-} from '../../../../src/cli/event.js';
-import { UNDERPOST_MONITORING } from '../../../../src/server/ops/monitoring.js';
+  journalEntriesFactory,
+} from '../../../../packages/underpost-cli/src/cli/event.js';
+import { UNDERPOST_MONITORING } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
 
 describe('event remediation', () => {
   it('keeps the dispatcher available when WireGuard is down', () => {
@@ -41,6 +42,13 @@ describe('event remediation', () => {
     expect(unit('aaaaaaaaaaaa')).to.not.equal(unit('bbbbbbbbbbbb'));
   });
 
+  it('changes with the engine revision, so --service restarts a dispatcher on old code', () => {
+    const unit = (revision) =>
+      UnderpostEvent.API.serviceUnitFactory({ execPath: '/usr/bin/node', env: 'production', revision });
+    expect(unit('1111111')).to.include('# Engine revision: 1111111');
+    expect(unit('1111111')).to.not.equal(unit('2222222'));
+  });
+
   it('applies cooldown independently to each failed spoke', () => {
     const alert = (spoke) => ({ labels: { underpost_spoke: spoke } });
     expect(eventCooldownKeyFactory('wireguard-spoke-down', [alert('homelab-a')])).to.equal(
@@ -55,6 +63,35 @@ describe('event remediation', () => {
     const port = UNDERPOST_MONITORING.eventWebhook.port;
     expect(eventFirewallCommandsFactory().join('\n')).to.include(`--add-port=${port}/tcp`);
     expect(eventFirewallCommandsFactory({ remove: true }).join('\n')).to.include(`--remove-port=${port}/tcp`);
+  });
+
+  it('reloads firewalld only when the port rule changes', () => {
+    const [open] = eventFirewallCommandsFactory({ port: 39111 });
+    const [close] = eventFirewallCommandsFactory({ port: 39111, remove: true });
+    expect(open).to.include(
+      '{ firewall-cmd --permanent --query-port=39111/tcp >/dev/null 2>&1 || { firewall-cmd --permanent --add-port=39111/tcp >/dev/null && firewall-cmd --reload >/dev/null; }; }',
+    );
+    expect(close).to.include('! firewall-cmd --permanent --query-port=39111/tcp');
+    expect(close).to.include('--remove-port=39111/tcp >/dev/null && firewall-cmd --reload');
+  });
+
+  it('keeps the last matching log entries of a journal, with their detail lines', () => {
+    const journal = [
+      '[event.js] 2026-12-04 10:00:00:0 info Event webhook accepted: {',
+      '  "alerts": 1',
+      '}',
+      '[event.js] 2026-12-04 10:00:01:1 info Dispatching event: {',
+      '  "eventId": "public-ingress-down"',
+      '}',
+      '[event-notification.js] 2026-12-04 10:00:02:2 error Event notification not delivered: {',
+      '  "error": "no transport.host"',
+      '}',
+    ].join('\n');
+    expect(journalEntriesFactory(journal, /Dispatching event|Event notification/, 1)).to.deep.equal([
+      '[event-notification.js] 2026-12-04 10:00:02:2 error Event notification not delivered: {\n  "error": "no transport.host"\n}',
+    ]);
+    expect(journalEntriesFactory(journal, /Dispatching event|Event notification/, 5)).to.have.lengthOf(2);
+    expect(journalEntriesFactory('', /./, 5)).to.deep.equal([]);
   });
 
   it('reads the previous service port for firewall migration', () => {
@@ -440,7 +477,7 @@ describe('planned-maintenance event suspension', () => {
 
 describe('public ingress recovery wait', () => {
   it('polls for the edge to carry traffic again instead of reading the verdict once', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/event.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/event.js', import.meta.url), 'utf8');
     const body = source.slice(source.indexOf('async repairPublicIngress('));
     const method = body.slice(0, body.indexOf('\n    },'));
     expect(method).to.include('await Underpost.event.awaitPublicIngressHealth()');
@@ -448,7 +485,7 @@ describe('public ingress recovery wait', () => {
   });
 
   it('gives the edge longer than one probe pass to come back', () => {
-    const source = fs.readFileSync(new URL('../../../../src/cli/event.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/event.js', import.meta.url), 'utf8');
     const match = /PUBLIC_INGRESS_RECOVERY = \{ timeoutMs: (\d+)/.exec(source);
     expect(Number(match?.[1])).to.be.greaterThan(60000);
   });

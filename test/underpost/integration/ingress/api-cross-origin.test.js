@@ -6,7 +6,7 @@ import {
   sendBlob,
   serviceHandler,
   setCrossOriginHeaders,
-} from '../../../../src/server/network/middlewares.js';
+} from '../../../../src/runtime/express/network/middlewares.js';
 
 // Minimal Express doubles: the middleware only sets headers and sends one JSON envelope.
 const requestFrom = (origin) => ({ query: {}, params: {}, path: '/', headers: origin ? { origin } : {} });

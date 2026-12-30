@@ -130,8 +130,7 @@ kubectl logs -l app=dd-cron-vultr --tail=100
 ### Node Placement
 
 `--node-name` pins the generated CronJob's pod to one node, as a `kubernetes.io/hostname`
-nodeSelector on the pod template — the same field and path `run node-move` patches, so the two
-do not fight each other:
+nodeSelector on the pod template:
 
 ```bash
 node bin cron dd-cron vultr --apply --kubeadm --node-name localhost.localdomain
@@ -280,7 +279,7 @@ underpost vultr --metric outgoing  # count egress alone instead of both directio
 `./engine-private/deploy/dd.cron` — stores the default cron deploy-id (e.g. `dd-cron`). Used when
 no deploy-id argument is provided.
 
-Every consumer reads it through one helper, `cronDeployIdResolve()` in `src/server/ops/cron.js`: the
+Every consumer reads it through one helper, `cronDeployIdResolve()` in `packages/underpost-cli/src/server/ops/cron.js`: the
 `deploy-list` fallback in `--setup-start` and `--generate-k8s-cronjobs`, the deploy-list baked
 into each generated manifest (`getRelatedDeployIdList`, except `backup`, which reads
 `dd.routes`), the env loaded by `loadCronDeployEnv()`, and the `sync` runner's cron step. A
@@ -532,9 +531,9 @@ This ensures that **no plaintext secret ever appears** in source-controlled JS f
 The `sync` command triggers cron setup automatically unless `--deploy-id-cron-jobs` is set to `none`:
 
 ```bash
-node bin run sync --deploy-id dd-my-app --dev --kind                        # cron deploy-id from dd.cron
-node bin run sync --deploy-id dd-my-app --kubeadm --deploy-id-cron-jobs dd-other
-node bin run sync --deploy-id dd-my-app --kubeadm --deploy-id-cron-jobs none # no cron setup at all
+node bin run sync --deploy-id dd-my-app --env development --kind                        # cron deploy-id from dd.cron
+node bin run sync --deploy-id dd-my-app --env development --kubeadm --deploy-id-cron-jobs dd-other
+node bin run sync --deploy-id dd-my-app --env development --kubeadm --deploy-id-cron-jobs none # no cron setup
 ```
 
 It runs `node bin cron <cron-deploy-id> --setup-start --apply` with the resolved cluster

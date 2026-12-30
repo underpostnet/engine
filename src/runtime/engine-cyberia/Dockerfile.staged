@@ -1,0 +1,97 @@
+# syntax=docker/dockerfile:1.7
+#
+# engine-cyberia — PRODUCTION image of the private channel, built from a staged context.
+#
+# The control host stages the context from exact commits (`node bin deployment build <deployment-id>`):
+#   underpost-cli.tgz     the CLI of the control plane
+#   engine/               the workload source (engine-cyberia-private) at the commit of the deployment
+#   cyberia-deployment/   the deployment repository at the commit of the deployment
+#   cyberia-content/      the content source at the commit the deployment lock pins
+# The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
+
+# ---------------------------------------------------------------------------
+# Stage 1 — builder: install, build the content artifact and the client bundle.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS builder
+ARG UNDERPOST_VERSION
+# Pin Node to an exact patch: dnf's nodejs:24 module lags behind the engine's minimum.
+ARG NODE_VERSION=24.15.0
+ENV NODE_ENV=production
+
+RUN set -eux; \
+    # `sudo`: underpost's build steps shell out to `sudo cp`/`sudo rm`; the build runs as root.
+    dnf install -y openssl tar xz sudo; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) node_arch=x64 ;; \
+      aarch64) node_arch=arm64 ;; \
+      *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+      | tar -xJ -C /usr/local --strip-components=1; \
+    node --version; npm --version; \
+    dnf clean all; rm -rf /var/cache/dnf; \
+    npm cache clean --force
+
+COPY underpost-cli.tgz /tmp/underpost-cli.tgz
+RUN set -eux; \
+    npm install -g /tmp/underpost-cli.tgz --omit=dev; \
+    rm -f /tmp/underpost-cli.tgz; \
+    npm cache clean --force; \
+    underpost --version | grep -Fq "${UNDERPOST_VERSION:?the build names the CLI version}"
+
+COPY engine/ /home/dd/engine/
+COPY cyberia-deployment/ /home/dd/cyberia-deployment/
+COPY cyberia-content/ /home/dd/cyberia-content/
+
+# The workload commit of the image: a production pod checks it against its deployment before it starts.
+ARG WORKLOAD_REPOSITORY
+ARG WORKLOAD_COMMIT
+WORKDIR /home/dd/engine
+RUN set -eu; \
+    printf '{"repository":"%s","commit":"%s"}\n' "${WORKLOAD_REPOSITORY:?}" "${WORKLOAD_COMMIT:?}" \
+      > /home/dd/engine/.underpost-image.json; \
+    rm -rf /home/dd/engine/engine-private; \
+    mkdir -p /home/dd/engine/engine-private/conf/dd-cyberia; \
+    cp -a /home/dd/cyberia-deployment/conf/dd-cyberia/. /home/dd/engine/engine-private/conf/dd-cyberia/; \
+    cp -a /home/dd/engine/engine-private/conf/dd-cyberia/package.json /home/dd/engine/package.json; \
+    npm install; \
+    # The content artifact, built by cyberia-content itself, beside its sources and runtime dependencies.
+    ( cd /home/dd/cyberia-content && npm ci --include=dev && node bin/cyberia-content.js build && npm prune --omit=dev ); \
+    mkdir -p /home/dd/engine/cyberia-content; \
+    cp -a /home/dd/cyberia-content/. /home/dd/engine/cyberia-content/; \
+    CYBERIA_DEPLOYMENT_ROOT=/home/dd/cyberia-deployment node bin/cyberia release verify; \
+    node bin client dd-cyberia; \
+    npm cache clean --force; \
+    rm -rf /home/dd/cyberia-deployment /home/dd/cyberia-content /home/dd/engine/.npm \
+           /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
+
+# ---------------------------------------------------------------------------
+# Stage 2 — runtime: clean base, the pinned Node toolchain and the built tree.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS runtime
+ENV NODE_ENV=production
+
+COPY --from=builder /usr/local/ /usr/local/
+RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
+    useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
+    # `underpost start --build` shells out to `sudo cp`/`sudo rm` as `dd`, without a TTY.
+    printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
+    # The underpost store directory: the runtime user writes its state there.
+    mkdir -p "$(npm root -g)/underpost" && chown -R dd:dd "$(npm root -g)/underpost"
+
+COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
+
+RUN chmod +x /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh && \
+    /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh
+
+# PVC-backed mounts under src/client/public may land as root at pod start.
+RUN chown -R dd:dd /home/dd/engine/src/client/public
+
+USER dd
+WORKDIR /home/dd/engine
+
+# The gRPC data service. The PORT of the deploy env sets the host ports.
+EXPOSE 50051
+
+CMD ["/bin/sh", "-c", "underpost start --run dd-cyberia production"]

@@ -65,7 +65,7 @@ spec:
             # `container_t` is denied every read under one. The job body runs this repository's CLI
             # (`node bin ...`), so it needs the source tree, its node_modules and engine-private's
             # deploy configuration — the mount cannot be narrowed below that. Refreshed and labeled
-            # by prepareCronHostStorage(); see src/server/ops/cron.js's module header.
+            # by prepareCronHostStorage(); see packages/underpost-cli/src/server/ops/cron.js's module header.
             - hostPath:
                 path: /opt/engine
                 type: Directory

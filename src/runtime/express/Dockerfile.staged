@@ -1,0 +1,74 @@
+# syntax=docker/dockerfile:1.7
+#
+# The PRODUCTION image of a deployment of the Express runtime, built from a staged context.
+#
+# The control host stages the context from exact commits (`node bin deployment build <deployment-id>`):
+#   underpost-cli.tgz   the CLI of the control plane
+#   engine/             the workload source at the commit of the deployment
+# The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
+# The image holds no configuration: the pod mounts the immutable configuration of its deployment.
+
+# ---------------------------------------------------------------------------
+# Stage 1 — builder: the pinned Node toolchain, the CLI and the installed workload.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS builder
+ARG UNDERPOST_VERSION
+ARG NODE_VERSION=24.15.0
+ENV NODE_ENV=production
+
+RUN set -eux; \
+    dnf install -y openssl tar xz sudo; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) node_arch=x64 ;; \
+      aarch64) node_arch=arm64 ;; \
+      *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+      | tar -xJ -C /usr/local --strip-components=1; \
+    node --version; npm --version; \
+    dnf clean all; rm -rf /var/cache/dnf; \
+    npm cache clean --force
+
+COPY underpost-cli.tgz /tmp/underpost-cli.tgz
+RUN set -eux; \
+    npm install -g /tmp/underpost-cli.tgz --omit=dev; \
+    rm -f /tmp/underpost-cli.tgz; \
+    npm cache clean --force; \
+    underpost --version | grep -Fq "${UNDERPOST_VERSION:?the build names the CLI version}"
+
+COPY engine/ /home/dd/engine/
+
+# The workload commit of the image: a production pod checks it against its deployment before it starts.
+ARG WORKLOAD_REPOSITORY
+ARG WORKLOAD_COMMIT
+WORKDIR /home/dd/engine
+RUN set -eu; \
+    printf '{"repository":"%s","commit":"%s"}\n' "${WORKLOAD_REPOSITORY:?}" "${WORKLOAD_COMMIT:?}" \
+      > /home/dd/engine/.underpost-image.json; \
+    rm -rf /home/dd/engine/engine-private; \
+    npm install; \
+    npm cache clean --force; \
+    rm -rf /home/dd/engine/.npm /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
+
+# ---------------------------------------------------------------------------
+# Stage 2 — runtime: clean base, the pinned Node toolchain and the installed tree.
+# ---------------------------------------------------------------------------
+FROM rockylinux/rockylinux:9 AS runtime
+ENV NODE_ENV=production
+
+COPY --from=builder /usr/local/ /usr/local/
+RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
+    useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
+    # `underpost start --build` runs `sudo cp` and `sudo rm` as `dd`, without a TTY.
+    printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
+    # The underpost store directory: the runtime user writes its state there.
+    mkdir -p "$(npm root -g)/underpost" && chown -R dd:dd "$(npm root -g)/underpost"
+
+COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
+
+USER dd
+WORKDIR /home/dd/engine
+
+# The deployment names the command: it copies the mounted configuration, then builds and runs the clients.
+CMD ["/bin/sh", "-c", "underpost --version"]

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import nodePath from 'node:path';
 import os from 'node:os';
 
-const BIN = new URL('../../../bin/index.js', import.meta.url).pathname;
+const BIN = new URL('../../../packages/underpost-cli/bin/index.js', import.meta.url).pathname;
 
 describe('CLI workspace resolution from any directory', () => {
   let scratch;

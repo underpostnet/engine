@@ -8,8 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../../src/index.js';
-import { kubectlFactory } from '../../../../src/cli/namespace.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { kubectlFactory } from '../../../../packages/underpost-cli/src/cli/namespace.js';
 import {
   certificateItem,
   claimItem,

@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine'
+    if: github.repository_owner == 'underpostnet' && (github.repository == 'underpostnet/engine')
     runs-on: ubuntu-latest
     outputs:
       repos: ${{ steps.plan.outputs.repos }}
@@ -42,7 +42,8 @@ jobs:
 
   mirror:
     needs: gate
-    if: needs.gate.outputs.repos != '' && needs.gate.outputs.repos != '[]'
+    if: >-
+      github.repository_owner == 'underpostnet' && (needs.gate.outputs.repos != '' && needs.gate.outputs.repos != '[]')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

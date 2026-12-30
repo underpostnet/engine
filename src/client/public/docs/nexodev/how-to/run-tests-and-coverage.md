@@ -2,7 +2,7 @@
 
 Every test run — a laptop, a CI container, a pod on the cluster — goes through
 `underpost test`. There is one runner (Vitest), one project table
-(`src/server/build/testing.js`), and one coverage output (`coverage/lcov.info`).
+(`packages/underpost-cli/src/server/build/testing.js`), and one coverage output (`coverage/lcov.info`).
 
 ---
 
@@ -58,7 +58,7 @@ platform suite uses.
 
 `test/underpost/e2e/scenarios/` holds the rehearsals `node bin event <id> --e2e-test`
 loads. They break real hosts, so no project collects them; `EVENT_E2E.scenarioDirectory`
-in `src/cli/event.js` is the only thing that names that directory.
+in `packages/underpost-cli/src/cli/event.js` is the only thing that names that directory.
 
 ---
 
@@ -133,7 +133,7 @@ never produce a green run over zero tests.
 
 `--changed` runs what a change can break, and nothing else. The mapping from a
 source path to the domains it reaches is `TEST_IMPACT` in
-`src/server/build/testing.js` — one table, read by the CLI and by CI alike.
+`packages/underpost-cli/src/server/build/testing.js` — one table, read by the CLI and by CI alike.
 
 ```bash
 underpost test --changed                # the working tree and the index, against HEAD
@@ -147,8 +147,8 @@ The model is deterministic, not a dependency graph:
 | ----------------------------------- | ----------------------------------------------------- |
 | `src/projects/cyberia/…`            | `cyberia`                                             |
 | `src/api/object-layer/…`            | every domain that reads the protocol, and `ecosystem` |
-| `src/server/domain/…`               | `ecosystem` and every product domain                  |
-| `src/server/network/…`, `deploy/…`  | `underpost`                                           |
+| `packages/underpost-cli/src/server/domain/…`               | `ecosystem` and every product domain                  |
+| `packages/underpost-cli/src/server/network/…`, `deploy/…`  | `underpost`                                           |
 | `vitest.config.js`, `test/support/` | `all` — it decides how everything runs                |
 | anything the table does not map     | `all`                                                 |
 
@@ -196,7 +196,7 @@ The runner itself only starts processes and records what happened.
 
 ```text
 node bin test
-  → execution plan           testExecutionPlanFactory, src/server/build/testing.js
+  → execution plan           testExecutionPlanFactory, packages/underpost-cli/src/server/build/testing.js
   → batch 1 → fresh Vitest process → blob → exit
   → batch 2 → fresh Vitest process → blob → exit
   → …
@@ -247,7 +247,7 @@ and logs the budget when the run starts.
   The run logs a reserve that differs from the share. A lower reserve gives the
   batch memory that the rest of the host needs; it does not show that the batch
   fits. The shares are the resource profiles of
-  `src/server/runtime/resource-governor.js`, which the client build uses too.
+  `packages/underpost-cli/src/server/runtime/resource-governor.js`, which the client build uses too.
 
 A stopped batch gets the status `over-budget`. The report gives the memory that
 the runner measured. The run continues with the next batch, and the run fails.
@@ -376,16 +376,26 @@ A product project runs only in its product context. The context is active when
 the product catalog is present and `package.json` declares every package the
 catalog pins in `packageDependencies`.
 
-| Checkout                                          | `dd-cyberia` context                                                     |
-| ------------------------------------------------- | ------------------------------------------------------------------------ |
-| Engine repository                                 | inactive: the manifest does not declare the pins of `catalog-cyberia.js` |
-| `node bin/build dd-cyberia --coverage` (CI build) | active: the build installs the catalog pins before it runs the suites    |
-| `engine-cyberia` repository                       | active: the product manifest declares the pins                           |
+| Checkout                                          | `dd-cyberia` context                                                  |
+| ------------------------------------------------- | --------------------------------------------------------------------- |
+| Engine repository                                 | inactive, unless the run names the product with `--product-context`   |
+| `node bin/build dd-cyberia --coverage` (CI build) | active: the build installs the catalog pins before it runs the suites |
+| `engine-cyberia` repository                       | active: the product manifest declares the pins                        |
 
 Outside its context, `node bin test` skips the product projects and logs a
-warning with the missing packages. To run them in an engine checkout, install the
-catalog with `node bin package dd-cyberia --install`. That command writes the
-pins to `package.json` and `package-lock.json`: do not commit these changes.
+warning with the missing packages. To run them in an engine checkout, name the
+product:
+
+```bash
+node bin test cyberia --product-context dd-cyberia
+node bin test ecosystem --product-context dd-cyberia
+```
+
+The context of a named product is active when the checkout holds each package
+the catalog pins, at a version of its range. The run reads `node_modules` and
+changes no manifest and no lockfile. When a pin is absent, the run is refused
+and prints the command that installs the pins with no change of the manifest.
+`UNDERPOST_PRODUCT_CONTEXT=dd-cyberia` in the shell gives the same context.
 
 A platform suite that loads a product module gates only that part, with
 `cyberiaContext` from `test/support/product-context.js`. Import the product
@@ -430,7 +440,7 @@ last run.
 
 ### Floor, target and the Coveralls status
 
-`UNDERPOST_TESTING` (`src/server/build/testing.js`) holds two numbers:
+`UNDERPOST_TESTING` (`packages/underpost-cli/src/server/build/testing.js`) holds two numbers:
 
 | Value               | Percent | Effect                                                  |
 | ------------------- | ------- | ------------------------------------------------------- |
@@ -481,7 +491,7 @@ A client declares its whole documentation surface in `conf.client.json`, under
   path is its identity, `<domain>/<category>/<slug>`: the build publishes it at
   `/docs/<domain>/<category>/<slug>.md` and writes the navigation to
   `/docs/manifest.json`. The navigation names the domains the client's `/docs` view
-  navigates: `DOCS_VIEWS` of `src/server/build/docs.js` declares them per client,
+  navigates: `DOCS_VIEWS` of `packages/underpost-cli/src/server/build/docs.js` declares them per client,
   and every domain has exactly one view.
 - `integrations` names the application root of each domain the client links to
   but does not publish. A link into that domain opens in that application's
@@ -622,14 +632,14 @@ no workload container ever runs a test runner to obtain one.
 - `node bin/build <deploy-id> --coverage` runs `node bin test <suite>` for every
   suite the deploy ids' reports name, then assembles the template. Without the
   flag, whatever the run directories already hold is bundled as-is.
-- `node bin/build <deploy-id> --update-private` runs the same suites. It publishes
-  `engine-test-<id>`, the source a sync deploy runs (`deploy/dd-core/sync-deploy.sh`
-  runs `engine-test-core`), so that source carries the reports of its own run. A
+- `node bin/build <deploy-id> --channel private --source-sync` runs the same suites. It pushes
+  `engine-<id>-private`, the source a sync deploy runs (`deploy/target.sh dd-core sync-deploy`
+  runs `engine-core-private`), so that source carries the reports of its own run. A
   failed suite stops the publish.
 - `--no-coverage` runs no suite. The build bundles the reports the run directories
   already hold, and a report the run directories do not hold is not bundled.
 - Assembly copies each report into the artifact at `docs/coverage/<id>`, which
-  is published with the deploy source (`engine-<id>` / `engine-test-<id>`).
+  is published with the deploy source (`engine-<id>` / `engine-<id>-private`).
 - The client build (`node bin client <deploy-id>`) publishes each report at
   `/docs/coverage/<id>`, preferring the run output over the bundled artifact.
   When neither is present it writes a static "report unavailable" page naming

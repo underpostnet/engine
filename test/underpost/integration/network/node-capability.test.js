@@ -19,8 +19,8 @@ import {
   NODE_ROLES,
   assertRoleCapability,
   roleHasCapability,
-} from '../../../../src/server/network/node-capability.js';
-import { engineMirrorContentsFactory } from '../../../../src/server/ops/cron.js';
+} from '../../../../packages/underpost-runtime/src/edge.js';
+import { engineMirrorContentsFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
 
 const readSource = (relative) => fs.readFileSync(new URL(`../../../../${relative}`, import.meta.url), 'utf8');
 
@@ -32,7 +32,7 @@ describe('node roles', () => {
   });
 
   it('is the one vocabulary the edge identity validates against', () => {
-    const wireguard = readSource('src/cli/wireguard.js');
+    const wireguard = readSource('packages/underpost-cli/src/cli/wireguard.js');
     expect(wireguard).to.include('NODE_ROLES.includes(');
     expect(wireguard).to.not.include('EDGE_NODE_ROLES');
   });
@@ -158,7 +158,7 @@ describe('bare-metal provisioning is a capability of the control node', () => {
   });
 
   it('is gated where the command executes, and leaves an unenrolled machine alone', () => {
-    const baremetal = readSource('src/cli/baremetal.js');
+    const baremetal = readSource('packages/underpost-cli/src/cli/baremetal.js');
     expect(baremetal).to.include('const role = Underpost.wireguard.localRole();');
     expect(baremetal).to.include("if (role) assertRoleCapability({ role, capability: 'baremetal-provisioning'");
   });
@@ -187,7 +187,7 @@ describe('provisioning does not administer the cluster from a joining node', () 
   // removed flag, so it aborted bring-up under `set -e`, and a cluster Secret write attempted from
   // a worker. Secret administration belongs to the control node's reconciliation.
   it('leaves cluster Secret administration out of node bring-up', () => {
-    for (const script of ['scripts/kubeadm-node-setup.sh', 'scripts/k3s-node-setup.sh']) {
+    for (const script of ['packages/underpost-cli/scripts/kubeadm-node-setup.sh', 'packages/underpost-cli/scripts/k3s-node-setup.sh']) {
       const source = readSource(script);
       expect(source, script).to.not.include('--from-cron-env');
       expect(source, script).to.not.match(/^\s*node bin secret\b/m);
@@ -195,7 +195,7 @@ describe('provisioning does not administer the cluster from a joining node', () 
   });
 
   it('initializes the control plane only under the control role', () => {
-    const source = readSource('scripts/kubeadm-node-setup.sh');
+    const source = readSource('packages/underpost-cli/scripts/kubeadm-node-setup.sh');
     expect(source).to.match(/if \[ "\$ROLE" = "control" \];[\s\S]*?cluster --dev --kubeadm/);
     // The worker path joins; it never initializes and never takes the admin conf.
     expect(source).to.match(/elif \[ "\$ROLE" = "worker" \][\s\S]*?worker_join/);
@@ -213,7 +213,7 @@ describe('provisioning does not administer the cluster from a joining node', () 
 // ran, staged plaintext credentials under /dev/shm, and failed only because `kubectl` happened to
 // be absent — defence by accident, not an authorization boundary.
 describe('cron publication is gated where it executes', () => {
-  const cronSource = readSource('src/server/ops/cron.js');
+  const cronSource = readSource('packages/underpost-cli/src/server/ops/cron.js');
 
   it('gates the apply path, not manifest generation', () => {
     expect(cronSource).to.include("capability: 'cron-publication'");

@@ -9,8 +9,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../src/index.js';
-import { migrationText } from '../../../src/cli/namespace-migration.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { migrationText } from '../../../packages/underpost-cli/src/cli/namespace-migration.js';
 import {
   certificateItem,
   claimItem,
@@ -30,12 +30,12 @@ import {
 } from '../../support/kube-cluster.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('@underpost/runtime/status', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));
 
-vi.mock('../../../src/server/runtime/host-lock.js', async (original) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/host-lock.js', async (original) => ({
   ...(await original()),
   acquireHostLock: vi.fn(async () => ({ release: () => {}, attach: () => {} })),
 }));
@@ -284,7 +284,7 @@ beforeEach(() => {
     );
   });
   on(
-    / run instance --kubeadm --deploy-id dd-cyberia --instance-id mmo-client --traffic green .*--namespace-workloads (\S+)$/,
+    / run instance --kubeadm --deploy-id dd-cyberia --instance-id mmo-client --env production --traffic green .*--namespace-workloads (\S+)$/,
     ([, ns]) =>
       add(
         'controllers',
@@ -431,7 +431,7 @@ describe('a sequential destructive namespace migration', () => {
       'dd-cyberia-mmo-client-test',
     ]);
     expect(unit('workloads/dd-cyberia').install.slice(3)).toEqual([
-      'run instance --kubeadm --deploy-id dd-cyberia --instance-id mmo-client --traffic green --replicas 1 ' +
+      'run instance --kubeadm --deploy-id dd-cyberia --instance-id mmo-client --env production --traffic green --replicas 1 ' +
         '--namespace-workloads underpost-workloads',
     ]);
     expect(unit('workloads/dd-cyberia').destination.controllers).toEqual([
@@ -848,7 +848,7 @@ describe('a sequential destructive namespace migration', () => {
     expect(commands(/--disable-update-deployment| instance-promote /)).toEqual([
       'deploy --kubeadm --replicas 1 --image engine:v4 --versions blue --disable-update-deployment dd-core production',
       'deploy --kubeadm --replicas 1 --image engine:v4 --versions blue --disable-update-deployment dd-cyberia production',
-      'run instance-promote dd-cyberia,mmo-client --kubeadm --traffic green',
+      'run instance-promote --kubeadm --deploy-id dd-cyberia --instance-id mmo-client --env production --traffic green',
     ]);
     // Every resource runs where the profile places it: no override stays.
     expect(fs.readJsonSync(CONF).environments.production).toEqual({

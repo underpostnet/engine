@@ -10,7 +10,7 @@ import {
   renderMetadataCid,
 } from '../../../src/api/object-layer/object-layer.identity.js';
 import { STAT_RECORD_RULE } from '../../../src/client/components/objectlayer-studio/ObjectLayerProtocol.js';
-import { keepRawBody } from '../../../src/server/network/middlewares.js';
+import { keepRawBody } from '../../../src/runtime/express/network/middlewares.js';
 
 // The router loads the atlas store, which needs the Cyberia catalog packages; no test here reaches it.
 vi.mock('../../../src/api/atlas-sprite-sheet/atlas-sprite-sheet.store.js', () => ({ AtlasSpriteSheetStore: {} }));

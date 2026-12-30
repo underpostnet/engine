@@ -17,8 +17,8 @@ revision, in an order that keeps the tunnel up. Use it also to enroll a new mach
   (`sudo hostnamectl set-hostname <name>`). Do not rename a Kubernetes node: its hostname is its
   Kubernetes node name.
 - **Keep each node on its source pair.** `--repo-engine` selects the repository that a node runs:
-  the engine, or the product source of a deploy, such as `engine-test-cyberia`. The private repository
-  follows it: `engine-private`, or `engine-cyberia-private`. Read the pair of each node before the
+  the engine, or the product source of a deploy, such as `engine-cyberia-private`. The private repository
+  follows it: `engine-private`, or `engine-cyberia-config-private`. Read the pair of each node before the
   first sync (step 1), and give that node the same pair at each sync.
 - **Give the hub the conf of each routed deploy.** `--haproxy-sync` routes each deploy in
   `dd.routes`, and it skips a deploy whose conf the checkout of the hub does not hold. A product
@@ -30,14 +30,14 @@ revision, in an order that keeps the tunnel up. Use it also to enroll a new mach
 
 | Change               | File on the sync source                       | Publish it with                                                            | Apply it with                              |
 | -------------------- | --------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------ |
-| Network code         | `src/cli/wireguard.js`, `src/server/network/` | `git push` of the engine, or `node bin/build <deploy-id> --update-private` | `--sync`, then step 5 on the spokes        |
+| Network code         | `packages/underpost-cli/src/cli/wireguard.js`, `packages/underpost-cli/src/server/network/` | a merged pull request of the engine, or `node bin/build <deploy-id> --channel private --source-sync` | `--sync`, then step 5 on the spokes        |
 | Topology             | `engine-private/deploy/conf.wireguard.json`   | a commit and push of `engine-private`                                      | `--sync`, then step 5 on the spokes        |
 | Node document        | `engine-private/deploy/nodes/<hostname>.json` | a commit and push of `engine-private`                                      | `--sync`                                   |
 | SSH account          | `engine-private/deploy/conf.users.json`       | a commit and push of `engine-private`                                      | `--sync`, then `node bin ssh … --user-add` |
 | Tunnel probe targets | the topology and `conf.event.json`            | the topology change                                                        | step 6 on the control node                 |
 
 A sync of a product source also copies `engine-private/deploy` to the product private repository and
-pushes it. `--update-private` runs the deploy test suites before it publishes the product source.
+pushes it. `--source-sync` runs the deploy test suites before it pushes the private source.
 
 ## Procedure
 
@@ -61,16 +61,16 @@ topology to the hub, and the hub restricts a peer that no document names.
 ```bash
 # Fleet on the engine pair: push the engine and engine-private.
 # Fleet on a product source, for example dd-cyberia:
-node bin/build dd-cyberia --update-private
+node bin/build dd-cyberia --channel private --source-sync
 ```
 
 ### 3. Preview and run the sync
 
-Sync the nodes of one source pair in one run. For example, for the nodes on `engine-test-cyberia`:
+Sync the nodes of one source pair in one run. For example, for the nodes on `engine-cyberia-private`:
 
 ```bash
-node bin wireguard --sync --repo-engine underpostnet/engine-test-cyberia --nodes <node-names> --dry-run
-node bin wireguard --sync --repo-engine underpostnet/engine-test-cyberia --nodes <node-names>
+node bin wireguard --sync --repo-engine underpostnet/engine-cyberia-private --nodes <node-names> --dry-run
+node bin wireguard --sync --repo-engine underpostnet/engine-cyberia-private --nodes <node-names>
 ```
 
 Without `--repo-engine`, the sync uses the engine pair. The preview prints each target node and its

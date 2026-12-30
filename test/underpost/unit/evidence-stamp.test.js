@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import os from 'node:os';
-import { evidenceStampFactory } from '../../../src/server/build/evidence.js';
+import { evidenceStampFactory } from '../../../packages/underpost-cli/src/server/build/evidence.js';
 
 describe('evidence stamp', () => {
   let root;

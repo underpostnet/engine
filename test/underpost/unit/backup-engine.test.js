@@ -4,7 +4,7 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { Readable } from 'node:stream';
 import fs from 'fs-extra';
-import { objectStore } from '../../../src/server/storage/object-store.js';
+import { objectStore } from '../../../packages/underpost-runtime/src/object-store.js';
 import {
   BACKUP_PART_BYTES,
   backupIdFactory,
@@ -13,7 +13,6 @@ import {
   listBackups,
   openPart,
   pruneBackups,
-  publishBackupMetrics,
   readBackupManifest,
   readBackupStream,
   readVerifications,
@@ -21,9 +20,9 @@ import {
   sealPart,
   verifyBackup,
   writeBackup,
-} from '../../../src/server/storage/backup.js';
-import { BackUp } from '../../../src/server/storage/backup.js';
-import Underpost from '../../../src/index.js';
+} from '../../../packages/underpost-runtime/src/backup.js';
+import { BackUp, publishBackupMetrics } from '../../../packages/underpost-cli/src/server/storage/backup.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 const keyMaterial = backupKeyMaterial(crypto.randomBytes(32).toString('hex'));
 const bytesOf = (size, seed = 1) => Buffer.from(Array.from({ length: size }, (_, index) => (index * seed) % 251));

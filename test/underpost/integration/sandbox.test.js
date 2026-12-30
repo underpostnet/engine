@@ -9,22 +9,22 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import Underpost from '../../../src/index.js';
-import { sandboxPlan } from '../../../src/cli/sandbox.js';
-import { hostLockHolders } from '../../../src/server/runtime/host-lock.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { sandboxPlan } from '../../../packages/underpost-cli/src/cli/sandbox.js';
+import { hostLockHolders } from '../../../packages/underpost-cli/src/server/runtime/host-lock.js';
 import { alive } from '../../support/process.js';
 import { freePort, installSandbox, sandboxDescriptor } from '../../support/sandbox.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
 import mongoose from 'mongoose';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('@underpost/runtime/status', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));
 
-const ENTRY = fileURLToPath(new URL('../../../src/index.js', import.meta.url));
-const CLI = fileURLToPath(new URL('../../../bin/index.js', import.meta.url));
+const ENTRY = fileURLToPath(new URL('../../../packages/underpost-cli/src/index.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../../../packages/underpost-cli/bin/index.js', import.meta.url));
 const CLUSTER = 'underpost-test';
 const FIXTURE = Object.freeze({
   clusters: [CLUSTER],
@@ -497,6 +497,35 @@ console.log('ready');`,
   }, 60000);
 });
 
+describe('the host configuration store of a child', () => {
+  it('is the store of the test run: a child reads no store of the host', async () => {
+    const configDir = process.env.UNDERPOST_CONFIG_DIR;
+    expect(nodePath.dirname(configDir)).toBe(nodePath.dirname(process.env.XDG_STATE_HOME));
+    expect(nodePath.basename(nodePath.dirname(configDir))).toMatch(/^underpost-test-roots-/);
+    // The run store holds no credential: a database user comes only from the test that needs one.
+    expect(fs.existsSync(nodePath.join(configDir, '.env'))).toBe(false);
+    const environment = fileURLToPath(
+      new URL('../../../packages/underpost-cli/src/server/runtime/environment.js', import.meta.url),
+    );
+    const output = await new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const { hostConfigRootFactory } = await import(${JSON.stringify(environment)});
+console.log(JSON.stringify(hostConfigRootFactory()));`,
+        ],
+        { cwd: scratch, env: process.env },
+      );
+      let text = '';
+      child.stdout.on('data', (chunk) => (text += chunk));
+      child.on('close', () => resolve(text));
+    });
+    expect(JSON.parse(output)).toEqual({ root: configDir, source: 'UNDERPOST_CONFIG_DIR' });
+  });
+});
+
 describe.skipIf(!mongodBinary)('a --dev command', () => {
   it('reaches MongoDB through the forward of the live sandbox, whatever host the configuration names', async () => {
     const mongod = await startMongod('dev-command');
@@ -536,7 +565,9 @@ console.log('ready');`,
         await until(() => Underpost.sandbox.sessions(options)[0]?.forwards.every(({ state }) => state === 'ready')),
       ).toBe(true);
 
+      // The database of the test takes no user: the child gets no database key of the shell that runs the suite.
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DB_')));
+      expect(env.UNDERPOST_CONFIG_DIR).toBe(process.env.UNDERPOST_CONFIG_DIR);
       const run = await new Promise((resolve) => {
         const child = spawn(
           process.execPath,

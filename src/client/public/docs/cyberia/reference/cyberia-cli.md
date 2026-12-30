@@ -1,8 +1,9 @@
 # Cyberia CLI
 
-`cyberia` (`bin/cyberia.js`) is the Cyberia extension layer on top of the `underpost` CLI. Use it for
-MMO content and runtime worlds; use `underpost` for the shared platform, deployment and
-infrastructure. A command that `cyberia` does not have passes through to `underpost`.
+`cyberia` (`bin/cyberia.js`) is the command of the Cyberia product. Use it for MMO content and runtime worlds;
+use `underpost` for the shared platform, deployment and infrastructure. `cyberia` runs only its own commands: a
+platform command is an `underpost` command. `cyberia host` stops with `unknown command 'host': it is an underpost
+command, run \`underpost host\``, and runs nothing. An infrastructure read that `cyberia`needs runs as a capability of`underpost contract`(see [ADR 0023](../../underpost/adr/0023-product-boundary-and-package-identities.md)), so the`underpost`package must be installed beside it, or`UNDERPOST_BIN` must name its executable.
 
 ```bash
 node bin/cyberia.js <command> [subcommand] [options]
@@ -774,21 +775,22 @@ repository, its release profile and its code graph directory come from `releaseR
 | `cyberia-server`     | `container-release` | the code graph, status pages, instance manifests, the dashboard, deploy scripts, `README.md`, Dockerfiles, the CD workflow |
 | `cyberia-client`     | `container-release` | the code graph, status pages, instance manifests, deploy scripts, `README.md`, Dockerfiles, the CD workflow                |
 
-| Subcommand                        | Description                                                                                                                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `list [--profile <p>] [--locked]` | Print `<name> <repository> <profile>`; `--locked` prints only the repositories the lock pins, with the revision as a fourth field                                                                                                                            |
-| `build [names...]`                | Set the [release instances](../how-to/run-the-docker-stack-locally.md#release-instances) in `conf.instances.json`, then build the named repositories (`--dev`, `--node-name`). With no names: the runtime contract, every repository, then the secret scan   |
-| `lock`                            | Pin the committed revision of every repository but the deployment, and the content artifact, in `underpost.lock.json` of the deployment                                                                                                                      |
-| `verify`                          | Exit non-zero unless the installed content artifact is the one the lock pins                                                                                                                                                                                 |
-| `publish [names...]`              | Push the named checkouts (default: all of them) to the public repository, or with `--private` to the private mirror, and track it as origin; the deployment goes last. `--dry-run` tracks each target as origin and lists the commits it lacks, with no push |
-| `clean [names...]`                | Discard every change not committed in the checkouts a build writes: the game, Hardhat and deployment checkouts. Commits stay                                                                                                                                 |
+| Subcommand                        | Description                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list [--profile <p>] [--locked]` | Print `<name> <repository> <profile>`; `--locked` prints only the repositories the lock pins, with the revision as a fourth field                                                                                                                                                                                                  |
+| `build [names...]`                | Set the [release instances](../how-to/run-the-docker-stack-locally.md#release-instances) in `conf.instances.json`, then build the named repositories (`--dev`, `--node-name`). With no names: the runtime contract, every repository, then the secret scan                                                                         |
+| `lock`                            | Pin the committed revision of every repository but the deployment, and the content artifact, in `underpost.lock.json` of the deployment                                                                                                                                                                                            |
+| `verify`                          | Exit non-zero unless the installed content artifact is the one the lock pins                                                                                                                                                                                                                                                       |
+| `publish [names...]`              | Push the named checkouts (default: all of them) to the repositories of `--channel public` or `--channel private` (required), and track them as origin; the deployment goes last. `--dry-run` prints each destination with its branch, remote head and local head, tracks it as origin and lists the commits it lacks, with no push |
+| `clean [names...]`                | Discard every change not committed in the checkouts a build writes: the game, Hardhat and deployment checkouts. Commits stay                                                                                                                                                                                                       |
 
 ```bash
 cyberia release build --commit                        # the contract, every repository, the secret scan
 cyberia release lock --commit                         # pin what the build committed
-cyberia release publish --private                     # to the private mirrors
-cyberia release publish cyberia-server                 # one checkout, to its public repository
-cyberia release -f publish cyberia-server --private     # force push: it can rewrite the history
+cyberia release publish --channel private --dry-run  # each destination: branch, remote head, local head
+cyberia release publish --channel private            # to the private counterparts
+cyberia release publish cyberia-server --channel public  # one checkout, to its public repository
+cyberia release -f publish cyberia-server --channel private  # force push: it can rewrite the history
 cyberia release list --locked                         # <name> <repository> <profile> <revision>
 cyberia release build cyberia-server cyberia-client --no-graphify   # what a deploy node builds
 cyberia release verify                                # the content check of the image build
@@ -1133,12 +1135,14 @@ cyberia run-workflow dev-env --source clone --channel private
 ## Bringing up the full stack locally
 
 ```bash
-node bin run cluster --deploy-id dd-cyberia --dev
+node bin run cluster --env development --deploy-id dd-cyberia
 ```
 
-One command, no extra flags. It resets and rebuilds the node, deploys MongoDB / IPFS / Valkey, imports each database from its git backup, installs the Gateway API control plane, and deploys `dd-cyberia` behind it.
+One command. It starts the control plane, deploys MongoDB, IPFS and Valkey, installs the Gateway API control plane, and deploys `dd-cyberia` behind it. It removes no cluster and no data. `--dry-run` prints the stages.
 
-What `--dev` implies, rather than requiring you to pass it:
+A first bring-up on a host that holds an old cluster adds `--reset --confirm-reset <token>`. `--reset --dry-run` prints the token and what the reset removes. A reset removes the cluster runtime of the host and runs no data operation: see [Cluster](../../nexodev/reference/cluster-lifecycle.md#cluster).
+
+What the `development` environment gives:
 
 - **Gateway API + Envoy Gateway**, with **HTTP/3 (QUIC) on by default** beside HTTP/2 and HTTP/1.1.
 - **Self-signed, locally trusted TLS** for every hostname in `conf.server.json`, plus the matching `/etc/hosts` entries — so a local Chromium reaches `https://www.cyberiaonline.com` through the real data plane.
@@ -1151,8 +1155,8 @@ The run ends with a gateway status report: listener and route conditions, the wo
 `--instance-id` brings up custom instances from `engine-private/conf/dd-cyberia/conf.instances.json` in the same run:
 
 ```bash
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server --dev
-node bin run cluster --deploy-id dd-cyberia --instance-id mmo-server,mmo-client --dev
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server
+node bin run cluster --env development --deploy-id dd-cyberia --instance-id mmo-server,mmo-client
 ```
 
 Each id runs only where `dd-cyberia` declares it, and only once the portal workload has rolled out — `cyberia-server` dials the engine's gRPC ClusterIP for its world configuration at boot, so the content authority has to be serving first. `mmo-server` names the whole variant family (`amethyst-strata-expansion`, `test`); `mmo-server-test` names one variant.

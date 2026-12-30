@@ -10,17 +10,12 @@
  * @namespace CyberiaContentLifecycleMonitor
  */
 import os from 'node:os';
-import Underpost from '../../../index.js';
+import { fileURLToPath } from 'node:url';
+import { runCommand } from '@underpostnet/runtime/process';
+import { isOciRuntime } from '@underpostnet/runtime/status';
 import { DataBaseProviderService } from '../../../db/database-provider.js';
-import {
-  hostAddressesFactory,
-  readEdgeContext,
-  readNodeIdentity,
-  tunnelAddressFactory,
-} from '../../../cli/wireguard.js';
-import { roleHasCapability } from '../../../server/network/node-capability.js';
-import { isOciRuntime } from '@underpost/runtime/status';
-import { DataQuery } from '../../../server/storage/data-query.js';
+import { MongooseDB } from '../../../db/mongo/mongoose-db.js';
+import { DataQuery } from '../../../runtime/express/storage/data-query.js';
 import { checkoutGit, optionalContentArtifact } from './content-artifact.js';
 import { SHARE_ENV, lifecyclePlan, lifecycleSummary, readLifecycle } from './content-lifecycle.js';
 import { shareClient, shareView } from './content-lifecycle-share.js';
@@ -41,36 +36,67 @@ const EVENT_PAGE_LIMIT = 100;
 /** A refusal the monitor answers with a status, and never with the share value. */
 const unavailable = (message, status = 503) => Object.assign(new Error(message), { status, expected: true });
 
+/** The operator CLI of the product, in the checkout of this module. */
+const PRODUCT_CLI = fileURLToPath(new URL('../../../../bin/cyberia.js', import.meta.url));
+
+/** How long one observation of the host serves the requests of a page. */
+const HOST_OBSERVATION_TTL_MS = 5000;
+
+const observations = new Map();
+
+/**
+ * The host facts of this workstation, from `cyberia content lifecycle observe` of this checkout: a container
+ * observes no host.
+ * @param {import('../../../api/types.js').ApiRouterContext} options
+ * @returns {Promise<?Object>} {@link module:src/projects/cyberia/content/content-lifecycle-host.js.observeHost}
+ *   output, or `{error}` when the command fails; null in a container.
+ * @memberof CyberiaContentLifecycleMonitor
+ */
+async function hostObservation(options) {
+  if (isOciRuntime()) return null;
+  const hosts = MongooseDB.normalizeHosts(options.services.database.configuration().host);
+  const database = hosts.length === 1 ? hosts[0] : '';
+  const cached = observations.get(database);
+  if (cached && Date.now() - cached.at < HOST_OBSERVATION_TTL_MS) return cached.value;
+  const args = [PRODUCT_CLI, 'content', 'lifecycle', 'observe'];
+  const { code, stdout, stderr } = await runCommand(process.execPath, database ? [...args, '--database', database] : args, {
+    timeoutMs: 30000,
+    silentOnError: true,
+  });
+  let value;
+  try {
+    if (code !== 0) throw new Error(stderr.trim().split('\n').pop() || `exit ${code}`);
+    value = JSON.parse(stdout.trim().split('\n').pop());
+  } catch (error) {
+    value = { error: `This engine does not observe its host: ${error.message}` };
+  }
+  observations.set(database, { at: Date.now(), value });
+  return value;
+}
+
 /**
  * Where this engine reads the cycles: `share` with a share value, `central` in a container or on a node
  * that administers the cluster, `local` anywhere else.
+ * @param {?Object} observation - {@link hostObservation} output.
  * @returns {{kind:'share'|'central'|'local', node:Object}}
  * @memberof CyberiaContentLifecycleMonitor
  */
-function monitorSource() {
-  const { nodeName = '', role = '', peerId = '' } = readNodeIdentity();
-  const node = { hostname: os.hostname(), nodeName, role, peerId };
+function monitorSource(observation) {
+  const node = observation?.node ?? { hostname: os.hostname(), nodeName: '', role: '', peerId: '' };
   if (process.env[SHARE_ENV]) return { kind: 'share', node };
-  return { kind: isOciRuntime() || roleHasCapability(role, 'kubernetes-administration') ? 'central' : 'local', node };
+  const administers = (observation?.capabilities ?? []).includes('kubernetes-administration');
+  return { kind: isOciRuntime() || administers ? 'central' : 'local', node };
 }
 
 /** Whether the tunnel address of this host is up; a host off the WireGuard network has none. */
-const tunnelState = () => {
-  try {
-    const address = tunnelAddressFactory(readEdgeContext().address);
-    return hostAddressesFactory().has(address)
-      ? { up: true, address }
-      : { up: false, message: `The tunnel address ${address} is not on this host: bring the WireGuard tunnel up` };
-  } catch (error) {
-    return { up: false, message: `This host is not on the WireGuard network: ${error.message}` };
-  }
-};
+const tunnelState = (observation) =>
+  observation?.tunnel ?? { up: false, message: observation?.error ?? 'A container is not on the WireGuard network' };
 
 /**
  * The shared cycle and the state of the share: `connected`, or why it is not, never as an empty list.
  * @returns {Promise<{state:string, message:string, address?:string, cycle?:Object, client?:Object}>}
  */
-async function readShare() {
+async function readShare(observation) {
   let client;
   try {
     client = shareClient(process.env[SHARE_ENV]);
@@ -81,7 +107,7 @@ async function readShare() {
     return { state: 'connected', message: '', address: client.address, cycle: await client.read(), client };
   } catch (error) {
     if (error.code === 'unreachable') {
-      const tunnel = tunnelState();
+      const tunnel = tunnelState(observation);
       return tunnel.up
         ? {
             state: 'unreachable',
@@ -117,7 +143,7 @@ const runtimeOf = (options) => {
  * The targets this engine observes: its Development Sandbox and its content checkout. A container
  * observes none.
  */
-async function observedTargets(options, node) {
+async function observedTargets(options, node, observation) {
   if (isOciRuntime()) return { targets: {}, unobserved: {} };
   const { client, db } = runtimeOf(options);
   const targets = {};
@@ -125,6 +151,7 @@ async function observedTargets(options, node) {
   try {
     targets.sandbox = await sandboxTarget({
       node,
+      observation,
       deployId: process.env.DEPLOY_ID ?? '',
       environment: 'development',
       db,
@@ -141,20 +168,18 @@ async function observedTargets(options, node) {
 }
 
 /** The Development Sandbox of this engine: its target, its session and a check of each service. */
-async function sandboxStatus({ targets, unobserved }) {
+function sandboxStatus({ targets, unobserved }, observation) {
   const target = targets.sandbox;
   const session =
-    target && Underpost.sandbox.sessions().find(({ sandboxId }) => sandboxId === target.identity.sandboxId);
-  const services = await Promise.all(
-    (session?.forwards ?? []).map(async (forward) => ({
-      id: forward.id,
-      label: forward.label,
-      endpoint: `${forward.address}:${forward.localPort}`,
-      resource: `${forward.namespace}/${forward.resource}:${forward.remotePort}`,
-      forward: forward.state,
-      ...(await Underpost.sandbox.probe(forward)),
-    })),
-  );
+    target && (observation?.sessions ?? []).find(({ sandboxId }) => sandboxId === target.identity.sandboxId);
+  const services = (session?.forwards ?? []).map((forward) => ({
+    id: forward.id,
+    label: forward.label,
+    endpoint: `${forward.address}:${forward.localPort}`,
+    resource: `${forward.namespace}/${forward.resource}:${forward.remotePort}`,
+    forward: forward.state,
+    ...forward.health,
+  }));
   const artifact = optionalContentArtifact();
   const source = targets.source;
   return {
@@ -203,9 +228,10 @@ async function sandboxStatus({ targets, unobserved }) {
  * @memberof CyberiaContentLifecycleMonitor
  */
 export async function monitorRuntime(options) {
-  const source = monitorSource();
-  const share = source.kind === 'share' ? await readShare() : null;
-  const observed = source.kind === 'central' ? null : await observedTargets(options, source.node);
+  const observation = await hostObservation(options);
+  const source = monitorSource(observation);
+  const share = source.kind === 'share' ? await readShare(observation) : null;
+  const observed = source.kind === 'central' ? null : await observedTargets(options, source.node, observation);
   return {
     source: { kind: source.kind, description: MONITOR_SOURCES[source.kind] },
     node: source.node,
@@ -216,13 +242,13 @@ export async function monitorRuntime(options) {
       address: share.address ?? '',
       cycleId: share.cycle?.cycleId ?? '',
     },
-    sandbox: observed && (await sandboxStatus(observed)),
+    sandbox: observed && sandboxStatus(observed, observation),
   };
 }
 
 /** The shared cycle, or a refusal that names why it is not available. */
-const sharedCycle = async () => {
-  const share = await readShare();
+const sharedCycle = async (observation) => {
+  const share = await readShare(observation);
   if (share.state !== 'connected') throw unavailable(share.message);
   return share;
 };
@@ -235,10 +261,11 @@ const sharedCycle = async () => {
  * @memberof CyberiaContentLifecycleMonitor
  */
 export async function monitorCycles(req, options) {
-  const source = monitorSource();
-  const observed = source.kind === 'central' ? null : await observedTargets(options, source.node);
+  const observation = await hostObservation(options);
+  const source = monitorSource(observation);
+  const observed = source.kind === 'central' ? null : await observedTargets(options, source.node, observation);
   if (source.kind === 'share') {
-    const { cycle } = await sharedCycle();
+    const { cycle } = await sharedCycle(observation);
     return { data: [lifecycleSummary(cycle, observed)], total: 1, page: 1, totalPages: 1 };
   }
   const { CyberiaContentLifecycle } = runtimeOf(options);
@@ -267,12 +294,15 @@ export async function monitorCycles(req, options) {
  * @memberof CyberiaContentLifecycleMonitor
  */
 export async function monitorPlan(cycleId, options) {
-  const source = monitorSource();
+  const observation = await hostObservation(options);
+  const source = monitorSource(observation);
   const cycle =
-    source.kind === 'share' ? (await sharedCycle()).cycle : await readLifecycle(runtimeOf(options), cycleId);
+    source.kind === 'share' ? (await sharedCycle(observation)).cycle : await readLifecycle(runtimeOf(options), cycleId);
   if (cycle.cycleId !== cycleId) throw unavailable(`This engine reads cycle ${cycle.cycleId} only`, 404);
   const observed =
-    source.kind === 'central' ? { targets: {}, unobserved: {} } : await observedTargets(options, source.node);
+    source.kind === 'central'
+      ? { targets: {}, unobserved: {} }
+      : await observedTargets(options, source.node, observation);
   return {
     ...lifecyclePlan(cycle, { targets: observed.targets }),
     unobserved: observed.unobserved,
@@ -291,8 +321,8 @@ export async function monitorEvents({ cycleId, page: pageValue, limit: limitValu
   if (!cycleId) throw unavailable('cycleId is required', 400);
   const limit = Math.min(EVENT_PAGE_LIMIT, Math.max(1, Number.parseInt(limitValue, 10) || 20));
   const page = Math.max(1, Number.parseInt(pageValue, 10) || 1);
-  if (monitorSource().kind === 'share') {
-    const { cycle, client } = await sharedCycle();
+  if (process.env[SHARE_ENV]) {
+    const { cycle, client } = await sharedCycle(null);
     if (cycle.cycleId !== cycleId) throw unavailable(`This engine reads cycle ${cycle.cycleId} only`, 404);
     // The share answers the newest events up to a limit: one more page tells whether another follows.
     const events = await client.events(Math.min(500, page * limit + 1));

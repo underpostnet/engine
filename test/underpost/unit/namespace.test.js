@@ -6,16 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   environmentOf,
   NAMESPACE_RESOURCES,
   placeResources,
   readClusterConf,
   runtimeOf,
-} from '../../../src/cli/namespace.js';
-import { UNDERPOST_GATEWAY } from '../../../src/server/network/underpost-gateway.js';
-import { activeExecutionTarget, setExecutionTarget } from '../../../src/server/build/execution.js';
+} from '../../../packages/underpost-cli/src/cli/namespace.js';
+import { UNDERPOST_GATEWAY } from '../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
+import { activeExecutionTarget, setExecutionTarget } from '../../../packages/underpost-cli/src/server/build/execution.js';
 import clusterConfig from '../../../underpost.cluster.config.js';
 import {
   controllerItem,
@@ -27,7 +27,7 @@ import {
 } from '../../support/kube-cluster.js';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('@underpost/runtime/status', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));

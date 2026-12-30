@@ -82,6 +82,14 @@ const config = {
           },
         ],
       },
+      'observability-sync': {
+        notifications: [
+          {
+            'notification-provider-id': 'default-cluster-mailer-provider',
+            payload: { subscribers: [{ email: 'admin@default.net', name: 'Admin' }] },
+          },
+        ],
+      },
     },
   },
   users: [

@@ -76,8 +76,8 @@ twice. A StatefulSet keeps its volumes in its namespace, so no field change move
    | Workloads     | `reuse`   | `deploy` renders each host path volume again for its new claim and copies its files over it                 |
    | Platform      | `reuse`   | `cluster --gateway-api` binds `pv-underpost-gateway` and its host path to the new claim                     |
    | Observability | `fresh`   | Grafana claims a new local-path volume; the Prometheus data is an `emptyDir`                                |
-   | MySQL         | none      | `manifests/mysql` binds its only volume to `mysql-pv-claim`, never to the claim of its StatefulSet          |
-   | PostgreSQL    | none      | `manifests/postgresql/pv.yaml` binds its volume to a claim of the namespace `default` only                  |
+   | MySQL         | none      | `packages/underpost-cli/manifests/mysql` binds its only volume to `mysql-pv-claim`, never to the claim of its StatefulSet          |
+   | PostgreSQL    | none      | `packages/underpost-cli/manifests/postgresql/pv.yaml` binds its volume to a claim of the namespace `default` only                  |
 
    A resource without a lifecycle cannot move: the planner refuses to delete its claims.
 

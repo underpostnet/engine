@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { watchRunnerFactory } from '../../../src/server/runtime/watch-runner.js';
+import { watchRunnerFactory } from '../../../packages/underpost-cli/src/server/runtime/watch-runner.js';
 import { alive } from '../../support/process.js';
 
 // The runner watches a real directory and restarts a real child script, so what is asserted is the
@@ -285,7 +285,7 @@ describe('development watch runner', () => {
   });
 });
 
-describe.each(['src/server', 'src/api'])('development entry %s', (script) => {
+describe.each(['src/server', 'src/dev/api'])('development entry %s', (script) => {
   let context;
   let host;
   let exited;
@@ -293,12 +293,12 @@ describe.each(['src/server', 'src/api'])('development entry %s', (script) => {
 
   beforeEach(async () => {
     context = fixture('src');
-    fs.writeFileSync(path.join(context.root, `${script}.js`), CHILD_SCRIPT);
+    fs.outputFileSync(path.join(context.root, `${script}.js`), CHILD_SCRIPT);
     fs.writeJsonSync(path.join(context.root, 'package.json'), { type: 'module' });
     host = spawn(
       process.execPath,
       [
-        path.resolve('src/dev.js'),
+        path.resolve('packages/underpost-cli/src/dev/watch.js'),
         script,
         path.join(context.root, 'starts.log'),
         path.join(context.root, 'mode'),
@@ -355,7 +355,7 @@ describe.each(['src/server', 'src/api'])('development entry %s', (script) => {
 
 // A watcher host is the `src/dev` shape: a process that starts a runner and exits on signals.
 const HOST_SCRIPT = `
-import { exitOnSignals, watchRunnerFactory } from '${pathToFileURL(path.resolve('src/server/runtime/watch-runner.js')).href}';
+import { exitOnSignals, watchRunnerFactory } from '${pathToFileURL(path.resolve('packages/underpost-cli/src/server/runtime/watch-runner.js')).href}';
 const [directory, script, log, mode, hostMode] = process.argv.slice(2);
 const runner = watchRunnerFactory({ script, args: [log, mode], directory });
 runner.start();

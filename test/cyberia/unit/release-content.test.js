@@ -1,3 +1,4 @@
+import { deployHostPortsFactory } from '@underpostnet/runtime/http';
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,6 @@ import {
 } from '../../../src/projects/cyberia/content/release-content.js';
 import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { buildInstanceEnv } from '../../../src/projects/cyberia/instance-data.js';
-import { deployHostPortsFactory } from '../../../src/server/network/router.js';
 import { CYBERIA_SERVICES_HOST } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 
 const withInstances = (instances) => ({ ...RELEASE_CONTENT, instances });
@@ -193,17 +193,16 @@ describe('instance env', () => {
       buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-server', path: WORLD.path }, env: { PORT: '4001' } }),
     ).toEqual({ PORT: '4001', INSTANCE_CODE: WORLD.instanceCode, CYBERIA_BASE_PATH: WORLD.path });
     expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'cyberia-client', path: WORLD.path } })).toEqual({
-      CYBERIA_INSTANCE_CODE: WORLD.instanceCode,
       CYBERIA_BASE_PATH: WORLD.path,
     });
   });
 
-  it('overrides a stale code with the release one', () => {
+  it('gives the client no instance code, since it reads none', () => {
     const env = buildCyberiaMmoInstanceEnv({
       instance: { runtime: 'cyberia-client', path: '/', instanceCode: '' },
       env: { CYBERIA_INSTANCE_CODE: 'old' },
     });
-    expect(env.CYBERIA_INSTANCE_CODE).toBe(DEFAULT_INSTANCE_CODE);
+    expect(env).toEqual({ CYBERIA_BASE_PATH: '/' });
   });
 
   it('refuses a path no release instance serves', () => {
@@ -226,7 +225,6 @@ describe('instance env', () => {
         buildInstanceEnv({ deployId: 'dd-cyberia', instance: { runtime, path }, environment, env: {} });
       const portalPort = deployHostPortsFactory('dd-cyberia', 'development')[`${CYBERIA_SERVICES_HOST}/`];
       expect(build('cyberia-client', 'development')).toMatchObject({
-        CYBERIA_INSTANCE_CODE: DEFAULT_INSTANCE_CODE,
         CYBERIA_DATA_SERVER_URL: `http://localhost:${portalPort}`,
         CYBERIA_WS_ORIGIN: 'ws://localhost:8083',
       });

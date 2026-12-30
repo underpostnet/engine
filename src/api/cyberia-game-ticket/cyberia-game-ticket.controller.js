@@ -1,4 +1,4 @@
-import { controllerHandler, sendSuccess } from '../../server/network/middlewares.js';
+import { controllerHandler, sendSuccess } from '../../runtime/express/network/middlewares.js';
 import { GuestService } from '../user/guest.service.js';
 import { createGameTicket } from './cyberia-game-ticket.service.js';
 

@@ -3,12 +3,12 @@ import fs from 'fs-extra';
 
 // The command, not its effect: running npm here would rewrite this checkout.
 const commands = [];
-vi.mock('../../../src/server/runtime/process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   shellExec: (command) => commands.push(command),
 }));
 
-const { installDeployDependencies } = await import('../../../src/server/build/package.js');
+const { installDeployDependencies } = await import('../../../packages/underpost-cli/src/server/build/package.js');
 
 describe('catalog dependency install', () => {
   beforeEach(() => {

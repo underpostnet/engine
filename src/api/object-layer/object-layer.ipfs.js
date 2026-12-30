@@ -15,7 +15,7 @@
  * @namespace ObjectLayerIpfs
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { IpfsClient } from '../ipfs/ipfs.client.js';
 import { createPinRecord } from '../ipfs/ipfs.service.js';
 import {

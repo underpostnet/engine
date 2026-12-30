@@ -5,7 +5,7 @@ OpenAPI document the deploy publishes; this states which question each route ans
 
 ## Cross-domain contracts
 
-No domain reads another domain's database. `src/server/domain/domain-client.js` is the one
+No domain reads another domain's database. `src/runtime/express/domain/domain-client.js` is the one
 transport: `<origin>/api/v1/<api>/…`, 5 s timeout, two retries of transient failures only, a 30 s
 read cache, `null` for a missing resource, and `DOMAIN_API_SERVICE_KEY` on writes (never retried).
 The client holds no list of domains: a domain is named by the API its owner host serves.
@@ -14,7 +14,7 @@ the client reaches the owner host of the same deploy on its local port. Provenan
 host of the domain (`domainHost`), never that local port.
 
 Every first-party API, browser and cross-domain alike, lives under one versioned contract:
-`/api/v1/<api>`. `DOMAIN_API_VERSION` in `src/server/domain/api-contract.js` is its only
+`/api/v1/<api>`. `DOMAIN_API_VERSION` in `packages/underpost-runtime/src/routes.js` is its only
 authority. No configuration sets the path or the version, and no unversioned path exists.
 
 | question                                        | contract                                                                                                                                        |

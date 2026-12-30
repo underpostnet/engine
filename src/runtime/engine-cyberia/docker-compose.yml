@@ -300,7 +300,6 @@ services:
     container_name: dd-cyberia-client
     environment:
       CYBERIA_PORT: '8081'
-      CYBERIA_INSTANCE_CODE: amethyst-strata-expansion
       CYBERIA_BASE_PATH: /
       CYBERIA_WS_ORIGIN: ${CYBERIA_WS_ORIGIN:-ws://localhost:8081}
       CYBERIA_DATA_SERVER_URL: ${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}
@@ -325,7 +324,6 @@ services:
     container_name: dd-cyberia-client-beneath-leviathan
     environment:
       CYBERIA_PORT: '8081'
-      CYBERIA_INSTANCE_CODE: beneath-leviathan
       CYBERIA_BASE_PATH: /beneath-leviathan
       CYBERIA_WS_ORIGIN: ${CYBERIA_WS_ORIGIN:-ws://localhost:8081}
       CYBERIA_DATA_SERVER_URL: ${CYBERIA_CLIENT_DATA_SERVER_URL:-http://localhost}

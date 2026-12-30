@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import { vi } from 'vitest';
-import UnderpostWireguard from '../../../../src/cli/wireguard.js';
+import UnderpostWireguard from '../../../../packages/underpost-cli/src/cli/wireguard.js';
 
 const ACTIONS = [
   'sync',

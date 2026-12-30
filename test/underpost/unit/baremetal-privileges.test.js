@@ -3,13 +3,16 @@
 // shell harness answers every command; the NFS and TFTP roots, the home and the ISO mount are scratch paths.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import clipboard from 'clipboardy';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import zlib from 'node:zlib';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { CLI_ROOT } from '../../../packages/underpost-cli/src/server/runtime/environment.js';
+import { pbcopy } from '../../../packages/underpost-cli/src/server/ops/clipboard.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
+
+vi.mock('../../../packages/underpost-cli/src/server/ops/clipboard.js', () => ({ pbcopy: vi.fn(), CLIPBOARD_TOOLS: [] }));
 
 const WORKFLOW = 'rpi4mbarm64-chroot-rocky9';
 const elevated = (call) => /^'?sudo'? /.test(call);
@@ -45,7 +48,9 @@ describe('the MAAS control server', () => {
   it('installs as root, with the public key of the user that runs the command', async () => {
     harness = shellHarness();
     await baremetal({ controlServerInstall: true });
-    expect(hostChanges()[0]).toBe(`SSH_PUBLIC_KEY_FILE='${home}/.ssh/id_rsa.pub' bash './scripts/maas-setup.sh'`);
+    expect(hostChanges()[0]).toBe(
+      `SSH_PUBLIC_KEY_FILE='${home}/.ssh/id_rsa.pub' bash '${CLI_ROOT}/scripts/maas-setup.sh'`,
+    );
     expect(harness.calls.filter((call) => !elevated(call) && call.includes('maas-setup'))).toEqual([]);
   });
 
@@ -155,10 +160,9 @@ describe('the NFS root', () => {
   });
 
   it('copies the chroot command to the clipboard and runs nothing', async () => {
-    const copied = vi.spyOn(clipboard, 'writeSync').mockImplementation(() => {});
     harness = shellHarness();
     await baremetal({ nfsSh: true });
-    expect(copied).toHaveBeenCalledWith(
+    expect(pbcopy).toHaveBeenCalledWith(
       `sudo chroot ${scratch}/nfs/${WORKFLOW} /usr/bin/qemu-aarch64-static /bin/bash`,
     );
     expect(harness.ran('chroot')).toBe(false);

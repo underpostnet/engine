@@ -21,13 +21,13 @@ import crypto from 'crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Types } from 'mongoose';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import { FileFactory } from '../file/file.service.js';
 import { deleteOwnedFiles, documentFileIds, fileRefFields } from '../file/file.ref.js';
 import { AtlasSpriteSheetGenerator, DEFAULT_ATLAS_UPSCALE_FACTOR } from './atlas-sprite-sheet.generator.js';
 import { canonicalRender } from '../object-layer/object-layer.identity.js';
 import { objectLayerCache } from '../object-layer/object-layer.publication.js';
-import { CacheService } from '../../server/storage/cache.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
 
 const logger = loggerFactory(import.meta);
 

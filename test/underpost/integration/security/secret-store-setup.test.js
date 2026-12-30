@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 
 const secret = () => Underpost.secret;
 const RECIPIENT = 'age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p';

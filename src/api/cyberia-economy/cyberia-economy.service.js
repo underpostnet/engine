@@ -7,7 +7,7 @@
  */
 
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import {
   assertEconomyProfile,
   universeWalletDefect,

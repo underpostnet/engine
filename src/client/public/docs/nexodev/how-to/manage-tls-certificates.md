@@ -33,7 +33,7 @@ environment:
 | Mode           | The TLS Secret of a host                                                    |
 | -------------- | --------------------------------------------------------------------------- |
 | `cert-manager` | cert-manager issues it from the ClusterIssuer of `issuer` and renews it     |
-| `self-signed`  | this machine issues it with `scripts/ssl.sh`; only clients that trust it do |
+| `self-signed`  | this machine issues it with `packages/underpost-cli/scripts/ssl.sh`; only clients that trust it do |
 | `none`         | none: the Gateway listeners and HTTPProxies serve HTTP only, without HTTP/3 |
 
 No environment has a default. A command that renders routing or TLS refuses an environment without

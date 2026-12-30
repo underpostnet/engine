@@ -9,7 +9,7 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import shell from 'shelljs';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 
 const tooling = childProcess.spawnSync('sh', ['-c', 'command -v sops && command -v age-keygen']).status === 0;
 const STORE = './engine-private/secrets';

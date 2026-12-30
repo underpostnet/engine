@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import shell from 'shelljs';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 
 describe('traffic Service', () => {
   afterEach(() => vi.restoreAllMocks());

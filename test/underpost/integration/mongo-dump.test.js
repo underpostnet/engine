@@ -9,7 +9,7 @@ import {
   mongoArchiveTap,
   readMongoArchive,
   restoreMongoArchive,
-} from '../../../src/server/storage/mongo-archive.js';
+} from '../../../packages/underpost-runtime/src/mongo-archive.js';
 
 // Needs `mongod`: `UNDERPOST_MONGOD_BIN`, or one on PATH. The fixture is real `mongodump --archive --gzip`
 // output of database `fixture`: `users` (typed values, a unique index), `empty`, and 1200 `rows`.

@@ -5,8 +5,8 @@ import fs from 'fs-extra';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import Underpost from '../../../../src/index.js';
-import { containerStateStore } from '@underpost/runtime/state';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { containerStateStore } from '@underpostnet/runtime/state';
 import {
   RUNTIME_STATUS,
   containerStatusValue,
@@ -16,7 +16,7 @@ import {
   runtimeTelemetryPayload,
   setRuntimeStatus,
   stopInternalStatusServer,
-} from '@underpost/runtime/status';
+} from '@underpostnet/runtime/status';
 
 /** Binds a port on all interfaces and frees it again; rejects while another listener holds it. */
 const bindOnce = (port = 0) =>

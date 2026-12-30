@@ -24,7 +24,7 @@ import {
   entityTypeDefaultDocsToConfig,
   mergeEntityDefaults,
   itemTypesOf,
-} from '../../../src/projects/cyberia/instance-data.js';
+} from '../../../src/projects/cyberia/instance/world-data.js';
 import { CYBERIA_INSTANCE_CONF_DEFAULTS } from '../../../src/api/cyberia-server-defaults/cyberia-server-defaults.js';
 import { defaultEconomySnapshot } from '../../../src/projects/cyberia/economy/economy-policy.js';
 import { CyberiaEntityModel } from '../../../src/api/cyberia-entity/cyberia-entity.model.js';

@@ -2,7 +2,7 @@
 
 /**
  * @module entry-metadata.test
- * @description Covers the entry metadata of `src/server/network/entry-metadata.js` as data: the
+ * @description Covers the entry metadata of `src/runtime/express/network/entry-metadata.js` as data: the
  * plain text a Markdown source reduces to, the description's sources in order, the social image
  * rule (the entry's own JPEG or PNG, else the site's, and only the entry's own in the structured
  * data), the canonical URL, the author, the `noindex` of what must not be indexed — and its
@@ -13,14 +13,14 @@
  */
 
 import { expect } from 'chai';
-import { buildEntryMetadata, markdownToText } from '../../../src/server/network/entry-metadata.js';
+import { buildEntryMetadata, markdownToText } from '../../../src/runtime/express/network/entry-metadata.js';
 import {
   DESCRIPTION_MAX_LENGTH,
   injectShellMetadata,
   renderShellHead,
   truncateText,
-} from '../../../src/server/network/shell-metadata.js';
-import { API_BASE_PATH } from '../../../src/server/domain/api-contract.js';
+} from '../../../src/runtime/express/network/shell-metadata.js';
+import { API_BASE_PATH } from '@underpostnet/runtime/routes';
 
 const context = {
   origin: 'https://underpost.net',

@@ -21,7 +21,7 @@ vi.mock('../../../src/api/ipfs/ipfs.client.js', () => ({
 }));
 // The definitions the Object Layer authority holds beyond this host's cache.
 const authority = new Map();
-vi.mock(import('../../../src/server/domain/object-layer-resolver.js'), async (importOriginal) => ({
+vi.mock(import('../../../src/runtime/express/domain/object-layer-resolver.js'), async (importOriginal) => ({
   ...(await importOriginal()),
   resolveObjectLayer: async (cid) => authority.get(cid) ?? null,
 }));

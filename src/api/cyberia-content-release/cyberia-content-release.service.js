@@ -6,7 +6,7 @@
  * @namespace CyberiaContentReleaseService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CyberiaContentReleaseDto } from './cyberia-content-release.model.js';
 import { servedContentArtifact } from '../../projects/cyberia/content/content-artifact.js';
 

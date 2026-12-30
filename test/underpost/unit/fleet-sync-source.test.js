@@ -1,11 +1,11 @@
 'use strict';
 
 import { expect } from 'chai';
-import Underpost from '../../../src/index.js';
-import { hostAddressesFactory } from '../../../src/cli/wireguard.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { hostAddressesFactory } from '../../../packages/underpost-runtime/src/edge.js';
 
-const syncPrivateConfMock = vi.hoisted(() => vi.fn());
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+const publishWorkloadConfigMock = vi.hoisted(() => vi.fn());
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: () => 'main',
 }));
@@ -13,13 +13,13 @@ vi.mock('@underpost/runtime/git', async (importOriginal) => ({
 const syncDeployPackagesMock = vi.hoisted(() =>
   vi.fn(async ({ deployIds }) => deployIds.map((deployId) => ({ deployId }))),
 );
-vi.mock('../../../src/server/build/package.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/build/package.js', async (importOriginal) => ({
   ...(await importOriginal()),
   syncDeployPackages: syncDeployPackagesMock,
 }));
-vi.mock('../../../src/server/runtime/conf.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/conf.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  syncPrivateConf: syncPrivateConfMock,
+  publishWorkloadConfig: publishWorkloadConfigMock,
 }));
 
 describe('a fleet command cannot fall back to local execution', () => {
@@ -60,7 +60,8 @@ describe('wireguard sync never switches the checkout it runs from', () => {
   afterEach(() => {
     Underpost.wireguard.syncTargets = originalTargets;
     Underpost.event.runCommand = originalRunCommand;
-    syncPrivateConfMock.mockReset();
+    publishWorkloadConfigMock.mockReset();
+    syncDeployPackagesMock.mockClear();
   });
 
   const stub = (targets) => {
@@ -129,29 +130,32 @@ describe('wireguard sync never switches the checkout it runs from', () => {
     expect(dispatched.map(({ host }) => host)).to.deep.equal(['198.51.100.85']);
   });
 
-  it('publishes an associated deploy private repo before updating remote nodes', async () => {
+  it('regenerates the deploy manifest before updating remote nodes, and publishes no configuration', async () => {
     const order = [];
     Underpost.wireguard.syncTargets = () => [remote];
-    syncPrivateConfMock.mockImplementation((deployId) => order.push(`publish:${deployId}`));
+    syncDeployPackagesMock.mockImplementation(async ({ deployIds }) => {
+      order.push(`manifest:${deployIds.join()}`);
+      return deployIds.map((deployId) => ({ deployId }));
+    });
     Underpost.event.runCommand = async () => {
       order.push('update');
       return { ok: true, output: '' };
     };
 
-    await Underpost.wireguard.sync({ repoEngine: 'fixture-org/engine-test-cyberia' });
+    await Underpost.wireguard.sync({ repoEngine: 'fixture-org/engine-cyberia-private' });
 
-    expect(order).to.deep.equal(['publish:dd-cyberia', 'update']);
+    expect(order).to.deep.equal(['manifest:dd-cyberia', 'update']);
+    expect(publishWorkloadConfigMock).not.toHaveBeenCalled();
   });
 
-  it('does not publish a deploy private repo for the base engine, a custom command, or a dry run', async () => {
-    const published = [];
-    syncPrivateConfMock.mockImplementation((deployId) => published.push(deployId));
+  it('regenerates no deploy manifest for the base engine, a custom command, or a dry run', async () => {
     stub([remote]);
 
     await Underpost.wireguard.sync({ repoEngine: 'fixture-org/engine' });
     await Underpost.wireguard.sync({ repoEngine: 'fixture-org/engine-cyberia', cmd: 'echo fleet' });
     await Underpost.wireguard.sync({ repoEngine: 'fixture-org/engine-cyberia', dryRun: true });
 
-    expect(published).to.deep.equal([]);
+    expect(syncDeployPackagesMock).not.toHaveBeenCalled();
+    expect(publishWorkloadConfigMock).not.toHaveBeenCalled();
   });
 });

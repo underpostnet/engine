@@ -1,12 +1,12 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { connectPortals, portalTopology } from './cyberia-portal-connector.js';
 import { contentArtifact, ignoredSagas } from '../../projects/cyberia/content/content-artifact.js';
 import { reloadContentServers } from '../../projects/cyberia/content/content-release.js';
-import { CacheService } from '../../server/storage/cache.js';
-import { revisionGuard } from '../../server/storage/revision.js';
-import { assertOwnerOrAdmin } from '../../server/security/auth.js';
+import { CacheService } from '../../runtime/express/storage/cache.js';
+import { revisionGuard } from '../../runtime/express/storage/revision.js';
+import { assertOwnerOrAdmin } from '../../runtime/express/security/auth.js';
 import { graphLayoutDefect } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
 import { removeUniverseMember } from '../cyberia-universe/cyberia-universe.service.js';
 import { registryModels, registryTransaction } from '../../projects/cyberia/instance/map-registry.js';

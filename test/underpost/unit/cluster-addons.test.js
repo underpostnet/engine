@@ -4,11 +4,11 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import Underpost from '../../../src/index.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
 import { privilegedCommand, shellHarness } from '../../support/shell-harness.js';
 
 /** The checkout that holds the manifests; each test runs in a scratch directory with no conf.cluster.json. */
-const ROOT = process.cwd();
+const ROOT = nodePath.join(process.cwd(), 'packages/underpost-cli');
 
 describe('cluster add-ons', () => {
   let harness;
@@ -59,14 +59,14 @@ describe('cluster add-ons', () => {
 
   it('installs the GPU and Spark operators as Helm releases that a rerun upgrades in place', () => {
     Underpost.cluster.installGpuOperator();
-    Underpost.cluster.installSparkOperator({ underpostRoot: '.', options: { namespace: 'default' } });
+    Underpost.cluster.installSparkOperator({ underpostRoot: ROOT, options: { namespace: 'default' } });
     const helm = harness.calls.filter((command) => command.startsWith('helm upgrade'));
     expect(helm.map((command) => command.split(' ').slice(0, 5).join(' '))).to.deep.equal([
       'helm upgrade --install --wait gpu-operator',
       'helm upgrade --install spark-operator spark-operator/spark-operator',
     ]);
     expect(helm[0]).to.include('--version=v25.3.1').and.to.include('--set cdi.enabled=true');
-    expect(harness.calls).to.include('kubectl apply -f ./manifests/deployment/spark/spark-pi-py.yaml -n default');
+    expect(harness.calls).to.include(`kubectl apply -f ${ROOT}/manifests/deployment/spark/spark-pi-py.yaml -n default`);
     expect(harness.calls.some((command) => command.includes('--generate-name'))).to.equal(false);
   });
 });

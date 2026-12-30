@@ -29,7 +29,7 @@
  * @namespace CyberiaSagaAutoRun
  */
 import { randomUUID } from 'node:crypto';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 import {
   ACTIVE_GENERATION,
   SAGA_RUN_EVENT_LIMIT,

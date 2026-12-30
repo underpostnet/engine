@@ -10,7 +10,7 @@
  * @namespace CyberiaContentReleaseModel
  */
 import { Schema, model } from 'mongoose';
-import { RELEASE_ID_PATTERN, SOURCE_CHANNELS } from '../../server/release/source-release.js';
+import { RELEASE_ID_PATTERN, SOURCE_CHANNELS } from '@underpostnet/runtime/release';
 
 /** Lifecycle of a release. */
 export const RELEASE_STATUS = Object.freeze(['building', 'candidate', 'validated', 'failed', 'active', 'retired']);
@@ -52,7 +52,7 @@ const SourceSchema = new Schema(
  * @property {{ok:boolean,checkedAt:Date,checks:Array}} validation - Last validation report
  * @property {{holder:string,heartbeatAt:Date}} lease - The execution building the release
  * @property {number} generation - The candidate database generation; a reset starts the next one
- * @property {Object<string,Object>} tasks - Durable steps and publications, by task id (`src/server/release/release-tasks.js`)
+ * @property {Object<string,Object>} tasks - Durable steps and publications, by task id (`src/projects/cyberia/content/release-tasks.js`)
  * @property {Array<{at:Date,by:string,action:string,detail:Object}>} audit - Operator decisions on the release
  * @property {Date} promotedAt - When the release became active
  * @property {Date} retiredAt - When another release replaced it

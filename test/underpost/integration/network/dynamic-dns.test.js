@@ -3,9 +3,9 @@
 import { expect } from 'chai';
 import axios from 'axios';
 import fs from 'fs-extra';
-import { Dns, UnderpostDns } from '../../../../src/server/network/dns.js';
-import { Ip } from '../../../../src/server/network/ip.js';
-import UnderpostHost from '../../../../src/cli/host.js';
+import { Dns, UnderpostDns } from '../../../../packages/underpost-cli/src/server/network/dns.js';
+import { Ip } from '../../../../packages/underpost-cli/src/server/network/ip.js';
+import UnderpostHost from '../../../../packages/underpost-cli/src/cli/host.js';
 
 // The suite replaces the HTTP boundary and the address lookups: it never reaches a DNS provider.
 const CONF_DIR = (deployId) => `./engine-private/conf/${deployId}`;

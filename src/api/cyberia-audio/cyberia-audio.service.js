@@ -4,8 +4,8 @@ import nodePath from 'path';
 import { Types } from 'mongoose';
 import { DataBaseProviderService } from '../../db/database-provider.js';
 import { FileCleanup } from '../file/file.service.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { fileRefFields } from '../file/file.ref.js';
 
 const logger = loggerFactory(import.meta);

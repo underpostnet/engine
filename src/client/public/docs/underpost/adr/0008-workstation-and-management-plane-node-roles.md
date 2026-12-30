@@ -10,7 +10,7 @@ and replaces its lifecycle share.
 The WireGuard topology of Underpost has three node roles. The `hub` is the public edge: HAProxy, the
 forward proxy and the tunnel hub. The `control` node is the Kubernetes control plane and the only
 cluster administrator. A `worker` is a Kubernetes node. Each role takes its capabilities from one
-table, `src/server/network/node-capability.js`.
+table, `packages/underpost-runtime/src/edge.js`.
 
 The Cyberia content lifecycle needs a fourth machine: a computer that a person operates to restore a
 baseline, reset a development workspace, export live content and author the source. That machine
@@ -72,9 +72,9 @@ Before this decision, the machine had no Underpost identity:
    each packet to the key of its peer, so the hub filter applies to the peer, not to an address that
    a host can choose.
 7. **Bare-metal provisioning stays on the control node.** The audit found the provisioning
-   controller in `src/cli/baremetal.js` and `scripts/maas-setup.sh`: a MAAS region and rack controller
+   controller in `packages/underpost-cli/src/cli/baremetal.js` and `packages/underpost-cli/scripts/maas-setup.sh`: a MAAS region and rack controller
    (`snap install maas`, `maas init region+rack`) on the host that runs the command, with PostgreSQL
-   17 on the same host (`src/cli/maas-database.js`). It is not a Kubernetes workload. It needs the host
+   17 on the same host (`packages/underpost-cli/src/cli/maas-database.js`). It is not a Kubernetes workload. It needs the host
    LAN for DHCP, TFTP and PXE, root on that host and the MAAS host keys; it needs no WireGuard peer and
    no Kubernetes access. The documentation places it on the control host. This is case A: the
    `control` role holds `baremetal-provisioning`, and `underpost baremetal` refuses a role without it.

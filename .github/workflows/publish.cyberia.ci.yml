@@ -6,9 +6,8 @@ on:
 permissions: {}
 jobs:
   build-and-publish:
-    # The unscoped `cyberia` package has one publisher: a version can be published once, and the
-    # organization mirror publishes the owner-scoped package from its ghpkg repository.
-    if: (github.repository == 'underpostnet/engine-cyberia' || github.repository == 'underpost/engine-cyberia')
+    # The unscoped `cyberia` package has one publisher: a version can be published once.
+    if: github.repository_owner == 'underpostnet' && (github.repository == 'underpostnet/engine-cyberia')
     runs-on: ubuntu-latest
     # npm provenance needs the OIDC token; GitHub Packages and dispatches take GIT_AUTH_TOKEN.
     permissions:
@@ -38,8 +37,8 @@ jobs:
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
-            import { publishedProductPackageJson, DEPLOY_MANIFEST_INDENT } from "./src/server/build/package.js";
-            import { loadDeployCatalog } from "./src/server/build/catalog.js";
+            import { publishedProductPackageJson, DEPLOY_MANIFEST_INDENT } from "./packages/underpost-cli/src/server/build/package.js";
+            import { loadDeployCatalog } from "./packages/underpost-cli/src/server/build/catalog.js";
             const packageJson = JSON.parse(fs.readFileSync("./package.json", "utf8"));
             const published = publishedProductPackageJson({
               packageJson,
@@ -53,32 +52,26 @@ jobs:
           '
 
       # npm accepts a version once: a rerun skips the registry.
-      - name: Check whether this version is already on npm
-        id: npm
+      - name: Refuse a version already on npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           NAME=$(node -p 'require("./package.json").name')
           VERSION=$(node -p 'require("./package.json").version')
           if [ "$(npm view "$NAME@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
-            echo "::notice::$NAME@$VERSION is already on npm; skipping it."
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$NAME@$VERSION is already on npm, and a version is immutable: set a new version"
+            exit 1
           fi
 
       - name: Publish to npm
-        if: steps.npm.outputs.published != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
 
   build-and-publish-ghpkg:
-    # The scoped package takes the repository owner as its scope, so the personal account and the
-    # organization mirror each publish their own; any other owner is a fork.
+    # The scoped package takes the repository owner as its scope; only the canonical owner publishes.
     if: >-
-      github.event.repository.name == 'engine-ghpkg-cyberia' &&
-      contains(fromJSON('["underpostnet","underpost"]'), github.repository_owner)
+      github.repository_owner == 'underpostnet' && (github.event.repository.name == 'engine-ghpkg-cyberia' && contains(fromJSON('["underpostnet"]'), github.repository_owner))
     runs-on: ubuntu-latest
     # npm provenance needs the OIDC token; GitHub Packages and dispatches take GIT_AUTH_TOKEN.
     permissions:
@@ -111,8 +104,8 @@ jobs:
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
-            import { publishedProductPackageJson, DEPLOY_MANIFEST_INDENT } from "./src/server/build/package.js";
-            import { loadDeployCatalog } from "./src/server/build/catalog.js";
+            import { publishedProductPackageJson, DEPLOY_MANIFEST_INDENT } from "./packages/underpost-cli/src/server/build/package.js";
+            import { loadDeployCatalog } from "./packages/underpost-cli/src/server/build/catalog.js";
             const packageJson = JSON.parse(fs.readFileSync("./package.json", "utf8"));
             const published = publishedProductPackageJson({
               packageJson,
@@ -127,22 +120,18 @@ jobs:
           '
 
       # npm accepts a version once: when it is already there, go straight to GitHub Packages.
-      - name: Check whether this version is already on npm
-        id: npm
+      - name: Refuse a version already on npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           NAME=$(node -p 'require("./package.json").name')
           VERSION=$(node -p 'require("./package.json").version')
           if [ "$(npm view "$NAME@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
-            echo "::notice::$NAME@$VERSION is already on npm; skipping it."
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$NAME@$VERSION is already on npm, and a version is immutable: set a new version"
+            exit 1
           fi
 
       - name: Publish to npm
-        if: steps.npm.outputs.published != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public

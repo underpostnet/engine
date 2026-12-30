@@ -19,7 +19,7 @@ items can run one CID.
 
 Ordinary content names items by item id only: quests, actions, entity-type defaults, sagas and
 maps. None of them selects a CID. The world load resolves each item id through the catalog,
-`src/projects/cyberia/instance-data.js`, so the game server, the client and every tool run the same
+`src/projects/cyberia/instance/world-data.js`, so the game server, the client and every tool run the same
 definition.
 
 ```text

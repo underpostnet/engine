@@ -3,7 +3,7 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import shell from 'shelljs';
-import { MaasDatabaseProvider } from '../../../src/cli/maas-database.js';
+import { MaasDatabaseProvider } from '../../../packages/underpost-cli/src/cli/maas-database.js';
 
 const CREDENTIALS = { name: 'maas', user: 'maas', password: "pa'ss" };
 

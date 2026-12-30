@@ -294,7 +294,12 @@ export async function openShareServer({
     node: { nodeName: peer.nodeName, role: peer.role, peerId: peer.peerId },
     actor: String(actor ?? ''),
     environment: String(environment ?? ''),
-    contexts: hostContexts({ role: peer.role, environment: String(environment ?? ''), sources: sources === true }),
+    contexts: hostContexts({
+      role: peer.role,
+      capabilities: peer.capabilities ?? [],
+      environment: String(environment ?? ''),
+      sources: sources === true,
+    }),
     targets: peerTargets(targets, peer),
     shareId,
   });

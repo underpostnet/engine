@@ -1,7 +1,7 @@
 name: CI | Publish npm repository package
 # The publication pipeline: pwa-microservices-template first, then every engine-* CI. A push to master
 # publishes what a merged pull request brought; template-deploy and release --deploy dispatch it for
-# any other update. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
+# any other update. A CD runs after it only for the deploy_id a dispatch names. Pull requests never reach it: pull-request.ci.yml and coverall.ci.yml validate them.
 on:
   push:
     branches: ['master']
@@ -11,20 +11,28 @@ on:
         description: 'Change summary to commit and forward: its JSON, or a plain message'
         required: false
         default: ''
+      deploy_id:
+        description: 'Runtime deployment whose CD runs after its engine build; empty requests no CD'
+        required: false
+        default: ''
       deploy_conf_id:
-        description: 'Engine conf ID to dispatch after build'
+        description: 'Engine configuration that builds deploy_id'
         required: false
         default: ''
-      deploy_type:
-        description: 'Deployment type for the engine conf CD (sync-and-deploy or init)'
+      deploy_operation:
+        description: 'CD operation of deploy_id'
         required: false
-        default: ''
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - sync-and-deploy
+          - init
 permissions: {}
 jobs:
   merged-pull-request:
     if: >-
-      github.event_name == 'push' &&
-      (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine')
+      github.repository_owner == 'underpostnet' && (github.event_name == 'push' && (github.repository == 'underpostnet/engine'))
     name: Find the merged pull request of the push
     runs-on: ubuntu-latest
     permissions:
@@ -55,9 +63,7 @@ jobs:
   pwa-microservices-template:
     needs: merged-pull-request
     if: >-
-      !cancelled() &&
-      (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine') &&
-      (github.event_name == 'workflow_dispatch' || needs.merged-pull-request.outputs.merged == 'true')
+      github.repository_owner == 'underpostnet' && (!cancelled() && (github.repository == 'underpostnet/engine') && (github.event_name == 'workflow_dispatch' || needs.merged-pull-request.outputs.merged == 'true'))
     name: Update npm repo package Jobs
     runs-on: ubuntu-latest
     container:
@@ -66,19 +72,21 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Before any build: a dispatch input names one engine and one CD job, or none.
+      # Before any build: a dispatch names one deployment with its engine configuration and one operation, or
+      # no deployment. The pairs are the targets the engine CD workflows declare.
       - name: Validate the dispatch inputs
         env:
+          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
           DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
-          DEPLOY_TYPE: ${{ github.event.inputs.deploy_type }}
+          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
         run: |
-          if [ -n "$DEPLOY_CONF_ID" ] && ! [[ "$DEPLOY_CONF_ID" =~ ^engine-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-            echo "::error::deploy_conf_id '$DEPLOY_CONF_ID' is not engine-<conf-id>."
-            exit 1
-          fi
-          case "$DEPLOY_TYPE" in
-            '' | sync-and-deploy | init) ;;
-            *) echo "::error::deploy_type '$DEPLOY_TYPE' is not sync-and-deploy or init."; exit 1 ;;
+          case "$DEPLOY_ID:$DEPLOY_CONF_ID" in
+            ':' | dd-core:engine-core | dd-cyberia:engine-cyberia | dd-lampp:engine-lampp | dd-prototype:engine-prototype | dd-test:engine-test) ;;
+            *) echo "::error::deploy_id '$DEPLOY_ID' is not a deployment of deploy_conf_id '$DEPLOY_CONF_ID'."; exit 1 ;;
+          esac
+          case "$DEPLOY_OPERATION" in
+            '' | deploy | sync-and-deploy | init) ;;
+            *) echo "::error::deploy_operation '$DEPLOY_OPERATION' is not deploy, sync-and-deploy or init."; exit 1 ;;
           esac
 
       # Install git first. Checkout without git downloads an archive that has no .git.
@@ -149,19 +157,20 @@ jobs:
       - name: Dispatch all engine CIs
         env:
           # Never interpolated into the script: a dispatch input is free text.
+          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
           DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
-          DEPLOY_TYPE: ${{ github.event.inputs.deploy_type }}
+          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
         run: |
           for ENGINE in engine-core engine-prototype engine-cyberia engine-lampp engine-test; do
-            SYNC="false"
-            DT=""
+            # Only the engine CI of deploy_conf_id receives the CD request, unchanged.
+            TARGET=""
             if [ "$ENGINE" = "$DEPLOY_CONF_ID" ]; then
-              SYNC="true"
-              DT="$DEPLOY_TYPE"
+              TARGET="$DEPLOY_ID"
             fi
-            echo "[INFO] Dispatching ${ENGINE}.ci.yml (sync=$SYNC, deploy_type=$DT)"
+            echo "[INFO] Dispatching ${ENGINE}.ci.yml (deploy_id=${TARGET:-none}, deploy_operation=${DEPLOY_OPERATION:-deploy})"
             # Every engine-* repo commits the same change summary.
             node bin github dispatch underpostnet/engine "${ENGINE}.ci.yml" --ref master \
-              --input sync="$SYNC" --input deploy_type="$DT" --input change_summary="$CHANGE_SUMMARY"
+              --input deploy_id="$TARGET" --input deploy_operation="$DEPLOY_OPERATION" \
+              --input change_summary="$CHANGE_SUMMARY"
           done

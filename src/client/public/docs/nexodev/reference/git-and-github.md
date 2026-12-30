@@ -46,7 +46,7 @@ a URL, an SSH address or a path stays as given.
 underpost clone underpostnet/engine-private ./engine-private --depth 1 --sparse conf/dd-core
 underpost pull ./engine-private
 underpost push . --force-with-lease
-underpost sync /home/dd/engine underpostnet/engine-test-core --dry-run
+underpost sync /home/dd/engine underpostnet/engine-core-private --dry-run
 underpost discard /home/dd/engine/engine-private
 underpost cmt . ci engine-core-conf 'Update dd-core conf'
 underpost status --branch --copy
@@ -121,7 +121,7 @@ branch GitHub links to an Issue, and the Status of the Issue in the Project of `
 
 `npmpkg.ci.yml` starts on a push to `master` that a merged pull request brought, and on dispatch. Its
 job `merged-pull-request` asks GitHub for the merged pull request of the pushed commit; the commit
-message never decides the run. A direct push, such as `release --deploy` or the deploy mode of
+message never decides the run. A direct push, such as `release --deploy` or the publish mode of
 `template-deploy`, publishes through the dispatch its sender makes. The push summary covers the commits
 after `github.event.before`, so a squash, a merge commit and a rebase each give their own entries.
 

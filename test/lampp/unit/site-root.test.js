@@ -5,7 +5,7 @@ import fs from 'fs-extra';
 import { vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ calls: [], reachable: true }));
-vi.mock('@underpost/runtime/git', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   cloneRepository: vi.fn((params) => state.calls.push({ operation: 'clone', ...params })),
   githubCredential: vi.fn(() => ({ token: 'fixture', source: 'explicit' })),
@@ -15,7 +15,7 @@ vi.mock('../../../src/projects/lampp/runtime/files.js', () => ({
   chownTree: vi.fn((target, options) => state.calls.push({ operation: 'chown', target, ...options })),
 }));
 
-const { isReachable } = await import('@underpost/runtime/git');
+const { isReachable } = await import('@underpostnet/runtime/git');
 const { provisionSiteRoot } = await import('../../../src/projects/lampp/runtime/site-root.js');
 
 const SITE = { host: 'www.example.com', siteRoot: '/home/dd/netlify_example', repository: 'owner/netlify_example' };

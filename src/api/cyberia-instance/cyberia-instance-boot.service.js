@@ -4,7 +4,7 @@
  * Serves the CyberiaDataService payloads (world load, hot reload) over REST, so
  * the game server can boot from its --data-server-url when the engine gRPC
  * server is off for the deploy. The data assembly lives in
- * src/projects/cyberia/instance-data.js, shared with
+ * src/projects/cyberia/instance/world-data.js, shared with
  * src/grpc/cyberia/grpc-server.js, so both transports stay equivalent.
  *
  * Endpoints (all GET, internal server-to-server, mirroring the RPCs):
@@ -26,7 +26,7 @@ import {
   fetchObjectLayerManifest,
   getInstanceModels,
   pingData,
-} from '../../projects/cyberia/instance-data.js';
+} from '../../projects/cyberia/instance/world-data.js';
 
 class CyberiaInstanceBootService {
   static ping = async () => pingData();

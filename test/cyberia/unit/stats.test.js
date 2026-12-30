@@ -20,7 +20,7 @@ import { DataBaseProviderService } from '../../../src/db/database-provider.js';
 import { CyberiaEntityModel } from '../../../src/api/cyberia-entity/cyberia-entity.model.js';
 import { CyberiaInstanceConfModel } from '../../../src/api/cyberia-instance-conf/cyberia-instance-conf.model.js';
 import { CyberiaEconomyModel } from '../../../src/api/cyberia-economy/cyberia-economy.model.js';
-import { toObjectLayerMsg, toEntityMsg, toInstanceConfig } from '../../../src/projects/cyberia/instance-data.js';
+import { toObjectLayerMsg, toEntityMsg, toInstanceConfig } from '../../../src/projects/cyberia/instance/world-data.js';
 import { defaultEconomySnapshot } from '../../../src/projects/cyberia/economy/economy-policy.js';
 import {
   generateStatContract,

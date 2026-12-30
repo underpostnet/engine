@@ -20,11 +20,11 @@ main() {
 
     deploy_step "Configure git" \
         sudo -n -- /bin/bash -lc \
-        "cd $ENGINE_ROOT && node bin run --dev git-conf"
+        "cd $ENGINE_ROOT && node bin init $ENGINE_ROOT"
 
     deploy_step "Build and publish docker images" \
         sudo -n -- /bin/bash -lc \
-        "cd $ENGINE_ROOT && node bin run docker-image"
+        "cd $ENGINE_ROOT && node bin github dispatch ${GITHUB_OWNER:-underpostnet}/engine docker-image.ci.yml"
 }
 
 main "$@"

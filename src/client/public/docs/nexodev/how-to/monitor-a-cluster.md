@@ -27,7 +27,6 @@ underpost monitor [deploy-id] [env] [options]
 - `--versions <v1,v2>` — comma-separated versions to monitor in ready-deployment mode.
 - `--promote` — promote the monitored version after it becomes ready.
 - `--timeout-response`, `--timeout-idle`, `--retry-count`, `--retry-per-try-timeout` — HTTP proxy timeouts/retries.
-- `--disable-private-conf-update` — prevent private configuration updates during execution.
 
 ## Observability stack options
 

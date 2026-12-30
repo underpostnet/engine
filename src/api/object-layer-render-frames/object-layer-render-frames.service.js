@@ -1,5 +1,5 @@
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { fromWire, toWire } from '../../client/components/objectlayer-studio/RenderSource.js';
 
 /** A stored editor source as the API answers it: its identity and revision, frames as base64. */

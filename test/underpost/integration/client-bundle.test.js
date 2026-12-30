@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 // drives the managed client build itself; there the runner is replaced and the host is fixed.
 const host = vi.hoisted(() => ({ availableBytes: 8 * 1024 ** 3 }));
 const workload = vi.hoisted(() => ({ calls: [], run: null }));
-vi.mock('../../../src/server/runtime/resource-governor.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/resource-governor.js', async (importOriginal) => ({
   ...(await importOriginal()),
   hostCapacityFactory: () => ({
     hostMemoryBytes: 16 * 1024 ** 3,
@@ -21,11 +21,11 @@ vi.mock('../../../src/server/runtime/resource-governor.js', async (importOrigina
     cgroupCpus: null,
   }),
 }));
-vi.mock('../../../src/server/runtime/linux-resources.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/linux-resources.js', async (importOriginal) => ({
   ...(await importOriginal()),
   systemdScopeSupport: () => ({ available: false, reason: 'fixture host' }),
 }));
-vi.mock('../../../src/server/runtime/managed-process.js', async (importOriginal) => ({
+vi.mock('../../../packages/underpost-cli/src/server/runtime/managed-process.js', async (importOriginal) => ({
   ...(await importOriginal()),
   runManagedProcess: async (params) => {
     workload.calls.push(params);
@@ -46,9 +46,9 @@ vi.mock('../../../src/server/runtime/managed-process.js', async (importOriginal)
 }));
 
 const { pruneClientBundles, pullClientBundle, pushClientBundle, verifyServedClientBundle } =
-  await import('../../../src/server/build/pwa-builder.js');
-const { objectStore } = await import('../../../src/server/storage/object-store.js');
-const { zipFromLocalFiles } = await import('../../../src/server/storage/zip.js');
+  await import('../../../packages/underpost-cli/src/server/build/pwa-builder.js');
+const { objectStore } = await import('../../../packages/underpost-runtime/src/object-store.js');
+const { zipFromLocalFiles } = await import('../../../packages/underpost-runtime/src/zip.js');
 const { BUILD_MANIFEST_FILE } = await import('../../../src/client/components/core/BuildManifest.js');
 
 const ENGINE = process.cwd();
@@ -361,7 +361,7 @@ describe('client bundle publication and restore', () => {
     const [{ command, args, budget, logPath }] = workload.calls;
     const buildId = /\/(client-\d{17}-\d+)@/.exec(reference)[1];
     expect(command).toBe(process.execPath);
-    expect(args[0]).toBe(path.join(ENGINE, 'bin/index.js'));
+    expect(args[0]).toBe(path.join(ENGINE, 'packages/underpost-cli/bin/index.js'));
     expect(args.slice(1)).toEqual([
       'client',
       'dd-test',

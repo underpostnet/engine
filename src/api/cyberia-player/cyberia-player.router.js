@@ -1,7 +1,7 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { IDENTITY_PREVIEW } from '../../client/components/cyberia/SharedDefaultsCyberia.js';
-import { adminGuard, moderatorGuard } from '../../server/security/auth.js';
+import { adminGuard, moderatorGuard } from '../../runtime/express/security/auth.js';
 import { CyberiaPlayerController } from './cyberia-player.controller.js';
 
 /** Operator changes one address may request in a window: a batch counts once. */

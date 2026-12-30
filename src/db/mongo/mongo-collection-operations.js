@@ -18,7 +18,7 @@ import { MongooseDB } from './mongoose-db.js';
 import { DataBaseProviderService } from '../database-provider.js';
 import { FILE_MODEL, documentFileRefs, fileRefApis, fileRefFields, heldFileIds } from '../../api/file/file.ref.js';
 import { getCapVariableName } from '../../client/components/core/CommonJs.js';
-import { restoreMongoArchive } from '../../server/storage/mongo-archive.js';
+import { restoreMongoArchive } from '@underpostnet/runtime/mongo-archive';
 
 const { BSON } = mongoose.mongo;
 

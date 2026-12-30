@@ -3,12 +3,12 @@
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
-import Underpost from '../../../../src/index.js';
-import UnderpostBaremetal from '../../../../src/cli/baremetal.js';
-import UnderpostRepository from '../../../../src/cli/repository.js';
-import UnderpostState from '../../../../src/cli/state.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import UnderpostBaremetal from '../../../../packages/underpost-cli/src/cli/baremetal.js';
+import UnderpostRepository from '../../../../packages/underpost-cli/src/cli/repository.js';
+import UnderpostState from '../../../../packages/underpost-cli/src/cli/state.js';
 import { shellHarness } from '../../../support/shell-harness.js';
-import { scopeValuesFactory } from '../../../../src/server/runtime/config-scope.js';
+import { scopeValuesFactory } from '../../../../packages/underpost-cli/src/server/runtime/config-scope.js';
 
 const sops = () => Underpost.secret;
 const CRON_ID_PATH = './engine-private/deploy/dd.cron';
@@ -243,7 +243,7 @@ describe('application deployment environment', () => {
   it('materializes the working tree and leaves the host configuration store alone', () => {
     // Regression: `app load` used to rebuild the host configuration store, which is host-scoped.
     // Running it after `host load` erased the node's own configuration, container-status included.
-    const appSource = fs.readFileSync(new URL('../../../../src/cli/app.js', import.meta.url), 'utf8');
+    const appSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/app.js', import.meta.url), 'utf8');
     const loadBody = appSource.slice(
       appSource.indexOf('    load(context = {}) {'),
       appSource.indexOf('    publish(context = {}) {'),

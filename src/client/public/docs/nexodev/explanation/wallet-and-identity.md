@@ -33,8 +33,8 @@ device but not a compromised one.
 | `src/client/components/wallet/WalletProvider.js` | Capability abstraction, EIP-1193 adapter, EIP-6963 discovery, CAIP-2 and CAIP-10 helpers |
 | `src/client/components/wallet/EmbeddedWallet.js` | BIP-39/32/44 wallet, encrypted IndexedDB vault, keystore export and import               |
 | `src/client/components/wallet/WalletView.js`     | Sign-in UI and session binding                                                           |
-| `src/server/security/siwe.js`                    | ERC-4361 message build, parse and verify                                                 |
-| `src/server/security/typed-data.js`              | EIP-712 domain, action types, recovery, ERC-1271 hook                                    |
+| `src/runtime/express/security/siwe.js`                    | ERC-4361 message build, parse and verify                                                 |
+| `src/runtime/express/security/typed-data.js`              | EIP-712 domain, action types, recovery, ERC-1271 hook                                    |
 | `src/api/wallet-account/`                        | CAIP-10 public account record and the sign-in endpoints                                  |
 | `src/client/services/wallet-account/`            | Client calls for challenge, sign-in and read                                             |
 

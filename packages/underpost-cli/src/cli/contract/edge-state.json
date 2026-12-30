@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "id": "edge.state",
+  "description": "The WireGuard edge as this host sees it: its node identity, the node identities of its hub, its tunnel context and, when asked, the health of its link. Reads the node documents and the topology of the workspace; changes nothing.",
+  "readOnly": true,
+  "idempotent": true,
+  "requires": {
+    "workingDirectory": "the edge configuration of a workspace (engine-private/deploy)",
+    "privilege": "none; the link health reads `sudo -n wg show` and reports a link it cannot read as down",
+    "network": "none"
+  },
+  "timeoutMs": 15000,
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "health": {
+        "type": "boolean"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["identity", "nodes", "context", "contextError", "health"],
+    "properties": {
+      "identity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nodeName", "role", "hubHost", "peerId"],
+        "properties": {
+          "nodeName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "hubHost": {
+            "type": "string"
+          },
+          "peerId": {
+            "type": "string"
+          }
+        }
+      },
+      "nodes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nodeName", "role", "hubHost", "peerId"],
+          "properties": {
+            "nodeName": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "hubHost": {
+              "type": "string"
+            },
+            "peerId": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "context": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+          "nodeName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "hubHost": {
+            "type": "string"
+          },
+          "peerId": {
+            "type": "string"
+          },
+          "interfaceName": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "address": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "contextError": {
+        "type": "string"
+      },
+      "health": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          },
+          "serviceActive": {
+            "type": "boolean"
+          },
+          "peerId": {
+            "type": "string"
+          },
+          "handshakeAgeSeconds": {
+            "type": ["integer", "null"]
+          }
+        }
+      }
+    }
+  }
+}

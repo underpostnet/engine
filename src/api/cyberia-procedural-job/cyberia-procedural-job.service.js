@@ -6,7 +6,7 @@
  * @namespace CyberiaProceduralJobService
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import { CyberiaProceduralJobDto } from './cyberia-procedural-job.model.js';
 import { CyberiaProceduralJobItemDto } from '../cyberia-procedural-job-item/cyberia-procedural-job-item.model.js';
 import { cancelJob, deleteJob, proceduralModels, requestError } from '../../projects/cyberia/procedural/engine.js';

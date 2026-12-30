@@ -8,7 +8,7 @@
  * @namespace CyberiaAtlasStudio
  */
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { serviceHandler } from '../../server/network/middlewares.js';
+import { serviceHandler } from '../../runtime/express/network/middlewares.js';
 import { purgeAtlasDoc } from '../../api/atlas-sprite-sheet/atlas-sprite-sheet.service.js';
 import { ObjectLayerEngine } from './object-layer/object-layer.js';
 import { catalogModels, catalogMounted, findBoundCid } from './catalog/object-layer-catalog.js';

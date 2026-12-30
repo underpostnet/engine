@@ -17,11 +17,12 @@ on:
           - private
           - public
       replicas:
-        description: 'Pods of the instance Deployment'
+        description: 'Pods of the instance Deployment. live keeps the count of the colour that serves'
         required: false
-        default: '1'
+        default: live
         type: choice
         options:
+          - live
           - '1'
           - '2'
           - '3'
@@ -31,8 +32,7 @@ permissions: {}
 jobs:
   deploy:
     if: >-
-      (github.repository == 'underpostnet/cyberia-client' ||
-       github.repository == 'underpost/cyberia-client')
+      (github.repository == 'underpostnet/cyberia-client')
       && github.event.inputs.job == 'deploy'
     name: Remote SSH deployment
     runs-on: ubuntu-latest
@@ -58,5 +58,5 @@ jobs:
             # surfaces. GITHUB_ACTIONS itself is a runner-local variable and does not travel.
             export RUN_QUIET_CI=github
             export CYBERIA_SOURCE_CHANNEL=${{ github.event.inputs.source-channel || 'private' }}
-            export REPLICAS=${{ github.event.inputs.replicas || '1' }}
+            export REPLICAS=${{ github.event.inputs.replicas != 'live' && github.event.inputs.replicas || '' }}
             bash /home/dd/engine/deploy/cyberia-client/deploy.sh

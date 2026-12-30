@@ -8,7 +8,7 @@
 import { IoServer } from '../io-server.js';
 import { DefaultWsConnectionHandler } from './default.ws.connection.js';
 import { DefaultWsMainChannel } from './channels/default.ws.main.js';
-import { resolveHostKeyContext } from '../../server/runtime/conf.js';
+import { resolveHostKeyContext } from '../../runtime/express/host-key.js';
 
 /**
  * @class DefaultWsServer

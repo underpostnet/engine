@@ -1,5 +1,5 @@
-import { loggerFactory } from '@underpost/runtime/logging';
-import { isApiAsset, sendApiAsset } from '../../server/domain/api-assets.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { isApiAsset, sendApiAsset } from '../../runtime/express/domain/api-assets.js';
 import { UserService } from './user.service.js';
 
 const logger = loggerFactory(import.meta);

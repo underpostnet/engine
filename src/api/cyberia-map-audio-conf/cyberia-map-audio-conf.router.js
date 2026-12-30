@@ -1,5 +1,5 @@
 import express from 'express';
-import { registerCrudRoutes } from '../../server/network/middlewares.js';
+import { registerCrudRoutes } from '../../runtime/express/network/middlewares.js';
 import { CyberiaMapAudioConfController } from './cyberia-map-audio-conf.controller.js';
 
 /** @type {import('../types.js').ApiModuleDefinition} */

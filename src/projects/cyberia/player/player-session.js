@@ -28,7 +28,7 @@ import { SESSION_DURABILITY, SESSION_FAILURES } from '../../../api/cyberia-game-
 import { routeLeads, universeCodeOf } from '../../../api/cyberia-universe/cyberia-universe.service.js';
 import { GuestService } from '../../../api/user/guest.service.js';
 import { loadState, writePositions } from './player-state.js';
-import { loggerFactory } from '@underpost/runtime/logging';
+import { loggerFactory } from '@underpostnet/runtime/logging';
 
 const logger = loggerFactory(import.meta);
 

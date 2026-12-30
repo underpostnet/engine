@@ -1,7 +1,8 @@
 /**
- * The topology of the MongoDB replica set the cluster runs: its names, port, replica set, storage and the
- * hosts of its members. Cluster bring-up and the database clients share it; it loads no driver.
- * @module @underpost/runtime/mongodb
+ * How a client reaches the MongoDB replica set of the cluster: its names, port, replica set, authentication database
+ * and member hosts. Core provisions the replica set to this contract and the runtimes connect by it. It holds no
+ * credential, loads no driver and provisions nothing.
+ * @module @underpostnet/runtime/mongodb
  * @namespace MongoTopology
  */
 
@@ -11,11 +12,6 @@ const MONGODB_DEFAULT_AUTH_SOURCE = 'admin';
 const MONGODB_DEFAULT_PORT = 27017;
 const MONGODB_DEFAULT_REPLICA_SET = 'rs0';
 const MONGODB_DEFAULT_REPLICA_COUNT = 3;
-const MONGODB_DATA_ROOT = '/data/mongodb';
-const MONGODB_STORAGE_CLASS_NAME = 'mongodb-storage-class';
-const MONGODB_STORAGE_CLASS_PROVISIONER = 'kubernetes.io/no-provisioner';
-/** A MongoDB database name: no separator, space or reserved character, at most 63 bytes. */
-const MONGODB_DATABASE_NAME = /^[^/\\. "$*<>:|?]{1,63}$/;
 
 /**
  * Resolves MongoDB replica hosts from explicit input or StatefulSet defaults.
@@ -38,15 +34,11 @@ const resolveMongoReplicaHosts = ({ hostList = '', replicaCount = MONGODB_DEFAUL
 };
 
 export {
-  MONGODB_DATA_ROOT,
-  MONGODB_DATABASE_NAME,
   MONGODB_DEFAULT_AUTH_SOURCE,
   MONGODB_DEFAULT_PORT,
   MONGODB_DEFAULT_REPLICA_COUNT,
   MONGODB_DEFAULT_REPLICA_SET,
   MONGODB_SERVICE_NAME,
   MONGODB_STATEFULSET_NAME,
-  MONGODB_STORAGE_CLASS_NAME,
-  MONGODB_STORAGE_CLASS_PROVISIONER,
   resolveMongoReplicaHosts,
 };

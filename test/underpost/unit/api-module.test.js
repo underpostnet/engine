@@ -1,5 +1,5 @@
 /**
- * The API module lifecycle of `src/server/domain/api-module.js`: the contract check, the services a
+ * The API module lifecycle of `src/runtime/express/domain/api-module.js`: the contract check, the services a
  * module receives, the frozen context, the single start per host path, and the contract of every
  * module of `src/api`.
  */
@@ -7,14 +7,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import os from 'node:os';
 import nodePath from 'node:path';
 import fs from 'fs-extra';
-import { loadProductContexts } from '../../../src/server/build/catalog.js';
+import { loadProductContexts } from '../../../packages/underpost-cli/src/server/build/catalog.js';
 import {
   apiContextFactory,
   apiModuleDefects,
   apiModuleUrl,
   apiServicesOf,
   startApiModule,
-} from '../../../src/server/domain/api-module.js';
+} from '../../../src/runtime/express/domain/api-module.js';
 import { testApiContext } from '../../support/api-module.js';
 
 const definition = (fields = {}) => ({ id: 'thing', services: [], createRouter: () => {}, ...fields });

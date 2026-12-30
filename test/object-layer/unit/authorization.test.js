@@ -7,7 +7,7 @@ const models = {};
 vi.mock('../../../src/db/database-provider.js', () => ({
   DataBaseProviderService: { getModel: (name) => models[name] },
 }));
-vi.mock('../../../src/server/domain/object-layer-resolver.js', () => ({
+vi.mock('../../../src/runtime/express/domain/object-layer-resolver.js', () => ({
   resolveRegisteredCids: async () => new Set(),
   publishObjectLayer: async () => null,
 }));
@@ -21,7 +21,7 @@ vi.mock('../../../src/api/object-layer/object-layer.purge.js', () => ({
   },
 }));
 
-const { assertOwnerOrAdmin } = await import('../../../src/server/security/auth.js');
+const { assertOwnerOrAdmin } = await import('../../../src/runtime/express/security/auth.js');
 const { ObjectLayerService } = await import('../../../src/api/object-layer/object-layer.service.js');
 
 const owner = new Types.ObjectId();

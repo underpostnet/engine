@@ -5,8 +5,8 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SSL_BASE, TLS } from '../../../../src/server/network/tls.js';
-import { storageRootsFactory } from '@underpost/runtime/storage';
+import { SSL_BASE, TLS } from '../../../../packages/underpost-cli/src/server/network/tls.js';
+import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import { shellHarness } from '../../../support/shell-harness.js';
 
 const opensslPresent = (() => {
@@ -74,7 +74,7 @@ describe.skipIf(!opensslPresent)('local TLS certificates', () => {
 
   describe('ensureLocalCertificate', () => {
     const host = `fixture-${process.pid}.test`;
-    const script = path.resolve('scripts/ssl.sh');
+    const script = path.resolve('packages/underpost-cli/scripts/ssl.sh');
     const cwd = process.cwd();
     let harness;
     let local;

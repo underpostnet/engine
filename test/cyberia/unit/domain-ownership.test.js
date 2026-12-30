@@ -8,7 +8,7 @@ import {
   validateDomainConf,
 } from '../../../src/projects/cyberia/stack/domain-ownership.js';
 import { PROCEDURAL_APIS } from '../../../src/projects/cyberia/procedural/engine.js';
-import { consumedApisOf, ownsApi } from '../../../src/server/domain/consumed-api.js';
+import { consumedApisOf, ownsApi } from '../../../src/runtime/express/domain/consumed-api.js';
 
 const OL = DOMAIN_APIS['object-layer'];
 const LEDGER = DOMAIN_APIS['item-ledger'];
@@ -314,7 +314,7 @@ describe.skipIf(!fs.existsSync(new URL('conf.server.json', confDir)))('dd-cyberi
     const { default: dotenv } = await import('dotenv');
     const envFile = new URL('.env.development', confDir);
     if (fs.existsSync(envFile)) dotenv.config({ path: envFile.pathname, override: false, quiet: true });
-    const { loadConfServerJson } = await import('../../../src/server/runtime/conf.js');
+    const { loadConfServerJson } = await import('@underpostnet/runtime/config');
     const confServer = loadConfServerJson(new URL('conf.server.json', confDir).pathname, { resolve: true });
     const confClient = JSON.parse(fs.readFileSync(new URL('conf.client.json', confDir), 'utf8'));
     expect(validateDomainConf({ confServer, confClient })).toEqual([]);

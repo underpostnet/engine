@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DataQuery } from '../../../src/server/storage/data-query.js';
+import { DataQuery } from '../../../src/runtime/express/storage/data-query.js';
 
 const byItem = (key) => DataQuery.naturalKeyFilter('data.item.id', key);
 const byCode = (key) => DataQuery.naturalKeyFilter('code', key);

@@ -8,7 +8,7 @@
  * @module src/projects/cyberia/content/content-cache.js
  * @namespace CyberiaContentCache
  */
-import { CacheService } from '../../../server/storage/cache.js';
+import { CacheService } from '../../../runtime/express/storage/cache.js';
 import { hintsCache } from '../../../api/cyberia-client-hints/cyberia-client-hints.service.js';
 import { instanceCache } from '../../../api/cyberia-instance/cyberia-instance.service.js';
 import { mapCache } from '../../../api/cyberia-map/cyberia-map.service.js';
@@ -20,7 +20,7 @@ const CONTENT_NAMESPACES = Object.freeze([instanceCache, mapCache, hintsCache, o
 /**
  * The content namespaces of a deployment context.
  * @param {{host:string,path:string}} options - The API context.
- * @returns {import('../../../server/storage/cache.js').CacheNamespace[]}
+ * @returns {import('../../../runtime/express/storage/cache.js').CacheNamespace[]}
  * @memberof CyberiaContentCache
  */
 export const contentCacheNamespaces = (options) => CONTENT_NAMESPACES.map((namespace) => namespace(options));

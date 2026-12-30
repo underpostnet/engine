@@ -9,10 +9,10 @@ import {
   recoverPublication,
   recoverPublications,
   stagingDirectoryFactory,
-} from '../../../src/server/build/publication.js';
-import { clearDirectory } from '@underpost/pwa-builder/build';
+} from '../../../packages/underpost-cli/src/server/build/publication.js';
+import { clearDirectory } from '@underpostnet/pwa-builder/build';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 describe('directory publication', () => {
   let root;

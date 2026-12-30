@@ -8,7 +8,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { normalizeInstanceTopology } from '../../../server/runtime/conf.js';
+import { normalizeInstanceTopology } from '@underpostnet/runtime/config';
 import {
   CONTENT_CODE_PATTERN,
   DEFAULT_INSTANCE_CODE,
@@ -205,12 +205,11 @@ const withReleaseVariants = (confInstances, familyIds) => {
 function buildCyberiaMmoInstanceEnv({ instance = {}, env = {} }) {
   if (instance.runtime === 'cyberia-server')
     return { ...env, INSTANCE_CODE: releaseInstanceCode(instance.path), CYBERIA_BASE_PATH: instance.path };
-  if (instance.runtime === 'cyberia-client')
-    return {
-      ...env,
-      CYBERIA_INSTANCE_CODE: releaseInstanceCode(instance.path),
-      CYBERIA_BASE_PATH: instance.path,
-    };
+  if (instance.runtime === 'cyberia-client') {
+    // The client reads no instance code: its pod never receives one.
+    const { CYBERIA_INSTANCE_CODE: _code, ...rest } = env;
+    return { ...rest, CYBERIA_BASE_PATH: instance.path };
+  }
   return { ...env };
 }
 

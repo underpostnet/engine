@@ -8,9 +8,9 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { load as yamlLoad } from 'js-yaml';
-import Underpost from '../../../src/index.js';
-import { issuerManifest, issuerManifestPath } from '../../../src/cli/tls.js';
-import { CERT_MANAGER_RELEASES } from '../../../src/cli/cluster.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { issuerManifest, issuerManifestPath } from '../../../packages/underpost-cli/src/cli/tls.js';
+import { CERT_MANAGER_RELEASES } from '../../../packages/underpost-cli/src/cli/cluster.js';
 import {
   certificateItem,
   challengeItem,
@@ -24,10 +24,10 @@ import {
   tlsPair,
   tlsSecretItem,
 } from '../../support/kube-cluster.js';
-import { storageRootsFactory } from '@underpost/runtime/storage';
+import { storageRootsFactory } from '@underpostnet/runtime/storage';
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
-vi.mock('@underpost/runtime/status', async (importOriginal) => ({
+vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
   ...(await importOriginal()),
   isOciRuntime: () => !!process.env.KUBERNETES_SERVICE_HOST,
 }));
@@ -790,8 +790,8 @@ describe('the deploy command owns no certificate', () => {
   const source = (file) => fs.readFileSync(nodePath.join(cwd, file), 'utf8');
 
   it('renders no Certificate or issuer and takes no certificate flag', () => {
-    expect(source('src/cli/deploy.js')).not.toMatch(/cert-manager\.io|ClusterIssuer|kind: Certificate/);
-    const command = source('src/cli/index.js');
+    expect(source('packages/underpost-cli/src/cli/deploy.js')).not.toMatch(/cert-manager\.io|ClusterIssuer|kind: Certificate/);
+    const command = source('packages/underpost-cli/src/cli/index.js');
     const deploy = command.slice(
       command.indexOf(".options(program.command('deploy'))"),
       command.indexOf('.action(Underpost.deploy.callback)'),

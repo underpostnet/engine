@@ -12,9 +12,9 @@
 import { Types } from 'mongoose';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import { DataBaseProviderService } from '../../db/database-provider.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { configRejectionFactory } from '../../server/runtime/config-scope.js';
-import { cookieOptionsFactory, generateRandomHex, hashToken, signSessionToken } from '../../server/security/auth.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { configRejectionFactory } from '@underpostnet/runtime/config';
+import { cookieOptionsFactory, generateRandomHex, hashToken, signSessionToken } from '../../runtime/express/security/auth.js';
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '../../client/components/core/CommonJs.js';
 import { UserDto } from '../user/user.model.js';
 

@@ -91,7 +91,8 @@ jobs:
           node bin github dispatch underpostnet/engine mirror-to-org.yml --ref master --input repos=pwa-microservices-template-ghpkg
 
   engine-ghpkg:
-    if: (github.repository == 'underpostnet/engine' || github.repository == 'underpost/engine') && github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository_owner == 'underpostnet' && (github.repository == 'underpostnet/engine' && github.event_name == 'workflow_dispatch')
     name: Build engine ${{ github.event.inputs.conf_id || 'cyberia' }} ghpkg repository
     runs-on: ubuntu-latest
     container:

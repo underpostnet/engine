@@ -1,9 +1,9 @@
+import { deployHostPortsFactory } from '@underpostnet/runtime/http';
 import { describe, it, expect } from 'vitest';
 import fs from 'fs-extra';
 import dotenv from 'dotenv';
 import { load as yamlLoad } from 'js-yaml';
-import UnderpostDockerCompose from '../../../src/cli/docker-compose.js';
-import { deployHostPortsFactory } from '../../../src/server/network/router.js';
+import UnderpostDockerCompose from '../../../packages/underpost-cli/src/cli/docker-compose.js';
 
 // The dd-cyberia compose stack is rendered from conf.server.json, the base port of the deploy env
 // and the release instances. This pins the canonical files to that rendering.
@@ -24,11 +24,16 @@ describe.skipIf(!present)('the dd-cyberia compose stack', () => {
       expect(fs.readFileSync(path, 'utf8'), `${path}: run node bin/cyberia run-workflow docker:generate`).toBe(content);
   });
 
-  it('mirrors the canonical stack into the published runtime directory', async () => {
+  it('mirrors the rendered stack into the published runtime directory, never the operator env-file', async () => {
     const names = Object.keys(await UnderpostDockerCompose.renderStack(OPTIONS)).map((path) =>
       path.slice(path.indexOf('/docker-compose/cyberia/') + '/docker-compose/cyberia/'.length),
     );
-    for (const name of [...names, 'compose.env']) expect(read(MIRROR, name), name).toBe(read(CANONICAL, name));
+    for (const name of names) expect(read(MIRROR, name), name).toBe(read(CANONICAL, name));
+    expect(fs.existsSync(`${MIRROR}/compose.env`)).toBe(false);
+    // The published example names every key the operator env-file sets, with placeholders as values.
+    expect(Object.keys(dotenv.parse(read(MIRROR, 'compose.env.example'))).sort()).toEqual(
+      Object.keys(composeEnv()).sort(),
+    );
   });
 
   it('publishes the engine ports that the development env of the deploy assigns', () => {

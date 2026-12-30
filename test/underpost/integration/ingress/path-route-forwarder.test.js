@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import express from 'express';
 import { createServer } from 'node:http';
-import { pathRoutePlan } from '../../../../src/server/network/path-routes.js';
-import { pathRouteForwarderFactory } from '../../../../src/server/network/proxy.js';
+import { pathRoutePlan } from '@underpostnet/runtime/path-routes';
+import { pathRouteForwarderFactory } from '../../../../src/runtime/express/network/path-route-forwarder.js';
 
 const SITE = 'www.example.test';
 const APP = 'app.example.test';

@@ -653,14 +653,14 @@ the status and the journal of each unit. Both are mode `0600` and ignored by git
 
 A full run executes the units in dependency order, and stops at the first unit that does not complete:
 
-| Order | Units                   | Install command                                                                                                                                            |
-| ----- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | `datastores/<id>`       | `node bin cluster --<id>`. For MongoDB, `--mongodb --reset-mongodb`: a new replica set on empty volumes, with the destination names                        |
-| 2     | `workloads/<deploy-id>` | `node bin deploy --build-manifest`, then `node bin deploy` in the serving colour, then `node bin run instance --traffic <colour>` for each instance family |
-| 3     | `releases`              | None: the next release Job runs in the destination                                                                                                         |
-| 4     | `operations`            | `node bin cron --apply`                                                                                                                                    |
-| 5     | `observability`         | `node bin cluster --grafana`                                                                                                                               |
-| 6     | `platform`              | `node bin cluster --gateway-api`: the gateway, and the ingress when both routing stacks run                                                                |
+| Order | Units                   | Install command                                                                                                                                                                                                               |
+| ----- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `datastores/<id>`       | `node bin cluster --<id>`. For MongoDB, `--mongodb --reset-mongodb`: a new replica set on empty volumes, with the destination names                                                                                           |
+| 2     | `workloads/<deploy-id>` | `node bin deploy --build-manifest`, then `node bin deploy` in the serving colour, then `node bin run instance --deploy-id <deploy-id> --instance-id <family> --env <environment> --traffic <colour>` for each instance family |
+| 3     | `releases`              | None: the next release Job runs in the destination                                                                                                                                                                            |
+| 4     | `operations`            | `node bin cron --apply`                                                                                                                                                                                                       |
+| 5     | `observability`         | `node bin cluster --grafana`                                                                                                                                                                                                  |
+| 6     | `platform`              | `node bin cluster --gateway-api`: the gateway, and the ingress when both routing stacks run                                                                                                                                   |
 
 Each install command also names the cluster type, the replicas of the source and
 `--namespace-<resource> <destination>`. It names no node: the installer takes the nodes of the target

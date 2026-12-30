@@ -3,11 +3,15 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import Underpost from '../../../src/index.js';
-import { MongoBootstrap } from '../../../src/server/storage/mongo-bootstrap.js';
-import { isOciRuntime } from '@underpost/runtime/status';
+
+vi.mock('../../../src/projects/cyberia/stack/underpost-cli.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  forwardDeployPrimary: vi.fn(),
+}));
+import { isOciRuntime } from '@underpostnet/runtime/status';
 import { openLifecycleStore, reachDeployDb } from '../../../bin/cyberia.js';
-import { NODE_ROLES, roleHasCapability } from '../../../src/server/network/node-capability.js';
+import { forwardDeployPrimary } from '../../../src/projects/cyberia/stack/underpost-cli.js';
+import { NODE_CAPABILITIES, NODE_ROLES, roleHasCapability } from '../../../packages/underpost-runtime/src/edge.js';
 import {
   parseShareHandle,
   shareClient,
@@ -44,7 +48,7 @@ const host = (role, environment, { sources = true, targets = {} } = {}) => ({
   node: { nodeName: `${role || 'unenrolled'}-node`, role },
   environment,
   actor: 'operator@test',
-  contexts: hostContexts({ role, environment, sources }),
+  contexts: hostContexts({ role, capabilities: NODE_CAPABILITIES[role] ?? [], environment, sources }),
   targets,
 });
 
@@ -163,7 +167,7 @@ describe('the hosts of a content lifecycle', () => {
 
   it('gives a host the target kinds of the stages it runs: a control node with a checkout runs no source stage', () => {
     const kinds = (role, environment, sources) =>
-      Object.keys(TARGET_KINDS).filter((kind) => runsTargetKind(hostContexts({ role, environment, sources }), kind));
+      Object.keys(TARGET_KINDS).filter((kind) => runsTargetKind(hostContexts({ role, capabilities: NODE_CAPABILITIES[role] ?? [], environment, sources }), kind));
     expect(kinds('control', 'production', true)).toEqual(['deployment']);
     expect(kinds('workstation', 'development', true)).toEqual(['deployment', 'sandbox', 'source']);
     expect(kinds('workstation', 'development', false)).toEqual(['deployment', 'sandbox']);
@@ -416,7 +420,7 @@ describe('the stages of a content lifecycle', () => {
     const released = recorded('source-release');
     released.references = { baselineReleaseId: 'v3-5-0-abc' };
     expect(lifecyclePlan(released, control).next.commands).toEqual([
-      'DISCARD_LIVE_CHANGES=v3-5-0-abc DISCARD_REASON="exported in cycle dd-test-202611050000-abcdef" ./deploy/dd-test/sync-deploy.sh',
+      'DISCARD_LIVE_CHANGES=v3-5-0-abc DISCARD_REASON="exported in cycle dd-test-202611050000-abcdef" ./deploy/target.sh dd-test sync-deploy',
       'node bin/cyberia content lifecycle verify production-deploy --cycle dd-test-202611050000-abcdef --env-path ./engine-private/conf/dd-test/.env.production',
     ]);
   });
@@ -427,7 +431,7 @@ describe('the stages of a content lifecycle', () => {
     const reviewed = new Date(cycle.executions.find(({ stage }) => stage === 'source-review').at).getTime();
     const outcome = (operation, status, seconds) => ({ operation, status, at: new Date(reviewed + seconds * 1000) });
     const run = (operation) => `node bin/cyberia release ${operation} --commit --cycle ${cycle.cycleId}`;
-    const publish = `node bin/cyberia release publish --private --cycle ${cycle.cycleId}`;
+    const publish = `node bin/cyberia release publish --channel private --cycle ${cycle.cycleId}`;
     const verify = `node bin/cyberia content lifecycle verify source-release --cycle ${cycle.cycleId}`;
     const progress = (...operations) => {
       const { done, commands } = lifecyclePlan({ ...cycle, operations }, here).next;
@@ -605,26 +609,27 @@ describe('how a host reaches the deploy database', () => {
   });
 
   it('connects a development command and a named member as they are', async () => {
-    const forward = vi.spyOn(Underpost.kubectl, 'portForward');
+    vi.mocked(forwardDeployPrimary).mockClear();
     for (const options of [{ dev: true }, { mongoHost: '10.0.0.15:27017' }])
       expect((await reachDeployDb(options)).options).toBe(options);
-    expect(forward).not.toHaveBeenCalled();
+    expect(forwardDeployPrimary).not.toHaveBeenCalled();
   });
 
   it.skipIf(isOciRuntime())(
     'reaches the primary through a forward from a production host outside the cluster',
     async () => {
-      vi.spyOn(Underpost.db, 'databasePlan').mockReturnValue([
-        { provider: 'mongoose', user: 'admin', password: 'secret' },
-      ]);
-      const primary = vi.spyOn(MongoBootstrap, 'getPrimaryPodName').mockReturnValue('mongodb-1');
       const close = vi.fn();
-      const forward = vi.spyOn(Underpost.kubectl, 'portForward').mockResolvedValue({ localPort: 40123, close });
+      vi.mocked(forwardDeployPrimary)
+        .mockClear()
+        .mockResolvedValue({ host: '127.0.0.1:40123', close, ended: new Promise(() => {}) });
       const reach = await reachDeployDb({ cycle: 'dd-x-202611051200-a1b2c3' });
-      expect(primary).toHaveBeenCalledWith(
-        expect.objectContaining({ namespace: 'default', podName: 'mongodb-0', username: 'admin', password: 'secret' }),
-      );
-      expect(forward).toHaveBeenCalledWith({ resource: 'pod/mongodb-1', namespace: 'default', remotePort: 27017 });
+      // The command resolves the credentials and the primary: this process passes the deploy host only.
+      expect(forwardDeployPrimary).toHaveBeenCalledWith({
+        deployId: 'dd-x',
+        host: 'h',
+        path: '/',
+        args: ['--namespace-mongodb', 'default'],
+      });
       expect(reach.options).toEqual({
         cycle: 'dd-x-202611051200-a1b2c3',
         mongoHost: '127.0.0.1:40123',
@@ -647,9 +652,9 @@ describe('how a host reaches the deploy database', () => {
         },
       }),
     );
-    vi.spyOn(Underpost.db, 'databasePlan').mockReturnValue([{ provider: 'mongoose' }]);
-    vi.spyOn(MongoBootstrap, 'getPrimaryPodName').mockReturnValue('');
-    const forward = vi.spyOn(Underpost.kubectl, 'portForward');
+    vi.mocked(forwardDeployPrimary)
+      .mockClear()
+      .mockRejectedValue(new Error('No MongoDB primary answers in namespace default from this host'));
     await expect(reachDeployDb({})).rejects.toThrow('No MongoDB primary answers in namespace default from this host');
     await expect(openLifecycleStore({ cycle: 'dd-x-202611051200-a1b2c3' })).rejects.toMatchObject({
       outcome: 'blocked',
@@ -657,17 +662,14 @@ describe('how a host reaches the deploy database', () => {
         '"cyberia content lifecycle share dd-x-202611051200-a1b2c3 --peer-id <peer-id>" opens the cycle',
       ),
     });
-    expect(forward).not.toHaveBeenCalled();
   });
 
   it('refuses a deploy host without the lifecycle APIs before it reaches a database', async () => {
-    const primary = vi.spyOn(MongoBootstrap, 'getPrimaryPodName');
-    const forward = vi.spyOn(Underpost.kubectl, 'portForward');
+    vi.mocked(forwardDeployPrimary).mockClear();
     await expect(openLifecycleStore({})).rejects.toMatchObject({
       outcome: 'blocked',
       message: expect.stringContaining('dd-x (h/) holds no content lifecycle: name the Cyberia deploy with --env-path'),
     });
-    expect(primary).not.toHaveBeenCalled();
-    expect(forward).not.toHaveBeenCalled();
+    expect(forwardDeployPrimary).not.toHaveBeenCalled();
   });
 });

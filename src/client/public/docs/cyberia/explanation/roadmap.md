@@ -116,8 +116,8 @@ blockchain dependency**: no node, no deployed contract and no chain call is need
 | External wallets     | EIP-1193 + EIP-6963 discovery                 | `discoverExternalWallets`, `externalWalletProvider` |
 | Embedded wallet      | BIP-39 / BIP-32 / BIP-44 (`m/44'/60'/0'/0/x`) | `src/client/components/wallet/EmbeddedWallet.js`    |
 | Vault                | Web3 Secret Storage keystore in IndexedDB     | `EmbeddedWallet.save` / `unlock` / `exportKeystore` |
-| Sign-in              | ERC-4361                                      | `src/server/security/siwe.js`                       |
-| Action signing       | EIP-712                                       | `src/server/security/typed-data.js`                 |
+| Sign-in              | ERC-4361                                      | `src/runtime/express/security/siwe.js`                       |
+| Action signing       | EIP-712                                       | `src/runtime/express/security/typed-data.js`                 |
 | Account record       | CAIP-10 public metadata                       | `src/api/wallet-account/`                           |
 | View                 | Sign-in and vault UI                          | `src/client/components/wallet/WalletView.js`        |
 

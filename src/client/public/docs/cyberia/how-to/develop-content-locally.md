@@ -46,7 +46,7 @@ The development cluster provides them at those addresses, with the gateway, TLS 
 `/etc/hosts` entries ([Bringing up the full stack locally](../reference/cyberia-cli.md#bringing-up-the-full-stack-locally)):
 
 ```bash
-node bin run cluster --deploy-id dd-cyberia --dev
+node bin run cluster --env development --deploy-id dd-cyberia
 ```
 
 The Compose stack of `engine-private/conf/dd-cyberia/docker-compose/cyberia` is the container

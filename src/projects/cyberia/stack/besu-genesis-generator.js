@@ -17,12 +17,21 @@ import crypto from 'crypto';
 import fs from 'fs-extra';
 import path from 'path';
 import { keccak256 as ethersKeccak256 } from 'ethers';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { shellExec } from '../../../server/runtime/process.js';
-import { CRICTL_PRIVILEGE, crictlCommandFactory } from '../../../server/ops/cri.js';
-import { DEFAULT_CLUSTER_DOMAIN, serviceDnsName } from '../../../server/network/service-dns.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { runCommandSync } from '@underpostnet/runtime/process';
+import { DEFAULT_CLUSTER_DOMAIN, serviceDnsName } from '@underpostnet/runtime/service-dns';
+import { runUnderpostCommand } from './underpost-cli.js';
 
 const logger = loggerFactory(import.meta);
+
+/** Runs kubectl with its output on this terminal; a failure throws. */
+const kubectl = (args) => runCommandSync('kubectl', args, { inherit: true });
+
+/** The output of a kubectl read, or '' when it fails. */
+const kubectlRead = (args) => runCommandSync('kubectl', args, { silentOnError: true, disableLog: true }).stdout.trim();
+
+/** One JSONPath field of a pod, or '' when the pod is absent. */
+const podField = (pod, namespace, path) => kubectlRead(['get', 'pod', pod, '-n', namespace, '-o', `jsonpath=${path}`]);
 
 // ---------------------------------------------------------------------------
 // secp256k1 key utilities (Node.js native crypto — no ethers dependency)
@@ -1311,24 +1320,24 @@ async function deployBesu(options = {}) {
   let generateResult;
 
   // ── Step 0: Idempotency — detect existing deployment ───────────────────
-  const existingNs = shellExec(
-    `kubectl get namespace ${namespace} -o jsonpath='{.metadata.name}' 2>/dev/null || echo ""`,
-    { stdout: true, silent: true },
-  )
-    .trim()
-    .replace(/'/g, '');
+  const existingNs = kubectlRead(['get', 'namespace', namespace, '-o', 'jsonpath={.metadata.name}']);
 
   const existingKeysAvailable =
     fs.existsSync(privateKeysDir) && fs.readdirSync(privateKeysDir).some((f) => f.endsWith('.key.json'));
 
   if (existingNs === namespace && existingKeysAvailable && !skipGenerate) {
     // Cluster already has a besu namespace and we have saved keys — check if pods are healthy
-    const runningPods = shellExec(
-      `kubectl get pods -n ${namespace} --field-selector=status.phase=Running -o name 2>/dev/null | wc -l`,
-      { stdout: true, silent: true },
-    ).trim();
-
-    const healthyCount = parseInt(runningPods, 10) || 0;
+    const healthyCount = kubectlRead([
+      'get',
+      'pods',
+      '-n',
+      namespace,
+      '--field-selector=status.phase=Running',
+      '-o',
+      'name',
+    ])
+      .split('\n')
+      .filter(Boolean).length;
 
     if (healthyCount >= validatorCount) {
       logger.info(`Besu network already running in namespace '${namespace}' with ${healthyCount} healthy pod(s).`);
@@ -1342,20 +1351,16 @@ async function deployBesu(options = {}) {
     // and redeploy with existing keys if manifests are present
     logger.info(`Besu namespace '${namespace}' exists but only ${healthyCount}/${validatorCount} pods are healthy.`);
     logger.info('Cleaning up stale deployment before redeploying...');
-    if (fs.existsSync(besuManifestsPath)) {
-      shellExec(`kubectl delete -k ${besuManifestsPath} --ignore-not-found`);
-    }
-    shellExec(`kubectl delete namespace ${namespace} --ignore-not-found --wait=true`);
+    if (fs.existsSync(besuManifestsPath)) kubectl(['delete', '-k', besuManifestsPath, '--ignore-not-found']);
+    kubectl(['delete', 'namespace', namespace, '--ignore-not-found', '--wait=true']);
     // Brief pause to let namespace finalizers complete
     await new Promise((resolve) => setTimeout(resolve, 3000));
     logger.info('Stale resources cleaned up.');
   } else if (existingNs === namespace && !existingKeysAvailable && !skipGenerate) {
     // Namespace exists but no saved keys — clean slate needed
     logger.info(`Besu namespace '${namespace}' exists but no saved keys found. Cleaning up...`);
-    if (fs.existsSync(besuManifestsPath)) {
-      shellExec(`kubectl delete -k ${besuManifestsPath} --ignore-not-found`);
-    }
-    shellExec(`kubectl delete namespace ${namespace} --ignore-not-found --wait=true`);
+    if (fs.existsSync(besuManifestsPath)) kubectl(['delete', '-k', besuManifestsPath, '--ignore-not-found']);
+    kubectl(['delete', 'namespace', namespace, '--ignore-not-found', '--wait=true']);
     await new Promise((resolve) => setTimeout(resolve, 3000));
     logger.info('Stale resources cleaned up.');
   }
@@ -1399,14 +1404,13 @@ async function deployBesu(options = {}) {
 
   // ── Step 2: Pull container images if requested ─────────────────────────
   if (pullImage) {
-    logger.info('Pulling Besu images via crictl...');
-    shellExec(crictlCommandFactory(`pull ${besuImage}`), { privileged: CRICTL_PRIVILEGE });
-    shellExec(crictlCommandFactory(`pull ${curlImage}`), { privileged: CRICTL_PRIVILEGE });
+    logger.info('Pulling Besu images into the node runtime...');
+    for (const image of [besuImage, curlImage]) runUnderpostCommand(['image', '--digest', image]);
   }
 
   // ── Step 3: Apply all besu resources via kustomize ─────────────────────
   logger.info('Deploying Besu IBFT2 network to kubeadm cluster...');
-  shellExec(`kubectl apply -k ${besuManifestsPath}`);
+  kubectl(['apply', '-k', besuManifestsPath]);
 
   // ── Step 4: Wait for validators to become ready ────────────────────────
   if (!skipWait) {
@@ -1415,31 +1419,20 @@ async function deployBesu(options = {}) {
     const maxAttempts = 120; // 10 minutes at 5s intervals
     let validator1Ready = false;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const status = shellExec(
-        `kubectl get pod validator1-0 -n ${namespace} -o jsonpath='{.status.phase}' 2>/dev/null || echo "NotFound"`,
-        { stdout: true, silent: true },
-      )
-        .trim()
-        .replace(/'/g, '');
+      const status = podField('validator1-0', namespace, '{.status.phase}') || 'NotFound';
       if (status === 'Running') {
         // Also verify the container is not in CrashLoopBackOff
-        const containerReady = shellExec(
-          `kubectl get pod validator1-0 -n ${namespace} -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null || echo "false"`,
-          { stdout: true, silent: true },
-        )
-          .trim()
-          .replace(/'/g, '');
+        const containerReady = podField('validator1-0', namespace, '{.status.containerStatuses[0].ready}');
         if (containerReady === 'true') {
           validator1Ready = true;
           break;
         }
         // Pod phase is Running but container not ready — could be CrashLoopBackOff
-        const waitingReason = shellExec(
-          `kubectl get pod validator1-0 -n ${namespace} -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null || echo ""`,
-          { stdout: true, silent: true },
-        )
-          .trim()
-          .replace(/'/g, '');
+        const waitingReason = podField(
+          'validator1-0',
+          namespace,
+          '{.status.containerStatuses[0].state.waiting.reason}',
+        );
         if (waitingReason === 'CrashLoopBackOff') {
           logger.error('validator1-0 is in CrashLoopBackOff. Check logs: kubectl logs validator1-0 -n ' + namespace);
           return;
@@ -1465,29 +1458,14 @@ async function deployBesu(options = {}) {
       const podName = `validator${vi}-0`;
       let ready = false;
       for (let attempt = 1; attempt <= 60; attempt++) {
-        const status = shellExec(
-          `kubectl get pod ${podName} -n ${namespace} -o jsonpath='{.status.phase}' 2>/dev/null || echo "NotFound"`,
-          { stdout: true, silent: true },
-        )
-          .trim()
-          .replace(/'/g, '');
+        const status = podField(podName, namespace, '{.status.phase}') || 'NotFound';
         if (status === 'Running') {
-          const containerReady = shellExec(
-            `kubectl get pod ${podName} -n ${namespace} -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null || echo "false"`,
-            { stdout: true, silent: true },
-          )
-            .trim()
-            .replace(/'/g, '');
+          const containerReady = podField(podName, namespace, '{.status.containerStatuses[0].ready}');
           if (containerReady === 'true') {
             ready = true;
             break;
           }
-          const waitingReason = shellExec(
-            `kubectl get pod ${podName} -n ${namespace} -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null || echo ""`,
-            { stdout: true, silent: true },
-          )
-            .trim()
-            .replace(/'/g, '');
+          const waitingReason = podField(podName, namespace, '{.status.containerStatuses[0].state.waiting.reason}');
           if (waitingReason === 'CrashLoopBackOff') {
             logger.error(`${podName} is in CrashLoopBackOff. Check logs: kubectl logs ${podName} -n ${namespace}`);
             break;
@@ -1546,12 +1524,10 @@ function removeBesu(options = {}) {
 
   logger.info('Removing Besu IBFT2 network from kubeadm cluster...');
 
-  if (fs.existsSync(besuManifestsPath)) {
-    shellExec(`kubectl delete -k ${besuManifestsPath} --ignore-not-found`);
-  }
+  if (fs.existsSync(besuManifestsPath)) kubectl(['delete', '-k', besuManifestsPath, '--ignore-not-found']);
 
   // Also clean up any remaining resources in the besu namespace
-  shellExec(`kubectl delete namespace ${namespace} --ignore-not-found`);
+  kubectl(['delete', 'namespace', namespace, '--ignore-not-found']);
 
   if (cleanKeys) {
     if (fs.existsSync(privateKeysDir)) {

@@ -10,7 +10,7 @@ vi.mock('../../../src/db/valkey/valkey.js', async () =>
   (await import('../../support/valkey-memory.js')).memoryValkeyModule(),
 );
 
-const { CacheService, CACHE_POLICY } = await import('../../../src/server/storage/cache.js');
+const { CacheService, CACHE_POLICY } = await import('../../../src/runtime/express/storage/cache.js');
 const { contentCacheNamespaces, invalidateContentCache } =
   await import('../../../src/projects/cyberia/content/content-cache.js');
 

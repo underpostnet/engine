@@ -15,7 +15,7 @@
  */
 
 import express from 'express';
-import { registerCrudRoutes } from '../../server/network/middlewares.js';
+import { registerCrudRoutes } from '../../runtime/express/network/middlewares.js';
 import { CyberiaMarketController } from './cyberia-market.controller.js';
 
 /** @type {import('../types.js').ApiModuleDefinition} */

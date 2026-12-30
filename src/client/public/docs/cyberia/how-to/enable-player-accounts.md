@@ -31,8 +31,8 @@ Set `CYBERIA_SESSION_MODE=account` in the canonical env file of the world templa
 instances:
 
 ```bash
-node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server
-node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-client
+node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-server --env development
+node bin run instance-build-manifest --deploy-id dd-cyberia --instance-id mmo-client --env development
 ```
 
 The build copies the setting to every world of the family and writes the origins of each

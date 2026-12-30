@@ -9,8 +9,8 @@ import {
   executionContextFactory,
   isWorkspaceRoot,
   resourceRootFactory,
-} from '../../../src/server/runtime/environment.js';
-import { storageScopeFactory } from '@underpost/runtime/storage';
+} from '../../../packages/underpost-cli/src/server/runtime/environment.js';
+import { storageScopeFactory } from '@underpostnet/runtime/storage';
 
 describe('execution context', () => {
   let scratch;
@@ -126,16 +126,16 @@ describe('execution context', () => {
     }
   });
 
-  it('runs scripts from this package, or from the workspace with --dev', () => {
-    expect(resourceRootFactory(true)).to.equal('.');
-    expect(resourceRootFactory(false)).to.equal(CLI_ROOT);
-    expect(resourceRootFactory(undefined)).to.equal(CLI_ROOT);
+  it('runs the scripts and manifest templates of this package', () => {
+    expect(resourceRootFactory()).to.equal(CLI_ROOT);
     expect(fs.existsSync(nodePath.join(CLI_ROOT, 'bin/index.js'))).to.equal(true);
+    expect(fs.existsSync(nodePath.join(CLI_ROOT, 'scripts/ssl.sh'))).to.equal(true);
+    expect(fs.existsSync(nodePath.join(CLI_ROOT, 'manifests/mongodb/kustomization.yaml'))).to.equal(true);
   });
 
   it('enters the workspace once and loads its .env when no host store exists', () => {
     fs.writeFileSync(nodePath.join(workspace, '.env'), 'WORKSPACE_KEY=from-workspace\n');
-    const environment = new URL('../../../src/server/runtime/environment.js', import.meta.url).href;
+    const environment = new URL('../../../packages/underpost-cli/src/server/runtime/environment.js', import.meta.url).href;
     const seen = JSON.parse(
       execFileSync(
         process.execPath,

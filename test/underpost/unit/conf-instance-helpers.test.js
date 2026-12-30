@@ -1,17 +1,17 @@
 'use strict';
 
+import { etcHostFactory } from '@underpostnet/runtime/http';
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import {
   dispatchBuildInstanceEnv,
-  etcHostFactory,
   instanceEnvFilePath,
   instancePortFactory,
   resolveEnvScoped,
   sortInstancesByPath,
-} from '../../../src/server/runtime/conf.js';
+} from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 
 describe('instance helpers', () => {
   it('prefers the debug port in development, on the proxy side and the container side', () => {

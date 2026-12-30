@@ -6,9 +6,9 @@
 'use strict';
 
 import { Server } from 'socket.io';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { socketPathOf } from '../server/domain/api-contract.js';
-import Underpost from '../index.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { socketPathOf } from '@underpostnet/runtime/routes';
+import { listenServerFactory } from '@underpostnet/runtime/http';
 
 const logger = loggerFactory(import.meta);
 
@@ -52,7 +52,7 @@ class IoServer {
       path: socketPathOf(options.path),
     };
 
-    const ioServerInstance = Underpost.start.listenServerFactory(() =>
+    const ioServerInstance = listenServerFactory(() =>
       new Server(httpServer, wsOptions).on('connection', connectionHandler),
     );
 

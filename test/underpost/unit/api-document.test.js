@@ -13,9 +13,9 @@ import {
   operationIdOf,
   ownRoutesOf,
   roleContribution,
-} from '../../../src/server/domain/api-document.js';
-import { registerCrudRoutes } from '../../../src/server/network/middlewares.js';
-import { authServiceFactory } from '../../../src/server/security/auth.js';
+} from '../../../src/runtime/express/domain/api-document.js';
+import { registerCrudRoutes } from '../../../src/runtime/express/network/middlewares.js';
+import { authServiceFactory } from '../../../src/runtime/express/security/auth.js';
 
 const authMiddleware = documented((req, res, next) => next(), AUTH_CONTRIBUTION);
 /** An API context with the auth service of a host whose token check lets every request through. */

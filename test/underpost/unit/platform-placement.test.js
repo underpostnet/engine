@@ -3,8 +3,8 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadAll } from 'js-yaml';
-import Underpost from '../../../src/index.js';
-import { UNDERPOST_GATEWAY } from '../../../src/server/network/underpost-gateway.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import { UNDERPOST_GATEWAY } from '../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
 import { shellHarness } from '../../support/shell-harness.js';
 
 const APART = { namespacePlatform: 'underpost-platform', namespaceWorkloads: 'underpost-workloads' };

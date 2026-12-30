@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import shell from 'shelljs';
 import { vi } from 'vitest';
-import Underpost from '../../../../src/index.js';
+import Underpost from '../../../../packages/underpost-cli/src/index.js';
 
 const secret = () => Underpost.secret;
 const STAGE_DIR = '/dev/shm/underpost-actions-secret';

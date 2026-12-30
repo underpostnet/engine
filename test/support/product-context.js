@@ -7,7 +7,7 @@
  * where the Cyberia catalog packages are declared.
  */
 
-import { loadProductContexts } from '../../src/server/build/catalog.js';
+import { loadProductContexts } from '../../packages/underpost-cli/src/server/build/catalog.js';
 
 const cyberiaContext = (await loadProductContexts()).some(
   ({ deployId, active }) => deployId === 'dd-cyberia' && active,

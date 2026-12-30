@@ -16,7 +16,7 @@ import {
   pruneTemplateWorkTree,
   templateGitignoreFactory,
   validateTemplatePath,
-} from '../../../src/server/runtime/conf.js';
+} from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 import {
   TEMPLATE_PRESERVED_ENTRIES,
   TEMPLATE_RESTORE_PATHS,
@@ -48,7 +48,7 @@ describe('template checkout guard', () => {
     // Publishing a deploy id swaps the checkout `.git` for its product repo, and
     // an assembly that trusted it would read that product's package.json identity
     // back into the base template.
-    const path = checkout('https://github.com/underpostnet/engine-test-cyberia.git');
+    const path = checkout('https://github.com/underpostnet/engine-cyberia-private.git');
     expect(() => ensureTemplateCheckout({ toPath: path, githubUsername: 'underpostnet', noClone: true })).to.throw(
       'not a underpostnet/pwa-microservices-template checkout',
     );

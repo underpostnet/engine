@@ -2,10 +2,16 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import { EMPTY_CATALOG, loadProductCatalogs } from '@underpost/runtime/catalog';
-import { loadProductContexts } from '../../../src/server/build/catalog.js';
-import { TEST_PROJECTS, productContextOf } from '../../../src/server/build/testing.js';
-import { validateTemplatePath } from '../../../src/server/runtime/conf.js';
+import os from 'node:os';
+import path from 'node:path';
+import { EMPTY_CATALOG, loadProductCatalogs } from '@underpostnet/runtime/catalog';
+import {
+  assertNamedProductContexts,
+  loadProductContexts,
+  namedProductContexts,
+} from '../../../packages/underpost-cli/src/server/build/catalog.js';
+import { TEST_PROJECTS, productContextOf } from '../../../packages/underpost-cli/src/server/build/testing.js';
+import { validateTemplatePath } from '../../../packages/underpost-cli/src/server/runtime/conf.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // A broken catalog path fails during template assembly, long after the commit
@@ -113,5 +119,61 @@ describeProducts('product contexts', () => {
         expect(active, deployId).to.equal(true);
         expect(missing, deployId).to.be.empty;
       }
+  });
+
+  describe('a run that names a product', () => {
+    let root;
+    const hold = (name, version) => fs.outputJsonSync(`${root}/node_modules/${name}/package.json`, { name, version });
+    const lowest = (range) => range.replace(/^[^\d]*/, '');
+
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-product-context-'));
+    });
+    afterEach(() => fs.removeSync(root));
+
+    it('reads the named products from the environment value, with no empty name', () => {
+      expect(namedProductContexts('dd-a, dd-b,,')).to.deep.equal(['dd-a', 'dd-b']);
+      expect(namedProductContexts('')).to.deep.equal([]);
+    });
+
+    it('takes the packages the checkout holds, and leaves the manifest undeclared', async () => {
+      for (const { deployId, packageDependencies } of pinned) {
+        for (const [name, range] of Object.entries(packageDependencies)) hold(name, lowest(range));
+        const contexts = await loadProductContexts({ dependencies: {} }, { named: [deployId], root });
+        const context = contexts.find((entry) => entry.deployId === deployId);
+        expect(context, deployId).to.deep.include({ active: true, missing: [], pins: packageDependencies });
+        // A product the run does not name keeps the rule of the manifest.
+        for (const other of contexts.filter((entry) => entry.deployId !== deployId && entry.missing.length))
+          expect(other.active, other.deployId).to.equal(false);
+        expect(() => assertNamedProductContexts(contexts, [deployId])).to.not.throw();
+      }
+    });
+
+    it('refuses a pin the checkout does not hold or holds at another version, with the install command', async () => {
+      for (const { deployId, packageDependencies } of pinned) {
+        const [absent, ...others] = Object.keys(packageDependencies);
+        for (const name of others) hold(name, '0.0.1');
+        const contexts = await loadProductContexts({ dependencies: {} }, { named: [deployId], root });
+        const context = contexts.find((entry) => entry.deployId === deployId);
+        expect(context.active, deployId).to.equal(false);
+        expect(context.missing, deployId).to.deep.equal([absent, ...others]);
+        let error;
+        try {
+          assertNamedProductContexts(contexts, [deployId]);
+        } catch (thrown) {
+          error = thrown;
+        }
+        expect(error, deployId).to.include({ expected: true });
+        expect(error.message).to.include(`'${absent}@${packageDependencies[absent]}'`);
+        expect(error.message).to.include('npm install --no-save');
+      }
+    });
+
+    it('refuses a product with no catalog in this checkout', async () => {
+      const contexts = await loadProductContexts({ dependencies: {} }, { named: ['dd-absent'], root });
+      expect(() => assertNamedProductContexts(contexts, ['dd-absent'])).to.throw(
+        'Product context dd-absent: this checkout holds no product catalog of that deploy',
+      );
+    });
   });
 });

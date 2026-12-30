@@ -18,6 +18,7 @@ packages/*/node_modules
 .env.production
 .env.development
 .env.test
+compose.env
 /docker
 /prometheus_data
 /grafana_data

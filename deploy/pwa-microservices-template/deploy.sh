@@ -11,7 +11,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 DEPLOY_ID=dd-github-pages
 
-# `bin new --default-conf --conf-workflow-id $DEPLOY_ID` (src/cli/repository.js) keys the
+# `bin new --default-conf --conf-workflow-id $DEPLOY_ID` (packages/underpost-cli/src/cli/repository.js) keys the
 # generated conf off this same variable, defaulting to underpostnet when unset — kept in step so
 # a checkout under any GitHub owner (underpost, underpostnet, ...) builds and uploads its own
 # `<owner>.github.io` pages instead of always the default owner's.

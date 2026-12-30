@@ -9,8 +9,8 @@ import { spawnSync } from 'child_process';
 import { load } from 'js-yaml';
 
 const readYaml = (file) => load(fs.readFileSync(file, 'utf8'));
-const service = readYaml('./manifests/mongodb/headless-service.yaml');
-const mongod = readYaml('./manifests/mongodb/statefulset.yaml').spec.template.spec.containers[0];
+const service = readYaml('./packages/underpost-cli/manifests/mongodb/headless-service.yaml');
+const mongod = readYaml('./packages/underpost-cli/manifests/mongodb/statefulset.yaml').spec.template.spec.containers[0];
 
 const POD_IP = '10.244.1.7';
 const STALE_IP = '10.244.9.9';

@@ -13,11 +13,14 @@ import {
   staticLocationFactory,
   staticPathSegmentFactory,
   statusPageAssetPathFactory,
-  statusPageBuildSegment,
   writeStaticTree,
-} from '../../../../src/server/network/underpost-gateway.js';
+} from '../../../../packages/underpost-cli/src/server/network/underpost-gateway.js';
 import { privilegedCommand, shellHarness } from '../../../support/shell-harness.js';
-import { staticContextRoutesFactory, statusPageRoutesFactory } from '../../../../src/server/network/view-routes.js';
+import {
+  staticContextRoutesFactory,
+  statusPageBuildSegment,
+  statusPageRoutesFactory,
+} from '@underpostnet/runtime/routes';
 
 // A `conf.ssr.json` client entry: two intercepted contexts, one status page,
 // and one ordinary view that must stay with the workload.
@@ -440,7 +443,7 @@ describe('underpost gateway edge tier', () => {
   // Installing and reloading is the apply path's job.
   describe('build/apply separation', () => {
     const source = fs.readFileSync(
-      new URL('../../../../src/server/network/underpost-gateway.js', import.meta.url),
+      new URL('../../../../packages/underpost-cli/src/server/network/underpost-gateway.js', import.meta.url),
       'utf8',
     );
     const bodyOf = (name) => {
@@ -490,7 +493,7 @@ describe('underpost gateway edge tier', () => {
   // status page is answered by the shared default instead.
   describe('shell safety', () => {
     const applySites = () =>
-      ['src/cli/cluster.js', 'src/cli/deploy.js', 'src/cli/run.js'].flatMap((file) =>
+      ['packages/underpost-cli/src/cli/cluster.js', 'packages/underpost-cli/src/cli/deploy.js', 'packages/underpost-cli/src/server/ops/cluster-job.js'].flatMap((file) =>
         fs
           .readFileSync(new URL(`../../../../${file}`, import.meta.url), 'utf8')
           .split('\n')
@@ -514,7 +517,7 @@ describe('underpost gateway edge tier', () => {
   });
 
   describe('traffic switch publication order', () => {
-    const deploySource = fs.readFileSync(new URL('../../../../src/cli/deploy.js', import.meta.url), 'utf8');
+    const deploySource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url), 'utf8');
     const switchTraffic = deploySource.slice(
       deploySource.indexOf('    switchTraffic('),
       deploySource.indexOf('    resolveDeployNodes(', deploySource.indexOf('    switchTraffic(')),
@@ -562,7 +565,7 @@ describe('underpost gateway edge tier', () => {
   });
 
   describe('merged Gateway listener isolation', () => {
-    const ingressSource = fs.readFileSync(new URL('../../../../src/cli/ingress.js', import.meta.url), 'utf8');
+    const ingressSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/ingress.js', import.meta.url), 'utf8');
     const gatewayFactory = ingressSource.slice(
       ingressSource.indexOf('    gatewayYamlFactory('),
       ingressSource.indexOf('    gatewayNameFactory(', ingressSource.indexOf('    gatewayYamlFactory(')),

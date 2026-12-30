@@ -4,10 +4,10 @@
 
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { retiringServiceWorker } from '@underpost/pwa-builder/manifest';
+import { retiringServiceWorker } from '@underpostnet/pwa-builder/manifest';
 import { findBinary } from '../../support/binary.js';
 // The Builder runs with the services of the CLI.
-import '../../../src/server/build/pwa-builder.js';
+import '../../../packages/underpost-cli/src/server/build/pwa-builder.js';
 
 const puppeteer = await import('puppeteer-core').then((module) => module.default).catch(() => null);
 const browserBinary = findBinary('firefox', 'UNDERPOST_BROWSER_BIN');

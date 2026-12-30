@@ -11,7 +11,7 @@ import {
   docsDocumentsFactory,
   docsNavigationFactory,
   docsProblemsFactory,
-} from '../../../src/server/build/docs.js';
+} from '../../../packages/underpost-cli/src/server/build/docs.js';
 import { unslicedTree } from '../../support/tree.js';
 
 // The documentation quality gate: the tree is the information architecture, so a document that

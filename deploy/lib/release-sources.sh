@@ -14,6 +14,16 @@ release_repositories() {
     grep -E '^[a-z0-9-]+ [^ ]+ [a-z-]+( [0-9a-f]{40})?$' <<<"$output"
 }
 
+# The repository a source channel fetches one release checkout from.
+#
+# Usage: release_source_repository <name> <public|private>
+release_source_repository() {
+    local repository
+    repository="$(release_repositories | awk -v name="$1" '$1 == name { print $2 }')"
+    [ -n "$repository" ] || { echo "The release list names no $1" >&2; return 1; }
+    source_repository "$repository" "$2"
+}
+
 # Syncs every product repository from a source channel at its branch tip, the deployment with its
 # lock included, then pins each locked one at its revision.
 #

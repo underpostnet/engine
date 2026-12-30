@@ -1,19 +1,21 @@
 'use strict';
 
+import { deployHostPortsFactory } from '@underpostnet/runtime/http';
 import { expect } from 'chai';
 import fs from 'fs-extra';
 import {
   Config,
   buildApiConf,
   buildClientStaticConf,
+  loadConf,
+} from '../../../packages/underpost-cli/src/server/runtime/conf.js';
+import {
   deployBasePortFactory,
   deployEnvContentFactory,
   deployOciEnvFilePath,
-  loadConf,
+  getConfFilePath,
   ociEnvContentFactory,
-} from '../../../src/server/runtime/conf.js';
-import { getConfFilePath } from '@underpost/runtime/config';
-import { deployHostPortsFactory } from '../../../src/server/network/router.js';
+} from '@underpostnet/runtime/config';
 
 const restoreEnv = (name, value) => {
   if (value === undefined) delete process.env[name];
@@ -324,7 +326,7 @@ describe('deploy port topology', () => {
   it('names the sync command when the env file sets no port', () => {
     mockDeploy('DEPLOY_ID=dd-ports\n');
     expect(() => deployBasePortFactory('dd-ports', 'development')).to.throw(
-      `${folder}/.env.development sets no PORT: run node bin client --sync-env-port`,
+      `${folder}/.env.development sets no PORT: run underpost client --sync-env-port`,
     );
   });
 });

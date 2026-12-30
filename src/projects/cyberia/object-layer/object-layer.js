@@ -26,8 +26,8 @@ import {
   toWire,
 } from '../../../client/components/objectlayer-studio/RenderSource.js';
 import { CyberiaObjectLayerProfile } from '../../../client/components/cyberia/ObjectLayerProfileCyberia.js';
-import { loggerFactory } from '@underpost/runtime/logging';
-import { resolveObjectLayer } from '../../../server/domain/object-layer-resolver.js';
+import { loggerFactory } from '@underpostnet/runtime/logging';
+import { resolveObjectLayer } from '../../../runtime/express/domain/object-layer-resolver.js';
 
 const logger = loggerFactory(import.meta);
 

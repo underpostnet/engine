@@ -4,8 +4,8 @@ import { expect } from 'chai';
 import os from 'os';
 import nodePath from 'path';
 import fs from 'fs-extra';
-import Underpost from '../../../src/index.js';
-import UnderpostBaremetal from '../../../src/cli/baremetal.js';
+import Underpost from '../../../packages/underpost-cli/src/index.js';
+import UnderpostBaremetal from '../../../packages/underpost-cli/src/cli/baremetal.js';
 
 // The handler takes plain request and response objects; its files land under a scratch root.
 describe('bootstrap status sink', () => {

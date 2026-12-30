@@ -8,7 +8,7 @@
  * @module src/api/cyberia-procedural-population/cyberia-procedural-population.service.js
  * @namespace CyberiaProceduralPopulationService
  */
-import { DataQuery } from '../../server/storage/data-query.js';
+import { DataQuery } from '../../runtime/express/storage/data-query.js';
 import {
   listMapSummaries,
   populationModels,
