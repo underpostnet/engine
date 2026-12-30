@@ -152,17 +152,14 @@ describe('database client commands', () => {
         { name: 'm2', kind: 'mongodb', database: 'example-cyberia-content-v4', host: 'www.test', path: '/' },
         { name: 'm3', kind: 'mongodb', database: 'nexodev', host: 'services.test', path: '/' },
         { name: 'm4', kind: 'mariadb', database: 'shop', host: 'old.test', path: '/' },
-        { name: 't1', kind: 'tree', host: 'services.test', path: '/' },
-        { name: 't2', kind: 'tree', host: 'www.test', path: '/' },
       ],
     };
     const renames = databaseRenamesOf('example-cyberia:cyberia');
-    const chosen = backupStreamsOf(manifest, plan, { renames, trees: true });
+    const chosen = backupStreamsOf(manifest, plan, { renames });
     expect(chosen.map(({ name, target }) => `${name}:${target ?? ''}`)).toEqual([
       'm1:cyberia',
       'm2:cyberia-content-v4',
       'm4:shop',
-      't1:',
     ]);
     expect(backupStreamsOf(manifest, plan).map(({ name }) => name)).toEqual(['m4']);
     expect(databaseEntryOf(plan, 'cyberia-content')?.name).toBe('cyberia');
@@ -197,7 +194,6 @@ describe('database client commands', () => {
   it('names streams in the characters an object key takes', () => {
     expect(backupStreamName('mongodb', 'app-content-v1')).toBe('mongodb-app-content-v1');
     expect(backupStreamName('mongodb', 'app', 'system.version')).toBe('mongodb-app--system_version');
-    expect(backupStreamName('tree', 'www.site.com', '/')).toBe('tree-www_site_com--_');
   });
 
   it('lists the databases a partition serves, and nothing else on the server', () => {

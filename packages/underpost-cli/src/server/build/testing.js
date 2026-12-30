@@ -104,7 +104,6 @@ const TEST_DOMAINS = Object.freeze({
   'item-ledger': 'On-chain Object Layer registry: registration, indexing, ownership and provenance.',
   cyberia: 'Cyberia runtime, Game Studio, engine and CLI: content, instances, releases and atlases.',
   cryptokoyn: 'CKY finance hub: wallet surface, account record and signature identity.',
-  lampp: 'LAMP and WordPress workload: the Apache, PHP and MariaDB runtime, site provisioning and its credentials.',
   static: 'Static HTTP workload: the routes, the synced repositories and the Caddy image that serves them.',
   runtime: 'Runtime foundation package (@underpostnet/runtime): logging, process, configuration, launcher, state, Git.',
   'pwa-builder': 'PWA Builder package (@underpostnet/pwa-builder): host services, application contract, client builds.',
@@ -337,14 +336,6 @@ const TEST_PROJECTS = [
     description: 'The Core package by its program and its public subpaths: version, help, exports and shipped files.',
   },
   {
-    name: 'lampp:unit',
-    directory: 'test/lampp/unit',
-    groupOrder: 2,
-    parallel: true,
-    sources: ['src/projects/lampp/catalog-lampp.js', 'src/projects/lampp/runtime/*.js'],
-    description: 'The LAMP runtime in memory: the XAMPP script edits, the pinned artifacts and the plugin policy.',
-  },
-  {
     name: 'static:unit',
     directory: 'test/static/unit',
     groupOrder: 2,
@@ -463,20 +454,6 @@ const TEST_PROJECTS = [
     groupOrder: 9,
     sources: ['packages/pwa-builder/src/client-build-docs.js', 'packages/underpost-cli/src/server/build/docs.js'],
     description: 'Composition across domains: what one domain publishes and another serves.',
-  },
-  {
-    name: 'lampp:contract',
-    directory: 'test/lampp/contract',
-    groupOrder: 9,
-    sources: ['src/projects/lampp/**/*.js'],
-    description: 'The LAMP product boundary: its runtime graph imports no Core CLI, Builder or other product.',
-  },
-  {
-    name: 'lampp:integration',
-    directory: 'test/lampp/integration',
-    groupOrder: 9,
-    sources: ['src/projects/lampp/runtime/*.js'],
-    description: 'WordPress provisioning against stub programs: no credential in a process argument.',
   },
   {
     name: 'cyberia:integration',
@@ -1503,7 +1480,6 @@ const TEST_IMPACT = [
     ],
     domains: ['cyberia'],
   },
-  { match: ['src/projects/lampp/', 'src/runtime/lampp/', 'src/runtime/wp/'], domains: ['lampp'] },
   { match: ['src/projects/static/'], domains: ['static'] },
   // Every runtime and the CLI load the runtime package.
   { match: ['packages/underpost-runtime/'], domains: ALL_DOMAINS },

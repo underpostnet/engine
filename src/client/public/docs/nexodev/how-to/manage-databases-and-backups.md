@@ -48,8 +48,7 @@ A backup is a set of named **streams**, one for each:
 
 - MongoDB database of the deployment: each host database and each database its partitions serve
   (`<partition>` and every `<partition>-<id>`),
-- MariaDB database of the deployment,
-- site file tree of a `repository` entry of `conf.server.json` (the live pod's site root).
+- MariaDB database of the deployment.
 
 Each stream is cut into **parts** (8 MiB by default). Each part is sealed with AES-256-GCM and
 stored as one object. The **manifest** is stored last. It is the commit point:
@@ -105,7 +104,6 @@ One deployment that fails does not stop the others; the run fails when any did.
 | `--prune`                      | Remove the backups retention no longer keeps                                                                                                                  |
 | `--keep <n>`                   | With `--prune`, available backups to keep, newest first                                                                                                       |
 | `--dry-run`                    | With `--prune`, report and remove nothing                                                                                                                     |
-| `--trees`                      | With `--import`, also restore the site file trees                                                                                                             |
 | `--collections <collections>`  | Export or restore only these collections of the host databases                                                                                                |
 | `--out-path <out-path>`        | Write or read plain archives in this local directory instead of the object store                                                                              |
 | `--drop`                       | Drop each collection before restoring it                                                                                                                      |
@@ -175,7 +173,6 @@ backup was taken: a backup taken before a host was renamed restores into the ren
 
 - `--drop` drops each collection before restoring it. Without it, documents are inserted.
 - `--collections` restores only those collections.
-- `--trees` also extracts the site file trees into the live pods. A tree is chosen by its host path.
 - Without a backup in the store, the import warns and leaves the databases as they are.
 
 ### Restore under another name

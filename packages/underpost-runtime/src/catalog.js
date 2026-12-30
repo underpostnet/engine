@@ -75,11 +75,10 @@ const CATALOG_CAPABILITIES = Object.freeze({
     'beside the workload source. `prebuilt` runs an image by digest: `{ strategy, image, digest }`. A catalog ' +
     'that declares none takes the `framework-default` build of the platform.',
   rollout:
-    'The rollout profile of the workload: `{ baselineReplicas, replicas?, timeoutResponse?, cronJobs?, ' +
-    'sourceRuntimeImage? }`. `baselineReplicas` is the pod count of a first deployment, `replicas` the pod count of ' +
+    'The rollout profile of the workload: `{ baselineReplicas, replicas?, timeoutResponse?, cronJobs? }`. ' +
+    '`baselineReplicas` is the pod count of a first deployment, `replicas` the pod count of ' +
     'every rollout, `timeoutResponse` the response timeout of each route, `cronJobs: "none"` a rollout that sets up ' +
-    'no cron job. `sourceRuntimeImage` is the image an ephemeral (development or test) pod starts from when the ' +
-    'rollout names none: the pod builds its source at start. A production pod runs the image of `build` by digest.',
+    'no cron job. A production pod runs the image of `build` by digest.',
   cdWorkflow:
     'The CD workflow the product owns in place of the generic one: its path, `.github/workflows/<conf>.cd.yml`.',
 });
@@ -93,13 +92,7 @@ const CATALOG_CAPABILITIES = Object.freeze({
 const BUILD_STRATEGIES = Object.freeze(['framework-default', 'project-hook', 'prebuilt']);
 
 /** The keys of a rollout profile. */
-const ROLLOUT_KEYS = Object.freeze([
-  'baselineReplicas',
-  'replicas',
-  'timeoutResponse',
-  'cronJobs',
-  'sourceRuntimeImage',
-]);
+const ROLLOUT_KEYS = Object.freeze(['baselineReplicas', 'replicas', 'timeoutResponse', 'cronJobs']);
 
 /** The datastores a catalog can ask the cluster bootstrap for. */
 const CLUSTER_DATASTORES = Object.freeze(['mariadb']);
@@ -181,8 +174,6 @@ const catalogCapabilityProblems = (capabilities = {}) => {
     if (rollout?.timeoutResponse !== undefined && !ROUTE_TIMEOUT.test(`${rollout.timeoutResponse}`))
       problems.push('rollout.timeoutResponse is not a duration such as 10000ms');
     if (rollout?.cronJobs !== undefined && rollout.cronJobs !== 'none') problems.push('rollout.cronJobs is not "none"');
-    if (rollout?.sourceRuntimeImage !== undefined && !IMAGE_REFERENCE.test(`${rollout.sourceRuntimeImage}`))
-      problems.push('rollout.sourceRuntimeImage is not an image reference <name>:<tag>');
   }
   if (cdWorkflow !== undefined && !/^\.github\/workflows\/[a-z0-9-]+\.cd\.yml$/.test(`${cdWorkflow}`))
     problems.push('cdWorkflow is not a path .github/workflows/<conf>.cd.yml');

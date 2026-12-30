@@ -115,7 +115,6 @@ describe('the capabilities of a product catalog', () => {
           replicas: 2,
           timeoutResponse: '10000ms',
           cronJobs: 'none',
-          sourceRuntimeImage: 'example/shop:v1.2.0',
         },
       }),
     ).toEqual([]);
@@ -125,7 +124,6 @@ describe('the capabilities of a product catalog', () => {
           replicas: 0,
           timeoutResponse: 'slow',
           cronJobs: 'dd-cron',
-          sourceRuntimeImage: 'example/shop',
           image: 'example/shop:v1',
         },
       }),
@@ -135,7 +133,6 @@ describe('the capabilities of a product catalog', () => {
       'rollout.replicas is not a positive integer',
       'rollout.timeoutResponse is not a duration such as 10000ms',
       'rollout.cronJobs is not "none"',
-      'rollout.sourceRuntimeImage is not an image reference <name>:<tag>',
     ]);
     expect(
       catalogCapabilityProblems({ environment: { keys: ['SHOP_API_KEY'], instances: { 'shop-worker': ['PORT'] } } }),

@@ -47,7 +47,7 @@ const CONF_SERVER = {
   'www.example.com': {
     '/': { runtime: 'nodejs' },
     '/api': { runtime: 'nodejs' },
-    '/legacy': { runtime: 'lampp' },
+    '/legacy': { runtime: 'static' },
   },
   'old.example.com': {
     '/': { runtime: 'nodejs', redirect: 'https://www.example.com' },

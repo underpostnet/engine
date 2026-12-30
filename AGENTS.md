@@ -61,7 +61,7 @@ Comments state the live invariant in ≤1 line. The reader needs current behavio
 Tests live at `test/<domain>/<level>/`: the domain owns the behavior, the level says which boundary is exercised.
 Helpers live at `test/support/` only when a platform suite uses them; a domain's own helpers live at `test/<domain>/support/`.
 
-- Domains: `underpost`, `object-layer`, `item-ledger`, `cyberia`, `cryptokoyn`, `lampp`, `ecosystem`. A test of a relationship between two domains belongs to `ecosystem`, never to one side of it.
+- Domains: `underpost`, `object-layer`, `item-ledger`, `cyberia`, `cryptokoyn`, `static`, `ecosystem`. A test of a relationship between two domains belongs to `ecosystem`, never to one side of it.
 - A workspace package carries its own tests in `packages/<package>/test/` (domains `runtime`, `pwa-builder` and `cli`), so its projection carries them.
 - Levels: `unit` (everything in memory), `integration` (one real boundary), `contract` (an interface between owners), `e2e` (a whole workflow), `audit` (platform invariants). MongoDB and the blockchain are boundaries, never directories of their own.
 - Execution order and coverage scope live in `packages/underpost-cli/src/server/build/testing.js`. Never encode order in a directory name.

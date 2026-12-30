@@ -20,7 +20,7 @@ import {
   gatewayFallbackProbeRunner,
   pwaFallbackChecksFactory,
 } from '../network/underpost-gateway.js';
-import { cronDeployIdResolve, loadCronDeployEnv } from '../ops/cron.js';
+import { cronDeployIdResolve } from '../ops/cron.js';
 import { setHostTimezone } from '../ops/host-tooling.js';
 import { OPEN_STATES, artifactPolicyOf, policyOf, readDescriptor } from '../release/deployment-descriptor.js';
 import { isTrafficServingFactory } from '../runtime/conf.js';
@@ -53,7 +53,6 @@ const SYNC_STAGES = Object.freeze([
   'manifest-render',
   'gateway',
   'fallback',
-  'backup',
   'candidate-apply',
   'readiness',
   'promotion',
@@ -108,7 +107,7 @@ const syncPlan = async (input, { ownLock = false, made = false } = {}) => {
     {
       ...(profile.timeoutResponse ? { timeoutResponse: profile.timeoutResponse } : {}),
       ...(profile.cronJobs ? { deployIdCronJobs: profile.cronJobs } : {}),
-      ...(descriptor ? {} : { cmd, image: givenImage ?? (policy === 'ephemeral' ? profile.sourceRuntimeImage : '') }),
+      ...(descriptor ? {} : { cmd, image: givenImage ?? '' }),
       ...scope,
     },
     env,
@@ -431,11 +430,6 @@ const rollout = async (plan, operation, { owned, promoting }) => {
     });
   });
 
-  // The live pods push their site repositories before the new pods replace them.
-  await stage('backup', async () => {
-    loadCronDeployEnv();
-    Underpost.repo.backupPodRepositories({ deployId, namespace, env });
-  });
   await stage('candidate-apply', async () => {
     await advance('applied', { colour: targetTraffic, previousColour: liveTraffic });
     shellExec(deployCommand({ deployId, env, flags: `${flags.workload} --disable-update-proxy${flags.shared}` }));

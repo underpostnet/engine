@@ -224,17 +224,15 @@ export const databaseRenamesOf = (value = '') =>
 
 /**
  * The streams of a backup a plan reads. A database stream is chosen by the database it restores
- * into (after `renames`), never by the host that held it when the backup was taken; a site tree is
- * chosen by its host path, with `trees`.
+ * into (after `renames`), never by the host that held it when the backup was taken.
  * @param {Object} manifest
  * @param {DatabasePlanEntry[]} plan
- * @param {{renames?:Array<{from:string, to:string}>, trees?:boolean}} [options]
+ * @param {{renames?:Array<{from:string, to:string}>}} [options]
  * @returns {Array<Object>} Manifest streams with `database`, `collection` and `target`, the database
  *   a stream restores into.
  * @memberof UnderpostDB
  */
-export const backupStreamsOf = (manifest, plan, { renames = [], trees = false } = {}) => {
-  const hosts = new Set(plan.map(({ host, path }) => `${host}${path}`));
+export const backupStreamsOf = (manifest, plan, { renames = [] } = {}) => {
   return manifest.streams
     .map((stream) => ({
       ...stream,
@@ -242,11 +240,7 @@ export const backupStreamsOf = (manifest, plan, { renames = [], trees = false } 
       collection: stream.collection ?? '',
       target: renamedDatabase(renames, stream.database ?? ''),
     }))
-    .filter((stream) =>
-      stream.kind === 'tree'
-        ? trees && hosts.has(`${stream.host}${stream.path}`)
-        : !!databaseEntryOf(plan, stream.target, stream.kind === 'mariadb' ? 'mariadb' : 'mongoose'),
-    );
+    .filter((stream) => databaseEntryOf(plan, stream.target, stream.kind === 'mariadb' ? 'mariadb' : 'mongoose'));
 };
 
 /**
@@ -385,7 +379,6 @@ print(JSON.stringify({ namespaces }));
  * @property {boolean} [prune=false] - Remove the backups retention no longer keeps.
  * @property {number} [keep] - Available backups a prune keeps.
  * @property {boolean} [dryRun=false] - With `prune`, report only.
- * @property {boolean} [trees=false] - With `import`, also restore the site file trees.
  * @property {string} [podName=''] - Comma-separated list of pod names or patterns.
  * @property {string} [namespace] - The legacy namespace override of the databases and workloads.
  * @property {string} [collections=''] - Comma-separated list of collections to include.
@@ -496,8 +489,8 @@ class UnderpostDB {
     },
 
     /**
-     * The namespaces a database command reaches: each provider where it runs, and the workloads
-     * whose site roots a backup holds; `options.deployId` selects the deployment a migration moves.
+     * The namespaces a database command reaches: each provider where it runs, and the workloads.
+     * `options.deployId` selects the deployment a migration moves.
      * @param {DatabaseOptions} options
      * @returns {DatabasePlacement}
      * @memberof UnderpostDB
@@ -685,8 +678,7 @@ class UnderpostDB {
 
     /**
      * The backup streams of a deployment: every MongoDB database of its hosts and their
-     * partitions (or the named collections of the host databases), every MariaDB database, and
-     * the site file tree of every repository entry.
+     * partitions (or the named collections of the host databases), and every MariaDB database.
      * @method backupStreams
      * @memberof UnderpostDB
      * @param {Object} params
@@ -769,23 +761,6 @@ class UnderpostDB {
             }),
         });
       }
-      if (!collections.length)
-        for (const root of Underpost.repo.podSiteRoots({
-          deployId,
-          namespace: placement.workloads,
-          env: options.dev ? 'development' : 'production',
-        })) {
-          const command = `tar -czf - -C ${shellArgumentFactory(root.siteRoot)} .`;
-          streams.push({
-            name: backupStreamName('tree', root.host, root.path),
-            kind: 'tree',
-            describe: { host: root.host, path: root.path, siteRoot: root.siteRoot, tool: 'tar', format: 'tar+gzip' },
-            open: async () =>
-              commandSource(
-                Underpost.kubectl.execStream({ podName: root.podName, namespace: placement.workloads, command }),
-              ),
-          });
-        }
       return streams;
     },
 
@@ -822,7 +797,7 @@ class UnderpostDB {
         if (local) {
           fs.ensureDirSync(options.outPath);
           for (const stream of streams) {
-            const extension = { mongodb: 'archive.gz', mariadb: 'sql.gz', tree: 'tar.gz' }[stream.kind];
+            const extension = { mongodb: 'archive.gz', mariadb: 'sql.gz' }[stream.kind];
             const target = nodePath.join(options.outPath, `${stream.name}.${extension}`);
             const source = await stream.open();
             await pipeline(source, fs.createWriteStream(`${target}.tmp`));
@@ -868,8 +843,8 @@ class UnderpostDB {
     },
 
     /**
-     * Restores a deployment from a backup: every database stream of its hosts, and the site file
-     * trees with `trees`. A local import reads the plain archives of `outPath`.
+     * Restores a deployment from a backup: every database stream of its hosts. A local import reads
+     * the plain archives of `outPath`.
      * @method importDeploy
      * @memberof UnderpostDB
      * @param {string} deployId
@@ -902,7 +877,7 @@ class UnderpostDB {
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean);
-      const extension = { mongodb: 'archive.gz', mariadb: 'sql.gz', tree: 'tar.gz' };
+      const extension = { mongodb: 'archive.gz', mariadb: 'sql.gz' };
       // A local directory holds one archive per database, or per collection: `<database>--<collection>`.
       const localFiles = local && fs.existsSync(options.outPath) ? fs.readdirSync(options.outPath) : [];
       const streams = local
@@ -924,7 +899,7 @@ class UnderpostDB {
                 file: nodePath.join(options.outPath, file),
               }));
           })
-        : backupStreamsOf(manifest, plan, { renames, trees: !!options.trees });
+        : backupStreamsOf(manifest, plan, { renames });
       if (!streams.length) {
         warnNoStream({ deployId, manifest, plan, renames });
         return 0;
@@ -948,7 +923,7 @@ class UnderpostDB {
             deployId,
             stream: stream.name,
             backup: manifest?.backupId ?? options.outPath,
-            ...(stream.kind === 'tree' ? {} : { into: stream.target }),
+            into: stream.target,
           });
           if (stream.kind === 'mongodb') {
             const entry = databaseEntryOf(plan, stream.target);
@@ -987,23 +962,6 @@ class UnderpostDB {
                 command: `mariadb ${auth} ${shellArgumentFactory(entry.name)}`,
               }),
               { gunzip: true },
-            );
-          } else {
-            const [root] = Underpost.repo
-              .podSiteRoots({
-                deployId,
-                namespace: placement.workloads,
-                env: options.dev ? 'development' : 'production',
-              })
-              .filter(({ host, path }) => host === stream.host && path === stream.path);
-            if (!root) throw new Error(`No live site root for ${stream.host}${stream.path}`);
-            await feedCommand(
-              source(stream),
-              Underpost.kubectl.execStream({
-                podName: root.podName,
-                namespace: placement.workloads,
-                command: `tar -xzf - -C ${shellArgumentFactory(root.siteRoot)}`,
-              }),
             );
           }
           logger.info('Restored', { deployId, stream: stream.name });
@@ -1223,7 +1181,7 @@ class UnderpostDB {
       if (!manifest) throw new Error(`No available backup of ${deployId} in ${store.location}`);
       const verification = (await readVerifications({ store, manifest })).at(-1) ?? null;
       const renames = databaseRenamesOf(options.renameDatabase);
-      const streams = plan ? backupStreamsOf(manifest, plan, { renames, trees: true }) : manifest.streams;
+      const streams = plan ? backupStreamsOf(manifest, plan, { renames }) : manifest.streams;
       const { source = {}, totals } = manifest;
       const drill = verification?.restoreTest;
       console.log(

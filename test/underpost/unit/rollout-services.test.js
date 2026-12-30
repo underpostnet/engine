@@ -279,7 +279,6 @@ describe('rollout services: sync', () => {
     vi.spyOn(Underpost.kubectl, 'get').mockReturnValue([]);
     vi.spyOn(Underpost.host, 'apply').mockReturnValue(undefined);
     vi.spyOn(Underpost.app, 'apply').mockResolvedValue(undefined);
-    vi.spyOn(Underpost.repo, 'backupPodRepositories').mockReturnValue(undefined);
     vi.spyOn(Underpost.monitor, 'monitorReadyRunner').mockResolvedValue({});
     const result = await sync({ timezone: 'none', deployIdCronJobs: 'none', cmd: 'underpost start --run' });
     const [descriptor, ...others] = deploymentDescriptors(DEPLOY_ID, ENV);

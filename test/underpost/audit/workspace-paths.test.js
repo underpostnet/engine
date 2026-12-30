@@ -23,7 +23,6 @@ const CHDIR_CEILINGS = Object.freeze({
   'packages/underpost-cli/src/server/runtime/environment.js': 1,
   'packages/underpost-cli/src/server/runtime/process.js': 3,
   'packages/underpost-cli/src/server/runtime/start.js': 2,
-  'src/projects/lampp/runtime/lampp.js': 1,
   // The Express entry point enters its application root once, before it reads any path.
   'src/runtime/express/server.js': 1,
 });

@@ -158,7 +158,7 @@ const scrapeDeployListFactory = ({ deployId = '', cronDeployId = '', routerDeplo
  * @description Scrape entries for the Express runtimes a deploy declares.
  *
  * Only `nodejs` paths are emitted: they are the ones `ExpressService.createApp`
- * gives a `prom-client` registry to. Redirect-only and `lampp`/`wp` paths serve
+ * gives a `prom-client` registry to. Redirect-only and `static` paths serve
  * no registry, and scraping them would produce permanently-down targets that
  * make the stack's own health unreadable.
  * @param {object} confServer - Parsed `conf.server.json` (host → path → config).

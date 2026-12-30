@@ -1164,7 +1164,6 @@ const dbCommand = Underpost.namespace
     parseInt(value, 10),
   )
   .option('--dry-run', 'With --prune, reports what it would remove and removes nothing.')
-  .option('--trees', 'With --import, also restores the site file trees of the backup.')
   .option(
     '--pod-name <pod-name>',
     'Comma-separated list of pod names or patterns (supports wildcards like "mariadb-*").',
