@@ -56,6 +56,17 @@ const PACKAGE_PROJECTIONS = Object.freeze([
   }),
 ]);
 
+/** The names of the projected packages. */
+const PROJECTED_NAMES = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
+
+/** The range of each projected package in a manifest, or in the lockfile entry of one. */
+const internalRanges = (manifest) =>
+  ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((field) =>
+    Object.entries(manifest[field] ?? {})
+      .filter(([name]) => PROJECTED_NAMES.has(name))
+      .map(([name, spec]) => ({ field, name, spec })),
+  );
+
 /**
  * The files of the engine a repository of packages carries at its root, beside its workspaces.
  * @constant {Record<string, ReadonlyArray<string>>}
@@ -236,18 +247,70 @@ const releaseSetProblems = (root) => {
   const read = (path) => fs.readJsonSync(nodePath.join(root, path, 'package.json'));
   const { version } = read('.');
   const range = `^${version}`;
-  const names = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
   const problems = [];
   for (const path of ['.', ...PACKAGE_PROJECTIONS.map((projection) => projection.path)]) {
     const manifest = read(path);
     if (path !== '.' && manifest.version !== version)
       problems.push(`${manifest.name} is ${manifest.version}, not the release-set version ${version}`);
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'])
-      for (const [name, spec] of Object.entries(manifest[field] ?? {}))
-        if (names.has(name) && spec !== range)
-          problems.push(`${manifest.name} ${field} ${name} is ${spec}, not ${range}`);
+    for (const { field, name, spec } of internalRanges(manifest))
+      if (spec !== range) problems.push(`${manifest.name} ${field} ${name} is ${spec}, not ${range}`);
   }
   return problems;
+};
+
+/**
+ * Aligns the coordinated release set with the version of the root manifest: the version of each projected package,
+ * every range between them, and the same values in the lockfiles.
+ * @param {{root: string, version: string, dryRun?: boolean}} params - `version` is the one the root manifest holds,
+ *   or will hold in a dry run.
+ * @returns {string[]} The files that change, relative to the root.
+ * @throws {Error} When {@link releaseSetProblems} finds a problem after the write.
+ * @memberof PackageProjection
+ */
+const alignReleaseSet = ({ root, version, dryRun = false }) => {
+  const paths = PACKAGE_PROJECTIONS.map(({ path }) => path);
+  const alignRanges = (entry) => {
+    for (const { field, name } of internalRanges(entry)) entry[field][name] = `^${version}`;
+  };
+  const alignPackage = (entry) => {
+    entry.version = version;
+    alignRanges(entry);
+  };
+  const alignments = [
+    ['package.json', alignRanges],
+    [
+      'package-lock.json',
+      ({ packages }) => {
+        alignRanges(packages['']);
+        for (const path of paths) alignPackage(packages[path]);
+      },
+    ],
+    ...paths.flatMap((path) => [
+      [`${path}/package.json`, alignPackage],
+      [
+        `${path}/package-lock.json`,
+        (lock) => {
+          lock.version = version;
+          alignPackage(lock.packages['']);
+        },
+      ],
+    ]),
+  ];
+  const changed = [];
+  for (const [file, align] of alignments) {
+    const path = nodePath.join(root, file);
+    if (!fs.existsSync(path)) continue;
+    const current = fs.readFileSync(path, 'utf8');
+    const document = JSON.parse(current);
+    align(document);
+    const aligned = `${JSON.stringify(document, null, 2)}\n`;
+    if (aligned === current) continue;
+    changed.push(file);
+    if (!dryRun) fs.writeFileSync(path, aligned);
+  }
+  const problems = dryRun ? [] : releaseSetProblems(root);
+  if (problems.length > 0) throw new Error(`[release] the release set is not ${version}: ${problems.join('; ')}`);
+  return changed;
 };
 
 /**
@@ -404,9 +467,8 @@ const exportPackageProjection = ({
 const lockPackageProjection = ({ root, id, env = process.env }) => {
   const workspace = nodePath.join(root, packageProjection(id).path);
   const manifest = fs.readJsonSync(nodePath.join(workspace, 'package.json'));
-  const names = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
   const needsChannel = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies }).some((name) =>
-    names.has(name),
+    PROJECTED_NAMES.has(name),
   );
   const channel = needsChannel ? packageChannelFactory(env) : null;
   const { lock, text } = resolveLockfile({ packageJson: manifest, channel, env });
@@ -425,6 +487,7 @@ export {
   lockPackageProjection,
   PACKAGE_PROJECTIONS,
   REPOSITORY_FILES,
+  alignReleaseSet,
   exportPackageProjection,
   packageProjection,
   projectionBoundaryFactory,

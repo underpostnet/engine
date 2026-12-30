@@ -83,7 +83,7 @@
 | [`package`](#underpost-package) | Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins. |
 | [`socketsecurity`](#underpost-socketsecurity) | Security audit through the Socket.dev free plan: dependency security (advisories, supply chain alerts, free security patches in .socket/manifest.json) and source code risk (alerts on this project's own code). |
 | [`graphify`](#underpost-graphify) | Builds the code graph of a checkout with the pinned Graphify release, code only, and stamps it. The graph directory is --out, else ENGINE_GRAPH of the workspace catalog. |
-| [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle. |
+| [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is the release and deployment lifecycle. --deploy is a deprecated legacy flow. |
 | [`source-release`](#underpost-source-release) | Source channels, the Release Job and the release store. |
 | [`deployment`](#underpost-deployment) | The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub. |
 | [`private-release`](#underpost-private-release) | A private production release: signed plan, private source acquisition, pinned public dependency reads, local build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a workflow or publishes a package or image. |
@@ -2733,7 +2733,7 @@ Builds the code graph of a checkout with the pinned Graphify release, code only,
 
 ## underpost release
 
-Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle.
+Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is the release and deployment lifecycle. --deploy is a deprecated legacy flow.
 
 **Usage:** `underpost release [options] [version]`
 
@@ -2747,7 +2747,7 @@ Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, 
 
 | Option | Description |
 | --- | --- |
-| `--build` | Deprecated legacy flow: tests the template, bumps versions, rebuilds manifests and configs. The release authority is `underpost run template-deploy`. |
+| `--build` | Sets the version: tests the template, raises the engine, its npm packages and the ranges between them, the image lockfiles and every versioned file, then rebuilds manifests, configs and references. It discards uncommitted changes first; it commits nothing. |
 | `--deploy` | Deprecated legacy flow: syncs secrets, commits and pushes to remote repositories. It is not the release authority: use `underpost run template-deploy`, whose publication and production stages are gated. |
 | `--ci-push <deploy-id>` | Local equivalent of engine.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop". |
 | `--message <message>` | Commit message for --ci-push or --pwa-build (defaults to last commit of the engine repository). |

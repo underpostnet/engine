@@ -8,6 +8,7 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import {
   PACKAGE_PROJECTIONS,
+  alignReleaseSet,
   REPOSITORY_FILES,
   exportPackageProjection,
   projectionRepository,
@@ -56,6 +57,54 @@ describe('package projections', () => {
         'underpost dependencies @underpostnet/runtime is ^0.1.0, not ^4.5.0',
         '@underpostnet/pwa-builder is 0.1.0, not the release-set version 4.5.0',
       ]);
+    } finally {
+      fs.removeSync(root);
+    }
+  });
+
+  it('aligns each version, range and workspace lock entry with the root version, and nothing else', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-release-set-')));
+    const file = (path) => nodePath.join(root, path);
+    const write = (path, document) => fs.outputFileSync(file(path), `${JSON.stringify(document, null, 2)}\n`);
+    // The registry package `entities` has the version of the release set: no edit reaches it.
+    const entities = { version: '4.5.0', resolved: 'https://registry.npmjs.org/entities/-/entities-4.5.0.tgz' };
+    const ranged = (range) => ({ dependencies: { '@underpostnet/runtime': range, entities: '^4.5.0' } });
+    const tree = (root, version) => {
+      const range = `^${version}`;
+      const cli = { version, ...ranged(range), peerDependencies: { '@underpostnet/pwa-builder': range } };
+      return {
+        'package.json': { name: 'engine', version: root, ...ranged(range) },
+        'package-lock.json': {
+          version: root,
+          packages: {
+            '': { version: root, ...ranged(range) },
+            'node_modules/entities': entities,
+            'packages/pwa-builder': { version },
+            'packages/underpost-cli': cli,
+            'packages/underpost-runtime': { version },
+          },
+        },
+        'packages/pwa-builder/package.json': { name: '@underpostnet/pwa-builder', version },
+        'packages/pwa-builder/package-lock.json': {
+          version,
+          packages: { '': { version }, 'node_modules/entities': entities },
+        },
+        'packages/underpost-cli/package.json': { name: 'underpost', ...cli },
+        'packages/underpost-runtime/package.json': { name: '@underpostnet/runtime', version },
+      };
+    };
+    const read = () => Object.fromEntries(Object.keys(tree('', '')).map((path) => [path, fs.readJsonSync(file(path))]));
+    try {
+      for (const [path, document] of Object.entries(tree('4.5.0', '4.5.0'))) write(path, document);
+      const changed = alignReleaseSet({ root, version: '5.0.0', dryRun: true });
+      expect(changed).to.have.members(Object.keys(tree('', '')));
+      expect(read()).to.deep.equal(tree('4.5.0', '4.5.0'));
+      expect(() => alignReleaseSet({ root, version: '5.0.0' })).to.throw('[release] the release set is not 5.0.0: ');
+
+      for (const [path, document] of Object.entries(tree('5.0.0', '4.5.0'))) write(path, document);
+      expect(alignReleaseSet({ root, version: '5.0.0' })).to.deep.equal(changed);
+      expect(read()).to.deep.equal(tree('5.0.0', '5.0.0'));
+      expect(alignReleaseSet({ root, version: '5.0.0' })).to.deep.equal([]);
     } finally {
       fs.removeSync(root);
     }

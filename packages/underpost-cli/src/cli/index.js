@@ -3269,8 +3269,9 @@ program
   .argument('[version]', 'The new version string to set (e.g., "3.1.4"). Defaults to current version.')
   .option(
     '--build',
-    'Deprecated legacy flow: tests the template, bumps versions, rebuilds manifests and configs. The release ' +
-      'authority is `underpost run template-deploy`.',
+    'Sets the version: tests the template, raises the engine, its npm packages and the ranges between them, the ' +
+      'image lockfiles and every versioned file, then rebuilds manifests, configs and references. It discards ' +
+      'uncommitted changes first; it commits nothing.',
   )
   .option(
     '--deploy',
@@ -3359,13 +3360,13 @@ program
   )
   .description(
     'Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change ' +
-      'summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release ' +
-      'and deployment lifecycle.',
+      'summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is ' +
+      'the release and deployment lifecycle. --deploy is a deprecated legacy flow.',
   )
   .action(async (version, options) => {
-    if (options.build || options.deploy)
+    if (options.deploy)
       process.emitWarning(
-        'underpost release --build and --deploy are a legacy flow and are removed in the next major version: ' +
+        'underpost release --deploy is a legacy flow and is removed in the next major version: ' +
           'use underpost run template-deploy (--plan, --execute, --deploy-plan).',
         { type: 'DeprecationWarning', code: 'UNDERPOST_DEP_RELEASE_FLOW' },
       );

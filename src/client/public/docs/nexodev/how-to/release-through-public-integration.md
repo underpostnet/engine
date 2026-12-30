@@ -99,9 +99,12 @@ The run then mirrors the tag, and `underpost/underpost` publishes the same packa
 
 To publish a version:
 
-1. Wait for the chain: `export.json` of `underpostnet/underpost` names the engine commit of the release.
-2. Push the tag `v<version>` to `underpostnet/underpost`. The tag must name the version of the three packages.
-3. Read the summary of the run.
+1. Set the version on a clean `master` with `node bin release --build <version>`. It raises the engine, the three
+   packages, the ranges between them, the image lockfiles and every versioned file. `--dry-run` lists the files.
+2. Commit the result on a branch and merge it through a pull request.
+3. Wait for the chain: `export.json` of `underpostnet/underpost` names the engine commit of the release.
+4. Push the tag `v<version>` to `underpostnet/underpost`. The tag must name the version of the three packages.
+5. Read the summary of the run.
 
 A run that stopped can start again: it skips a version that is on npm from the same commit. The release plan (`underpost
 run template-deploy --plan`) blocks the packages layer when a workspace is off the root version or an internal range is
