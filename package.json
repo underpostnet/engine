@@ -105,7 +105,7 @@
     "jsonwebtoken": "^9.0.3",
     "jszip": "^3.10.2",
     "marked": "^18.2.1",
-    "mongoose": "^9.12.2",
+    "mongoose": "^9.13.6",
     "nodemailer": "^10.6.0",
     "peer": "^1.0.2",
     "peerjs": "^1.5.5",
