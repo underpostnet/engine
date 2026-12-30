@@ -1,0 +1,113 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dd-static-development-blue
+  namespace: underpost-workloads
+  labels:
+    app: dd-static-development-blue
+    deploy-id: dd-static-development
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dd-static-development-blue
+  template:
+    metadata:
+      labels:
+        app: dd-static-development-blue
+        deploy-id: dd-static-development
+    spec:
+      containers:
+        - name: dd-static-development-blue
+          image: underpost/static-workload:v4.5.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: UNDERPOST_INTERNAL_PORT
+              value: "4032"
+          ports:
+            - name: internal
+              containerPort: 4032
+
+          readinessProbe:
+            {
+              "httpGet": {
+                "path": "/_internal/ready",
+                "port": 4032
+              },
+              "initialDelaySeconds": 5,
+              "periodSeconds": 5,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            }
+          livenessProbe:
+            {
+              "httpGet": {
+                "path": "/_internal/health",
+                "port": 4032
+              },
+              "initialDelaySeconds": 30,
+              "periodSeconds": 15,
+              "timeoutSeconds": 3,
+              "failureThreshold": 3
+            }
+          startupProbe:
+            {
+              "httpGet": {
+                "path": "/_internal/ready",
+                "port": 4032
+              },
+              "initialDelaySeconds": 10,
+              "periodSeconds": 10,
+              "timeoutSeconds": 3,
+              "failureThreshold": 180
+            }
+
+
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dd-static-development-blue-service
+  namespace: underpost-workloads
+spec:
+  selector:
+    app: dd-static-development-blue
+  ports:
+    - name: 'tcp-4033'
+      protocol: TCP
+      port: 4033
+      targetPort: 4033
+    - name: 'udp-4033'
+      protocol: UDP
+      port: 4033
+      targetPort: 4033
+
+    - name: 'tcp-4034'
+      protocol: TCP
+      port: 4034
+      targetPort: 4034
+    - name: 'udp-4034'
+      protocol: UDP
+      port: 4034
+      targetPort: 4034
+
+    - name: 'tcp-4035'
+      protocol: TCP
+      port: 4035
+      targetPort: 4035
+    - name: 'udp-4035'
+      protocol: UDP
+      port: 4035
+      targetPort: 4035
+
+    - name: 'tcp-4036'
+      protocol: TCP
+      port: 4036
+      targetPort: 4036
+    - name: 'udp-4036'
+      protocol: UDP
+      port: 4036
+      targetPort: 4036
+  type: LoadBalancer
