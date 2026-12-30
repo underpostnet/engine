@@ -32,6 +32,8 @@ import {
   nodeProbeCommandFactory,
   runSystemdCommands,
   scriptProbeCommandFactory,
+  settledServiceState,
+  systemdRunCommandFactory,
   systemdServiceCommandsFactory,
   systemdStatusCommandsFactory,
   systemdUnitFactory,
@@ -42,6 +44,7 @@ import { loadWorkspaceModule } from '../server/runtime/workspace-contract.js';
 import {
   EVENT_CONF_PATH,
   assertNotificationRoutes,
+  assertNotificationSecrets,
   deliverEventNotification,
   eventNotificationRoutes,
   assertEventSchedules,
@@ -50,16 +53,22 @@ import {
   readEventConf,
 } from '../server/ops/event-notification.js';
 import { publicIngressProbeFactory, publicIngressUrlsFactory } from '../server/runtime/conf.js';
+import { loadConfServerJson } from '@underpostnet/runtime/config';
 import { headRevision } from '@underpostnet/runtime/git';
-import { resolveDeployList } from '../server/network/router.js';
+import { routedDeployIds } from '../server/network/router.js';
+import { FORWARD_PROXY, forwardProxyConfigFactory } from '../server/network/forward-proxy.js';
 import { UNDERPOST_MONITORING } from '../server/ops/monitoring.js';
+import { NAMESPACE_RESOURCES } from './namespace.js';
 import {
   EDGE_TOPOLOGY_PATH,
+  hubConfPeersFactory,
   hubTunnelAddressFactory,
   localPeerFactory,
+  nodeInService,
   readEdgeContext,
   readNodeConfigs,
   readTopology,
+  servingNodeOf,
 } from './wireguard.js';
 import {
   assertRoleCapability,
@@ -68,6 +77,7 @@ import {
   tunnelAddressFactory,
 } from '@underpostnet/runtime/edge';
 import Underpost from '../index.js';
+import { authContext } from './auth.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
@@ -96,13 +106,21 @@ const ENGINE_REMOTE_PATH = '/home/dd/engine';
 const EVENT_SERVICE = {
   name: 'underpost-event.service',
   unitPath: '/etc/systemd/system/underpost-event.service',
+  // The principal the dispatcher runs as: its binding on the control node names the account of the unit.
+  principal: 'service:event-dispatcher',
+  // Root-only; systemd reads it before it drops to the account of the unit.
+  environmentPath: '/etc/underpost/event.env',
   restartSeconds: 5,
-  settleTimeoutMs: 15000,
-  settleIntervalMs: 500,
   // `--service-status` reads this much journal and reports this many entries.
   journalScanLines: 2000,
   statusEntries: 6,
 };
+
+/** The active account bindings of the dispatcher in a policy. */
+const dispatcherAccountsOf = (policy) =>
+  (policy?.principals.find(({ id }) => id === EVENT_SERVICE.principal)?.accounts ?? []).filter(
+    ({ status }) => status !== 'revoked',
+  );
 
 /** Splits logger output into entries and returns the last `count` whose header matches. */
 const journalEntriesFactory = (journal = '', pattern = /./, count = 1) => {
@@ -181,12 +199,38 @@ const plainText = (value = '') =>
     .trim();
 
 /** Rebuilds, restarts and verifies one WireGuard node, refused on any other identity. */
-const wireguardRepairCommandFactory = ({ role, peerId = '' }) =>
-  [
-    'node bin wireguard --wireguard-setup --wireguard-restart --check --check-timeout 30',
-    `--expected-role ${shellArgumentFactory(role)}`,
-    ...(peerId ? [`--expected-id ${shellArgumentFactory(peerId)}`] : []),
-  ].join(' ');
+const wireguardRepairCommandFactory = ({ role, peerId = '' }) => [
+  'wireguard',
+  '--wireguard-setup',
+  '--wireguard-restart',
+  '--check',
+  '--check-timeout',
+  '30',
+  '--expected-role',
+  role,
+  ...(peerId ? ['--expected-id', peerId] : []),
+];
+
+/**
+ * The request of a remediation command: a CLI argument vector, a fixed diagnostic (`{ diagnose }`) or a Blackbox probe
+ * read (`{ probe }`). No shell reads it on a node.
+ * @param {string[]|{diagnose: string}|{probe: object}} command
+ * @returns {{action: string, args: object}}
+ */
+const commandRequest = (command) =>
+  Array.isArray(command)
+    ? { action: 'cli', args: { argv: command } }
+    : command.diagnose
+      ? { action: 'diagnose', args: { name: command.diagnose } }
+      : { action: 'probe', args: command.probe };
+
+/** A remediation command as a reader sees it in a log or an alert. */
+const commandText = (command) => {
+  const { action, args } = commandRequest(command);
+  if (action === 'cli')
+    return `underpost ${args.argv.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : shellArgumentFactory(word))).join(' ')}`;
+  return action === 'diagnose' ? `diagnose ${args.name}` : `probe ${args.module} ${args.target}`;
+};
 
 /** Gives each event subject an independent webhook cooldown. */
 const eventCooldownKeyFactory = (eventId, alerts = []) => {
@@ -219,8 +263,8 @@ const eventServicePortFactory = (unit = '') => {
 const assertHubManagementConnection = ({ hubHost, sshForwardPort = 0, connection } = {}) => {
   if (!connection)
     throw new Error(
-      `[event] no SSH connection is registered for the WireGuard hub at ${hubHost}; ` +
-        `run: node bin ssh --user <user> --host ${hubHost} --user-add`,
+      `[event] no SSH connection reaches the WireGuard hub at ${hubHost}: give an account on the hub node ` +
+        'an account binding with node bin auth users add, then link its key here with node bin auth link',
     );
   if (sshForwardPort && Number(connection.port) === Number(sshForwardPort))
     throw new Error(
@@ -294,12 +338,39 @@ const warnManagementHostDrift = (state, spokes, addresses) => {
   });
 };
 
+/** The time of the last backup of each deployment with an outcome, from every node that ran one. */
+const lastBackup = (outcome) => `max by (deploy_id, profile) (underpost_backup_last_${outcome}_timestamp_seconds)`;
+
+/**
+ * @method certificateEventFactory
+ * @description An event on the days a public certificate has left. An expired certificate fails its probe, so
+ * `public-ingress-down` reports it.
+ * @param {{name: string, severity: string, description: string}} params
+ * @returns {object} Event.
+ * @memberof UnderpostEvent
+ */
+const certificateEventFactory = ({ name, severity, description }) => ({
+  role: 'certificate',
+  description,
+  alert: {
+    name,
+    expr: `(min by (underpost_host) (probe_ssl_earliest_cert_expiry) - time()) / 86400 < ${THRESHOLD_TOKEN}`,
+    severity,
+    summary: 'The certificate of {{ $labels.underpost_host }} ends in {{ $value | printf "%.1f" }} days',
+    description,
+  },
+  // It reads the probes of public-ingress-down.
+  probes: () => [],
+  remediation: () => [],
+  handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'certificate', alerts }),
+});
+
 /**
  * @constant EVENTS
  * @description The event registry.
  *
- * The spoke repair runs before the delayed hub repair. The control plane acts
- * locally for itself, over LAN SSH for workers, and over external SSH for the hub.
+ * The spoke repair runs before the delayed hub repair. The dispatcher holds no privilege: it acts through the
+ * executor of each node, over LAN SSH for the control plane and the workers, and over external SSH for the hub.
  *
  * `probes` and `remediation` are functions, not values: both are read from the
  * live WireGuard topology at call time, and resolving them at module load would
@@ -360,12 +431,12 @@ const EVENTS = {
         },
       })),
     // Every probe from the control plane crosses its own tunnel; while that tunnel is down,
-    // only its local repair applies. The hub event stays live as the escalation.
-    inhibits: ['wireguard-spoke-down', 'public-ingress-down'],
+    // only the repair of that tunnel applies. The hub event stays live as the escalation.
+    inhibits: ['wireguard-spoke-down', 'public-ingress-down', 'platform-service-unreachable'],
     remediation: () =>
       Underpost.event.spokes().map((spoke) => {
         try {
-          return Underpost.event.spokeTarget(spoke.id);
+          return Underpost.event.spokeTarget(spoke.id, { remote: true });
         } catch (error) {
           return {
             role: 'spoke',
@@ -384,7 +455,10 @@ const EVENTS = {
     description: 'Public hosts stopped answering through the edge.',
     alert: {
       name: 'UnderpostPublicIngressDown',
-      expr: 'probe_success{underpost_event="public-ingress-down"} == 0',
+      // An HTTP error is an answer of the edge: public-http-error reports it.
+      expr:
+        'probe_success{underpost_event="public-ingress-down"} == 0 ' +
+        'unless probe_http_status_code{underpost_event="public-ingress-down"} >= 400',
       severity: 'critical',
       summary: 'Public host {{ $labels.instance }} unreachable',
       description: 'A published host stopped answering; the handler classifies the outage before acting.',
@@ -412,6 +486,107 @@ const EVENTS = {
     handler: async (options = {}) => Underpost.event.repairPublicIngress(options),
   },
 
+  'public-http-error': {
+    role: 'ingress',
+    description: 'A public URL answers with an HTTP error.',
+    alert: {
+      name: 'UnderpostPublicHttpError',
+      // The probes of public-ingress-down, by their role: this event adds none.
+      expr: 'probe_http_status_code{underpost_role="ingress"} >= 400',
+      severity: 'warning',
+      summary: '{{ $labels.instance }} answers HTTP {{ $value }}',
+      description: 'The edge answers, so the fault is in the deployment behind the URL.',
+    },
+    probes: () => [],
+    remediation: () => [],
+    handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'ingress', alerts }),
+  },
+
+  'certificate-expiring': certificateEventFactory({
+    name: 'UnderpostCertificateExpiring',
+    severity: 'warning',
+    description: 'The certificate of a public host is near its end: its renewal does not work.',
+  }),
+
+  'certificate-expiry-critical': certificateEventFactory({
+    name: 'UnderpostCertificateExpiryCritical',
+    severity: 'critical',
+    description: 'The certificate of a public host ends in a few days.',
+  }),
+
+  'backup-failed': {
+    role: 'backup',
+    description: 'The last backup of a deployment failed.',
+    alert: {
+      name: 'UnderpostBackupFailed',
+      // A deployment with no successful backup compares with zero.
+      expr: `${lastBackup('failure')} > (${lastBackup('success')} or ${lastBackup('failure')} * 0)`,
+      severity: 'critical',
+      summary: 'The last {{ $labels.profile }} backup of {{ $labels.deploy_id }} failed',
+      description: 'No later backup succeeded.',
+    },
+    probes: () => [],
+    remediation: () => [],
+    handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'backup', alerts }),
+  },
+
+  'backup-stale': {
+    role: 'backup',
+    description: 'A deployment has no recent backup.',
+    alert: {
+      name: 'UnderpostBackupStale',
+      expr: `(time() - ${lastBackup('success')}) / 3600 > ${THRESHOLD_TOKEN}`,
+      severity: 'critical',
+      summary:
+        'The last {{ $labels.profile }} backup of {{ $labels.deploy_id }} is {{ $value | printf "%.0f" }} hours old',
+      description: 'The scheduled backup did not run or did not end.',
+    },
+    probes: () => [],
+    remediation: () => [],
+    handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'backup', alerts }),
+  },
+
+  'datastore-unreachable': {
+    role: 'datastore',
+    description: 'A datastore of the deployments accepts no connection.',
+    alert: {
+      name: 'UnderpostDatastoreUnreachable',
+      expr: 'probe_success{underpost_event="datastore-unreachable"} == 0',
+      severity: 'critical',
+      summary: '{{ $labels.underpost_datastore }} accepts no connection at {{ $labels.instance }}',
+      description: 'The deployments that use this datastore cannot read or write.',
+    },
+    probes: () =>
+      Underpost.event.datastoreEndpoints().map(({ id, target }) => ({
+        module: 'tcp_connect',
+        targets: [target],
+        labels: { underpost_role: 'datastore', underpost_datastore: id },
+      })),
+    remediation: () => [],
+    handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'datastore', alerts }),
+  },
+
+  'platform-service-unreachable': {
+    role: 'service',
+    description: 'A host service of the platform accepts no connection.',
+    alert: {
+      name: 'UnderpostPlatformServiceUnreachable',
+      expr: 'probe_success{underpost_event="platform-service-unreachable"} == 0',
+      severity: 'critical',
+      summary: '{{ $labels.underpost_service }} accepts no connection at {{ $labels.instance }}',
+      // The dispatcher delivers every notification, so its own outage is visible on the dashboard only.
+      description: 'Read the journal of the service on its host.',
+    },
+    probes: () =>
+      Underpost.event.platformServiceEndpoints().map(({ id, target }) => ({
+        module: 'tcp_connect',
+        targets: [target],
+        labels: { underpost_role: 'service', underpost_service: id },
+      })),
+    remediation: () => [],
+    handler: async (options = {}, alerts = []) => Underpost.event.reportAlerts({ role: 'service', alerts }),
+  },
+
   'node-cpu-limit-exceeded': {
     role: 'node',
     description: 'CPU usage on a cluster node stayed above its declared threshold.',
@@ -427,7 +602,7 @@ const EVENTS = {
     handler: async (options = {}, alerts = []) =>
       Underpost.event.inspectNodes({
         role: 'node',
-        command: 'ps aux --sort=-%cpu | head -n 10',
+        command: { diagnose: 'cpu' },
         condition: 'CPU usage stayed above the declared threshold',
         options,
         alerts,
@@ -449,7 +624,7 @@ const EVENTS = {
     handler: async (options = {}, alerts = []) =>
       Underpost.event.inspectNodes({
         role: 'node',
-        command: 'ps aux --sort=-%mem | head -n 10',
+        command: { diagnose: 'memory' },
         condition: 'memory usage stayed above the declared threshold',
         options,
         alerts,
@@ -480,7 +655,7 @@ const EVENTS = {
     handler: async (options = {}, alerts = []) =>
       Underpost.event.inspectNodes({
         role: 'hub',
-        command: 'node bin vultr --bandwidth --dry-run',
+        command: ['vultr', '--bandwidth', '--dry-run'],
         condition: 'monthly bandwidth consumption crossed the declared share of the quota',
         options,
         alerts,
@@ -502,7 +677,7 @@ const EVENTS = {
     handler: async (options = {}, alerts = []) =>
       Underpost.event.inspectNodes({
         role: 'node',
-        command: 'df -h / && du -sh /var/log/* 2>/dev/null | sort -rh | head -n 10',
+        command: { diagnose: 'disk' },
         condition: 'root filesystem usage stayed above the declared threshold',
         options,
         alerts,
@@ -526,7 +701,7 @@ const EVENTS = {
     handler: async (options = {}, alerts = []) =>
       Underpost.event.inspectNodes({
         role: 'node',
-        command: 'ss -tunp state established | head -n 20 && cat /proc/net/dev',
+        command: { diagnose: 'network' },
         condition: 'interface throughput stayed above the declared rate',
         options,
         alerts,
@@ -571,30 +746,39 @@ class UnderpostEvent {
      * machine's own addresses rather than against the node document that named
      * it, so a repair never runs here for a peer that is somewhere else.
      * A peer whose role is not a fleet member, such as a workstation, is not a
-     * spoke: the fleet never probes, syncs or repairs it.
+     * spoke: the fleet never probes, syncs or repairs it. A peer the hub config
+     * does not hold, such as a planned node with no key, is not a spoke either.
+     * A node in commissioning is a spoke only for a caller that names it.
+     * @param {{commissioning?: boolean}} [options] - `commissioning`: keep the spokes of nodes in commissioning.
      * @returns {Array<object>} Spokes with a resolvable tunnel address.
      * @memberof UnderpostEvent
      */
-    spokes() {
+    spokes({ commissioning = false } = {}) {
       const state = readEdgeContext();
       const nodes = readNodeConfigs().filter((node) => node.hubHost === state.hubHost);
       const addresses = hostAddressesFactory();
-      const spokes = state.peers
+      const spokes = hubConfPeersFactory(state.peers)
         .map((peer) => {
-          const node = nodes.find((entry) => entry.peerId === peer.id);
+          const node = servingNodeOf(nodes.filter((entry) => entry.peerId === peer.id));
           return {
             id: peer.id,
             address: tunnelAddressFactory(peer.address),
             managementHost: peer.managementHost,
             nodeRole: node?.role || '',
             nodeName: node?.nodeName || '',
+            capabilities: node?.capabilities ?? [],
             local: localPeerFactory(peer.managementHost, addresses),
+            inService: nodeInService(node),
           };
         })
         .filter(
           (spoke) =>
-            spoke.id && spoke.address && (!spoke.nodeRole || roleHasCapability(spoke.nodeRole, 'fleet-member')),
-        );
+            spoke.id &&
+            spoke.address &&
+            (!spoke.nodeRole || roleHasCapability(spoke.nodeRole, 'fleet-member')) &&
+            (commissioning || spoke.inService),
+        )
+        .map(({ inService, ...spoke }) => spoke);
       warnManagementHostDrift(state, spokes, addresses);
       return spokes;
     },
@@ -606,12 +790,13 @@ class UnderpostEvent {
      * Node discovery knows a machine by the name the kubelet registered: the
      * `kubernetesNodeName` of its node document, else the name the document is
      * filed under. The role only the document holds is what the dashboards group by.
+     * A node in commissioning is not one of them.
      * @returns {Array<{nodeName: string, role: string}>} Nodes whose role is a Kubernetes node, by Kubernetes node name.
      * @memberof UnderpostEvent
      */
     clusterNodes() {
       return readNodeConfigs()
-        .filter((node) => node.nodeName && roleHasCapability(node.role, 'kubernetes-node'))
+        .filter((node) => node.nodeName && roleHasCapability(node.role, 'kubernetes-node') && nodeInService(node))
         .map((node) => ({ nodeName: node.kubernetesNodeName || node.nodeName, role: node.role }));
     },
 
@@ -644,13 +829,18 @@ class UnderpostEvent {
       return [hub];
     },
 
-    /** Resolves one hub through its static public address, which no failed tunnel is part of. */
-    hubTarget(hubHost = '') {
+    /**
+     * Resolves one hub through its static public address, which no failed tunnel is part of.
+     * @param {string} [hubHost] - The hub address; the hub of this node by default.
+     * @param {{user?: string}} [options] - Only the binding of this Unix account.
+     * @memberof UnderpostEvent
+     */
+    hubTarget(hubHost = '', { user = '' } = {}) {
       const [hub] = Underpost.event.hubs(`${hubHost || ''}`.trim() || readEdgeContext().hubHost);
       const connection = assertHubManagementConnection({
         hubHost: hub.hubHost,
         sshForwardPort: hub.sshForwardPort,
-        connection: Underpost.ssh.resolveConnection({ host: hub.hubHost }),
+        connection: Underpost.ssh.resolveConnection({ host: hub.hubHost, user }),
       });
       return {
         role: 'hub',
@@ -668,25 +858,28 @@ class UnderpostEvent {
      * @method spokeTarget
      * @description Maps a spoke to local execution or its registered LAN management host.
      *
-     * The management host joins exactly against `conf.users.json`; credentials
+     * The management host resolves through the SSH connections of the policy; credentials
      * never enter the topology or rendered monitoring configuration.
      * @param {string} spokeId - Registered spoke id.
+     * @param {{user?: string, remote?: boolean}} [options] - `user`: only the binding of this Unix account.
+     *   `remote`: reach this machine too through its management host, for a process that holds no privilege.
      * @returns {{spokeId: string, address: string, user: string, host: string, port: number, keyPath: string, via: string}} Resolved remediation target.
      * @throws {Error} When the spoke is unregistered or has no management connection.
      * @memberof UnderpostEvent
      */
-    spokeTarget(spokeId) {
-      const spoke = Underpost.event.spokes().find((entry) => entry.id === spokeId);
+    spokeTarget(spokeId, { user = '', remote = false } = {}) {
+      const spoke = Underpost.event.spokes({ commissioning: true }).find((entry) => entry.id === spokeId);
       if (!spoke)
         throw new Error(`[event] spoke '${spokeId}' is not in ${EDGE_TOPOLOGY_PATH}; register it with --peer-add`);
       if (!spoke.nodeRole)
         throw new Error(
           `[event] spoke '${spokeId}' has no node identity in deploy/nodes; run --node-config on that machine`,
         );
-      if (spoke.local) {
+      if (spoke.local && !remote) {
         return {
           role: 'spoke',
           nodeRole: spoke.nodeRole,
+          capabilities: spoke.capabilities,
           spokeId: spoke.id,
           address: spoke.address,
           user: '',
@@ -701,21 +894,24 @@ class UnderpostEvent {
           `[event] spoke '${spokeId}' has no managementHost; ` +
             `re-register it with --peer-add ${spokeId} --management-host <lan-ip> --build-conf`,
         );
-      const connection = Underpost.ssh.resolveConnection({ host: spoke.managementHost });
+      const connection = Underpost.ssh.resolveConnection({ host: spoke.managementHost, user });
       if (!connection)
         throw new Error(
-          `[event] no SSH connection is registered for spoke '${spokeId}' at ${spoke.managementHost}; ` +
-            `run: node bin ssh --user <user> --host ${spoke.managementHost} --user-add`,
+          `[event] no SSH connection reaches spoke '${spokeId}' at ${spoke.managementHost}: give an account on ` +
+            `node ${spoke.nodeName || spokeId} an account binding with node bin auth users add, then link its key ` +
+            'here with node bin auth link',
         );
       return {
         role: 'spoke',
         nodeRole: spoke.nodeRole,
+        capabilities: spoke.capabilities,
         spokeId: spoke.id,
         address: spoke.address,
         user: connection.user,
         host: connection.host,
         port: connection.port,
         keyPath: connection.keyPath,
+        principalId: connection.principalId,
         via: `${connection.user}@${connection.host}:${connection.port}`,
       };
     },
@@ -747,6 +943,15 @@ class UnderpostEvent {
     },
 
     /**
+     * The spoke whose node runs the control plane, the observability stack and the dispatcher.
+     * @returns {object|undefined}
+     * @memberof UnderpostEvent
+     */
+    controlSpoke() {
+      return Underpost.event.spokes().find((spoke) => spoke.nodeRole === 'control');
+    },
+
+    /**
      * @method controlTarget
      * @description The node the observability stack runs on, and the identity
      * that reaches it.
@@ -760,10 +965,10 @@ class UnderpostEvent {
      * @memberof UnderpostEvent
      */
     controlTarget() {
-      const control = Underpost.event.spokes().find((spoke) => spoke.nodeRole === 'control');
+      const control = Underpost.event.controlSpoke();
       if (!control)
         throw new Error(`[event] no node with role 'control' is registered in deploy/nodes; probes have no reader`);
-      return Underpost.event.spokeTarget(control.id);
+      return Underpost.event.spokeTarget(control.id, { remote: true });
     },
 
     /**
@@ -821,7 +1026,7 @@ class UnderpostEvent {
      */
     async wireguardHealth({ user = '', host = '', dryRun = false } = {}) {
       if (dryRun) return '(dry run: status not read)';
-      const read = await Underpost.event.runCommand('node bin wireguard --status', { user, host });
+      const read = await Underpost.event.runCommand(['wireguard', '--status'], { user, host });
       return `${read.output || read.error || ''}`.trim().slice(-1500);
     },
 
@@ -927,7 +1132,7 @@ class UnderpostEvent {
       for (const spokeId of spokeIds) {
         let target;
         try {
-          target = Underpost.event.spokeTarget(spokeId);
+          target = Underpost.event.spokeTarget(spokeId, { remote: true });
         } catch (error) {
           targets.push({
             role: 'spoke',
@@ -979,7 +1184,77 @@ class UnderpostEvent {
      * @memberof UnderpostEvent
      */
     publicIngressUrls() {
-      return publicIngressUrlsFactory(resolveDeployList('dd'), 'production');
+      return publicIngressUrlsFactory(routedDeployIds(), 'production');
+    },
+
+    /**
+     * @method datastoreEndpoints
+     * @description The datastores that a routed deployment uses, at the address of their Service. A host path uses a
+     * datastore when it names its database provider, has a section of its id, or serves the API of its id.
+     * @returns {Array<{id: string, target: string}>} `target` is `host:port`.
+     * @memberof UnderpostEvent
+     */
+    datastoreEndpoints() {
+      const hostPaths = routedDeployIds()
+        .map((deployId) => `./engine-private/conf/${deployId}/conf.server.json`)
+        .filter((path) => fs.existsSync(path))
+        .flatMap((path) => Object.values(loadConfServerJson(path)).flatMap((paths) => Object.values(paths)));
+      return Object.entries(NAMESPACE_RESOURCES)
+        .filter(
+          ([id, { role, port, providers }]) =>
+            role === 'datastore' &&
+            port &&
+            hostPaths.some((conf) => providers.includes(conf.db?.provider) || conf[id] || conf.apis?.includes(id)),
+        )
+        .map(([id, { services, port }]) => ({
+          id,
+          target: Underpost.namespace.serviceFqdn({
+            service: services[0],
+            namespace: Underpost.namespace.of(id),
+            port,
+          }),
+        }));
+    },
+
+    /**
+     * @method platformServiceEndpoints
+     * @description The host services of the platform: the dispatcher on the control plane, and the forward proxy where
+     * the host configuration holds its key.
+     * @returns {Array<{id: string, target: string}>} `target` is `host:port`.
+     * @memberof UnderpostEvent
+     */
+    platformServiceEndpoints() {
+      const { managementHost } = Underpost.event.controlSpoke() ?? {};
+      const proxy = forwardProxyConfigFactory();
+      return [
+        ...(managementHost
+          ? [{ id: EVENT_SERVICE.name, target: `${managementHost}:${UNDERPOST_MONITORING.eventWebhook.port}` }]
+          : []),
+        ...(proxy.apiKey ? [{ id: FORWARD_PROXY.serviceName, target: `${proxy.host}:${proxy.port}` }] : []),
+      ];
+    },
+
+    /**
+     * @method reportAlerts
+     * @description The result of an event that has no remediation: the summary of each alert goes to the notification.
+     * @param {object} params
+     * @param {string} params.role - Reported role for the notification.
+     * @param {Array<object>} [params.alerts] - Originating alerts.
+     * @returns {object} Structured result; silent when no alert names a subject.
+     * @memberof UnderpostEvent
+     */
+    reportAlerts({ role, alerts = [] }) {
+      const summaries = alerts
+        .map(({ annotations, labels }) => annotations?.summary || labels?.instance)
+        .filter(Boolean);
+      return {
+        ok: summaries.length === 0,
+        role,
+        silent: summaries.length === 0,
+        condition: summaries.join('\n') || 'no alert names a subject',
+        health: '',
+        targets: [],
+      };
     },
 
     /**
@@ -1084,7 +1359,7 @@ class UnderpostEvent {
         }
         // Ingress first: a blocked edge would make the tunnel rebuild look
         // successful while nothing could still reach it.
-        const commands = ['node bin ip --unblock-all-ingress', wireguardRepairCommandFactory({ role: 'hub' })];
+        const commands = [['ip', '--unblock-all-ingress'], wireguardRepairCommandFactory({ role: 'hub' })];
         const outputs = [];
         let ok = true;
         for (const command of commands) {
@@ -1145,7 +1420,7 @@ class UnderpostEvent {
         }
       for (const spoke of Underpost.event.spokes())
         try {
-          const target = Underpost.event.spokeTarget(spoke.id);
+          const target = Underpost.event.spokeTarget(spoke.id, { remote: true });
           targets.push({ ...target, instance: spoke.managementHost || spoke.address });
         } catch (error) {
           targets.push({ role: 'spoke', instance: spoke.managementHost, via: 'unresolved', error: error.message });
@@ -1354,7 +1629,7 @@ class UnderpostEvent {
       try {
         await Underpost.monitor.syncObservability({
           ...options,
-          namespace,
+          namespaceObservability: namespace,
           events: [],
           requireEventReload: true,
         });
@@ -1412,7 +1687,7 @@ class UnderpostEvent {
       try {
         const context = await Underpost.monitor.syncObservability({
           ...options,
-          namespace,
+          namespaceObservability: namespace,
           events,
           requireEventReload: true,
         });
@@ -1511,14 +1786,11 @@ class UnderpostEvent {
 
     /**
      * @method runCommand
-     * @description Runs one remediation command through the single execution
-     * facility, locally or on a named account's host.
+     * @description Runs one remediation command here, or sends it to the executor of a named account's node.
      *
-     * `sshRemoteRunner` selects local or remote execution from whether a registered
-     * user resolved. That is right for remediation, which repairs this node without
-     * an SSH hop, and wrong for anything that rewrites the checkout it runs in:
-     * such a caller passes `requireRemote` so the fallback cannot happen silently.
-     * @param {string} command - Command to run.
+     * A command that rewrites the checkout it runs in passes `requireRemote`, so the fallback to a local run cannot
+     * happen silently.
+     * @param {string[]|{diagnose: string}|{probe: object}} command - See {@link commandRequest}.
      * @param {object} [options]
      * @param {string} [options.user] - Registered SSH user; omitted runs locally.
      * @param {string} [options.host] - Host that account should reach.
@@ -1538,24 +1810,24 @@ class UnderpostEvent {
         );
       const where = user ? `ssh ${user}@${host || '(registered host)'}` : 'local';
       if (options.dryRun) {
-        logger.info(`[dry-run] ${where} :: ${command}`);
-        return { ok: true, output: `[dry-run] ${where} :: ${command}` };
+        logger.info(`[dry-run] ${where} :: ${commandText(command)}`);
+        return { ok: true, output: `[dry-run] ${where} :: ${commandText(command)}` };
       }
       // A polled read announces itself once per target per interval; at one probe
       // per public host that is the whole report, so a silent call stays silent.
-      if (options.silent !== true) logger.info(`${where} :: ${command}`);
+      if (options.silent !== true) logger.info(`${where} :: ${commandText(command)}`);
       try {
-        const output = await Underpost.ssh.sshRemoteRunner(command, {
+        const output = await Underpost.ssh.runRequest({
+          ...commandRequest(command),
+          remote: Boolean(user),
           user,
           host,
           cd: ENGINE_REMOTE_PATH,
-          remote: Boolean(user),
           silent: options.silent === true,
         });
         return { ok: true, output: plainText(output) };
       } catch (error) {
-        // What the command said, not the wrapper that carried it: the generated
-        // SSH script is in the thrown message and tells a reader nothing.
+        // What the command said, not the wrapper that carried it.
         const reported = `${error?.stderr || ''}${error?.stdout || ''}`.trim();
         return { ok: false, output: '', error: plainText(reported || `${error?.message || error}`) };
       }
@@ -1600,7 +1872,7 @@ class UnderpostEvent {
           `--- ${target.role}${target.spokeId ? ` ${target.spokeId}` : ''} ---`,
           `tunnel address:  ${target.address || '(unresolved)'}`,
           `remediated via:  ${target.via}`,
-          `commands:        ${target.commands.join(' && ') || '(none)'}`,
+          `commands:        ${target.commands.map(commandText).join(' && ') || '(none)'}`,
           `outcome:         ${target.ok ? 'ok' : 'failed'}`,
           `${target.output || ''}`.trim().slice(-1500),
           `${target.health ? `health:\n${target.health}` : ''}`,
@@ -1870,6 +2142,7 @@ class UnderpostEvent {
      * @param {string} [params.env] - Deploy environment the receiver loads.
      * @param {string} [params.tokenFingerprint] - Short digest of the webhook token.
      * @param {string} [params.revision] - Engine commit the receiver runs.
+     * @param {string} [params.environmentFile] - Root-only file of the secrets the receiver reads from its environment.
      * @returns {string} Rendered unit file.
      * @memberof UnderpostEvent
      */
@@ -1881,6 +2154,7 @@ class UnderpostEvent {
       env = processDeployEnvResolve(),
       tokenFingerprint = '',
       revision = '',
+      environmentFile = '',
     } = {}) {
       return systemdUnitFactory({
         header:
@@ -1905,6 +2179,7 @@ class UnderpostEvent {
               `PATH=${nodePath.dirname(execPath)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`,
               `NODE_ENV=${env}`,
             ],
+            ...(environmentFile ? { EnvironmentFile: environmentFile } : {}),
             ExecStart: `${execPath} ${workingDirectory}/bin event --serve --port ${port}`,
             Restart: 'on-failure',
             RestartSec: EVENT_SERVICE.restartSeconds,
@@ -1916,34 +2191,23 @@ class UnderpostEvent {
 
     /**
      * @method serviceState
-     * @description Reads the unit's state once it has settled.
-     *
-     * `systemctl restart` returns as soon as the job is queued, so a state read
-     * immediately after it can catch a short-lived `active` state before the
-     * process exits. Requiring one full restart interval without a transition
-     * distinguishes a running service from a restart loop.
+     * @description Reads the unit's state once it has settled ({@link settledServiceState}).
      * @param {object} [params]
      * @param {number} [params.timeoutMs] - Maximum wait for the unit to settle.
      * @returns {{service: string, active: string, enabled: string, logs: string, settled: boolean}} Unit state.
      * @memberof UnderpostEvent
      */
-    serviceState({ timeoutMs = EVENT_SERVICE.settleTimeoutMs } = {}) {
+    serviceState({ timeoutMs } = {}) {
       const status = systemdStatusCommandsFactory(EVENT_SERVICE.name);
       const read = (command) =>
         `${shellExec(command, { stdout: true, silent: true, silentOnError: true, disableLog: true }) || ''}`.trim();
-
-      const stableWindowMs = (EVENT_SERVICE.restartSeconds + 1) * 1000;
-      const deadline = Date.now() + Math.max(timeoutMs, stableWindowMs);
-      let active = read(status.active);
-      let activeSince = active === 'active' ? Date.now() : 0;
-      while (Date.now() < deadline) {
-        if (active === 'active' && Date.now() - activeSince >= stableWindowMs) break;
-        sleepSync(EVENT_SERVICE.settleIntervalMs);
-        active = read(status.active);
-        if (active !== 'active') activeSince = 0;
-        else if (!activeSince) activeSince = Date.now();
-      }
-      const settled = active === 'active' && Date.now() - activeSince >= stableWindowMs;
+      const { active, settled } = settledServiceState({
+        name: EVENT_SERVICE.name,
+        restartSeconds: EVENT_SERVICE.restartSeconds,
+        timeoutMs,
+        read,
+        sleep: sleepSync,
+      });
       return {
         service: EVENT_SERVICE.name,
         active,
@@ -2049,6 +2313,96 @@ class UnderpostEvent {
     },
 
     /**
+     * @method bindingProblems
+     * @description Why the dispatcher cannot repair a node: it has no account there, or no account of another node
+     * names it in a grant. A policy with no dispatcher gives none.
+     * @param {{policy: object, nodeId: string}} params
+     * @returns {string[]}
+     * @memberof UnderpostEvent
+     */
+    bindingProblems({ policy, nodeId }) {
+      const accounts = dispatcherAccountsOf(policy);
+      if (!accounts.length) return [];
+      const others = accounts.filter((account) => account.nodeId !== nodeId);
+      return [
+        ...(others.length < accounts.length
+          ? []
+          : [`${EVENT_SERVICE.principal} has no account on ${nodeId}: add one with node bin auth users add`]),
+        ...(others.some(({ grants }) => grants.some(({ scope }) => scope.nodeIds?.includes(nodeId)))
+          ? []
+          : [
+              `no grant of ${EVENT_SERVICE.principal} on the control node names ${nodeId}: ` +
+                'add it with node bin auth users grant',
+            ]),
+      ];
+    },
+
+    /**
+     * @method serviceAccount
+     * @description The Unix account the dispatcher runs as: the account of the binding of
+     * `service:event-dispatcher` on this node. It is never root, so a dispatch acts only through the
+     * grants of that binding.
+     * @returns {string}
+     * @throws {Error} When this node binds no account of the dispatcher.
+     * @memberof UnderpostEvent
+     */
+    serviceAccount() {
+      const { verified, identity } = authContext();
+      const binding = dispatcherAccountsOf(verified.policy).find(({ nodeId }) => nodeId === identity.nodeId);
+      if (!binding || binding.unixUsername === 'root')
+        throw new Error(
+          `[event] node ${identity.nodeId || '(none)'} binds no non-root account of ${EVENT_SERVICE.principal}: ` +
+            `add one with node bin auth users add ${EVENT_SERVICE.principal} --node ${identity.nodeId || '<node>'} ` +
+            '--user underpost-event --privilege executor --executor-actions cli,diagnose,probe --ssh-key <key>.pub ' +
+            '--grant observability-operator --scope nodeIds=<nodes>',
+        );
+      return binding.unixUsername;
+    },
+
+    /**
+     * @method serviceCheck
+     * @description Checks, as this account, that the dispatcher repairs and reports every event: each remediation
+     * target resolves through the keys this account linked, and this process holds each secret of the notification
+     * routes.
+     * @returns {Array<object>} The resolved definitions.
+     * @throws {Error} Naming each unresolved target, route or secret.
+     * @memberof UnderpostEvent
+     */
+    serviceCheck() {
+      const definitions = Underpost.event.assertDispatchReady();
+      assertNotificationSecrets(definitions.flatMap((definition) => definition.notifications));
+      logger.info('Event dispatch ready', { account: os.userInfo().username, events: definitions.length });
+      return definitions;
+    },
+
+    /**
+     * @method serviceCheckAs
+     * @description Runs `event --service-check` as the dispatcher account, in a transient unit with the working
+     * directory and the environment of the dispatcher unit.
+     * @param {{user: string, execPath: string, env?: string}} params
+     * @returns {void}
+     * @throws {Error} With the output of the check, when it fails.
+     * @memberof UnderpostEvent
+     */
+    serviceCheckAs({ user, execPath, env = processDeployEnvResolve() }) {
+      const workingDirectory = process.cwd();
+      const result = shellExec(
+        systemdRunCommandFactory({
+          command: `${execPath} ${workingDirectory}/bin event --service-check`,
+          user,
+          pipe: true,
+          properties: { Type: 'oneshot', WorkingDirectory: workingDirectory, Environment: `NODE_ENV=${env}` },
+        }),
+        { silent: true, silentOnError: true },
+      );
+      if (result.code !== 0)
+        throw new Error(
+          `[event] the dispatcher account ${user} cannot repair and report every event:\n` +
+            `${`${result.stdout || ''}${result.stderr || ''}`.trim()}`,
+        );
+    },
+
+    /**
      * @method service
      * @description Installs, reports or removes the supervised dispatcher.
      *
@@ -2103,8 +2457,7 @@ class UnderpostEvent {
         operation: 'event --service (remove it elsewhere with --service-stop)',
       });
 
-      Underpost.event.assertDispatchReady();
-
+      const user = Underpost.event.serviceAccount();
       const env = processDeployEnvResolve();
       const token = `${Underpost.host.read(env).UNDERPOST_EVENT_TOKEN || ''}`.trim();
       if (!token)
@@ -2125,13 +2478,22 @@ class UnderpostEvent {
             'install Node system-wide or move the checkout outside /root and /home',
         );
       }
+      Underpost.event.serviceCheckAs({ user, execPath: node.path, env });
       const port = Number(options.port) || UNDERPOST_MONITORING.eventWebhook.port;
+      writeHostFile({
+        target: EVENT_SERVICE.environmentPath,
+        content: `UNDERPOST_EVENT_TOKEN=${token}\n`,
+        mode: '0600',
+        dryRun: options.dryRun === true,
+      });
       const unit = Underpost.event.serviceUnitFactory({
         port,
+        user,
         execPath: node.path,
         env,
         tokenFingerprint: crypto.createHash('sha256').update(token).digest('hex').slice(0, 12),
         revision: headRevision(process.cwd()),
+        environmentFile: EVENT_SERVICE.environmentPath,
       });
       const changed = writeHostFile({
         target: EVENT_SERVICE.unitPath,
@@ -2311,6 +2673,7 @@ class UnderpostEvent {
      * @param {boolean} [options.service=false] - Install and start the receiver as a supervised systemd unit.
      * @param {boolean} [options.serviceStop=false] - Stop, disable and remove that unit.
      * @param {boolean} [options.serviceStatus=false] - Report the unit's state.
+     * @param {boolean} [options.serviceCheck=false] - Check that this account repairs and reports every event.
      * @param {boolean} [options.list=false] - List the registered events.
      * @param {boolean} [options.dryRun=false] - Report the remediation instead of running it.
      * @param {boolean} [options.e2eTest=false] - Rehearse the event against the live edge, including its notification.
@@ -2328,6 +2691,8 @@ class UnderpostEvent {
 
       if (options.suspendEvents) return await Underpost.event.suspendEvents(options.suspendEvents, options);
       if (options.resumeEvents) return await Underpost.event.resumeEvents(options.resumeEvents, options);
+
+      if (options.serviceCheck) return Underpost.event.serviceCheck();
 
       if (options.list) {
         const rows = Underpost.event.deploymentStatus(options);

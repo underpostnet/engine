@@ -61,7 +61,7 @@ underpost site add-component ColorPaletteElement --deploy-id dd-cyberia --client
 
 `add-api` attaches an API that exists in `src/api/<api-id>`. It goes to every route with a non-empty `apis` list and no redirect (`--host` limits the hostname), in the main file, the development variants and the built replicas. `--client` adds it to the `services` of that client. To generate a new API, use `underpost new api`.
 
-`add-component` adds the component to each component list whose `src/client/components/<submodule>/<component>.js` exists. Name the scope: `--deploy-id <deploy-id>`, or `--all-deploys` for every deployment in `dd.routes`.
+`add-component` adds the component to each component list whose `src/client/components/<submodule>/<component>.js` exists. Name the scope: `--deploy-id <deploy-id>`, or `--all` for every deployment in `dd.routes`.
 
 ## Conflicts and recovery
 

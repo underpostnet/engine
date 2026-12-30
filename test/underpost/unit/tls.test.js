@@ -680,6 +680,44 @@ describe('the tls command', () => {
     ).toBe(true);
   });
 
+  describe('the addresses of the hosts of a deployment', () => {
+    const DNS = { 'www.giancarlo.test': ['192.0.2.1'], 'giancarlo.test': ['192.0.2.1'] };
+    const assertAddresses = (records, environment = 'production') =>
+      Underpost.tls.assertAddresses({
+        deployId: 'dd-static',
+        environment,
+        namespace: WORKLOADS,
+        lookup: async (host) => {
+          if (!records[host]) throw new Error(`queryA ENOTFOUND ${host}`);
+          return records[host];
+        },
+      });
+
+    beforeEach(() =>
+      incident({
+        certificates: ['www.giancarlo.test', 'giancarlo.test'].map((host) =>
+          certificateItem(host, WORKLOADS, { labels: STATIC, status: { Ready: ['True'] } }),
+        ),
+      }),
+    );
+
+    it('refuses a new host whose DNS record does not reach the hosts that hold their TLS', async () => {
+      await expect(assertAddresses({ ...DNS, 'www.ayleen.test': ['198.51.100.7'] })).rejects.toMatchObject({
+        expected: true,
+        message:
+          'www.ayleen.test resolves to 198.51.100.7; ayleen.test resolves to no address: cert-manager cannot issue ' +
+          'its certificate. Point its DNS record to 192.0.2.1',
+      });
+      expect(changes()).toEqual([]);
+    });
+
+    it('takes a new host that reaches them, a deployment with no address to compare, and self-signed TLS', async () => {
+      await assertAddresses({ ...DNS, 'www.ayleen.test': ['192.0.2.1'], 'ayleen.test': ['192.0.2.1', '192.0.2.9'] });
+      await assertAddresses({ 'www.ayleen.test': ['198.51.100.7'] });
+      await assertAddresses({}, 'development');
+    });
+  });
+
   it('renews a Certificate through cert-manager, and deletes nothing', async () => {
     incident();
     const report = await Underpost.tls.renew({ apply: true, options: { env: 'production', host: 'core.test' } });

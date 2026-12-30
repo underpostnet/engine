@@ -1,5 +1,6 @@
 // The placement helpers of deploy/lib/host.sh drive the real shell functions. A stub `sudo` stands in
-// for the CLI and for kubectl, so nothing runs on the host.
+// for the CLI and for kubectl, so nothing runs on the host. A stub `id` gives a non-root uid, so `as_root`
+// calls the stub for root too.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -20,8 +21,8 @@ afterEach(() => fs.removeSync(scratch));
 /** Runs a script after the library, with `sudo` printing `cli` for the CLI call and its arguments otherwise. */
 const run = (script, cli = `echo 'log line'; echo "${PLACEMENT}"`) => {
   const calls = nodePath.join(scratch, 'calls');
-  const sudo = `sudo() { printf '%s\\n' "$*" >> "${calls}"; case "$*" in *"namespace env"*) ${cli} ;; *) printf '%s\\n' "$@" ;; esac; }`;
-  const result = spawnSync('bash', ['-c', `set -euo pipefail; ${sudo}; source "${hostLib}"; ${script}`], {
+  const stubs = `sudo() { printf '%s\\n' "$*" >> "${calls}"; case "$*" in *"namespace env"*) ${cli} ;; *) printf '%s\\n' "$@" ;; esac; }; id() { echo 1000; }`;
+  const result = spawnSync('bash', ['-c', `set -euo pipefail; ${stubs}; source "${hostLib}"; ${script}`], {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH,

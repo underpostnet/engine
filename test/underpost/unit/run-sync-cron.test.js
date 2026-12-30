@@ -10,6 +10,9 @@ import Underpost from '../../../packages/underpost-cli/src/index.js';
 import UnderpostRun from '../../../packages/underpost-cli/src/cli/run.js';
 import { shellHarness } from '../../support/shell-harness.js';
 import { deploymentStore } from '../support/deployment-store.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const DEPLOY_ID = 'dd-fixture-sync';
 

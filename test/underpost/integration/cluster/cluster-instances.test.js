@@ -221,6 +221,7 @@ describe('cluster custom instances', () => {
   });
 
   it('treats a deploy with no conf.instances.json as having none', () => {
+    expect(loadConfInstances('dd-fixture-no-such-deploy')).to.deep.equal([]);
     const { byDeployId, unmatched } = clusterInstancesFactory(['dd-fixture-no-such-deploy'], 'mmo-server');
     expect(byDeployId['dd-fixture-no-such-deploy']).to.deep.equal({ ids: [], hosts: [] });
     expect(unmatched).to.deep.equal(['mmo-server']);

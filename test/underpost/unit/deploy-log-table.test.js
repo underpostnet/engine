@@ -30,7 +30,7 @@ const podLine = (pod, k8s, runtime) =>
 
 const emit = (clock, phase, state, status) =>
   [
-    `[monitor.js] 2026-08-25 ${clock}:911 info deploy-monitor: {`,
+    `[monitor.js] 2026-08-25T${clock}.911Z info deploy-monitor: {`,
     '  "deployId": "dd-test-production-green",',
     `  "phase": "${phase}",`,
     `  "state": "${state}",`,
@@ -306,9 +306,9 @@ describe('deploy log table (run_quiet filter)', () => {
 
     expect(out).to.not.include('12:09:11');
     expect(titles(out)).to.deep.equal([
-      'Sync dd-test cluster (refresh #1, 08:09:11)',
-      'Sync dd-test cluster (refresh #2, 08:10:22)',
-      'Sync dd-test cluster (refresh #3, 08:11:33)',
+      'Sync dd-test cluster (refresh #1, 08:09:11 UTC)',
+      'Sync dd-test cluster (refresh #2, 08:10:22 UTC)',
+      'Sync dd-test cluster (refresh #3, 08:11:33 UTC)',
     ]);
   });
 
@@ -344,7 +344,7 @@ describe('deploy log table (run_quiet filter)', () => {
       `${POD_A} | Running (ready) | running-deployment`,
       `${POD_B} | Running (ready) | running-deployment`,
     ]);
-    expect(settled.map(stripAnsi)).to.include('Sync dd-test cluster (refresh #3, 08:11:33)');
+    expect(settled.map(stripAnsi)).to.include('Sync dd-test cluster (refresh #3, 08:11:33 UTC)');
   });
 
   it('opens no CI group when nothing is there to collapse one', () => {
@@ -395,7 +395,7 @@ describe('deploy log table (run_quiet filter)', () => {
 
     expect(out).to.not.include('\u001b[');
     expect(podRows(out)).to.include(`${POD_A} | Running (ready) | running-deployment`);
-    expect(titles(out)).to.include('Sync dd-test cluster (refresh #3, 08:11:33)');
+    expect(titles(out)).to.include('Sync dd-test cluster (refresh #3, 08:11:33 UTC)');
     expect(out).to.not.include('deploy-monitor');
   });
 
@@ -411,7 +411,7 @@ describe('deploy log table (run_quiet filter)', () => {
     expect(rows).to.have.lengthOf(2);
     expect(rows[0]).to.include(POD_A).and.to.include('Running (ready)');
     expect(rows[1]).to.include(POD_B);
-    expect(rendered.map(stripAnsi)).to.include('Sync dd-test cluster (refresh #3, 08:11:33)');
+    expect(rendered.map(stripAnsi)).to.include('Sync dd-test cluster (refresh #3, 08:11:33 UTC)');
     expect(rendered.filter((line) => line.includes('POD NAME'))).to.have.lengthOf(1);
     expect(rendered.some((line) => line.includes(PROGRESS_LINE))).to.equal(true);
     // The handoff label closes the run below the last frame of the table.
@@ -438,7 +438,7 @@ describe('deploy log table (run_quiet filter)', () => {
       'dd-test-production-blue-77d9f4c6b8-kkq2z | Running (ready) | running-deployment',
     );
     // The second table counts its own iterations, from its own clock.
-    expect(titles(out)).to.include('Sync dd-test cluster (refresh #2, 08:21:00)');
+    expect(titles(out)).to.include('Sync dd-test cluster (refresh #2, 08:21:00 UTC)');
     expect(out).to.not.include(CHATTER_LINE);
   });
 

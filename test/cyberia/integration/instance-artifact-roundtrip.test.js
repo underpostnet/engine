@@ -80,6 +80,7 @@ const run = (...args) =>
       cwd: pod,
       env: {
         ...baseEnv(),
+        UNDERPOST_BIN: new URL('../support/underpost-guard.cjs', import.meta.url).pathname,
         DEFAULT_DEPLOY_ID: 'dd-x',
         DEFAULT_DEPLOY_HOST: 'h',
         DEFAULT_DEPLOY_PATH: '/',

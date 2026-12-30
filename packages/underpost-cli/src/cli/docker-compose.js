@@ -45,8 +45,8 @@ const PROXY_HOSTS = [
 /** Fallback upstream for unmatched Host headers and the proxy healthcheck. */
 const DEFAULT_UPSTREAM = 'app:4001';
 
-/** Prometheus scrape target: the app's /metrics endpoint on its base port. */
-const METRICS_TARGET = { service: 'app', port: 4001 };
+/** Prometheus scrape target: the internal port of the app, its base `PORT`. The stack publishes it to no host. */
+const METRICS_TARGET = { service: 'app', port: 4000 };
 
 /** Default deployment identifier (the self-bootstrapping engine deploy). */
 const DEFAULT_DEPLOY_ID = 'dd-default';

@@ -312,6 +312,7 @@ const failureOf = (options) => options.failure ?? commandPolicy?.failure(options
  * @param {boolean} [options.disableLog] - Suppress the command log line.
  * @param {boolean} [options.inherit] - Writes the output of the child to the streams of this process; the result then
  *   holds no output.
+ * @param {string} [options.outputFile] - Appends the output of the child to this file; the result then holds no output.
  * @param {boolean} [options.processGroup] - Runs the child in a process group of its own. A stop (`signal`,
  *   `timeoutMs`) then stops every process of the group, and the group ends with the child: SIGTERM, and SIGKILL after
  *   `graceMs`. The error of a stop carries `termination`: why, and whether the group ended.
@@ -329,14 +330,17 @@ const runCommand = (command, args = [], options = {}) => {
   if (launch.elided) return Promise.resolve({ code: 0, stdout: '', stderr: '', elided: true });
   const { line, program, argv } = launch;
   const failure = failureOf(options);
+  const file = options.outputFile ? fs.openSync(options.outputFile, 'a', 0o600) : null;
   return new Promise((resolve, reject) => {
     const child = childProcess.spawn(program, argv, {
       cwd: options.cwd,
       env: options.env ?? process.env,
-      stdio: stdioOf(options),
+      stdio: file !== null ? ['pipe', file, file] : stdioOf(options),
       timeout: options.timeoutMs,
       signal: options.signal,
     });
+    // The child holds its own copy of the descriptor.
+    if (file !== null) fs.closeSync(file);
     ProcessController.children.add(child);
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
     const output = { stdout: '', stderr: '' };
@@ -443,7 +447,8 @@ const runCommandGroup = (command, args, options) => {
 
 /**
  * {@link runCommand} for a caller that cannot await: the same options but `signal`, while the child blocks this
- * thread. `timeoutMs` bounds it.
+ * thread. `timeoutMs` bounds it. `terminal` gives the child the terminal of this process, for an interactive program.
+ * `outputFile` appends both output streams to a file as the child writes them; the result then holds no output.
  * @param {string} command
  * @param {string[]} [args]
  * @param {Object} [options]
@@ -455,15 +460,21 @@ const runCommandSync = (command, args = [], options = {}) => {
   if (launch.elided) return { code: 0, stdout: '', stderr: '', elided: true };
   const { line, program, argv } = launch;
   const failure = failureOf(options);
-  const result = childProcess.spawnSync(program, argv, {
-    cwd: options.cwd,
-    env: options.env ?? process.env,
-    input: options.input ?? '',
-    encoding: 'utf8',
-    maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES,
-    stdio: stdioOf(options),
-    timeout: options.timeoutMs,
-  });
+  const file = options.outputFile ? fs.openSync(options.outputFile, 'a', 0o600) : null;
+  let result;
+  try {
+    result = childProcess.spawnSync(program, argv, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      input: options.input ?? '',
+      encoding: 'utf8',
+      maxBuffer: options.maxOutputBytes ?? MAX_OUTPUT_BYTES,
+      stdio: file !== null ? ['pipe', file, file] : options.terminal ? 'inherit' : stdioOf(options),
+      timeout: options.timeoutMs,
+    });
+  } finally {
+    if (file !== null) fs.closeSync(file);
+  }
   const { status: code } = result;
   const stdout = result.stdout ?? '';
   const stderr = result.stderr ?? '';

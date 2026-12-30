@@ -34,7 +34,9 @@ const ISOLATION_MODES = ['preferred', 'required', 'off'];
  *
  * `heavy` comes from TypeDoc: the Cyberia site peaks at 1.35 GB RSS with a 1.2 GB old space. `build` is a
  * task that starts managed tasks of its own, such as the client build and its TypeDoc tasks: it may hold
- * what the host has above its reserve, and its tasks keep their own limits.
+ * what the host has above its reserve, and its tasks keep their own limits. `container` is a `heavy` task
+ * alone in a build container: the memory limit of the container protects the host, so a `container` task
+ * needs one (`cgroupBound`).
  * @memberof ResourceGovernor
  */
 export const RESOURCE_PROFILES = Object.freeze({
@@ -65,6 +67,19 @@ export const RESOURCE_PROFILES = Object.freeze({
     concurrency: 1,
     maxRuntimeMs: 30 * 60 * 1000,
     memoryMargin: 0.25,
+  },
+  container: {
+    description: 'One large Node.js workload alone in a build container, whose memory limit protects the host.',
+    memoryShare: 0.75,
+    reserveShare: 0.05,
+    cpuShare: 1,
+    nice: 10,
+    sampleIntervalMs: 1000,
+    heapShare: 0.8,
+    concurrency: 1,
+    maxRuntimeMs: 30 * 60 * 1000,
+    memoryMargin: 0.25,
+    cgroupBound: true,
   },
   build: {
     description: 'A build that runs managed tasks of its own, below the priority of the workloads the host serves.',
@@ -218,7 +233,7 @@ export const reserveOverrideNotice = ({ reserveBytes, profileReserveBytes }) =>
  * reserve; a task that needs more than that does not start.
  * @param {object} params
  * @param {object} params.budget - From {@link resourceBudgetFactory}.
- * @param {{availableMemoryBytes: number}} params.capacity
+ * @param {{availableMemoryBytes: number, cgroupMemoryBytes?: number|null}} params.capacity
  * @param {number} [params.requiredBytes] - Memory the task is known to need.
  * @returns {{admitted: boolean, reason?: string, budget: object}} The budget the task runs with,
  *   with `heapBytes` where its profile sets a heap share.
@@ -232,6 +247,12 @@ export const admissionFactory = ({ budget, capacity, requiredBytes = 0 }) => {
     memoryBytes,
     ...(policy.heapShare ? { heapBytes: Math.floor(memoryBytes * policy.heapShare) } : {}),
   };
+  if (policy.cgroupBound && capacity.cgroupMemoryBytes == null)
+    return {
+      admitted: false,
+      budget: granted,
+      reason: `the ${budget.profile} profile runs inside a container with a memory limit, and this process has none`,
+    };
   if (memoryBytes > 0 && memoryBytes >= requiredBytes) return { admitted: true, budget: granted };
   const notice = reserveOverrideNotice(budget);
   return {

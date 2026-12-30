@@ -22,21 +22,33 @@ import {
   forwardProxyUnitFactory,
 } from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
 import { redactSensitiveText } from '@underpostnet/runtime/logging';
+import { inRoutedCheckout } from '../../support/routed-checkout.js';
 import { gitAuth } from '@underpostnet/runtime/git';
 
 // The default branch of a repository, as the remote would report it.
 const defaultBranchOf = vi.hoisted(() => ({ resolve: (repo) => (repo.endsWith('/engine') ? 'master' : 'main') }));
-vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
-  ...(await importOriginal()),
-  defaultBranch: (repo) => defaultBranchOf.resolve(repo),
-}));
+// The head of a branch of a repository, as the remote would report it; '' for a branch it lacks.
+const branchHeadOf = vi.hoisted(() => ({ resolve: () => 'a'.repeat(40) }));
+vi.mock('@underpostnet/runtime/git', async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    defaultBranch: (repo) => defaultBranchOf.resolve(repo),
+    branchHead: (repo, branch) => branchHeadOf.resolve(repo, original.refName(branch)),
+  };
+});
 import { ShellExecError, shellArgumentFactory } from '@underpostnet/runtime/process';
-import { probeGroupsFactory, prometheusConfFactory } from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
+import {
+  probeGroupsFactory,
+  prometheusConfFactory,
+} from '../../../../packages/underpost-cli/src/server/ops/monitoring.js';
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
+import os from 'node:os';
+import nodePath from 'node:path';
 import { Firewall, portListOf } from '../../../../packages/underpost-cli/src/server/network/firewall.js';
 import { homeDirectoryPathFactory } from '../../../../packages/underpost-cli/src/server/ops/systemd.js';
 import UnderpostWireguard, {
-  ENGINE_SYNC_STEPS,
   localPeerFactory,
   allowedIpsConflictsFactory,
   assertEdgeIdentity,
@@ -52,6 +64,7 @@ import UnderpostWireguard, {
   hostProxyEntriesFactory,
   hubFactory,
   instanceProxyEntriesFactory,
+  localHostKeysFactory,
   mergeRouteTablesFactory,
   nodeIdentityFactory,
   nodeNameCandidatesFactory,
@@ -74,7 +87,7 @@ const CONF_SERVER = {
   'dogmadual.com': {
     '/': {
       client: null,
-      runtime: 'nodejs',
+      runtime: 'express',
       apis: [],
       origins: [],
       proxy: [80, 443],
@@ -82,12 +95,12 @@ const CONF_SERVER = {
     },
   },
   'www.dogmadual.com': {
-    '/': { client: 'dogmadual', runtime: 'nodejs', apis: ['user', 'file'], ws: 'core', peer: true, proxy: [80, 443] },
+    '/': { client: 'dogmadual', runtime: 'express', apis: ['user', 'file'], ws: 'core', peer: true, proxy: [80, 443] },
   },
   'nexodev.org': {
     '/': {
       client: null,
-      runtime: 'nodejs',
+      runtime: 'express',
       apis: [],
       origins: [],
       proxy: [80, 443],
@@ -95,7 +108,7 @@ const CONF_SERVER = {
     },
   },
   'www.nexodev.org': {
-    '/': { client: 'nexodev', runtime: 'nodejs', apis: ['default', 'user'], ws: 'core', peer: true, proxy: [80, 443] },
+    '/': { client: 'nexodev', runtime: 'express', apis: ['default', 'user'], ws: 'core', peer: true, proxy: [80, 443] },
   },
 };
 
@@ -314,16 +327,10 @@ describe('edge hub routing', () => {
   });
 
   describe('deployListFactory', () => {
-    it('expands the dd meta id through dd.routes', () => {
-      const list = deployListFactory('dd');
-      expect(list.length).to.be.above(0);
-      for (const id of list) expect(id.startsWith('dd-')).to.equal(true);
-    });
-
-    // `dd` names every deploy; prefixing it would address a deploy that does
-    // not exist and silently route nothing.
-    it('never prefixes the dd meta id itself', () => {
-      expect(deployListFactory('dd')).to.not.include('dd-dd');
+    it('refuses an id that is no deploy', () => {
+      inRoutedCheckout(['dd-core'], () =>
+        expect(() => deployListFactory('dd-core,nope')).to.throw('"dd-nope" is no deploy id'),
+      );
     });
 
     it('accepts a comma-separated list and normalizes bare ids', () => {
@@ -812,6 +819,36 @@ describe('edge hub routing', () => {
       expect(nodeIdentityFactory({ role: 'invalid' }).role).to.equal('');
     });
 
+    it('pins the SSH host keys of this machine by their key data, and refuses a key that does not parse', () => {
+      const directory = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-host-keys-'));
+      try {
+        childProcess.execFileSync('ssh-keygen', [
+          '-q',
+          '-t',
+          'ed25519',
+          '-N',
+          '',
+          '-C',
+          'host@fixture',
+          '-f',
+          `${directory}/ssh_host_ed25519_key`,
+        ]);
+        fs.writeFileSync(`${directory}/ssh_host_rsa_key.pub`, 'not a key\n');
+        const [key] = localHostKeysFactory(directory);
+        expect(key).to.match(/^ssh-ed25519 [A-Za-z0-9+/=]+$/);
+        expect(localHostKeysFactory(directory)).to.deep.equal([key]);
+        expect(nodeIdentityFactory({ role: 'worker', sshHostKeys: [`${key} comment`, key] }).sshHostKeys).to.deep.equal(
+          [key],
+        );
+        expect(() => nodeIdentityFactory({ role: 'worker', sshHostKeys: ['ssh-ed25519 bm90'] })).to.throw(
+          /sshHostKeys/,
+        );
+        expect(nodeIdentityFactory({ role: 'worker' }).sshHostKeys).to.deep.equal([]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
     it('keeps the Kubernetes node of a machine, which may differ from its document name', () => {
       expect(nodeIdentityFactory({ role: 'worker', kubernetesNodeName: ' worker-b.lan ' }).kubernetesNodeName).to.equal(
         'worker-b.lan',
@@ -820,6 +857,42 @@ describe('edge hub routing', () => {
       expect(() => nodeIdentityFactory({ role: 'worker', kubernetesNodeName: 'Worker B' })).to.throw(
         "'Worker B' is not a Kubernetes node name",
       );
+    });
+
+    it('keeps the provisioning section of a commissioned node, and none of a hub', () => {
+      const provisioning = {
+        workflow: 'rocky9-amd64-iso-ram',
+        workflowStatus: 'incomplete',
+        machine: { macAddresses: ['AA:BB:CC:DD:EE:FF'], maasSystemId: 'abcd12' },
+        disk: { byId: '/dev/disk/by-id/nvme-a' },
+        network: { managementAddress: '192.168.1.192' },
+      };
+      expect(nodeIdentityFactory({ role: 'worker', provisioning }).provisioning).to.deep.equal({
+        ...provisioning,
+        machine: { macAddresses: ['aa:bb:cc:dd:ee:ff'], maasSystemId: 'abcd12' },
+      });
+      const live = { machine: { macAddresses: [] }, disk: {}, network: {} };
+      expect(nodeIdentityFactory({ role: 'worker', provisioning: live }).provisioning).to.deep.equal(live);
+      expect(nodeIdentityFactory({ role: 'worker' }).provisioning).to.equal(null);
+      expect(nodeIdentityFactory({ role: 'hub', provisioning }).provisioning).to.equal(null);
+    });
+
+    it('refuses a provisioning field it does not know, never drops it', () => {
+      const base = { machine: { macAddresses: [] }, disk: {}, network: {} };
+      const worker = (change) => () => nodeIdentityFactory({ role: 'worker', provisioning: { ...base, ...change } });
+      expect(worker({ machine: { macAddresses: [], serial: 'S1' } })).to.throw(
+        'provisioning.machine.serial is not accepted',
+      );
+      expect(worker({ network: { prefix: 24 } })).to.throw('provisioning.network.prefix is not accepted');
+      expect(worker({ network: { managementAddress: { mode: 'dhcp' } } })).to.throw(
+        'provisioning.network.managementAddress',
+      );
+      expect(worker({ controller: { id: 'asus-a15' } })).to.throw('provisioning.controller is not accepted');
+      expect(worker({ machine: { macAddresses: 'aa:bb:cc:dd:ee:ff' } })).to.throw('provisioning.machine.macAddresses');
+      expect(worker({ workflowStatus: 'done' })).to.throw('provisioning.workflowStatus');
+      expect(() =>
+        nodeIdentityFactory({ role: 'worker', provisioning: { workflow: 'rocky9-amd64-iso-ram' } }),
+      ).to.throw('provisioning.machine');
     });
   });
 });
@@ -980,15 +1053,13 @@ describe('edge hub forward proxy', () => {
         }),
       });
 
-    // The unit runs the same command the operator did, so there is one code path
-    // to the listener rather than a second one only systemd takes.
-    it('runs this CLI with the resolved host and port, marked as supervised', () => {
+    // The unit runs the listener option: the guard reads it as `forward-proxy.serve`, which needs no grant.
+    it('runs the listener of this CLI with the resolved host and port, and the key as its one environment', () => {
       expect(unit()).to.include(
-        'ExecStart=/usr/bin/node /home/dd/engine/bin/index.js wireguard --forward-proxy-server ' +
+        'ExecStart=/usr/bin/node /home/dd/engine/bin/index.js wireguard --forward-proxy-listen ' +
           '--forward-proxy-server-host 10.0.0.1 --forward-proxy-server-port 1080',
       );
-      expect(unit()).to.include(`Environment=${FORWARD_PROXY.supervisedEnv}=1`);
-      expect(unit()).to.include(`Environment=${FORWARD_PROXY.env.apiKey}=${API_KEY}`);
+      expect(unit().match(/^Environment=.*$/gm)).to.deep.equal([`Environment=${FORWARD_PROXY.env.apiKey}=${API_KEY}`]);
       expect(unit()).to.include('WorkingDirectory=/home/dd/engine');
       expect(unit()).to.include('User=dd');
     });
@@ -1391,6 +1462,7 @@ describe('engine sync', () => {
 
   beforeEach(() => {
     defaultBranchOf.resolve = (repo) => (repo.endsWith('/engine') ? 'master' : 'main');
+    branchHeadOf.resolve = () => 'a'.repeat(40);
   });
   afterEach(() => {
     if (account === undefined) delete process.env.GITHUB_USERNAME;
@@ -1458,245 +1530,56 @@ describe('engine sync', () => {
     });
   });
 
-  /** The progress label of each step, or its command. */
-  const labelsOf = (options) => UnderpostWireguard.API.syncCommands(options).map((step) => step.label ?? step.command);
+  const SET = {
+    engine: { repository: 'someone/engine', branch: 'master', commit: 'a'.repeat(40) },
+    enginePrivate: { repository: 'someone/engine-private', branch: 'main', commit: 'b'.repeat(40) },
+    channel: '',
+  };
+  const argvOf = (role, units = [], set = SET, capabilities = []) =>
+    UnderpostWireguard.API.syncSteps({ role, set, units, capabilities }).map(({ args }) => args.argv.join(' '));
 
-  it('binds every repository placeholder to the configured account', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const steps = UnderpostWireguard.API.syncCommands();
-    expect(steps.map((step) => `${step.label ?? ''} ${step.command}`).join('\n')).to.not.match(/<[a-z-]+>/);
-    expect(steps.some(({ command }) => command.includes('target.sh'))).to.equal(false);
-    expect(labelsOf()).to.include('switch . to someone/engine master');
-    expect(labelsOf()).to.include('switch ./engine-private to someone/engine-private main');
+  it('records no source and no credential: the deployment set carries the pair in bundles', () => {
+    const steps = argvOf('control', ['underpost-event.service']).join('\n');
+    expect(steps).not.to.match(/ENGINE_SRC_|GITHUB_TOKEN|GH_TOKEN/);
   });
 
-  it('switches both checkouts with git alone, before the node runs any command of its own CLI', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    process.env.GITHUB_TOKEN = 'github-token-fixture';
-    const steps = UnderpostWireguard.API.syncCommands();
-    const firstCli = steps.findIndex(({ command }) => command.startsWith('node bin'));
-    const switches = steps.slice(0, 2);
-    expect(switches.map(({ label }) => label)).to.deep.equal([
-      'switch ./engine-private to someone/engine-private main',
-      'switch . to someone/engine master',
-    ]);
-    expect(firstCli).to.be.greaterThan(steps.findIndex(({ command }) => command === 'npm install'));
-    for (const { command, halt } of switches) {
-      expect(halt).to.equal(true);
-      expect(command).to.not.include('node bin');
-      // The credential lives in a subshell, and the token only as the header git reads.
-      expect(command).to.match(/^\( export GIT_TERMINAL_PROMPT='0' /);
-      expect(command).to.include("GIT_CONFIG_KEY_2='http.https://github.com/.extraheader'");
-      expect(command).to.not.include('github-token-fixture');
-      expect(command).to.match(/ 'fetch' .* && .* 'checkout' '--quiet' '--force' '-B' .* && .* 'clean' /);
-    }
+  it('reconciles the dispatcher where its unit exists, by the generator of the role that owns it', () => {
+    expect(argvOf('control', ['underpost-event.service'])).to.include('event --service');
+    expect(argvOf('control')).to.not.include('event --service');
+    for (const role of ['hub', 'worker'])
+      expect(argvOf(role, ['underpost-event.service']), role).to.include('event --service-stop');
   });
 
-  it('pulls the named engine while the private repository follows the account', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const commands = UnderpostWireguard.API.syncCommands({
-      repoEngine: 'https://github.com/underpostnet/engine.git',
-    }).map((step) => step.label ?? step.command);
-    expect(commands).to.include('switch . to underpostnet/engine master');
-    expect(commands).to.include('switch ./engine-private to underpostnet/engine-private main');
-  });
-
-  it('overrides the private repository with --repo-engine-private', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const commands = UnderpostWireguard.API.syncCommands({
-      repoEngine: 'https://github.com/underpostnet/engine.git',
-      repoEnginePrivate: 'https://github.com/underposnet/engine-core-config-private.git',
-    }).map((step) => step.label ?? step.command);
-    expect(commands).to.include('switch . to underpostnet/engine master');
-    expect(commands).to.include('switch ./engine-private to underposnet/engine-core-config-private main');
-  });
-
-  it('runs only --cmd in place of the sync sequence, no placeholders unresolved', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const commands = UnderpostWireguard.API.syncCommands({ cmd: 'uptime, hostname -I' }).map((step) => step.command);
-    expect(commands).to.deep.equal(['uptime', 'hostname -I']);
-    expect(commands.join('\n')).to.not.match(/<[a-z-]+>/);
-    expect(commands.some((command) => command.includes('checkout -B'))).to.equal(false);
-  });
-
-  it('labels a --cmd fleet run as a command, not a sync', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const script = UnderpostWireguard.API.syncScript({ cmd: 'uptime, hostname' });
-    expect(script).to.include("echo '[cmd] uptime'");
-    expect(script).to.include("echo '[cmd] hostname'");
-    expect(script).to.not.include('[sync]');
-  });
-
-  it('names the branch the node must fetch instead of letting it guess', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    defaultBranchOf.resolve = () => 'trunk';
-    expect(labelsOf()).to.include('switch . to someone/engine trunk');
-    expect(UnderpostWireguard.API.syncCommands()[1].command).to.include(
-      "'-B' 'trunk' '--track' 'refs/remotes/origin/trunk'",
-    );
-  });
-
-  it('reaches a node once, chaining every declared step in order', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const script = UnderpostWireguard.API.syncScript();
-    const steps = UnderpostWireguard.API.syncCommands();
-    expect(script.match(/echo '\[sync\] /g) || []).to.have.lengthOf(steps.length);
-    expect(script).to.not.include(';\n');
-    let cursor = -1;
-    for (const { command, label = command } of steps) {
-      const at = script.indexOf(`echo ${shellArgumentFactory(`[sync] ${redactSensitiveText(label)}`)} && `);
-      expect(at, label).to.be.greaterThan(cursor);
-      cursor = at;
-    }
-  });
-
-  it('redacts a credential from the remote progress line without changing the executed step', () => {
-    process.env.GITHUB_TOKEN = 'github-token-fixture';
-    const script = UnderpostWireguard.API.syncScript();
-
-    expect(script).to.include("echo '[sync] node bin host set GITHUB_TOKEN [REDACTED]'");
-    expect(script).to.include('node bin host set GITHUB_TOKEN github-token-fixture');
-    expect(script.match(/github-token-fixture/g)).to.have.lengthOf(1);
-  });
-
-  it('reconciles the dispatcher for the role of the node it reached', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const dispatcher = (nodeRole) =>
-      UnderpostWireguard.API.syncCommands({ nodeRole }).find((step) => step.command.includes('underpost-event'));
-
-    // Only a control node is in a position to answer Alertmanager and repair the tunnel, and
-    // `event --service` refuses to install the dispatcher anywhere else. Regression: `systemctl
-    // restart` reran a generated unit whose ExecStart named a Node binary systemd could not
-    // execute, until it rate-limited; only the generator re-probes that path and rewrites it.
-    expect(dispatcher('control').command).to.include('node bin event --service');
-    expect(dispatcher('control').command).to.not.include('systemctl');
-    for (const nodeRole of ['worker', 'hub'])
-      expect(dispatcher(nodeRole).command, nodeRole).to.include('node bin event --service-stop');
-    expect(dispatcher('')).to.equal(undefined);
-  });
-
-  it('reconciles the hub forward proxy, which runs the checkout the switch replaced', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const proxy = (nodeRole) =>
-      UnderpostWireguard.API.syncCommands({ nodeRole }).find((step) => step.command.includes('forward-proxy'));
-
-    expect(proxy('hub').command).to.include('node bin wireguard --forward-proxy-server');
-    expect(proxy('hub').command).to.include('test -f /etc/systemd/system/underpost-forward-proxy.service');
-    expect(proxy('hub').halt).to.equal(false);
-    // The proxy binds the hub's own tunnel address, and `--forward-proxy-server` refuses to
-    // configure itself anywhere else.
-    for (const nodeRole of ['control', 'worker', '']) expect(proxy(nodeRole), nodeRole).to.equal(undefined);
-  });
-
-  it('reconciles the hub tunnel before the services that bind its address', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const commands = UnderpostWireguard.API.syncCommands({ nodeRole: 'hub' });
-    const tunnel = commands.findIndex((step) => step.command === 'node bin wireguard --wireguard-setup');
-
-    expect(tunnel).to.be.greaterThan(
-      commands.findIndex((step) => step.command.startsWith('node bin host set ENGINE_SRC_PRIVATE_REPO')),
-    );
-    expect(tunnel).to.be.lessThan(commands.findIndex((step) => step.command.includes('forward-proxy')));
-    expect(commands[tunnel].halt).to.equal(false);
-    for (const nodeRole of ['control', 'worker', ''])
-      expect(
-        UnderpostWireguard.API.syncCommands({ nodeRole }).some((step) => step.command.includes('--wireguard-setup')),
-        nodeRole,
-      ).to.equal(false);
-  });
-
-  it('acts on the unit file rather than on the unit being active', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    // Regression: guarding on `is-active` skipped exactly the dispatcher that needs the restart,
-    // the one the previous package scope left dead. The unit file is what says a node runs one.
-    const step = ENGINE_SYNC_STEPS.find((entry) => entry.command.includes('<event-service-command>'));
-    expect(step.command).to.include('test -f /etc/systemd/system/underpost-event.service');
-    expect(step.command).to.not.include('is-active');
-    // A node that does not run the dispatcher must not fail its sync over it.
-    expect(step.halt).to.equal(false);
-    const reconcile = UnderpostWireguard.API.syncCommands({ nodeRole: 'control' }).at(-1);
-    expect(UnderpostWireguard.API.syncScript({ nodeRole: 'control' })).to.include(`{ ${reconcile.command} || true; }`);
-  });
-
-  it('records the pair it switched the node onto, after the switch rather than before it', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    // deploy/lib/host.sh reads these back out of the host configuration store to decide which
-    // source a later `prepare_host` pulls from; without them the node's own deploy scripts
-    // prepare it from their built-in default and undo the switch.
-    const labels = labelsOf({ repoEngine: 'underpostnet/engine-cyberia-private' });
-    const at = (command) => labels.indexOf(command);
-
-    expect(at('node bin host set ENGINE_SRC_REPO underpostnet/engine-cyberia-private')).to.be.greaterThan(
-      labels.indexOf('switch . to underpostnet/engine-cyberia-private master'),
-    );
-    expect(
-      at('node bin host set ENGINE_SRC_PRIVATE_REPO underpostnet/engine-cyberia-config-private'),
-    ).to.be.greaterThan(labels.indexOf('switch . to underpostnet/engine-cyberia-private master'));
+  it('reconciles the hub tunnel before the hub services, and the forward proxy on the hub only', () => {
+    const hub = argvOf('hub', ['underpost-event.service', 'underpost-forward-proxy.service']);
+    expect(hub.indexOf('wireguard --wireguard-setup')).to.be.lessThan(hub.indexOf('wireguard --forward-proxy-server'));
+    for (const role of ['control', 'worker'])
+      expect(argvOf(role, ['underpost-forward-proxy.service']).join('\n'), role).to.not.include('forward-proxy');
   });
 
   it('republishes the cron manifests from the control node alone', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    const cron = (nodeRole) =>
-      UnderpostWireguard.API.syncCommands({ nodeRole }).find((step) => step.command.includes('bin cron'));
-
-    // The pod bodies run the checkout the switch replaced, so the manifests are republished — but
-    // only where they can be. Regression: a worker carrying kubectl without cluster access
-    // rewrote the cron deploy's manifests and relabeled host directories before failing.
-    expect(cron('control').command).to.equal('node bin cron --setup-start --apply');
-    expect(cron('control').halt).to.equal(false);
-    for (const nodeRole of ['worker', 'hub', '']) expect(cron(nodeRole), nodeRole).to.equal(undefined);
+    expect(argvOf('control')).to.include('cron --setup-start --apply');
+    for (const role of ['hub', 'worker']) expect(argvOf(role).join('\n'), role).to.not.include('cron');
   });
 
-  it.skipIf(!shipsDeployEntryPoint)(
-    'runs the package operation of the deploy a source belongs to, and installs the checkout for a source of no deploy',
-    () => {
-      process.env.GITHUB_USERNAME = 'someone';
-      const scripts = (repoEngine) =>
-        UnderpostWireguard.API.syncCommands({ repoEngine })
-          .filter((step) => step.command.startsWith('bash '))
-          .map((step) => step.command);
-
-      // The entry point runs the script a product owns, else the generic one: no deploy needs a script of its own.
-      expect(scripts('underpostnet/engine-cyberia-private')).to.deep.equal([
-        'bash ./deploy/target.sh dd-cyberia package',
-      ]);
-      expect(scripts('underpostnet/engine-test-private')).to.deep.equal(['bash ./deploy/target.sh dd-test package']);
-      expect(scripts('underpostnet/engine')).to.deep.equal([]);
-
-      // A sync that belongs to no deploy still lands new source, so the install is never dropped
-      // — it falls back to the checkout's own manifest rather than leaving none.
-      const commands = (repoEngine) => UnderpostWireguard.API.syncCommands({ repoEngine }).map((step) => step.command);
-      expect(commands('underpostnet/engine')).to.include('npm install');
-      expect(commands('underpostnet/engine-cyberia-private')).to.not.include('npm install');
-    },
-  );
-
-  it('installs right after the source switch, before any step of the CLI', () => {
-    process.env.GITHUB_USERNAME = 'someone';
-    // Every later step is the node's own CLI, so none of them may observe a checkout whose packages
-    // predate it, and the install reads the manifest the conf switch lands.
-    for (const repoEngine of ['underpostnet/engine', 'underpostnet/engine-cyberia-private']) {
-      const steps = UnderpostWireguard.API.syncCommands({ repoEngine, nodeRole: 'control' });
-      const labels = steps.map((step) => step.label ?? step.command);
-      const switchAt = labels.findIndex((label) => label.startsWith('switch . to'));
-      expect(
-        labels.findIndex((label) => label.startsWith('switch ./engine-private to')),
-        repoEngine,
-      ).to.equal(0);
-      expect(switchAt, repoEngine).to.equal(1);
-      expect(labels[switchAt + 1], repoEngine).to.match(/^bash |^npm install$/);
-      expect(
-        steps.slice(0, switchAt + 2).some(({ command }) => command.startsWith('node bin')),
-        repoEngine,
-      ).to.equal(false);
+  it('installs the tools of the release builder on each node its document assigns the build capability', () => {
+    const build = ['private-release-build'];
+    for (const role of ['control', 'worker']) {
+      expect(argvOf(role, [], SET, build).at(-1), role).to.equal('private-release builder-setup');
+      expect(argvOf(role).join('\n'), role).to.not.include('builder-setup');
     }
+    for (const role of ['hub', 'workstation'])
+      expect(argvOf(role, [], SET, build).join('\n'), role).to.not.include('builder-setup');
   });
 
-  it('neutralizes advisory steps in place and chains the rest', () => {
+  it('refuses a branch channel that a repository of the pair lacks before any node', () => {
     process.env.GITHUB_USERNAME = 'someone';
-    const script = UnderpostWireguard.API.syncScript();
-    for (const step of UnderpostWireguard.API.syncCommands())
-      expect(script, step.command).to.include(step.halt ? `' && ${step.command}` : `' && { ${step.command} || true; }`);
+    branchHeadOf.resolve = (repo) => (repo.endsWith('/engine-private') ? '' : 'a'.repeat(40));
+    expect(() => UnderpostWireguard.API.deploymentSet({ branch: 'release/x' })).to.throw(
+      'someone/engine-private has no branch release/x: publish it first',
+    );
+    for (const branch of ['a..b', '-x', 'a b'])
+      expect(() => UnderpostWireguard.API.deploymentSet({ branch }), branch).to.throw();
   });
 });
 
@@ -1826,7 +1709,10 @@ describe('port-scoped ingress blocking', () => {
   it('creates the chain its rules live in before touching it', () => {
     // `inet filter` exists on a firewalld host with no `input` chain, so every
     // ingress command fails on a table that looks present.
-    const source = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/server/network/firewall.js', import.meta.url), 'utf8');
+    const source = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/server/network/firewall.js', import.meta.url),
+      'utf8',
+    );
     for (const method of ['blockAllIngress', 'unblockAllIngress', 'blockIngressPort', 'unblockIngressPort']) {
       const body = source.slice(source.indexOf(`static ${method}(`));
       expect(body.slice(0, body.indexOf('\n  }')), method).to.include('Firewall.ensureIngressChain()');

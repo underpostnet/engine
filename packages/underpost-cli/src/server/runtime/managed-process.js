@@ -39,6 +39,10 @@ const SAMPLE_EVENT_INTERVAL_MS = 15000;
 /** Time between two samples of a workload that runs without a budget. */
 const DIAGNOSE_INTERVAL_MS = 250;
 
+/** The line V8 prints when it uses up its heap, and the output a chunk keeps to find it across two chunks. */
+const HEAP_EXHAUSTED = /JavaScript heap out of memory/;
+const HEAP_EXHAUSTED_TAIL = 64;
+
 /** Signals an operator stops a run with; a supervisor forwards them to its workload. */
 export const INTERRUPT_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 
@@ -54,14 +58,16 @@ export const WARNING_EVENTS = new Set([
 ]);
 
 /**
- * Why a workload ended. `memory-limit`: the kernel or the runner stopped it at its memory limit.
+ * Why a workload ended. `memory-limit`: the kernel or the runner stopped it at its memory limit, or V8 used up its
+ * heap: a launcher that forks the workload can turn that crash into exit 0.
  * `host-pressure`: the runner stopped it because the host fell below its reserve.
- * @param {{exitCode: number|null, timedOut: boolean, cancelled: string, stoppedFor: string, oomKilled: boolean}} outcome
+ * @param {{exitCode: number|null, timedOut: boolean, cancelled: string, stoppedFor: string, oomKilled: boolean,
+ *   heapExhausted?: boolean}} outcome
  * @returns {'completed'|'failed'|'timeout'|'cancelled'|'memory-limit'|'host-pressure'}
  * @memberof ManagedProcess
  */
-export const terminationReason = ({ exitCode, timedOut, cancelled, stoppedFor, oomKilled }) => {
-  if (oomKilled) return 'memory-limit';
+export const terminationReason = ({ exitCode, timedOut, cancelled, stoppedFor, oomKilled, heapExhausted }) => {
+  if (oomKilled || heapExhausted) return 'memory-limit';
   if (stoppedFor) return stoppedFor;
   if (timedOut) return 'timeout';
   if (cancelled) return 'cancelled';
@@ -171,10 +177,12 @@ export const runMetricsFactory = ({ outcome, budget }) => {
  * @param {{wrap: Function, attach: Function, usage: Function}|null} [params.boundary] - Kernel boundary of the budget.
  * @param {() => number} [params.availableMemory] - Memory the host has available, in bytes.
  * @param {{stop?: Function}} [params.control] - Receives `stop` while the workload runs.
- * @param {string} [params.logPath] - File that keeps the output, which still reaches the console.
+ * @param {string} [params.logPath] - File that keeps the output, which still reaches the console. Only a logged
+ *   workload reports `heapExhausted`.
  * @param {(event: string, fields: object) => void} [params.onEvent] - Lifecycle events.
  * @returns {Promise<{exitCode: number|null, signal: string|null, timedOut: boolean, cancelled: string,
- *   overBudget: string, stoppedFor: string, oomKilled: boolean, durationMs: number, limits: object|null,
+ *   overBudget: string, stoppedFor: string, oomKilled: boolean, heapExhausted: boolean, durationMs: number,
+ *   limits: object|null,
  *   diagnostics?: {peakBytes: number, peakSource: string, peakRssBytes: number, cpuMs: number, cpuSource: string}}>}
  *   `diagnostics` is null when nothing measured the workload, such as one that ended before the first sample.
  * @memberof ManagedProcess
@@ -211,15 +219,21 @@ export const runManagedProcess = ({
       } catch {}
     const log = logPath ? fs.createWriteStream(logPath) : null;
     const closed = log ? new Promise((done) => child.once('close', done)) : null;
+    let heapExhausted = false;
     if (log)
       for (const [stream, sink] of [
         [child.stdout, process.stdout],
         [child.stderr, process.stderr],
-      ])
+      ]) {
+        let tail = '';
         stream.on('data', (chunk) => {
           sink.write(chunk);
           log.write(chunk);
+          const text = tail + chunk;
+          heapExhausted ||= HEAP_EXHAUSTED.test(text);
+          tail = text.slice(-HEAP_EXHAUSTED_TAIL);
         });
+      }
     let timedOut = false;
     let cancelled = '';
     let overBudget = '';
@@ -347,6 +361,7 @@ export const runManagedProcess = ({
         overBudget,
         stoppedFor,
         oomKilled: kernel?.oomKills > 0 || systemdResult === 'oom-kill',
+        heapExhausted,
         durationMs: elapsedMs(),
         limits,
         ...(diagnose ? { diagnostics } : {}),
@@ -373,3 +388,45 @@ export const runManagedProcess = ({
     });
     child.once('exit', finish);
   });
+
+/**
+ * Runs one workload in the foreground inside the budget of a profile: the operator sees its output, its log keeps it,
+ * and a signal stops its whole process group.
+ * @param {object} params - Also `command`, `cwd`, `env`, `timeoutMs` and `logPath` of {@link runManagedProcess}.
+ * @param {string} params.name - Names the task in its messages and its scope unit.
+ * @param {string} params.profile - Profile name.
+ * @param {(budget: object) => string[]} params.args - The arguments for the budget the task gets.
+ * @param {number} [params.requiredBytes] - The least memory the task needs.
+ * @returns {Promise<object>} The outcome of {@link runManagedProcess}.
+ * @throws {Error} When the host cannot take the task now, or when the task does not complete.
+ * @memberof ManagedProcess
+ */
+export const runForegroundTask = async ({ name, profile, args, requiredBytes = 0, ...workload }) => {
+  const stop = (message) => Object.assign(new Error(`[${name}] ${message}`), { expected: true });
+  const task = taskAdmissionFactory({ profile, unit: `underpost-${name}-${process.pid}`, requiredBytes });
+  if (!task.admitted || task.isolationRefusal)
+    throw stop(
+      `the host cannot take this task now: ${task.isolationRefusal || task.reason}. ` +
+        'The `tmp` command shows what fills the temporary directories',
+    );
+  const control = {};
+  const onSignal = (signal) => control.stop?.(signal);
+  for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal);
+  try {
+    const outcome = await runManagedProcess({
+      ...workload,
+      args: args(task.budget),
+      budget: task.budget,
+      boundary: task.boundary,
+      control,
+    });
+    const reason = terminationReason(outcome);
+    if (reason === 'completed') return outcome;
+    throw stop(
+      `${reason}: ${outcome.overBudget || `exit ${outcome.exitCode ?? outcome.signal}`}` +
+        (workload.logPath ? `; the log is ${workload.logPath}` : ''),
+    );
+  } finally {
+    for (const signal of INTERRUPT_SIGNALS) process.off(signal, onSignal);
+  }
+};

@@ -90,7 +90,7 @@ describe('the Release Job', () => {
       releaseJobManifestFactory({
         name: 'dd-x-release-v1-abc',
         image: 'engine:1',
-        command: 'echo build',
+        argv: ['bin/x', 'build', 'v1-abc'],
         secretName: 'dd-x-production-data-release',
         variables: { NODE_ENV: 'production' },
         deployId: 'dd-x',
@@ -101,13 +101,13 @@ describe('the Release Job', () => {
       }),
     );
 
-  it('runs one command once, with one Secret, and reads the release store read only', () => {
+  it('runs one product command once, with one Secret, as its workload, and reads the release store read only', () => {
     const job = manifest();
     expect(job.kind).toBe('Job');
     expect(job.spec.backoffLimit).toBe(0);
     const pod = job.spec.template.spec;
     expect(pod.restartPolicy).toBe('Never');
-    expect(pod.serviceAccountName).toBe('underpost-release');
+    expect(pod.serviceAccountName).toBe('dd-x-release');
     expect(pod.automountServiceAccountToken).toBe(false);
     expect(pod.affinity).toEqual(podSchedulingFactory({ hostnames: ['node-1'] }).affinity);
     expect(pod.initContainers).toBeUndefined();
@@ -117,14 +117,27 @@ describe('the Release Job', () => {
       { name: 'NODE_ENV', value: 'production' },
       { name: 'UNDERPOST_RELEASE_STORE', value: '/store' },
     ]);
-    expect(container.command).toEqual(['/bin/sh', '-c', 'echo build']);
-    expect(container.volumeMounts).toEqual([{ name: 'release-store', mountPath: '/store', readOnly: true }]);
+    expect(container.command).toEqual([
+      '/bin/sh',
+      '-c',
+      'rm -f .env && exec node "$@"',
+      'release-job',
+      'bin/x',
+      'build',
+      'v1-abc',
+    ]);
+    expect(container.volumeMounts[0]).toEqual({ name: 'release-store', mountPath: '/store', readOnly: true });
+    expect(container.volumeMounts.every(({ readOnly }) => readOnly)).toBe(true);
     expect(pod.volumes[0].hostPath).toEqual({ path: '/store', type: 'Directory' });
   });
 
-  it('carries any command line whole, and refuses a Job without its Secret', () => {
-    const command = `cd /x && rm -f .env && echo "a, b" && test "$(id -u)" = '0'`;
-    expect(manifest({ command }).spec.template.spec.containers[0].command[2]).toBe(command);
+  it('gives its command to node as arguments that no shell parses, and refuses a Job without a command or Secret', () => {
+    const argv = ['bin/x', 'build', '"$(id -u)";', 'a b'];
+    const [, , script, name, ...rest] = manifest({ argv, stage: true }).spec.template.spec.containers[0].command;
+    expect(script).toMatch(/&& rm -f \.env && exec node "\$@"$/);
+    expect(script).not.toContain('build');
+    expect([name, ...rest]).toEqual(['release-job', ...argv]);
+    expect(() => manifest({ argv: [] })).toThrow(/needs argv/);
     expect(() => manifest({ secretName: '' })).toThrow(/needs secretName/);
   });
 

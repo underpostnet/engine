@@ -1,0 +1,31 @@
+{
+  "type": "chroot-container",
+  "architecture": "arm64",
+  "os": {
+    "distribution": "rocky",
+    "version": 9,
+    "release": "9.9",
+    "repositories": {
+      "baseos": "https://dl.rockylinux.org/pub/rocky/9.9/BaseOS/aarch64/os/",
+      "appstream": "https://dl.rockylinux.org/pub/rocky/9.9/AppStream/aarch64/os/"
+    },
+    "gpgKey": {
+      "url": "https://dl.rockylinux.org/pub/rocky/RPM-GPG-KEY-Rocky-9",
+      "fingerprint": "21CB256AE16FC54C6E652949702D426D350D275D"
+    }
+  },
+  "rootfs": {
+    "image": "quay.io/rockylinux/rockylinux:9.9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4",
+    "tftpPrefix": "rpi4mb",
+    "menuentry": "UNDERPOST.NET Rocky Linux 9 NFS root (ARM64)",
+    "interface": "eth0",
+    "firmware": {
+      "url": "https://github.com/pftf/RPi4/releases/download/v1.41/RPi4_UEFI_Firmware_v1.41.zip",
+      "sha256": "d2a97e36665920dbb5a6aea200e48fc59b1e26cf94a478db7f57833118c2b64a"
+    }
+  },
+  "system": {
+    "timezone": "UTC",
+    "keyboard": "us"
+  }
+}

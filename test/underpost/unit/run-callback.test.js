@@ -8,6 +8,9 @@ import Underpost from '../../../packages/underpost-cli/src/index.js';
 import UnderpostRun from '../../../packages/underpost-cli/src/cli/run.js';
 import { RUNNER_INPUTS } from '../../../packages/underpost-cli/src/server/rollout/runner-input.js';
 import { shellHarness } from '../../support/shell-harness.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 /** The commander command the callback reads: its raw arguments and the source of each option. */
 const commandOf = (given) => ({
@@ -218,6 +221,25 @@ describe('the contract of each runner', () => {
       expect(await refusalOf(runner, '', {})).toBe(`${runner}: ${RUNNER_INPUTS[runner].usage}`);
     },
   );
+
+  it('deploy-state refuses a pod count and a deployment that the configuration does not hold', async () => {
+    const cwd = process.cwd();
+    const checkout = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-run-contract-'));
+    try {
+      process.chdir(checkout);
+      fs.outputJsonSync('./engine-private/conf/dd-shop/conf.server.json', {});
+      const target = { deployId: 'dd-shop', env: 'development', json: true };
+      expect(await refusalOf('deploy-state', '', { ...target, replicas: '2' })).toContain(
+        'deploy-state takes no --replicas',
+      );
+      expect(await refusalOf('deploy-state', '', { ...target, deployId: 'dd-absent' })).toContain(
+        'dd-absent is not a deployment of this configuration',
+      );
+    } finally {
+      process.chdir(cwd);
+      fs.removeSync(checkout);
+    }
+  });
 
   it.each([
     ['sync', { deployId: 'dd-core', env: 'production', replicas: 'two' }, '--replicas'],

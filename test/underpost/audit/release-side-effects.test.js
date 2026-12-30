@@ -43,6 +43,23 @@ describe('release side effects', () => {
     ).to.deep.equal([]);
   });
 
+  it.skipIf(!tracked.includes('bin/cyberia.js'))(
+    'reads and writes the private product repositories with the source write credential only',
+    () => {
+      const cli = read('bin/cyberia.js');
+      const publish = cli.slice(
+        cli.indexOf("command('publish [names...]')"),
+        cli.indexOf("command('clean [names...]')"),
+      );
+      expect(publish).to.include("channel === 'private' ? credentialFileToken('source-write') : undefined");
+      const calls = publish.match(/(?:'ls-remote'|fetchRepository\(|publishCheckout\().*/g);
+      expect(calls).to.have.length(3);
+      for (const call of calls) expect(call).to.match(/\btoken }/);
+      // A refused read is an error, never an empty repository.
+      expect(publish).to.not.include('allowFailure');
+    },
+  );
+
   it('selects a channel with --channel only', () => {
     const sources = tracked.filter((file) => /\.(js|mjs|sh|md|ya?ml)$/.test(file) && !/^test\//.test(file));
     expect(
@@ -119,15 +136,18 @@ describe('release side effects', () => {
     expect(publisher).to.not.match(/--force|--mirror|--all\b|--tags\b|--delete|--prune|\+refs\//);
   });
 
-  it('starts the dd-cyberia pods with no clone and no GitHub credential', () => {
-    const rollout = [
-      'deploy/dd-cyberia/sync-deploy.sh',
-      'deploy/cyberia-server/deploy.sh',
-      'deploy/cyberia-client/deploy.sh',
-    ];
-    // The image build reads the host credential as a BuildKit secret; no pod receives it.
-    expect(matches(rollout, /underpost clone|pod_bootstrap_cmd|--cmd\b|(?<!github_token=)GITHUB_TOKEN/)).to.deep.equal(
-      [],
-    );
-  });
+  it.skipIf(!tracked.includes('deploy/dd-cyberia/sync-deploy.sh'))(
+    'starts the dd-cyberia pods with no clone and no GitHub credential',
+    () => {
+      const rollout = [
+        'deploy/dd-cyberia/sync-deploy.sh',
+        'deploy/cyberia-server/deploy.sh',
+        'deploy/cyberia-client/deploy.sh',
+      ];
+      // The image build reads the host credential as a BuildKit secret; no pod receives it.
+      expect(
+        matches(rollout, /underpost clone|pod_bootstrap_cmd|--cmd\b|(?<!github_token=)GITHUB_TOKEN/),
+      ).to.deep.equal([]);
+    },
+  );
 });

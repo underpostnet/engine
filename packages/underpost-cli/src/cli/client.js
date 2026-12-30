@@ -52,6 +52,7 @@ class UnderpostClient {
      * @param {boolean} [options.ssr=false] - If true, rebuilds only the SSR views declared in conf.ssr.json.
      * @param {string} [options.docs='auto'] - TypeDoc site policy: auto, skip, build or watch.
      * @param {boolean} [options.docsOnly=false] - If true, builds the documentation without the client assets.
+     * @param {string} [options.docsProfile='heavy'] - Resource profile of the TypeDoc task: heavy or container.
      * @param {string} [options.buildId] - Names the build in its logs and TypeDoc events.
      * @returns {Promise<boolean>} A promise that resolves when the build is complete.
      * @memberof UnderpostClient
@@ -75,6 +76,7 @@ class UnderpostClient {
         ssr: false,
         docs: 'auto',
         docsOnly: false,
+        docsProfile: 'heavy',
       },
     ) {
       return new Promise(async (resolve, reject) => {
@@ -292,6 +294,7 @@ class UnderpostClient {
                 ssr: options.ssr || false,
                 docs: options.docs,
                 docsOnly: options.docsOnly,
+                docsProfile: options.docsProfile,
                 buildId: options.buildId,
               });
             }

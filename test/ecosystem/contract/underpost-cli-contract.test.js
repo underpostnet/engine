@@ -4,14 +4,15 @@ import os from 'node:os';
 import nodePath from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  runUnderpostCapability,
-  runUnderpostCapabilitySync,
-  underpostExecutable,
-} from '../../../src/projects/cyberia/stack/underpost-cli.js';
 import { alive } from '../../support/process.js';
 
 const ROOT = nodePath.resolve(import.meta.dirname, '../../..');
+// A repository of another product ships no Cyberia adapter.
+const ADAPTER = nodePath.join(ROOT, 'src/projects/cyberia/stack/underpost-cli.js');
+const shipsAdapter = fs.existsSync(ADAPTER);
+const { runUnderpostCapability, runUnderpostCapabilitySync, underpostExecutable } = shipsAdapter
+  ? await import(pathToFileURL(ADAPTER).href)
+  : {};
 
 /** An executable that answers like the CLI: its contract, then the behaviour UNDERPOST_FAKE_MODE names. */
 const FAKE = `
@@ -82,7 +83,7 @@ switch (mode) {
 }
 `;
 
-describe('the Underpost CLI contract as Cyberia calls it', () => {
+describe.skipIf(!shipsAdapter)('the Underpost CLI contract as Cyberia calls it', () => {
   let scratch;
   let count = 0;
   /** A new fake executable: the contract is read once per executable. */
@@ -211,7 +212,7 @@ describe('the Underpost CLI contract as Cyberia calls it', () => {
         ? { UNDERPOST_FAKE_WATCH: pathToFileURL(nodePath.join(ROOT, 'packages/underpost-runtime/src/process.js')).href }
         : {}),
     });
-    const adapter = pathToFileURL(nodePath.join(ROOT, 'src/projects/cyberia/stack/underpost-cli.js')).href;
+    const adapter = pathToFileURL(ADAPTER).href;
     const script = [
       `const adapter = await import(${JSON.stringify(adapter)});`,
       `const options = ${JSON.stringify(options)};`,

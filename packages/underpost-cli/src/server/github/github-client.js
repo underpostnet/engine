@@ -10,8 +10,6 @@
  * @namespace GithubClient
  */
 
-import fs from 'fs-extra';
-import nodePath from 'node:path';
 import { loggerFactory, traceOperation } from '@underpostnet/runtime/logging';
 import { githubCredential, githubSlug, remoteUrlFactory } from '@underpostnet/runtime/git';
 
@@ -145,6 +143,26 @@ const listAll = async (route, { token } = {}) => {
     const { data } = await githubRequest('GET', `${route}${separator}per_page=${PAGE_SIZE}&page=${page}`, { token });
     items.push(...data);
     if (data.length < PAGE_SIZE) return items;
+  }
+};
+
+/**
+ * What GitHub answers for one token: `accepted` is false only for 401. Any other failure throws, so a caller never
+ * takes an unanswered token as revoked.
+ * @param {string} token - Never logged.
+ * @returns {Promise<{accepted: boolean, status: number, login: string}>}
+ * @throws {GithubError}
+ * @memberof GithubClient
+ */
+const tokenState = async (token) => {
+  if (!`${token ?? ''}`.trim()) throw new GithubError('tokenState: no token', { reason: 'invalid' });
+  try {
+    const { status, data } = await githubRequest('GET', '/user', { token });
+    return { accepted: true, status, login: `${data?.login ?? ''}` };
+  } catch (error) {
+    if (error.reason === 'authentication') return { accepted: false, status: 401, login: '' };
+    if (error.reason === 'forbidden') return { accepted: true, status: 403, login: '' };
+    throw error;
   }
 };
 
@@ -501,55 +519,6 @@ const repositoryFile = async ({ repository, path, ref = '', token }) => {
   }
 };
 
-/**
- * Downloads a directory of a repository, recursively, through the contents API.
- * @param {object} params
- * @param {string} params.repository
- * @param {string} params.directory - Path inside the repository.
- * @param {string} params.target - Local directory; it must not exist unless `overwrite`.
- * @param {string} [params.ref] - The default branch otherwise.
- * @param {boolean} [params.overwrite]
- * @param {string} [params.token]
- * @returns {Promise<{files: string[], target: string}>}
- * @memberof GithubClient
- */
-const downloadDirectory = async ({ repository, directory, target, ref = '', overwrite = false, token }) => {
-  const slug = githubRepository(repository);
-  if (!directory || !target) throw new GithubError('a directory and a target are required', { reason: 'invalid' });
-  return trace('download', { repository: slug, directory, path: target, ref }, token, async (record) => {
-    if (fs.existsSync(target) && !overwrite)
-      throw new GithubError(`${target} exists: pass overwrite to replace it`, { reason: 'conflict' });
-    const query = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    const contents = (entry, raw = false) =>
-      githubRequest('GET', `/repos/${slug}/contents/${entry.split('/').map(encodeURIComponent).join('/')}${query}`, {
-        token,
-        raw,
-      });
-    const files = [];
-    const copy = async (entry, destination) => {
-      const { data } = await contents(entry);
-      if (!Array.isArray(data)) throw new GithubError(`${entry} is not a directory of ${slug}`, { reason: 'invalid' });
-      fs.mkdirpSync(destination);
-      for (const item of data) {
-        const local = nodePath.join(destination, item.name);
-        if (item.type === 'dir') await copy(item.path, local);
-        else if (item.type === 'file') {
-          fs.writeFileSync(local, (await contents(item.path, true)).data);
-          files.push(local);
-        } else logger.warn(`Skipping ${item.type} ${item.path}`);
-      }
-    };
-    try {
-      await copy(directory, target);
-    } catch (error) {
-      fs.removeSync(target);
-      throw error;
-    }
-    record.files = files.length;
-    return { files, target };
-  });
-};
-
 export {
   GithubError,
   addLabels,
@@ -557,7 +526,6 @@ export {
   createLinkedBranch,
   createPullRequest,
   dispatchWorkflow,
-  downloadDirectory,
   githubGraphql,
   githubRepository,
   githubRequest,
@@ -567,5 +535,6 @@ export {
   ownerRepositories,
   repositoryFile,
   repositoryMetadata,
+  tokenState,
   updatePullRequestBody,
 };

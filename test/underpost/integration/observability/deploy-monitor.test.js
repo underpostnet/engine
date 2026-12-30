@@ -40,6 +40,9 @@ import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { shellExec } from '../../../../packages/underpost-cli/src/server/runtime/process.js';
 import { containerStateLocation } from '@underpostnet/runtime/state';
 import { startInternalStatusServer, stopInternalStatusServer } from '@underpostnet/runtime/status';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const node = process.execPath;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -93,7 +96,11 @@ exec "$@"
 verb="$1"; kind="$2"
 if [[ "$verb" == "get" && "$kind" == "pods" ]]; then
   printf 'NAME READY STATUS RESTARTS AGE\\n'
-  printf '%s 1/1 Running 0 1m\\n' "$POD_NAME"
+  printf '%s 1/1 %s 0 1m\\n' "$POD_NAME" "\${FAKE_POD_STATUS:-Running}"
+  exit 0
+fi
+if [[ "$verb" == "logs" ]]; then
+  [[ -z "$FAKE_POD_LOG" ]] || printf '%s\\n' "$FAKE_POD_LOG"
   exit 0
 fi
 if [[ "$verb" == "get" && "$kind" == "pod" ]]; then
@@ -109,6 +116,10 @@ if [[ "$verb" == "port-forward" ]]; then
   exit 0
 fi
 if [[ "$verb" == "exec" ]]; then
+  if [[ -n "$FAKE_EXEC_REFUSAL" ]]; then
+    printf '%s\\ncommand terminated with exit code 3\\n' "$FAKE_EXEC_REFUSAL" >&2
+    exit 3
+  fi
   grep -E '^container-status=' "$UNDERPOST_STATE_FILE" 2>/dev/null | tail -n1 | sed -E 's/^container-status=//'
   exit 0
 fi
@@ -195,6 +206,13 @@ try {
     expect(monitorOutput).to.include('no CNI configuration file');
   });
 
+  it('pod failure: the error names the last log lines of the pod', async () => {
+    const code = await spawnMonitor({ FAKE_POD_STATUS: 'Error', FAKE_POD_LOG: 'config: INSTANCE_CODE required' });
+    expect(code).to.equal(1);
+    expect(monitorOutput).to.include(`Pod ${POD_NAME} has error pod status: Error`);
+    expect(monitorOutput).to.include(`The last 20 log lines of ${POD_NAME}:\nconfig: INSTANCE_CODE required`);
+  });
+
   it('sandbox retries under the limit keep the monitor waiting', async () => {
     const code = await spawnMonitor({
       FAKE_SANDBOX_READY: 'False',
@@ -245,6 +263,25 @@ try {
       UNDERPOST_MONITOR_MAX_ITERATIONS: '3',
     });
     expect(code).to.equal(1);
+  });
+
+  it('refused read: the monitor names the reason of the pod and never reads a status from it', async () => {
+    Underpost.state.set('container-status', RUNNING_STATUS);
+    const code = await spawnMonitor({
+      FAKE_EXEC_REFUSAL: '[auth] state is not authorized: state.read',
+      UNDERPOST_MONITOR_MAX_ITERATIONS: '2',
+    });
+    expect(code).to.equal(1);
+    expect(monitorOutput).to.include('transport:[auth] state is not authorized: state.read (exit 3)');
+    expect(monitorOutput).to.not.include('runtime_ready');
+  });
+
+  it('empty read: a pod that recorded no status yet is booting, not failed', async () => {
+    Underpost.state.set('container-status', '');
+    const code = await spawnMonitor({ UNDERPOST_MONITOR_MAX_ITERATIONS: '2' });
+    expect(code).to.equal(1);
+    expect(monitorOutput).to.include('transport:empty_status');
+    expect(monitorOutput).to.include('timeout');
   });
 
   it('timeout: runtime stuck initializing → monitor exits 1', async () => {

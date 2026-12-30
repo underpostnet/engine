@@ -7,6 +7,7 @@ import {
   RELEASE_CONTENT,
   bindingConflicts,
   buildCyberiaMmoInstanceEnv,
+  gameManifestRenders,
   releaseInstanceCode,
   releaseInstanceCodes,
   selectReleaseContent,
@@ -212,7 +213,7 @@ describe('instance env', () => {
   });
 
   it('leaves a runtime it does not know alone', () => {
-    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'nodejs', path: '/x' }, env: { A: '1' } })).toEqual({
+    expect(buildCyberiaMmoInstanceEnv({ instance: { runtime: 'express', path: '/x' }, env: { A: '1' } })).toEqual({
       A: '1',
     });
     expect(buildCyberiaMmoInstanceEnv({})).toEqual({});
@@ -248,4 +249,18 @@ describe('instance env', () => {
       });
     },
   );
+});
+
+describe('the renders of a game checkout', () => {
+  it('names the node of the pods in the production render only', () => {
+    expect(gameManifestRenders({ nodeName: 'worker-1' })).toEqual([
+      ['--kind', '--env', 'development'],
+      ['--kubeadm', '--env', 'production', '--node-name', 'worker-1'],
+    ]);
+  });
+
+  it('refuses a production render with no node: the placement can hold nodes that never run the pods', () => {
+    expect(() => gameManifestRenders()).toThrow(/give --node-name <node>/);
+    expect(gameManifestRenders({ dev: true })).toEqual([['--kind', '--env', 'development']]);
+  });
 });

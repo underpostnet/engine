@@ -1,6 +1,7 @@
 'use strict';
 
 import { expect } from 'chai';
+import { loadAll } from 'js-yaml';
 import fs from 'fs-extra';
 import os from 'node:os';
 import UnderpostCron, {
@@ -18,7 +19,10 @@ import UnderpostSecret from '../../../../packages/underpost-cli/src/cli/secrets.
 import { Dns } from '../../../../packages/underpost-cli/src/server/network/dns.js';
 import { podSchedulingFactory } from '../../../../packages/underpost-cli/src/server/runtime/pod-scheduling.js';
 import { SCOPE_ENTITLEMENTS } from '../../../../packages/underpost-cli/src/server/runtime/config-scope.js';
-import { shellHarness } from '../../../support/shell-harness.js';
+import { privilegedCommand, shellHarness } from '../../../support/shell-harness.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const CRON_ID_PATH = './engine-private/deploy/dd.cron';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
@@ -67,10 +71,9 @@ describe('cron deploy resolution', () => {
     expect(cronDeployIdResolve()).to.equal(null);
   });
 
-  it('prefers an explicit deploy id over the marker, but never the dd meta id', () => {
+  it('prefers an explicit deploy id over the marker', () => {
     fileSystemFixture({ [CRON_ID_PATH]: 'dd-cron' });
     expect(resolveDeployId('dd-core')).to.equal('dd-core');
-    expect(resolveDeployId('dd')).to.equal('dd-cron');
     expect(resolveDeployId('')).to.equal('dd-cron');
   });
 
@@ -84,6 +87,17 @@ describe('cron deploy resolution', () => {
   it('fans a backup job out to the whole route table', () => {
     fileSystemFixture({ [ROUTES_PATH]: 'dd-core,dd-cyberia', [CRON_ID_PATH]: 'dd-cron' });
     expect(Underpost.cron.getRelatedDeployIdList('backup')).to.equal('dd-core,dd-cyberia');
+  });
+
+  it('leaves a deploy that configures no database out of the backup job', () => {
+    const conf = (route) => JSON.stringify({ 'www.example.com': { '/': route } });
+    fileSystemFixture({
+      [ROUTES_PATH]: 'dd-core,dd-static',
+      [CRON_ID_PATH]: 'dd-cron',
+      './engine-private/conf/dd-core/conf.server.json': conf({ db: { provider: 'mongoose', name: 'core' } }),
+      './engine-private/conf/dd-static/conf.server.json': conf({ runtime: 'static' }),
+    });
+    expect(Underpost.cron.getRelatedDeployIdList('backup')).to.equal('dd-core');
   });
 
   it('falls back to the cron deploy id when no route table is checked out', () => {
@@ -100,8 +114,12 @@ describe('cron deploy resolution', () => {
   it('normalizes an explicit job deploy list to the comma separated shape callbacks split on', () => {
     fileSystemFixture({ [CRON_ID_PATH]: 'dd-cron' });
     expect(resolveJobDeployList('dns', ['dd-a', ' dd-b '])).to.equal('dd-a,dd-b');
-    expect(resolveJobDeployList('dns', 'dd')).to.equal('dd-cron');
     expect(resolveJobDeployList('dns', '')).to.equal('dd-cron');
+  });
+
+  it('refuses a deploy list that names no deployment', async () => {
+    fileSystemFixture({ [CRON_ID_PATH]: 'dd-cron', [ROUTES_PATH]: 'dd-core' });
+    await expect(Underpost.cron.callback('dd', 'dns', { dryRun: true })).rejects.toThrow('"dd" is no deploy id');
   });
 
   it('exposes the registered job handlers', () => {
@@ -290,10 +308,48 @@ describe('CronJob manifest', () => {
     // Every mount is a host path an unprivileged `container_t` pod has to be able to use, so the
     // set is asserted exactly rather than loosely: a mount added without a labeling story is a
     // denial the next Enforcing transition discovers, not a review comment.
-    const hostPaths = (yaml) => [...yaml.matchAll(/^\s+path: (\S+)$/gm)].map((match) => match[1]);
+    const hostPaths = (yaml) =>
+      loadAll(yaml)
+        .flatMap((document) => document?.spec?.jobTemplate?.spec?.template?.spec?.volumes ?? [])
+        .filter(({ hostPath }) => hostPath)
+        .map(({ hostPath }) => hostPath.path);
 
-    it('mounts the engine mirror and the metrics textfile directory, and nothing else', () => {
-      expect(hostPaths(render())).to.deep.equal(['/opt/engine', '/var/lib/node_exporter/textfile']);
+    it('mounts the engine mirror, the metrics textfile directory and the workload trust, and nothing else', () => {
+      expect(hostPaths(render())).to.deep.equal([
+        '/opt/engine',
+        '/var/lib/node_exporter/textfile',
+        '/opt/underpost-workload-trust',
+      ]);
+    });
+
+    it('runs as its own ServiceAccount with no API token, and proves it with a projected token for underpost', () => {
+      const [account, cronJob] = loadAll(render());
+      const pod = cronJob.spec.jobTemplate.spec.template.spec;
+      expect(account).to.include({ kind: 'ServiceAccount', automountServiceAccountToken: false });
+      expect(pod.serviceAccountName).to.equal(account.metadata.name);
+      expect(pod.automountServiceAccountToken).to.equal(false);
+      expect(account.metadata.namespace).to.equal(cronJob.metadata.namespace);
+      const projected = pod.volumes.find(({ projected }) => projected).projected.sources[0].serviceAccountToken;
+      expect(projected).to.deep.equal({ audience: 'underpost', expirationSeconds: 600, path: 'token' });
+      const uid = pod.volumes.find(({ downwardAPI }) => downwardAPI).downwardAPI.items;
+      expect(uid).to.deep.equal([{ path: 'uid', fieldRef: { fieldPath: 'metadata.uid' } }]);
+      const workloadMounts = pod.containers[0].volumeMounts.filter(({ name }) =>
+        pod.volumes.some(
+          (volume) =>
+            volume.name === name &&
+            (volume.projected || volume.downwardAPI || volume.hostPath?.path === '/opt/underpost-workload-trust'),
+        ),
+      );
+      // The trust files sit at the auth paths of the engine the pod runs, from the one trust directory.
+      expect(workloadMounts.map(({ mountPath }) => mountPath)).to.deep.equal([
+        '/etc/underpost/workload',
+        '/var/run/secrets/underpost',
+        '/etc/underpost/auth/trust_anchor',
+        '/var/lib/underpost/auth/applied.json',
+        '/home/dd/engine/engine-private/deploy/conf.identity.json',
+        '/home/dd/engine/engine-private/deploy/conf.identity.json.sig',
+      ]);
+      expect(workloadMounts.every(({ readOnly }) => readOnly === true)).to.equal(true);
     });
 
     // `container_t` is denied every read under a home tree, so nothing the pods mount may live in
@@ -504,10 +560,12 @@ describe('cron CLI', () => {
       expect(written.size).to.equal(0);
     });
 
-    it('replaces the published CronJobs and loads the default image before applying', async () => {
+    it('updates the published CronJobs in place, so a running Job continues, and loads the default image first', async () => {
       const pull = vi.spyOn(UnderpostImage.API, 'pullDockerHubImage');
       await generate({ apply: true, kubeadm: true });
-      expect(harness.ran('kubectl delete cronjob dd-cron-dns --namespace=default --ignore-not-found')).to.equal(true);
+      expect(harness.calls.filter((command) => command.includes('kubectl delete cronjob'))).to.deep.equal([
+        'kubectl delete cronjob dd-cron-disabled --namespace=default --ignore-not-found',
+      ]);
       expect(harness.ran('kubectl apply -f ./manifests/cronjobs/dd-cron/dd-cron-dns.yaml')).to.equal(true);
       expect(pull.mock.calls[0][0]).to.include({ dockerhubImage: 'underpost', kubeadm: true });
     });
@@ -518,9 +576,12 @@ describe('cron CLI', () => {
       expect(pull.mock.calls.length).to.equal(0);
     });
 
-    it('copies the engine mirror into the kind worker before applying on a kind cluster', async () => {
+    it('copies the engine mirror and the trust directory into the kind worker before applying on a kind cluster', async () => {
       await generate({ apply: true, kind: true });
       expect(harness.ran('docker cp /opt/engine kind-worker:/opt/engine')).to.equal(true);
+      expect(harness.ran('docker cp /opt/underpost-workload-trust kind-worker:/opt/underpost-workload-trust')).to.equal(
+        true,
+      );
     });
 
     // The pods execute the mirror, so a stale one is the same outage as an unlabeled one. `--delete`
@@ -528,7 +589,8 @@ describe('cron CLI', () => {
     it('refreshes the mirror from the checkout before labeling it', async () => {
       await generate({ apply: true, kubeadm: true });
       const rsync = harness.calls.find((command) => command.includes('rsync'));
-      expect(rsync).to.include('--delete');
+      // `--delete-excluded`: a file an older allowlist copied, such as a key, leaves the mirror.
+      expect(rsync).to.include('--delete --delete-excluded');
       expect(rsync).to.include(`'${process.cwd()}/'`);
       expect(rsync).to.include("'/opt/engine/'");
       expect(harness.calls.indexOf(rsync)).to.be.lessThan(
@@ -558,10 +620,28 @@ describe('cron CLI', () => {
       expect(rsync).to.include("'--include=/engine-private/conf/*/conf.*.json'");
       expect(rsync).to.include("'--include=/engine-private/deploy/dd.cron'");
       expect(rsync).to.include("'--include=/engine-private/deploy/dd.routes'");
+      // A request to an executor pins the SSH host key from the node documents and the topology.
+      expect(rsync).to.include("'--include=/engine-private/deploy/conf.wireguard.json'");
+      expect(rsync).to.include("'--include=/engine-private/deploy/nodes/*.json'");
       expect(rsync).to.not.include('.env');
       // `conf/<id>` also holds per-deploy key pairs, so neither half may be globbed.
       for (const glob of ['/engine-private/**', '/engine-private/conf/**', '/engine-private/deploy/**'])
         expect(rsync, glob).to.not.include(glob);
+    });
+
+    // A pod reads every trust file from one copy, so its policy never differs from the applied state it checks.
+    it('copies the four trust files in one step, and mirrors none of them', async () => {
+      await generate({ apply: true, kubeadm: true });
+      const rsync = harness.calls.find((command) => command.includes('rsync'));
+      expect(rsync).to.not.match(/--include=[^']*conf\.identity/);
+      // The pod mounts the policy pair inside the mirror: a refresh keeps the mount points.
+      expect(rsync).to.include("'--filter=P /engine-private/deploy/conf.identity.json'");
+      expect(rsync).to.include("'--filter=P /engine-private/deploy/conf.identity.json.sig'");
+      const copy = harness.calls
+        .map(privilegedCommand)
+        .find((command) => command.includes("install -d -m 0755 '/opt/underpost-workload-trust'"));
+      for (const file of ['trust_anchor', 'applied.json', 'conf.identity.json', 'conf.identity.json.sig'])
+        expect(copy, file).to.include(`'/opt/underpost-workload-trust/${file}'`);
     });
 
     // The mirror is readable by every `container_t` process on the node, so no key may reach it.
@@ -580,17 +660,26 @@ describe('cron CLI', () => {
       }
     });
 
-    it('mirrors no key material, and mounts the connection key as a Secret instead', async () => {
+    it('mirrors no key material, and mounts the key of its own binding only into a job that sends requests', async () => {
       const { written } = await generate({ apply: true, kubeadm: true });
       const rsync = harness.calls.find((command) => command.includes('rsync'));
-      for (const material of ['id_rsa', 'conf.users.json', 'ipfs-cluster-secret', 'mariadb-password'])
+      for (const material of ['id_rsa', 'ipfs-cluster-secret', 'mariadb-password'])
         expect(rsync, material).to.not.include(material);
 
+      const jobs = [];
       for (const manifest of written.values()) {
-        expect(manifest).to.include('secretName: underpost-ssh-key');
-        expect(manifest).to.include('defaultMode: 0400');
-        expect(manifest).to.include('mountPath: /etc/underpost/secrets/ssh');
+        const job = ['backup', 'vultr', 'dns'].find((name) => new RegExp(`node bin cron \\S+ ${name} `).test(manifest));
+        jobs.push(job);
+        expect(manifest, job).to.include('automountServiceAccountToken: false');
+        if (job === 'dns') {
+          expect(manifest, job).to.not.include('secretName: underpost-cron-');
+          continue;
+        }
+        expect(manifest, job).to.include(`secretName: underpost-cron-${job}-ssh-key`);
+        expect(manifest, job).to.include('defaultMode: 0400');
+        expect(manifest, job).to.include('mountPath: /etc/underpost/secrets/ssh');
       }
+      expect(jobs, 'a job that sends requests and one that does not').to.include.members(['backup', 'dns']);
     });
 
     it('provides the Secrets of the operations: the credentials and the key', async () => {

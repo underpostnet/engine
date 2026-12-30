@@ -6,7 +6,11 @@ import os from 'os';
 import crypto from 'node:crypto';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { classifyCommand, EXECUTION_PROFILES } from '../../../../packages/underpost-cli/src/server/build/execution.js';
-import { resolveDeployList } from '../../../../packages/underpost-cli/src/server/network/router.js';
+import { routedDeployIds } from '../../../../packages/underpost-cli/src/server/network/router.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+import { inRoutedCheckout } from '../../support/routed-checkout.js';
+
+authorizeTestProcess();
 
 const sops = () => Underpost.secret;
 const TEST_PATH = './engine-private/secrets/production/mongodb/credentials.enc.yaml';
@@ -108,7 +112,10 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('cluster initialization wiring', () => {
-    const clusterSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/cluster.js', import.meta.url), 'utf8');
+    const clusterSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/cluster.js', import.meta.url),
+      'utf8',
+    );
 
     for (const [flag, secretName] of [
       ['mariadb', 'mariadb-secret'],
@@ -136,14 +143,20 @@ describe('sops encrypted secret store', () => {
     });
 
     it('pins the sops and age versions in the secrets module', () => {
-      const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+      const secretsSource = fs.readFileSync(
+        new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+        'utf8',
+      );
       expect(secretsSource).to.match(/const SOPS_VERSION = 'v\d+\.\d+\.\d+';/);
       expect(secretsSource).to.match(/const AGE_VERSION = 'v\d+\.\d+\.\d+';/);
     });
   });
 
   describe('decrypt-to-apply pipeline', () => {
-    const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+    const secretsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+      'utf8',
+    );
 
     it('streams decrypted output into kubectl without writing plaintext to disk', () => {
       expect(secretsSource).to.include('sops --decrypt "${manifestPath}" ');
@@ -171,7 +184,10 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('GitHub Actions secret rotation', () => {
-    const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+    const secretsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+      'utf8',
+    );
     const methodBody = (signature) => {
       const start = secretsSource.indexOf(signature);
       expect(start, `${signature} not found`).to.be.greaterThan(-1);
@@ -200,6 +216,7 @@ describe('sops encrypted secret store', () => {
     beforeAll(() => {
       if (fs.existsSync(FIXTURE_CONF_DIR))
         throw new Error(`Refusing to write fixtures into an existing deploy: ${FIXTURE_CONF_DIR}`);
+      fs.outputJsonSync(`${FIXTURE_CONF_DIR}/conf.server.json`, {});
       fs.outputJsonSync(`${FIXTURE_CONF_DIR}/conf.instances.json`, [
         { id: 'fixture-server', metadata: { repository: FIXTURE_INSTANCE_REPOS[0] } },
         { id: 'fixture-client', metadata: { repository: FIXTURE_INSTANCE_REPOS[1] } },
@@ -269,9 +286,8 @@ describe('sops encrypted secret store', () => {
     });
 
     it('targets the private conf repo, both engine sources and the package mirror of a deploy', () => {
-      // Same naming `deploy_id_from_repo` resolves in deploy/lib/host.sh, reached through the
-      // repository domain rather than re-derived here. dd-core declares no instances, so this is
-      // the naming-derived set on its own.
+      // The naming of the repository domain, never re-derived here. dd-core declares no instances, so this is the
+      // naming-derived set on its own.
       expect(sops().actionsSecretTargets({ deployId: 'dd-core', owner: 'acme' })).to.deep.equal([
         'acme/engine-core-config-private',
         'acme/engine-core',
@@ -328,7 +344,7 @@ describe('sops encrypted secret store', () => {
       expect(Underpost.repo.instanceRepos('')).to.deep.equal([]);
     });
 
-    it('resolves the `template` meta id to the template lineage, not through conf-id naming', () => {
+    it('resolves `template` to the template lineage, not through conf-id naming', () => {
       expect(sops().actionsSecretTargets({ deployId: 'template', owner: 'acme' })).to.deep.equal([
         'acme/pwa-microservices-template',
         'acme/pwa-microservices-template-ghpkg',
@@ -374,11 +390,9 @@ describe('sops encrypted secret store', () => {
       ]);
     });
 
-    it('fans `dd` out across the route table, one triple per deploy, deduplicated', () => {
-      // `dd` is the meta id every runner reads as "all of dd.routes"; the rotation must cover the
-      // same fleet the cluster deploys, resolved through the one reader rather than a second parse.
-      const routed = resolveDeployList('dd');
-      const targets = sops().actionsSecretTargets({ deployId: 'dd', owner: 'acme' });
+    it('covers the route table with `all`, one triple per deploy, deduplicated', () => {
+      const routed = routedDeployIds();
+      const targets = sops().actionsSecretTargets({ all: true, owner: 'acme' });
       expect(routed.length, 'no deploy routes to fan out over').to.be.greaterThan(0);
       expect(targets).to.have.lengthOf(new Set(targets).size);
       for (const deployId of routed) {
@@ -389,6 +403,17 @@ describe('sops encrypted secret store', () => {
           `acme/engine-${confId}-private`,
         ]);
       }
+    });
+
+    it('refuses a reference to no deploy, and a deploy beside `all`', () => {
+      inRoutedCheckout(['dd-core'], () =>
+        expect(() => sops().actionsSecretTargets({ deployId: 'dd', owner: 'acme' })).to.throw(
+          '"dd-dd" is no deploy id',
+        ),
+      );
+      expect(() => sops().actionsSecretTargets({ deployId: 'dd-core', all: true, owner: 'acme' })).to.throw(
+        'give no other selector',
+      );
     });
 
     it('accepts an explicit multi-deploy list, in route-table order', () => {
@@ -669,7 +694,10 @@ describe('sops encrypted secret store', () => {
 
   describe('emergency purge', () => {
     it('archives rather than deletes unless forced', () => {
-      const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+      const secretsSource = fs.readFileSync(
+        new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+        'utf8',
+      );
       const start = secretsSource.indexOf('    purge(secret, {');
       expect(start, 'purge() not found').to.be.greaterThan(-1);
       const body = secretsSource.slice(start, secretsSource.indexOf('\n    /**', start));
@@ -691,8 +719,14 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('CLI surface', () => {
-    const cliSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/index.js', import.meta.url), 'utf8');
-    const domainsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/domains.js', import.meta.url), 'utf8');
+    const cliSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/index.js', import.meta.url),
+      'utf8',
+    );
+    const domainsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/domains.js', import.meta.url),
+      'utf8',
+    );
 
     it('registers all three domains from the one shared factory', () => {
       // Symmetry is structural: there is no per-domain option or action registration to drift.
@@ -982,7 +1016,10 @@ describe('sops encrypted secret store', () => {
     });
 
     it('registers the host during init so a pulled store cannot be encrypted to write-only', () => {
-      const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+      const secretsSource = fs.readFileSync(
+        new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+        'utf8',
+      );
       const start = secretsSource.indexOf('    init() {');
       const body = secretsSource.slice(start, secretsSource.indexOf('\n    /**', start));
       expect(body).to.include('ensureCreationRecipient(recipient)');
@@ -990,7 +1027,10 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('secret --setup onboarding reports', () => {
-    const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+    const secretsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+      'utf8',
+    );
     const start = secretsSource.indexOf('    setupStore(');
     const body = secretsSource.slice(start, secretsSource.indexOf('\n    /**', start));
 
@@ -1011,7 +1051,10 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('rotation safeguards', () => {
-    const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+    const secretsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+      'utf8',
+    );
 
     it('refuses to revoke recipients without an explicit confirmation', () => {
       expect(secretsSource).to.include('Refusing to revoke ');
@@ -1037,7 +1080,10 @@ describe('sops encrypted secret store', () => {
   });
 
   describe('encrypt write safety', () => {
-    const secretsSource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url), 'utf8');
+    const secretsSource = fs.readFileSync(
+      new URL('../../../../packages/underpost-cli/src/cli/secrets.js', import.meta.url),
+      'utf8',
+    );
 
     it('stages and moves rather than redirecting straight onto the target', () => {
       const start = secretsSource.indexOf('    encrypt(plaintextPath, outPath');

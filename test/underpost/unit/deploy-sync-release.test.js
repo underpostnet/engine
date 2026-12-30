@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { PLATFORM_RUNTIME_CATALOGS } from '@underpostnet/runtime/catalog';
+import { PLATFORM_RUNTIMES } from '@underpostnet/runtime/catalog';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 import {
   deploymentDescriptors,
@@ -50,8 +50,8 @@ let holdersAtRead;
 
 const platformCatalog = (capabilities) =>
   fs.outputFileSync(
-    PLATFORM_RUNTIME_CATALOGS.nodejs,
-    `export default { runtime: 'nodejs', capabilities: ${JSON.stringify(capabilities)} };\n`,
+    PLATFORM_RUNTIMES.express.catalog,
+    `export default { runtime: 'express', capabilities: ${JSON.stringify(capabilities)} };\n`,
   );
 
 const input = (options = {}) =>
@@ -94,7 +94,8 @@ beforeEach(() => {
     cluster.pods[colour] = 2;
     cluster.endpoints[colour] = 2;
   });
-  vi.spyOn(Underpost.tls, 'reconcile').mockResolvedValue({});
+  vi.spyOn(Underpost.tls, 'reconcile').mockResolvedValue({ unready: [], unchanged: [] });
+  vi.spyOn(Underpost.ingress, 'reconcile').mockResolvedValue({ plan: [], unchanged: [] });
 
   // The deployment use cases keep the real descriptor store and reach no host and no cluster.
   deploymentStore({ image: `localhost/${BUILD.image}`, observed: () => observed });
@@ -220,6 +221,8 @@ describe('a production rollout that names no deployment', () => {
       'candidate-apply',
       'readiness',
       'promotion',
+      'routing',
+      'tls',
       'post-verify',
     ]);
     const { deploymentId } = descriptors()[0];
@@ -326,9 +329,7 @@ describe('a production rollout that names no deployment', () => {
   });
 
   it('closes the deployment as failed-before-promotion when its pods differ from it', async () => {
-    Underpost.deployment.verify.mockImplementation(() => {
-      throw new Error('Pods differ: a pod runs another image');
-    });
+    Underpost.deployment.verify.mockRejectedValue(new Error('Pods differ: a pod runs another image'));
     await expect(syncDeployment(input())).rejects.toThrow('Pods differ');
     expect(descriptors()[0].state).toBe('failed-before-promotion');
     expect(Underpost.deploy.switchTraffic).not.toHaveBeenCalled();
@@ -385,6 +386,25 @@ describe('the first deployment of a production target', () => {
     expect(cluster.traffic).toBe('green');
   });
 
+  it('takes the routing and the TLS of its hosts on each rollout, until a deployment of the routed target is verified', async () => {
+    const skippedOf = async (options) =>
+      (await syncPlan(input(options))).summary.stages.filter(({ skipped }) => skipped).map(({ name }) => name);
+    // An earlier first rollout stopped after its promotion: a colour is routed and no deployment is verified.
+    cluster = { traffic: 'blue', pods: { blue: 2 }, endpoints: { blue: 2 } };
+    expect(await skippedOf()).not.toEqual(expect.arrayContaining(['routing']));
+    await syncDeployment(input());
+    const reconciled = { apply: true, options: expect.objectContaining({ env: ENV, deployId: DEPLOY_ID }) };
+    expect(Underpost.ingress.reconcile).toHaveBeenCalledExactlyOnceWith(reconciled);
+    expect(Underpost.tls.reconcile).toHaveBeenCalledExactlyOnceWith(reconciled);
+    expect(Underpost.ingress.reconcile.mock.invocationCallOrder[0]).toBeLessThan(
+      Underpost.tls.reconcile.mock.invocationCallOrder[0],
+    );
+    expect(await skippedOf()).toEqual(expect.arrayContaining(['routing', 'tls']));
+    // A new cluster routes no colour, whatever the records of the host say.
+    cluster = { traffic: null, pods: {}, endpoints: {} };
+    expect(await skippedOf({ init: true })).not.toEqual(expect.arrayContaining(['tls']));
+  });
+
   it('refuses a target that routes a colour, and one whose objects disagree', async () => {
     cluster = { traffic: 'blue', pods: { blue: 2 }, endpoints: { blue: 2 } };
     await expect(syncPlan(input({ init: true }))).rejects.toThrow(
@@ -418,8 +438,14 @@ describe('the first deployment of a production target', () => {
 });
 
 describe('a rollout of a deployment a caller made', () => {
-  const configured = () => {
-    const { deploymentId } = planDeployment({ deployId: DEPLOY_ID, env: ENV, channel: 'private', replicas: 4 });
+  const configured = (fields = {}) => {
+    const { deploymentId } = planDeployment({
+      deployId: DEPLOY_ID,
+      env: ENV,
+      channel: 'private',
+      replicas: 4,
+      ...fields,
+    });
     move(deploymentId, 'resolved');
     move(deploymentId, 'built');
     const image = { reference: `localhost/${BUILD.image}@${DIGEST}`, digest: DIGEST, nodes: [] };
@@ -441,6 +467,12 @@ describe('a rollout of a deployment a caller made', () => {
     expect(Underpost.deployment.plan).not.toHaveBeenCalled();
     expect(Underpost.deployment.build).not.toHaveBeenCalled();
     expect(descriptors().map(({ state }) => state)).toEqual(['verified']);
+  });
+
+  it('stops at promoted for a deployment of a release group: the group verifies it after its content', async () => {
+    const deploymentId = configured({ group: 'grp-20261207T000000000Z-abcdef' });
+    expect(await syncDeployment(input({ deployment: deploymentId }))).toMatchObject({ result: 'promoted' });
+    expect(descriptors().map(({ state }) => state)).toEqual(['promoted']);
   });
 
   it('runs a deployment from configured only: a verified one is reconciled by deploy', async () => {

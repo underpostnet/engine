@@ -225,6 +225,19 @@ hold any number of records, and a record can be a member of more than one group.
 is its fleet role ([ADR 0008](../../underpost/adr/0008-workstation-and-management-plane-node-roles.md)):
 it never makes it a member of a group.
 
+A node record with `"lifecycle": "commissioning"` stays a member of its group, and no resource is placed on it until
+its commissioning reaches `ready`. The other members take its pods. A group with only such members refuses its
+resources.
+
+Add a record to a group, or take it out, with a preview, then with `--apply`, which backs up `conf.cluster.json`
+first. A command does not take out the last member of a group that the scheduling uses:
+
+```bash
+node bin namespace nodes assign lab-w2 --group workers --env production           # preview
+node bin namespace nodes assign lab-w2 --group workers --env production --apply   # write
+node bin namespace nodes unassign lab-w2 --group workers --env production --apply
+```
+
 Record the Kubernetes node of each record once, after a check against the cluster:
 
 ```bash
@@ -262,8 +275,8 @@ such as IPFS Cluster, binds its volume to the node of its first pod, and takes a
 The hostPath volume of a workload (`conf.volume.json`) holds what its pods write on one node, and its
 PersistentVolume pins the pods to it. Its manifest refuses a group of more than one node before any data
 ships. The deploy writes on this machine itself, and ships to a remote node through the peer of its
-record: the management host of `conf.wireguard.json` and its SSH user in `conf.users.json`. A user other
-than root writes through `sudo`. `--ssh-key-path` replaces only the key of that peer, never its user, and
+record: the management host of `conf.wireguard.json`, and the account binding and linked key the policy gives for
+that node. A user other than root writes through `sudo`. `--ssh-key-path` replaces only the key of that peer, never its user, and
 the deploy logs it. Where the scheduler places the workloads, the volume goes to this host (`kind-worker`
 on kind).
 
@@ -430,7 +443,7 @@ finds an error.
 | `namespace-terminating`    | error    | A placed namespace is being deleted                                |
 | `endpoint-stale`           | error    | See the endpoint states                                            |
 | `endpoint-missing-service` | error    | See the endpoint states                                            |
-| `gateway-stale`            | error    | An owned Gateway stays where its deployment no longer runs         |
+| `gateway-stale`            | error    | A Gateway stays where its deployment no longer runs, or is retired |
 | `gateway-not-programmed`   | error    | The Gateway class does not program a Gateway                       |
 | `listener-conflicted`      | error    | A listener conflicts with a listener of another Gateway            |
 | `listener-unresolved`      | error    | A listener does not resolve its TLS Secret                         |
@@ -461,6 +474,9 @@ one. A deployment no routing object serves is not a placement finding, so `tls-u
 A deploy reports the `gateway-stale`, `routing-stale`, `routing-orphaned` and `routing-unowned` findings
 of its deployment as a warning, with the `node bin ingress reconcile` command that removes them. A stale
 Gateway with the same hosts conflicts with each listener of the new Gateway, and each host answers 404.
+
+Until a deployment of the target is verified, each `run sync` and each release removes that routing: the
+`routing` stage runs the reconcile of the deployment after the promotion, before the `tls` stage.
 
 ## Check the endpoints of a deployment
 
@@ -605,13 +621,16 @@ Then `repair` does these steps:
    the stale Gateway with the owned routes and policies that attach only to it. An owned route that
    also attaches to another Gateway stays, and `repair` detaches it from the stale one. When the stale
    Gateway is already deleted, `repair` removes the owned routes and policies that still name it.
+   The Gateway of a retired deployment is stale too: its labels name a deployment that is not in the
+   route table and runs no workload, and the Gateway of a listed deployment has each of its hosts.
 4. `repair` removes each Certificate of a host whose Ready Certificate replaces it where the host is
    served, with `--cascade=orphan`. Its Secret stays: a private key is data. A Certificate whose
    replacement is not Ready stays too.
 
 `repair` never deletes an object that the deployment does not own. It names each one, with the command
 that removes it: `routing-unowned`, `routing-orphaned` and `routing-dangling`. Run that command when
-nothing else uses the object. A deployment the route table does not list owns nothing `repair` removes.
+nothing else uses the object. A Gateway of a deployment that is not in the route table stays while that
+deployment runs a workload, or while no listed deployment has each of its hosts.
 
 Every kubectl call of a repair uses the context of the environment. After it applies, `repair` reads the
 cluster again and prints what is left: each blocker, each TLS and routing error, and each Certificate

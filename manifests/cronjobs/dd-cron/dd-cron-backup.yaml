@@ -1,3 +1,13 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dd-cron-backup
+  namespace: underpost-operations
+  labels:
+    app: dd-cron-backup
+    managed-by: underpost
+automountServiceAccountToken: false
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -33,7 +43,7 @@ spec:
                       - key: kubernetes.io/hostname
                         operator: In
                         values:
-                          - localhost.localdomain
+                          - lenovo-thinksystem-st45v3
           containers:
             - name: dd-cron-backup
               image: underpost/underpost-engine:v4.5.0
@@ -57,6 +67,28 @@ spec:
                   name: underpost-cron-container-volume
                 - mountPath: /var/lib/node_exporter/textfile
                   name: underpost-node-exporter-textfile
+                - mountPath: /etc/underpost/workload
+                  name: underpost-workload-identity
+                  readOnly: true
+                - mountPath: /var/run/secrets/underpost
+                  name: underpost-workload-token
+                  readOnly: true
+                - mountPath: /etc/underpost/auth/trust_anchor
+                  name: underpost-workload-trust
+                  subPath: trust_anchor
+                  readOnly: true
+                - mountPath: /var/lib/underpost/auth/applied.json
+                  name: underpost-workload-trust
+                  subPath: applied.json
+                  readOnly: true
+                - mountPath: /home/dd/engine/engine-private/deploy/conf.identity.json
+                  name: underpost-workload-trust
+                  subPath: conf.identity.json
+                  readOnly: true
+                - mountPath: /home/dd/engine/engine-private/deploy/conf.identity.json.sig
+                  name: underpost-workload-trust
+                  subPath: conf.identity.json.sig
+                  readOnly: true
                 - mountPath: /etc/underpost/secrets/ssh
                   name: underpost-ssh-key
                   readOnly: true
@@ -76,11 +108,32 @@ spec:
                 path: /var/lib/node_exporter/textfile
                 type: DirectoryOrCreate
               name: underpost-node-exporter-textfile
-            # Optional for the same reason the credential Secret is: a cluster that has onboarded
-            # no key still schedules, and the job that needs one reports its own failure.
+            # The uid of this pod: the authorization binds the workload token to it.
+            - downwardAPI:
+                items:
+                  - path: uid
+                    fieldRef:
+                      fieldPath: metadata.uid
+              name: underpost-workload-identity
+            # The workload identity: a short-lived token of this ServiceAccount for the policy audience.
+            - projected:
+                sources:
+                  - serviceAccountToken:
+                      audience: underpost
+                      expirationSeconds: 600
+                      path: token
+              name: underpost-workload-token
+            - hostPath:
+                path: /opt/underpost-workload-trust
+                type: Directory
+              name: underpost-workload-trust
+            # Optional: a cluster that has onboarded no key still schedules, and the job reports its own failure.
             - secret:
-                secretName: underpost-ssh-key
+                secretName: underpost-cron-backup-ssh-key
                 optional: true
                 defaultMode: 0400
               name: underpost-ssh-key
+          # The jobs reach the host through its executor, never the API server.
+          serviceAccountName: dd-cron-backup
+          automountServiceAccountToken: false
           restartPolicy: OnFailure

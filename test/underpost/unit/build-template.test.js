@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 
 import underpostConfig from '../../../underpost.config.js';
+import { importMetafileFactory } from '../../../packages/underpost-cli/src/server/build/package.js';
 import {
   CONF_MANIFEST_BASENAME,
   confManifestPath,
@@ -100,6 +101,13 @@ describe('template work tree prune', () => {
   });
 });
 
+describe('template restore paths', () => {
+  it('carries the secret scan policy of the engine, which the walk drops with every .git entry', () => {
+    expect(TEMPLATE_RESTORE_PATHS).to.include('./.gitleaks.toml');
+    expect(fs.readFileSync('.gitleaks.toml', 'utf8')).to.include('disabledRules');
+  });
+});
+
 // The filter resolves the base template against the default host and client that only
 // the engine's conf declares; a product build ships its own deploy conf instead.
 const defaultHostConf = underpostConfig.server?.['default.net']?.['/'];
@@ -141,6 +149,17 @@ describeBaseTemplate('template path selection', () => {
     for (const deployId of ['dd-core', 'dd-cyberia'])
       expect(validateTemplatePath(`.//${confManifestPath(deployId).replace('./', '')}`), deployId).to.equal(false);
   });
+
+  it('carries every module the Express runtime imports, so the runtime names no product', async () => {
+    const { inputs } = await importMetafileFactory({
+      root: process.cwd(),
+      entryPoints: ['src/server.js', 'src/runtime/express/**/*.js'],
+    });
+    const restored = TEMPLATE_RESTORE_PATHS.map((entry) => path.posix.normalize(entry));
+    expect(
+      Object.keys(inputs).filter((file) => !validateTemplatePath(`.//${file}`) && !restored.includes(file)),
+    ).to.deep.equal([]);
+  }, 60000);
 
   it('carries every module the server and the CLI import statically', () => {
     // Every repository built on the template boots these two entrypoints.

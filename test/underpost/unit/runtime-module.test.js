@@ -39,7 +39,7 @@ describe('runtime module loader', () => {
         [...registry].map(([id, { owner, module }]) => [id, `${owner} ${nodePath.relative(root, module)}`]),
       ),
     ).to.deep.equal({
-      nodejs: 'platform src/runtime/express/express.js',
+      express: 'platform src/runtime/express/express.js',
       blogd: 'dd-blog src/projects/blog/runtime/blogd.js',
       shopd: 'dd-shop src/projects/shop/runtime/shopd.js',
     });
@@ -51,9 +51,10 @@ describe('runtime module loader', () => {
       path: 'src/projects/shop/runtime/shopd.js',
     });
     expect((await resolveRuntimeModule('shopd', { deployId: 'dd-shop-blue', root })).owner).to.equal('dd-shop');
-    const loaded = await loadRuntimeModule('nodejs', { deployId: 'dd-shop', root });
+    const loaded = await loadRuntimeModule('express', { deployId: 'dd-shop', root });
     expect(loaded.createApp()).to.deep.equal({ disabled: false });
   });
+
 
   it('refuses another product runtime, an unknown or invalid id, and a duplicate id', async () => {
     await expect(resolveRuntimeModule('blogd', { deployId: 'dd-shop', root })).rejects.toThrow(

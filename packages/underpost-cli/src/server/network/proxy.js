@@ -107,7 +107,7 @@ class ProxyService {
       const port = parseInt(confPort) + parseInt(process.env.DEV_PROXY_PORT_OFFSET);
       const proxyPath = '/';
       const proxyHost = 'localhost';
-      const runningData = { host: proxyHost, path: proxyPath, client: null, runtime: 'nodejs', meta: import.meta };
+      const runningData = { host: proxyHost, path: proxyPath, client: null, runtime: 'express', meta: import.meta };
       const app = express();
 
       // Set logger middleware

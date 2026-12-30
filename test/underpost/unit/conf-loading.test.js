@@ -16,6 +16,7 @@ import {
   getConfFilePath,
   ociEnvContentFactory,
 } from '@underpostnet/runtime/config';
+import { PUBLIC_ROUTE_RENDERER_NAMES } from '../../../src/runtime/express/network/public-routes.js';
 
 const restoreEnv = (name, value) => {
   if (value === undefined) delete process.env[name];
@@ -388,11 +389,14 @@ describe('separate client and api development servers', () => {
 
   // The client server mounts no API, so the entry shell is rendered by the client, not the server.
   it('keeps only the public routes the client host can render', async () => {
+    // A product API renders each other route: a base template ships none.
+    const productRoutes = PUBLIC_ROUTE_RENDERER_NAMES.filter((name) => name !== 'entry');
+    const publicRoutes = ['entry', ...productRoutes];
     written.set(
       `${folder}/conf.server.dev.local.json`,
       JSON.stringify({
         'default.net': {
-          '/': { client: 'Default', apis: ['document'], db: { name: 'site' }, publicRoutes: ['entry', 'objectLayer'] },
+          '/': { client: 'Default', apis: ['document'], db: { name: 'site' }, publicRoutes },
         },
       }),
     );
@@ -400,9 +404,9 @@ describe('separate client and api development servers', () => {
     await buildClientStaticConf({ ...base });
 
     const instance = JSON.parse(written.get(`${folder}/conf.server.dev.local-dev-client.json`))['default.net']['/'];
-    expect(instance.publicRoutes).to.deep.equal(['objectLayer']);
+    expect(instance.publicRoutes).to.deep.equal(productRoutes);
     expect(
       JSON.parse(written.get(`${folder}/conf.server.dev.local-dev-api.json`))['default.net']['/'].publicRoutes,
-    ).to.deep.equal(['entry', 'objectLayer']);
+    ).to.deep.equal(publicRoutes);
   });
 });

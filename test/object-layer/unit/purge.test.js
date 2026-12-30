@@ -35,7 +35,7 @@ vi.mock('../../../src/api/ipfs/ipfs.client.js', () => ({
     },
   },
 }));
-vi.mock('../../../src/runtime/express/domain/object-layer-resolver.js', () => ({
+vi.mock('../../../src/api/object-layer/object-layer.resolver.js', () => ({
   resolveRegisteredCids: async (cids) => {
     if (!ledger.answers) throw new Error('Registration safety: ItemLedger did not answer');
     return new Set(cids.filter((cid) => registered.has(cid)));

@@ -7,7 +7,7 @@ const models = {};
 vi.mock('../../../src/db/database-provider.js', () => ({
   DataBaseProviderService: { getModel: (name) => models[name] },
 }));
-vi.mock('../../../src/runtime/express/domain/object-layer-resolver.js', () => ({
+vi.mock('../../../src/api/object-layer/object-layer.resolver.js', () => ({
   resolveRegisteredCids: async () => new Set(),
   publishObjectLayer: async () => null,
 }));

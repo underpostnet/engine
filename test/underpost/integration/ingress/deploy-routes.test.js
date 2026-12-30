@@ -4,6 +4,7 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import {
   DEPLOY_ROUTES_PATH,
+  assertDeployIds,
   buildKindPorts,
   buildPortProxyRouter,
   buildProxyRouter,
@@ -13,7 +14,8 @@ import {
   pathPortAssignmentFactory,
   readDeployRoutes,
   registerDeployRoute,
-  resolveDeployList,
+  routedDeployIds,
+  selectDeployIds,
 } from '../../../../packages/underpost-cli/src/server/network/router.js';
 import { Config } from '../../../../packages/underpost-cli/src/server/runtime/conf.js';
 
@@ -33,7 +35,7 @@ describe('parseDeployRoutes', () => {
   });
 
   it('drops empty entries rather than yielding a deploy id of ""', () => {
-    // A trailing comma used to produce an empty id, which every `dd` fan-out
+    // A trailing comma used to produce an empty id, which every `--all` run
     // then resolved to `./engine-private/conf//conf.server.json`.
     expect(parseDeployRoutes('dd-core,,dd-test,')).to.deep.equal(['dd-core', 'dd-test']);
   });
@@ -53,9 +55,12 @@ describe('parseDeployRoutes', () => {
 // may not carry, so every case here stubs the filesystem rather than writing to
 // the path an engine actually deploys from.
 describe('deploy route table', () => {
-  const stubRouteTable = (contents) => {
+  const stubRouteTable = (contents, { configured = [] } = {}) => {
     const written = { path: '', contents: '' };
-    vi.spyOn(fs, 'existsSync').mockImplementation((filePath) => contents !== null && filePath === DEPLOY_ROUTES_PATH);
+    const files = configured.map((id) => `./engine-private/conf/${id}/conf.server.json`);
+    vi.spyOn(fs, 'existsSync').mockImplementation(
+      (filePath) => files.includes(filePath) || (contents !== null && filePath === DEPLOY_ROUTES_PATH),
+    );
     vi.spyOn(fs, 'readFileSync').mockImplementation(() => contents);
     vi.spyOn(fs, 'outputFileSync').mockImplementation((filePath, value) => {
       written.path = `${filePath}`;
@@ -110,19 +115,37 @@ describe('deploy route table', () => {
     expect(written.path).to.equal('');
   });
 
-  it('fans the dd meta id out to the whole table', () => {
+  it('selects the whole table with --all, and the default deploy when no table is checked out', () => {
     stubRouteTable('dd-core,dd-cyberia');
-    expect(resolveDeployList('dd')).to.deep.equal(['dd-core', 'dd-cyberia']);
-  });
-
-  it('falls back to the default deploy when no table is checked out', () => {
+    expect(selectDeployIds({ all: true })).to.deep.equal(['dd-core', 'dd-cyberia']);
+    vi.restoreAllMocks();
     stubRouteTable(null);
-    expect(resolveDeployList('dd')).to.deep.equal(['dd-default']);
+    expect(routedDeployIds()).to.deep.equal(['dd-default']);
   });
 
-  it('parses any other selector as a literal list', () => {
-    stubRouteTable('dd-core');
-    expect(resolveDeployList('dd-a,dd-b')).to.deep.equal(['dd-a', 'dd-b']);
+  it('selects the named deployments once each, and needs exactly one selector', () => {
+    stubRouteTable('dd-core,dd-cyberia');
+    expect(selectDeployIds({ deployList: 'dd-cyberia, dd-core,dd-cyberia' })).to.deep.equal(['dd-cyberia', 'dd-core']);
+    expect(() => selectDeployIds({ deployList: 'dd-core', all: true })).to.throw('give no other selector');
+    for (const deployList of [undefined, '', ' , '])
+      expect(() => selectDeployIds({ deployList })).to.throw('or give --all for every one of');
+  });
+
+  it('refuses an id that is no deployment, the retired wildcard included', () => {
+    stubRouteTable('dd-core,dd-cyberia');
+    for (const id of ['dd', 'production', 'dd-nope', 'dd-../dd-core', 'DD-CORE'])
+      expect(() => selectDeployIds({ deployList: `dd-core,${id}` }), id).to.throw(
+        `"${id}" is no deploy id: ./engine-private/deploy/dd.routes holds dd-core, dd-cyberia`,
+      );
+  });
+
+  it('takes an id the configuration holds outside the table, and checks only the form without a table', () => {
+    stubRouteTable('dd-core', { configured: ['dd-cron'] });
+    expect(assertDeployIds(['dd-cron'])).to.deep.equal(['dd-cron']);
+    vi.restoreAllMocks();
+    stubRouteTable(null);
+    expect(assertDeployIds(['dd-shop'])).to.deep.equal(['dd-shop']);
+    expect(() => assertDeployIds(['dd'])).to.throw('expected dd-<name>');
   });
 });
 

@@ -11,31 +11,24 @@ engine_api_origin() {
         printf '%s' "$CYBERIA_API_ORIGIN"
         return
     fi
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node --input-type=module -e \"import('./src/projects/cyberia/runtime/game-origins.js').then(({ gameOrigins }) => process.stdout.write(gameOrigins('$DEPLOY_ID', 'production').engine))\""
+    engine_shell "cd $ENGINE_ROOT && node --input-type=module -e \"import('./src/projects/cyberia/runtime/game-origins.js').then(({ gameOrigins }) => process.stdout.write(gameOrigins('$DEPLOY_ID', 'production').engine))\""
 }
 
 # The versioned API path the engine serves, from its one source (`DOMAIN_API_VERSION`).
 engine_api_path() {
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node --input-type=module -e \"import('./packages/underpost-runtime/src/routes.js').then((contract) => process.stdout.write(contract.API_BASE_PATH))\""
+    engine_shell "cd $ENGINE_ROOT && node --input-type=module -e \"import('./packages/underpost-runtime/src/routes.js').then((contract) => process.stdout.write(contract.API_BASE_PATH))\""
 }
 
-# The colour the stable traffic Service routes to: the same selector the engine reads.
-live_colour() {
-    cluster_placement
-    cluster_kubectl get service "${DEPLOY_ID}-${DEPLOY_ENV}-traffic-service" \
-        -n "$UNDERPOST_NAMESPACE_WORKLOADS" -o jsonpath='{.spec.selector.app}' 2>/dev/null \
-        | sed "s/^${DEPLOY_ID}-${DEPLOY_ENV}-//"
-}
-
-# The live colour while it serves: its Service has a ready endpoint. Nothing when no colour serves.
-serving_colour() {
-    cluster_placement
-    local colour
-    colour="$(live_colour)"
-    [ -n "$colour" ] || return 0
-    cluster_kubectl get endpointslice -n "$UNDERPOST_NAMESPACE_WORKLOADS" \
-        -l "kubernetes.io/service-name=${DEPLOY_ID}-${DEPLOY_ENV}-${colour}-service" \
-        -o jsonpath='{.items[*].endpoints[*].conditions.ready}' 2>/dev/null | grep -qw true && echo "$colour"
+# Whether the engine rolls out before its content candidate: no colour serves. The candidate publishes its definitions to
+# the Object Layer authority, which this workload serves.
+#
+# Usage: engine_first <sync|init|recover>
+engine_first() {
+    case "$1" in
+        sync) return 1 ;;
+        init) return 0 ;;
+        *) [ -z "$(serving_colour || true)" ] ;;
+    esac
 }
 
 # The image the live colour runs: an operator's release command runs the version that serves.
@@ -56,26 +49,27 @@ live_image() {
 # data-release Secret of its engine deployment instead.
 apply_release_secret() {
     [ "$DEPLOY_ENV" != production ] || return 0
-    sudo -n -- /bin/bash -lc \
+    engine_shell \
         "cd $ENGINE_ROOT && node bin app apply --env $DEPLOY_ENV --args deploy-id=$DEPLOY_ID,scope=data-release"
 }
 
-# One command line in a Release Job, on the engine this host deploys, in the namespace of the release
-# Jobs. The image's own `.env` is removed, so the data-release Secret is the only source of credentials:
-# that of DEPLOYMENT_ID when it is set, of the newest verified deployment otherwise. JOB_STEP names the step of
-# the release group RELEASE_GROUP the Job is; the group records its intent and result.
+# One command of the product CLI in a Release Job, on the engine this host deploys, in the namespace of the
+# release Jobs. The catalog of the deployment must name the command; the engine gives it to the Job as an argument
+# vector, and no shell parses it. The image's own `.env` is removed, so the data-release Secret is the only source of
+# credentials: that of DEPLOYMENT_ID when it is set, of the newest verified deployment otherwise. JOB_STEP names the
+# step of the release group RELEASE_GROUP the Job is; the group records its intent and result.
 #
-# Usage: [JOB_STEP=<step>] release_job <job-id> <image> <command line>
+# Usage: [JOB_STEP=<step>] release_job <job-id> <image> <product command words...>
 release_job() {
-    local job_id="$1"
-    local image="$2"
-    local command="$3"
-    local group_flags=""
-    [ -z "${RELEASE_GROUP:-}" ] || [ -z "${JOB_STEP:-}" ] || group_flags="--group $RELEASE_GROUP --step $JOB_STEP"
-    sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin source-release job $job_id \
-        --deploy-id $DEPLOY_ID --env $DEPLOY_ENV --scope data-release ${DEPLOYMENT_ID:+--deployment $DEPLOYMENT_ID} \
-        $group_flags --image '$image' --set-env NODE_ENV=$DEPLOY_ENV,OBJECT_LAYER_API_ORIGIN=$OBJECT_LAYER_API_ORIGIN \
-        --cmd 'rm -f .env && $command'"
+    local job_id="$1" image="$2"
+    shift 2
+    local flags=(--deploy-id "$DEPLOY_ID" --env "$DEPLOY_ENV" --scope data-release --image "$image"
+        --domain-origin "object-layer=$OBJECT_LAYER_API_ORIGIN")
+    [ -z "${DEPLOYMENT_ID:-}" ] || flags+=(--deployment "$DEPLOYMENT_ID")
+    [ -z "${RELEASE_GROUP:-}" ] || [ -z "${JOB_STEP:-}" ] || flags+=(--group "$RELEASE_GROUP" --step "$JOB_STEP")
+    # shellcheck disable=SC2016 # the positional parameters belong to the root shell
+    engine_shell 'cd "$1" && shift && node bin source-release job "$@"' release-job "$ENGINE_ROOT" \
+        "$job_id" "${flags[@]}" -- "$@"
 }
 
 # One content release command in a Release Job.
@@ -85,7 +79,7 @@ content_release_job() {
     local job_id="$1"
     local image="$2"
     shift 2
-    release_job "$job_id" "$image" "node bin/cyberia content release $*"
+    release_job "$job_id" "$image" content release "$@"
 }
 
 # The root side of build_locked_content_artifact; `$1` is the cyberia-content checkout.
@@ -160,8 +154,8 @@ EOF
 # Usage: build_locked_content_artifact [engine-root]
 build_locked_content_artifact() {
     local engine_root="${1:-$ENGINE_ROOT}"
-    sudo -n -- /bin/bash -lc "$LOCKED_CONTENT_BUILD" build-locked-content "$engine_root/cyberia-content" &&
-        sudo -n -- /bin/bash -lc "cd $engine_root && node bin/cyberia release verify"
+    engine_shell "$LOCKED_CONTENT_BUILD" build-locked-content "${UNDERPOST_RELEASE_SOURCES:-$engine_root}/cyberia-content" &&
+        engine_shell "cd $engine_root && node bin/cyberia release verify"
 }
 
 # The release id the runtime serves, from the engine API; empty while none is active.
@@ -187,22 +181,6 @@ require_serving_content_release() {
         echo "Run deploy/$DEPLOY_ID/sync-deploy.sh to promote a release this engine reads." >&2
         return 1
     fi
-}
-
-# Polls a URL until it answers 2xx, or the timeout passes.
-wait_for_http() {
-    local url="$1"
-    local timeout="${2:-300}"
-    local waited=0
-    until curl -fsS -o /dev/null --max-time 10 "$url"; do
-        waited=$((waited + 5))
-        if [ "$waited" -ge "$timeout" ]; then
-            echo "Timed out after ${timeout}s waiting for $url" >&2
-            return 1
-        fi
-        sleep 5
-    done
-    echo "$url answered"
 }
 
 # Polls the release API until the runtime reports it serves <id>.
@@ -235,7 +213,7 @@ wait_for_client_bundle() {
     local reference="$1"
     local timeout="${2:-300}"
     local waited=0
-    until sudo -n -- /bin/bash -lc "cd $ENGINE_ROOT && node bin pwa bundle verify --deploy-id $DEPLOY_ID --bundle $reference"; do
+    until engine_shell "cd $ENGINE_ROOT && node bin pwa bundle verify --deploy-id $DEPLOY_ID --bundle $reference"; do
         waited=$((waited + 5))
         if [ "$waited" -ge "$timeout" ]; then
             echo "Timed out after ${timeout}s waiting for client bundle $reference" >&2

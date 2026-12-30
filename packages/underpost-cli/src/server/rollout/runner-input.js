@@ -82,12 +82,10 @@ const RUNNER_INPUTS = Object.freeze({
       deployment: 'deployment',
       sync: 'boolean',
       init: 'boolean',
-      engineWorkflow: 'boolean',
       dryRun: 'boolean',
     },
     refuses: {
       cd: 'ssh-deploy dispatches the CD only: it takes no --cd',
-      test: 'ssh-deploy takes --engine-workflow to dispatch the CD workflow of the engine repository, not --test',
     },
   },
   'deploy-state': {
@@ -264,9 +262,9 @@ const RUNNER_INPUTS = Object.freeze({
     refuses: { dev: NO_DEV },
   },
   pull: {
-    usage: 'pull [<engine-repository>] [--repo-engine-private <repository>] [--dry-run]',
+    usage: 'pull [<engine-repository>] [--repo-engine-private <repository>] [--branch <branch>] [--dry-run]',
     path: 'string',
-    options: { repoEnginePrivate: 'string', dryRun: 'boolean', json: 'boolean' },
+    options: { repoEnginePrivate: 'string', branch: 'string', dryRun: 'boolean', json: 'boolean' },
   },
   cluster: {
     usage:
@@ -292,7 +290,7 @@ const RUNNER_INPUTS = Object.freeze({
     },
   },
   'get-traffic': {
-    usage: 'get-traffic [<hosts>] [--env <environments>] [--deploy-id <ids>] [--json] [--no-probe]',
+    usage: 'get-traffic [<hosts>] --env <environments> [--deploy-id <ids>] [--json] [--no-probe]',
     path: 'list',
     options: {
       env: 'environments',
@@ -502,8 +500,7 @@ const givenOptions = (runner, { path, options } = {}) => {
  * The input of `ssh-deploy`: one deployment target and one operation. A `deploy` names the verified deployment it
  * reconciles.
  * @param {{path?: string, options?: object}} params
- * @returns {Readonly<{deployId: string, deployment: string, operation: string, engineWorkflow: boolean,
- *   dryRun: boolean}>}
+ * @returns {Readonly<{deployId: string, deployment: string, operation: string, dryRun: boolean}>}
  * @memberof RunnerInput
  */
 const sshDeployInputFactory = (params) => {
@@ -518,7 +515,6 @@ const sshDeployInputFactory = (params) => {
     deployId: given.deployId,
     deployment: given.deployment ?? '',
     operation,
-    engineWorkflow: given.engineWorkflow === true,
     dryRun: given.dryRun === true,
   });
 };
@@ -858,9 +854,22 @@ const templateDeployInputFactory = (params) => {
   });
 };
 
+/**
+ * The input of `get-traffic`: it names its environments, as its authorization scope does.
+ * @param {{path?: string, options?: object}} params
+ * @returns {object}
+ * @memberof RunnerInput
+ */
+const trafficInputFactory = (params) => {
+  const given = givenOptions('get-traffic', params);
+  if (!given.env) throw refusal(`get-traffic: ${RUNNER_INPUTS['get-traffic'].usage}`);
+  return given;
+};
+
 /** The factory of each runner whose options depend on each other. */
 const INPUT_FACTORIES = Object.freeze({
   'deploy-state': deployStateInputFactory,
+  'get-traffic': trafficInputFactory,
   sync: syncInputFactory,
   deploy: deployInputFactory,
   promote: promoteInputFactory,

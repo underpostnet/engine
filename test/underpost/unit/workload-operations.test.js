@@ -233,7 +233,7 @@ describe('a deploy', () => {
     vi.spyOn(Underpost.deploy, 'switchTraffic').mockReturnValue(undefined);
     vi.spyOn(Underpost.kubectl, 'get').mockReturnValue([]);
     vi.spyOn(Underpost.monitor, 'monitorReadyRunner').mockResolvedValue({});
-    vi.spyOn(Underpost.deployment, 'verify').mockReturnValue({ ok: true });
+    vi.spyOn(Underpost.deployment, 'verify').mockResolvedValue({ ok: true });
   });
 
   afterEach(() => {
@@ -291,6 +291,7 @@ describe('a deploy', () => {
       'green',
       [],
       'default',
+      { readyGate: 'runtime' },
     );
     expect(Underpost.deployment.verify).toHaveBeenCalledWith(deploymentId, { colour: 'green', dryRun: true });
     expect(Underpost.deploy.switchTraffic).not.toHaveBeenCalled();

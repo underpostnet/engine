@@ -1,9 +1,18 @@
 import { expect } from 'chai';
 import { vi } from 'vitest';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 vi.mock('../../../packages/underpost-cli/src/server/runtime/conf.js', async (importOriginal) => ({
   ...(await importOriginal()),
   getDataDeploy: vi.fn(async () => [{ deployId: 'dd-shop' }]),
+}));
+
+// The command wiring only: the authorization of the route has its own tests.
+vi.mock('../../../packages/underpost-cli/src/cli/auth.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  authorizeProcess: vi.fn(() => ({ decisions: [], actor: null })),
 }));
 
 const { program } = await import('../../../packages/underpost-cli/src/cli/index.js');

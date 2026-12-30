@@ -20,7 +20,11 @@ import {
   resourceProfileFactory,
   workloadEnvFactory,
 } from '../../../packages/underpost-cli/src/server/runtime/resource-governor.js';
-import { cgroupEnforcedLimits, cgroupLimits, cgroupUsage } from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
+import {
+  cgroupEnforcedLimits,
+  cgroupLimits,
+  cgroupUsage,
+} from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -100,6 +104,21 @@ describe('resource governor', () => {
     const exhausted = admissionFactory({ budget, capacity: { availableMemoryBytes: budget.reserveBytes - 1 } });
     expect(exhausted).to.include({ admitted: false });
     expect(exhausted.budget.memoryBytes).to.equal(0);
+  });
+
+  it('gives a task alone in a build container most of the container, and refuses it outside one', () => {
+    const container = { ...host, totalMemoryBytes: 5 * GB, cgroupMemoryBytes: 5 * GB };
+    const budget = resourceBudgetFactory({ profile: 'container', capacity: container, env: {} });
+    const inside = admissionFactory({ budget, capacity: { ...container, availableMemoryBytes: 4 * GB } });
+    expect(inside.admitted).to.equal(true);
+    expect(inside.budget.memoryBytes).to.equal(Math.floor(5 * GB * 0.75));
+    expect(inside.budget.heapBytes).to.equal(Math.floor(inside.budget.memoryBytes * 0.8));
+
+    const outside = admissionFactory({ budget, capacity: { availableMemoryBytes: 4 * GB, cgroupMemoryBytes: null } });
+    expect(outside.admitted).to.equal(false);
+    expect(outside.reason).to.equal(
+      'the container profile runs inside a container with a memory limit, and this process has none',
+    );
   });
 
   it('gives no heap to a profile without a heap share', () => {
@@ -234,6 +253,11 @@ describe('cgroup limits', () => {
     stage('/kubepods/pod', { 'memory.max': `${2 * GB}\n`, 'cpu.max': 'max 100000\n' });
     stage('/kubepods/pod/container', { 'memory.max': 'max\n', 'cpu.max': '150000 100000\n' });
     expect(cgroupLimits('/kubepods/pod/container', root)).to.deep.equal({ memoryBytes: 2 * GB, cpus: 1.5 });
+  });
+
+  it('takes the limits of a container from the root of its cgroup namespace', () => {
+    stage('/', { 'memory.max': `${5 * GB}\n`, 'cpu.max': '200000 100000\n' });
+    expect(cgroupLimits('/', root)).to.deep.equal({ memoryBytes: 5 * GB, cpus: 2 });
   });
 
   it('reports no limit where no cgroup sets one, or where the files are missing', () => {

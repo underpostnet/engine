@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
+import { canonicalJson } from '../runtime/canonical-json.js';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
 import {
   buildDeployPackageJson,
@@ -26,10 +27,11 @@ import {
   repositoryIdentityFactory,
 } from '@underpostnet/runtime/git';
 import { workingTreeChanges } from '../git/git.js';
+import { toolchainOf } from '../build/evidence.js';
 import { acquireHostLock, hostLockName } from '../runtime/host-lock.js';
 import { requireWorkspaceModule } from '../runtime/workspace-contract.js';
 import { redactSensitiveText } from '@underpostnet/runtime/logging';
-import { runCommand, runCommandSync } from '../runtime/process.js';
+import { runCommand } from '../runtime/process.js';
 import { contentDigest, storageRootsFactory, writeStorageFile } from '@underpostnet/runtime/storage';
 import {
   PACKAGE_PROJECTIONS,
@@ -40,6 +42,7 @@ import {
 } from './package-projection.js';
 import { packageChannelFactory } from './package-channel.js';
 import { releaseManifestFactory, releaseManifestProblems } from './release-manifest.js';
+import { secretScannerVersion } from './secret-scanner.js';
 import {
   SOURCE_CHANNELS,
   SOURCE_LOCK_FILE,
@@ -98,14 +101,6 @@ const LIFECYCLE_STAGES = Object.freeze([
 const refusal = (message) => Object.assign(new Error(`[template-deploy] ${message}`), { expected: true });
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
-
-/** JSON with sorted keys: one text for one value. */
-const canonicalJson = (value) =>
-  JSON.stringify(value, (key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
-      : item,
-  );
 
 /**
  * Checks the channel and the environment of a lifecycle operation. A private-channel run applies to validation only;
@@ -317,11 +312,14 @@ const lifecycleLayersFactory = (inputs, { environment }) => {
       stages: stagesOf('images'),
       blocked: inputs.deploys.flatMap((deploy) => [
         ...(deploy.plan.complete ? [] : [`${deploy.deployId}: the dependency plan is not complete`]),
-        ...(!deploy.image?.lock
-          ? [`${deploy.deployId}: no image lockfile (run underpost package ${deploy.deployId} --lock)`]
-          : deploy.image.lockMatchesPlan
-            ? []
-            : [`${deploy.deployId}: the image lockfile does not match the plan (run underpost package --lock)`]),
+        // An image with no npm dependency installs nothing: it has no lockfile.
+        ...(deploy.plan.counts?.direct === 0
+          ? []
+          : !deploy.image?.lock
+            ? [`${deploy.deployId}: no image lockfile (run underpost package ${deploy.deployId} --lock)`]
+            : deploy.image.lockMatchesPlan
+              ? []
+              : [`${deploy.deployId}: the image lockfile does not match the plan (run underpost package --lock)`]),
       ]),
       gated: [
         ...(!channel.images || channel.images === 'localhost'
@@ -641,29 +639,26 @@ const runStageGraph = async ({
   return { state, stages };
 };
 
-/** The versions of the tools a run uses. */
-const toolchainOf = () => ({
-  node: process.version,
-  npm: runCommandSync('npm', ['--version'], { disableLog: true, silentOnError: true }).stdout.trim(),
-});
-
 /**
- * The secret scan of a directory: gitleaks with the `.gitleaks.toml` the directory holds, its report redacted. A run
- * with no scanner fails its checks.
+ * The secret scan of a directory: gitleaks with the `.gitleaks.toml` the directory holds or the one the caller names,
+ * its report redacted. A run with no scanner fails its checks.
  * @param {string} directory
- * @param {{signal?: AbortSignal, report?: string}} [options] - `report`: where the report goes; `checks/gitleaks.json`
- *   of the directory otherwise.
+ * @param {{signal?: AbortSignal, report?: string, config?: string}} [options] - `report`: where the report goes;
+ *   `checks/gitleaks.json` of the directory otherwise.
  * @returns {Promise<{tool: string, config: string, findings: number}>}
  * @memberof Lifecycle
  */
 const gitleaksScan = async (
   directory,
-  { signal, report = nodePath.join(directory, 'checks', 'gitleaks.json') } = {},
+  {
+    signal,
+    report = nodePath.join(directory, 'checks', 'gitleaks.json'),
+    config = nodePath.join(directory, '.gitleaks.toml'),
+  } = {},
 ) => {
   fs.mkdirpSync(nodePath.dirname(report));
-  const version = runCommandSync('gitleaks', ['version'], { disableLog: true, silentOnError: true });
-  if (version.code !== 0) throw new Error('gitleaks is not installed: the run has no secret scan');
-  const config = nodePath.join(directory, '.gitleaks.toml');
+  const version = secretScannerVersion();
+  if (!version) throw new Error('gitleaks is not installed: the run has no secret scan');
   await runCommand(
     'gitleaks',
     [
@@ -681,7 +676,7 @@ const gitleaksScan = async (
   );
   if (!fs.existsSync(report)) throw new Error('gitleaks wrote no report');
   return {
-    tool: `gitleaks ${version.stdout.trim()}`,
+    tool: `gitleaks ${version}`,
     config: fs.existsSync(config) ? `.gitleaks.toml sha256:${sha256(fs.readFileSync(config))}` : 'gitleaks default',
     findings: fs.readJsonSync(report).length,
   };
@@ -841,13 +836,13 @@ const executeStages = async ({ plan, root, buildImages, build, scan, resume, sig
       };
     },
     'image-contexts': async () => {
+      const { routeImageContext } = await import('./route-repositories.js');
       const contexts = {};
       const files = [];
       for (const deploy of plan.deploys) {
         const catalog = await loadDeployCatalog(deploy.deployId);
         const full = await productDependencyPlanFactory({ deployId: deploy.deployId, catalog, root });
-        const context = productImageContextFactory({
-          plan: full,
+        const target = {
           out: nodePath.join(staging, 'images', deploy.deployId, 'context'),
           source: {
             repository: plan.source.canonical.repository,
@@ -855,7 +850,11 @@ const executeStages = async ({ plan, root, buildImages, build, scan, resume, sig
             planId: plan.planId,
           },
           root,
-        });
+        };
+        const context =
+          full.routes === 'image'
+            ? await routeImageContext({ ...target, deployId: deploy.deployId, dockerfile: full.image.dockerfile })
+            : productImageContextFactory({ ...target, plan: full });
         const file = `images/${deploy.deployId}/context/image-manifest.json`;
         files.push(file);
         contexts[deploy.deployId] = { name: full.image.name, files: context.files, lockfile: context.lockfile };
@@ -881,7 +880,8 @@ const executeStages = async ({ plan, root, buildImages, build, scan, resume, sig
       // The npm layer of each image: a CycloneDX SBOM from its lockfile. The OS layer needs the built image.
       const sbom = {};
       const files = [];
-      for (const deployId of Object.keys(stages['image-contexts'].contexts ?? {})) {
+      for (const [deployId, { lockfile }] of Object.entries(stages['image-contexts'].contexts ?? {})) {
+        if (!lockfile) continue;
         const { stdout } = await runCommand(
           'npm',
           ['sbom', '--package-lock-only', '--omit', 'dev', '--sbom-format', 'cyclonedx'],
@@ -1135,7 +1135,6 @@ export {
   applyValidationDeployment,
   assertLifecycleScope,
   assertPlanFresh,
-  canonicalJson,
   checkoutSnapshot,
   collectLifecycleInputs,
   configuredDeployIds,
@@ -1153,6 +1152,5 @@ export {
   runStageGraph,
   runStateOf,
   saveLifecyclePlan,
-  toolchainOf,
   validationDeployGate,
 };

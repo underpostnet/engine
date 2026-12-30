@@ -7,7 +7,6 @@
 import UnderpostBaremetal from './cli/baremetal.js';
 import UnderpostApp from './cli/app.js';
 import UnderpostHost from './cli/host.js';
-import UnderpostCloudInit from './cli/cloud-init.js';
 import UnderpostKickStart from './cli/kickstart.js';
 import UnderpostCluster from './cli/cluster.js';
 import UnderpostDB from './cli/db.js';
@@ -21,6 +20,7 @@ import UnderpostGraphify from './cli/graphify.js';
 import UnderpostIPFS from './cli/ipfs.js';
 import UnderpostImage from './cli/image.js';
 import UnderpostIngress from './cli/ingress.js';
+import UnderpostClusterLifecycle from './cli/lifecycle.js';
 import UnderpostLxd from './cli/lxd.js';
 import UnderpostMonitor from './cli/monitor.js';
 import UnderpostNamespace from './cli/namespace.js';
@@ -39,6 +39,8 @@ import UnderpostTls from './cli/tls.js';
 import UnderpostRelease from './cli/release.js';
 import UnderpostSourceRelease from './cli/source-release.js';
 import UnderpostDeployment from './cli/deployment.js';
+import UnderpostPrivateRelease from './cli/private-release.js';
+import UnderpostAuth from './cli/auth.js';
 import UnderpostSystemProvisionig from './cli/system.js';
 import UnderpostVultr from './cli/vultr.js';
 import UnderpostWireguard from './cli/wireguard.js';
@@ -50,6 +52,7 @@ import UnderpostBackup from './server/storage/backup.js';
 import UnderpostCron from './server/ops/cron.js';
 import UnderpostStartUp from './server/runtime/start.js';
 import { importProvider } from './server/runtime/provider.js';
+import { guardedApi } from './server/auth/use-case-guard.js';
 
 /** The client build module: it loads on the first call. */
 const clientBuildApi = async () =>
@@ -108,7 +111,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get repo() {
-    return UnderpostRepository.API;
+    return guardedApi('repo', UnderpostRepository.API);
   }
   /**
    * GitHub cli API
@@ -117,7 +120,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get github() {
-    return UnderpostGithub.API;
+    return guardedApi('github', UnderpostGithub.API);
   }
   /**
    * Client build cli API. It loads on its first call, so a command that builds no client never loads
@@ -127,7 +130,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get client() {
-    return clientBuildDomain;
+    return guardedApi('client', clientBuildDomain);
   }
   /**
    * Static site cli API. It loads on its first call, as {@link Underpost.client} does.
@@ -146,7 +149,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get cluster() {
-    return UnderpostCluster.API;
+    return guardedApi('cluster', UnderpostCluster.API);
   }
   /**
    * Image cli API
@@ -155,7 +158,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get image() {
-    return UnderpostImage.API;
+    return guardedApi('image', UnderpostImage.API);
   }
   /**
    * Secrets cli API
@@ -164,7 +167,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get host() {
-    return UnderpostHost.API;
+    return guardedApi('host', UnderpostHost.API);
   }
   /**
    * App deployment environment domain cli API
@@ -173,7 +176,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get app() {
-    return UnderpostApp.API;
+    return guardedApi('app', UnderpostApp.API);
   }
   /**
    * Workload secret store domain cli API
@@ -182,7 +185,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get state() {
-    return UnderpostState.API;
+    return guardedApi('state', UnderpostState.API);
   }
   /**
    * Workload secret store domain cli API
@@ -191,7 +194,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get secret() {
-    return UnderpostSecret.API;
+    return guardedApi('secret', UnderpostSecret.API);
   }
   /**
    * Database cli API
@@ -200,7 +203,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get db() {
-    return UnderpostDB.API;
+    return guardedApi('db', UnderpostDB.API);
   }
   /**
    * Kubectl cli API
@@ -218,7 +221,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get deploy() {
-    return UnderpostDeploy.API;
+    return guardedApi('deploy', UnderpostDeploy.API);
   }
   /**
    * Docker Compose pipeline cli API
@@ -227,7 +230,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get dockerCompose() {
-    return UnderpostDockerCompose.API;
+    return guardedApi('dockerCompose', UnderpostDockerCompose.API);
   }
   /**
    * File Storage cli API
@@ -236,7 +239,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get fs() {
-    return UnderpostFileStorage.API;
+    return guardedApi('fs', UnderpostFileStorage.API);
   }
   /**
    * IPFS cli API
@@ -254,7 +257,16 @@ class Underpost {
    * @memberof Underpost
    */
   static get ingress() {
-    return UnderpostIngress.API;
+    return guardedApi('ingress', UnderpostIngress.API);
+  }
+  /**
+   * Cluster lifecycle cli API: the status of a kubeadm cluster and its signed lifecycle plans
+   * @static
+   * @type {UnderpostClusterLifecycle.API}
+   * @memberof Underpost
+   */
+  static get lifecycle() {
+    return guardedApi('lifecycle', UnderpostClusterLifecycle.API);
   }
   /**
    * Machine contract cli API: the versioned capabilities another program runs as a subprocess
@@ -272,7 +284,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get namespace() {
-    return UnderpostNamespace.API;
+    return guardedApi('namespace', UnderpostNamespace.API);
   }
   /**
    * Development Sandbox cli API
@@ -290,7 +302,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get monitor() {
-    return UnderpostMonitor.API;
+    return guardedApi('monitor', UnderpostMonitor.API);
   }
   /**
    * Operational event dispatcher cli API
@@ -299,7 +311,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get event() {
-    return UnderpostEvent.API;
+    return guardedApi('event', UnderpostEvent.API);
   }
   /**
    * SSH cli API
@@ -308,7 +320,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get ssh() {
-    return UnderpostSSH.API;
+    return guardedApi('ssh', UnderpostSSH.API);
   }
   /**
    * LXD cli API
@@ -317,17 +329,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get lxd() {
-    return UnderpostLxd.API;
-  }
-
-  /**
-   * Cloud Init cli API
-   * @static
-   * @type {UnderpostCloudInit.API}
-   * @memberof Underpost
-   */
-  static get cloudInit() {
-    return UnderpostCloudInit.API;
+    return guardedApi('lxd', UnderpostLxd.API);
   }
 
   /**
@@ -347,7 +349,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get run() {
-    return UnderpostRun.API;
+    return guardedApi('run', UnderpostRun.API);
   }
 
   /**
@@ -357,7 +359,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get baremetal() {
-    return UnderpostBaremetal.API;
+    return guardedApi('baremetal', UnderpostBaremetal.API);
   }
 
   /**
@@ -377,7 +379,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get wireguard() {
-    return UnderpostWireguard.API;
+    return guardedApi('wireguard', UnderpostWireguard.API);
   }
 
   /**
@@ -387,7 +389,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get vultr() {
-    return UnderpostVultr.API;
+    return guardedApi('vultr', UnderpostVultr.API);
   }
 
   /**
@@ -407,7 +409,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get ip() {
-    return UnderpostIp.API;
+    return guardedApi('ip', UnderpostIp.API);
   }
 
   /**
@@ -437,7 +439,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get cron() {
-    return UnderpostCron.API;
+    return guardedApi('cron', UnderpostCron.API);
   }
 
   /**
@@ -457,7 +459,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get tls() {
-    return UnderpostTls.API;
+    return guardedApi('tls', UnderpostTls.API);
   }
 
   /**
@@ -477,7 +479,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get sourceRelease() {
-    return UnderpostSourceRelease.API;
+    return guardedApi('sourceRelease', UnderpostSourceRelease.API);
   }
 
   /**
@@ -487,7 +489,27 @@ class Underpost {
    * @memberof Underpost
    */
   static get deployment() {
-    return UnderpostDeployment.API;
+    return guardedApi('deployment', UnderpostDeployment.API);
+  }
+
+  /**
+   * Private production release: signed plan, private sources, offline build, private transfer.
+   * @static
+   * @type {UnderpostPrivateRelease.API}
+   * @memberof Underpost
+   */
+  static get privateRelease() {
+    return guardedApi('privateRelease', UnderpostPrivateRelease.API);
+  }
+
+  /**
+   * Auth: the root-workstation authority, account bindings, roles, sessions and their OpenSSH projection.
+   * @static
+   * @type {UnderpostAuth.API}
+   * @memberof Underpost
+   */
+  static get auth() {
+    return UnderpostAuth.API;
   }
 
   /**
@@ -497,7 +519,7 @@ class Underpost {
    * @memberof Underpost
    */
   static get test() {
-    return UnderpostTest.API;
+    return guardedApi('test', UnderpostTest.API);
   }
 
   /**
@@ -555,7 +577,6 @@ export {
   up,
   Underpost,
   UnderpostBaremetal,
-  UnderpostCloudInit,
   UnderpostCluster,
   UnderpostDB,
   UnderpostDeploy,

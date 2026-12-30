@@ -1011,11 +1011,8 @@ const instancePortFactory = ({ instance, env, container = false }) => {
  */
 const deployHostsFactory = (deployId) => {
   const confServerPath = `./engine-private/conf/${deployId}/conf.server.json`;
-  const confInstancesPath = `./engine-private/conf/${deployId}/conf.instances.json`;
   const serverHosts = fs.existsSync(confServerPath) ? Object.keys(loadConfServerJson(confServerPath)) : [];
-  const instanceHosts = fs.existsSync(confInstancesPath)
-    ? loadConfInstances(deployId).map((instance) => instance.host)
-    : [];
+  const instanceHosts = loadConfInstances(deployId).map((instance) => instance.host);
   return [...new Set([...serverHosts, ...instanceHosts].filter(Boolean))];
 };
 
@@ -1285,16 +1282,15 @@ const deployTrafficEntriesFactory = ({ deployId, env }) => {
         deployment: `${deployId}-${env}`,
       });
   }
-  if (fs.existsSync(`./engine-private/conf/${deployId}/conf.instances.json`))
-    for (const instance of loadConfInstances(deployId))
-      entries.push({
-        kind: 'instance',
-        deployId,
-        id: `${deployId}-${instance.id}`,
-        host: instance.host,
-        path: instance.path || '/',
-        deployment: `${deployId}-${instance.id}-${env}`,
-      });
+  for (const instance of loadConfInstances(deployId))
+    entries.push({
+      kind: 'instance',
+      deployId,
+      id: `${deployId}-${instance.id}`,
+      host: instance.host,
+      path: instance.path || '/',
+      deployment: `${deployId}-${instance.id}-${env}`,
+    });
   return entries;
 };
 
@@ -1945,18 +1941,20 @@ const waitForPort = async ({
  * it. A credential in the projection refuses it ({@link publishProjection}).
  *
  * @method publishWorkloadConfig
- * @param {string} deployId - A concrete deploy id (e.g. `dd-cyberia`), not the `dd` meta id.
+ * @param {string} deployId - A deploy id (e.g. `dd-cyberia`).
  * @param {object} [options]
  * @param {boolean} [options.dryRun] - Stage and scan the projection and report it; push nothing.
  * @param {string} [options.expectHead] - The remote head of the reviewed dry run, or `empty`.
+ * @param {string} [options.branch] - The branch channel; `main` otherwise.
  * @param {string} [options.owner] - The GitHub owner of the configuration repository.
  * @param {Function} [options.metadata] - Reads the live repository metadata.
+ * @param {string} [options.token] - The GitHub credential of the publication; the ambient one otherwise.
  * @returns {Promise<object>} The receipt.
  * @memberof ServerConfBuilder
  */
 const publishWorkloadConfig = async (
   deployId,
-  { dryRun = false, expectHead, owner = process.env.GITHUB_USERNAME, metadata } = {},
+  { dryRun = false, expectHead, branch, owner = process.env.GITHUB_USERNAME, metadata, token } = {},
 ) => {
   const name = Underpost.repo.configRepoFactory(deployId);
   if (name === 'engine-private') throw new Error(`engine-private is not the configuration repository of ${deployId}`);
@@ -1976,9 +1974,11 @@ const publishWorkloadConfig = async (
       }),
     }),
     subject: commitMessageFactory({ type: 'ci', scope: 'engine-core-conf', description: `Update ${deployId} conf` }),
+    branch,
     dryRun,
     expectHead,
     metadata,
+    token,
   });
 };
 
@@ -2229,6 +2229,7 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   templatePackageJson.version = originPackageJson.version;
   templatePackageJson.scripts = originPackageJson.scripts;
   templatePackageJson.overrides = originPackageJson.overrides;
+  templatePackageJson.workspaces = originPackageJson.workspaces;
   templatePackageJson.name = templateName;
   templatePackageJson.description = TEMPLATE_DESCRIPTION;
   templatePackageJson.keywords = TEMPLATE_KEYWORDS;
@@ -2289,15 +2290,25 @@ const updatePrivateTemplateRepo = async () => {
  * @param {object} [options]
  * @param {boolean} [options.dryRun] - Stage and scan the projection and report it; push nothing.
  * @param {string} [options.expectHead] - The remote head of the reviewed dry run, or `empty`.
+ * @param {string} [options.branch] - The branch channel; `main` otherwise.
  * @param {Function} [options.metadata] - Reads the live repository metadata.
  * @param {Function} [options.scan] - The secret scan of a directory; gitleaks otherwise.
  * @param {string} [options.templatePath] - The assembled template.
+ * @param {string} [options.token] - The GitHub credential of the publication; the ambient one otherwise.
  * @returns {Promise<object>} The receipt.
  * @memberof ServerConfBuilder
  */
 const updatePrivateEngineSourceRepo = async (
   deployId,
-  { dryRun = false, expectHead, metadata, scan = gitleaksScan, templatePath = '/home/dd/pwa-microservices-template' } = {},
+  {
+    dryRun = false,
+    expectHead,
+    branch,
+    metadata,
+    scan = gitleaksScan,
+    templatePath = '/home/dd/pwa-microservices-template',
+    token,
+  } = {},
 ) => {
   if (!fs.existsSync(templatePath))
     throw new Error(`updatePrivateEngineSourceRepo: assemble the template first (node bin/build ${deployId})`);
@@ -2324,9 +2335,11 @@ const updatePrivateEngineSourceRepo = async (
       }
     },
     subject: `Update ${Underpost.repo.engineSourceRepoFactory(deployId, 'private')}`,
+    branch,
     dryRun,
     expectHead,
     metadata,
+    token,
   });
 };
 
@@ -2358,8 +2371,7 @@ const clusterInstancesFactory = (deployList = [], instanceList = '') => {
     .filter(Boolean);
   const byDeployId = Object.fromEntries(
     deployList.map((deployId) => {
-      const confPath = `./engine-private/conf/${deployId}/conf.instances.json`;
-      if (requested.length === 0 || !fs.existsSync(confPath)) return [deployId, { ids: [], hosts: [] }];
+      if (requested.length === 0) return [deployId, { ids: [], hosts: [] }];
       const confInstances = loadConfInstances(deployId);
       const matched = requested
         .map((id) => ({ id, instances: selectConfInstances(confInstances, id) }))

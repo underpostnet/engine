@@ -33,7 +33,7 @@ describe('site provisioning', () => {
 
   const shopRoute = {
     client: 'shop',
-    runtime: 'nodejs',
+    runtime: 'express',
     apis: ['user'],
     proxy: [80, 443],
     db: { provider: 'mongoose', name: 'env:DB_NAME_SHOP' },
@@ -43,7 +43,7 @@ describe('site provisioning', () => {
     write('engine-private/deploy/dd.routes', 'dd-shop,dd-blog');
     write('engine-private/conf/dd-shop/conf.server.json', {
       'www.shop.net': { '/': shopRoute, '/admin': { ...shopRoute, replicas: ['/admin'], singleReplica: true } },
-      'shop.net': { '/': { client: null, runtime: 'nodejs', apis: [], redirect: 'https://www.shop.net' } },
+      'shop.net': { '/': { client: null, runtime: 'express', apis: [], redirect: 'https://www.shop.net' } },
     });
     write('engine-private/conf/dd-shop/conf.server.dev.shop.json', { 'www.shop.net': { '/': shopRoute } });
     write('engine-private/conf/dd-shop/conf.client.json', {
@@ -133,7 +133,7 @@ describe('site provisioning', () => {
         'example.com': {
           '/': {
             client: null,
-            runtime: 'nodejs',
+            runtime: 'express',
             apis: [],
             origins: [],
             proxy: [80, 443],
@@ -373,9 +373,9 @@ describe('site provisioning', () => {
 
   describe('add-component', () => {
     it('requires one explicit scope', () => {
-      expect(() => Underpost.site.addComponent('Chart', {})).to.throw('Name exactly one scope');
-      expect(() => Underpost.site.addComponent('Chart', { deployId: 'dd-shop', allDeploys: true })).to.throw(
-        'Name exactly one scope',
+      expect(() => Underpost.site.addComponent('Chart', {})).to.throw('or give --all');
+      expect(() => Underpost.site.addComponent('Chart', { deployId: 'dd-shop', all: true })).to.throw(
+        'give no other selector',
       );
     });
 
@@ -392,8 +392,8 @@ describe('site provisioning', () => {
       expect(readJson('engine-private/conf/dd-blog/conf.client.json').blog.components.core).to.deep.equal(['Css']);
     });
 
-    it('reaches every routed deployment with --all-deploys', () => {
-      Underpost.site.addComponent('Chart', { allDeploys: true, submodule: 'core' });
+    it('reaches every routed deployment with --all', () => {
+      Underpost.site.addComponent('Chart', { all: true, submodule: 'core' });
       expect(readJson('engine-private/conf/dd-blog/conf.client.json').blog.components.core).to.deep.equal([
         'Css',
         'Chart',

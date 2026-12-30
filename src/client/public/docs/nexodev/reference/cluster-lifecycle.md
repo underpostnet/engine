@@ -228,7 +228,6 @@ The table shows the positional paths that earlier versions took, and the command
 | `ssh-deploy engine-core`                      | `ssh-deploy --deploy-id dd-core --deployment <id>`                                              |
 | `ssh-deploy sync-engine-core`                 | `ssh-deploy --deploy-id dd-core --sync`                                                         |
 | `ssh-deploy init-engine-core`                 | `ssh-deploy --deploy-id dd-core --init`                                                         |
-| `ssh-deploy --deploy-id dd-core --test`       | `ssh-deploy --deploy-id dd-core --engine-workflow`                                              |
 | `template-deploy --plan --environment <e>`    | `template-deploy --plan --env <e>`                                                              |
 | `promote dd-core,production,2`                | `promote --deploy-id dd-core --env production --traffic <colour>`                               |
 | `promote dd,production`                       | `promote --all --env production --traffic <colour>`                                             |
@@ -279,11 +278,18 @@ Actual secret values are stored in per-deploy `.env.*` files (`./engine-private/
 
 To add or remove a site, change this file only. No environment key, ownership rule or catalog names a repository.
 
-The image holds the content: a pod clones nothing and reads no configuration. A new commit of a site needs a new
-image. The image serves no hidden file except `.well-known`.
+The build resolves each `ref` to a commit and puts the repositories in the build context. The image holds the content:
+a pod clones nothing and reads no configuration. A new commit of a site needs a new image. The credential that reads
+the engine sources of a build must also read the site repositories. The image serves no hidden file except
+`.well-known`.
 
 Caddy listens on the internal ports of the platform and requests no certificate: TLS ends at the Gateway. The port
-that answers the probes also serves `/metrics`, and no Service publishes it.
+that answers the probes also serves `/metrics`, and no Service publishes it. A
+development or test rollout takes the image by `--image`. Build it from the context that this command writes:
+
+```bash
+node bin package dd-static --plan --image-context /tmp/dd-static
+```
 
 ### OCI runtime overlay
 
@@ -557,7 +563,7 @@ stored plan; it is not the `deploy` operation.
 
 **Command:** `node bin run pull [source-repo]`
 
-Brings a node's engine checkout and its private configuration to the tip of their repositories, at `/home/dd/engine` and `/home/dd/engine/engine-private`. This is the first step every deploy script runs, through `prepare_host` in `deploy/lib/host.sh`.
+Brings a node's engine checkout and its private configuration to the tip of their repositories, at `/home/dd/engine` and `/home/dd/engine/engine-private`. It is for a development node: no deploy script runs it, and a fleet node takes its checkouts only from `underpost wireguard --sync`.
 
 ```bash
 node bin run pull
@@ -580,6 +586,7 @@ Both checkouts are **replaced**, not merged — the same git steps `underpost sy
 | Option                         | Description                                                                                                    |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | `--repo-engine-private <repo>` | Private configuration repository to check out, as `owner/repo` or a clone URL. Overrides the derivation above. |
+| `--branch <branch>`            | The branch both checkouts land on. Both repositories must hold it. The default branch of each otherwise.       |
 
 `--repo-engine-private` is for a conf repository the pairing cannot name — one whose name does not follow `engine-<conf-id>-config-private`, or one that lives under a different owner:
 
@@ -588,29 +595,6 @@ node bin run pull underpostnet/engine-static-private --repo-engine-private under
 ```
 
 `underpost edge --sync` takes the same two flags, `--repo-engine` and `--repo-engine-private`, and resolves the pair identically.
-
-### Selecting the source in a deploy script
-
-`deploy/lib/host.sh` exposes `ENGINE_SRC_REPO` and `ENGINE_SRC_PRIVATE_REPO` for this. Set them before calling `prepare_host`, or pass them as its second and third arguments:
-
-```bash
-ENGINE_SRC_REPO=underpostnet/engine-static-private
-ENGINE_SRC_PRIVATE_REPO=underpostnet/engine-core-config-private
-prepare_host "$ENGINE_ROOT"
-
-# or, per call
-prepare_host "$ENGINE_ROOT" underpostnet/engine-static-private underpostnet/engine-core-config-private
-```
-
-Both are resolved in one order, most specific first:
-
-1. the environment, as above — a deploy script naming the source it prepares for;
-2. the node's own host configuration store, which is where `underpost wireguard --sync` records the pair it moved the node onto;
-3. nothing — `run pull` derives the pair itself, which is the monorepo when no account names another.
-
-Step 2 is what keeps a switch from being undone: a node synced onto a product source prepares itself from that source on its next `prepare_host`, instead of being pulled back to a repository named in a script. `host.sh` names no repository of its own for that reason. The store is read directly rather than through `underpost host get`, because this is the file that resolves the manifest making that CLI runnable.
-
-Both keys are listed in `.env.example`.
 
 ### Shared deploy constants
 
@@ -665,9 +649,11 @@ published before the `deployment_id` input included), or a value that a choice i
 names the repository to publish. An empty input is not sent: the workflow takes its default.
 
 The instance CDs `cyberia-client.cd.yml` and `cyberia-server.cd.yml` are not deployment targets: they declare no
-`deploy_id`, so `ssh-deploy` never dispatches them. Each one runs `deploy/<project>/deploy.sh`, which deploys one
-instance family from its deployment descriptor with `run instance --deployment` and promotes it with
-`run instance-promote --deployment`.
+`deploy_id`, so `ssh-deploy` never dispatches them. Each one sends one signed `deploy-instance` request to the
+executor of the host, with the CD account of its repository. The executor runs `deploy/<project>/deploy.sh` of the
+instance family the request names, which deploys it from its deployment descriptor with `run instance --deployment`
+and promotes it with `run instance-promote --deployment`. The binding of the account names the instance family it may
+deploy (`instanceIds`) and the one executor action it may request.
 
 | Option              | Description                                                                                           |
 | ------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -675,7 +661,6 @@ instance family from its deployment descriptor with `run instance --deployment` 
 | `--deployment <id>` | The verified deployment a `deploy` reconciles; required by `deploy`, refused by the other operations  |
 | `--sync`            | The `sync-and-deploy` operation; not with `--init`                                                    |
 | `--init`            | The `init` operation; not with `--sync`                                                               |
-| `--engine-workflow` | Dispatches the CD workflow of the engine monorepo, not of the workload source repository              |
 | `--dry-run`         | Prints the target, the operation, the repository, the workflow, the ref and the inputs; sends nothing |
 
 ---
@@ -829,8 +814,9 @@ parameters, SELinux, the network, storage and protected paths) needs root:
 
 A Kubernetes API operation needs Kubernetes RBAC, not root. `kubectl` and `helm` always run as the
 invoking user, with its kubeconfig and its context. A command that runs as root keeps that kubeconfig and
-never reads the one of root. After `kubeadm init`, `node bin cluster --chown --kubeadm` merges the context
-of `/etc/kubernetes/admin.conf` into the kubeconfig of the user. Do not copy `super-admin.conf`.
+never reads the one of root. `/etc/kubernetes/admin.conf` stays with root: only root holds a cluster credential.
+`node bin cluster --chown --kubeadm` merges the context into the kubeconfig of root and gives a routine account none.
+A workload uses its own ServiceAccount. Do not copy `admin.conf` or `super-admin.conf` to any account.
 
 Docker runs as root, so a `docker` or `kind` command elevates like any other host change. Do not add a
 user to the `docker` group instead: the group grants root-equivalent access to the host. Rootless and
@@ -865,6 +851,173 @@ The step reads the live binding (address, gateway, DNS) with `nmcli` and writes 
 A transient timer, `underpost-ipv4-revert-<interface>`, restores the previous profile after 5 minutes. The step stops the timer only after verification: the profile and the live binding must match, and name resolution must still work if it worked before. A failed verification reverts at once. If the session dies during the change, the timer reverts it without console access.
 
 A pinned address stops renewing its DHCP lease, so the DHCP server can lease it to another device. Reserve the address for the interface's MAC address on the DHCP server, or remove it from the DHCP range.
+
+### Cluster lifecycle
+
+`underpost cluster lifecycle` changes a kubeadm cluster through one signed plan of typed steps. The root-workstation
+authority runs it. Each step runs as a signed `cluster-lifecycle` request on the executor of its node.
+
+```bash
+node bin cluster lifecycle status                                  # nodes, endpoint and host access; changes nothing
+node bin cluster lifecycle plan --normalize-endpoint               # sign a plan; changes nothing on a node
+node bin cluster lifecycle plan --upgrade-baseline live            # Rocky packages that need no reboot
+node bin cluster lifecycle plan --upgrade-baseline reboot          # each Rocky package, one node at a time
+node bin cluster lifecycle plan --upgrade-calico latest            # or one pinned 3.<minor>.<patch> release
+node bin cluster lifecycle plan --upgrade-kubernetes latest        # or one 1.<minor>.<patch> release
+node bin cluster lifecycle prepare --rename-node <old-name>=<new-name>   # the configuration a rename needs
+node bin cluster lifecycle plan --rename-node <old-name>=<new-name>
+node bin cluster lifecycle apply <plan-id>                         # run the steps, then verify
+node bin cluster lifecycle status <plan-id> --follow               # the steps and the native log of the current one
+node bin cluster lifecycle resume <plan-id>                        # continue a run that stopped
+node bin cluster lifecycle abort <plan-id>                         # end it; return its drained nodes to service
+node bin cluster lifecycle report <plan-id>                        # the steps; signed once the plan is complete
+node bin cluster lifecycle finish <plan-id>                        # retire the old name after a rename
+```
+
+One plan can hold the endpoint, baseline, Calico and Kubernetes stages, in that order. A rename is a plan of its own.
+[Run cluster maintenance](../how-to/run-cluster-maintenance.md) gives the order of the stages and the recovery of each.
+
+The MAAS inventory and the host accounts have their own commands: `node bin baremetal --network-normalize` and
+`node bin auth reconcile`. `status` compares the accounts of each node with the policy and changes none.
+
+The plan reads the node groups of `--env` (production by default) in `conf.cluster.json`. It reads the inventory of
+the control-plane node, then of each other node that is a Kubernetes node of the cluster. A node group member that is
+no Kubernetes node is not in the plan.
+
+A plan holds the cluster fingerprint, the source pair of the last fleet sync, the digest of the configuration it read
+and the revision and digest of the policy. It expires after 24 hours. `apply` refuses a plan when the source pair, the
+configuration, the policy or a node record changed: plan again. The record and the report name the principal that ran
+the plan.
+
+Each step holds the state it changes from and the state it changes to. The node observes the state first:
+
+| State on the node         | What the step does                   | Record              |
+| ------------------------- | ------------------------------------ | ------------------- |
+| the target state          | verifies it, changes nothing         | `completed`         |
+| the recorded source state | backs it up, changes it, verifies it | `completed`         |
+| its own partial change    | continues the change, verifies it    | `completed`         |
+| any other state           | changes nothing                      | `recovery-required` |
+
+A failed command or verification records `failed`. `resume` runs that step again, from the state the node finds, and
+keeps the first backup of the step. A step continues a partial change only when the node recorded that this step began.
+A step in `recovery-required` stops the plan: restore its backup, or bring the object to its recorded state, then
+resume. The backups are in `~/.local/state/underpost/cluster-lifecycle/<plan-id>/backups/` of root on the node of the step.
+
+**Progress.** A long command of a step, such as `dnf`, `kubeadm upgrade` or `kubectl drain`, writes its output to
+`logs/<step>.log` beside the backups, as it runs. The `progress` stage of the `cluster-lifecycle` action reads the last
+20 lines of that file, the time of its last write, and whether the process of the change is alive. It needs only
+`cluster.lifecycle-inventory` and changes nothing. `apply` reads it every 15 seconds, and `status <plan-id>` reads it from a
+second terminal. A failed read is a line of the output and stops no step. The log hides secrets that the CLI knows.
+
+The change runs on the node, so a lost connection does not stop it. The node starts no second change of a step while the
+first one runs.
+
+**Abort.** `abort` runs the uncordon step of each node that the run drained, and marks the record. The plan then takes no
+`resume`. A plan that changed afterwards in its source, policy or configuration can still be aborted until it expires. A
+rename has no uncordon step, so `abort` refuses it after its drain.
+
+**Endpoint stage.** The endpoint is the management address of the control-plane node, from its WireGuard peer, on
+port 6443. The stage changes, in this order:
+
+1. `controlPlaneEndpoint` of `kube-system/kubeadm-config`.
+2. The `server` of `kube-public/cluster-info`, which a joining node reads.
+3. The `server` of `kube-system/kube-proxy`, then a rollout of the kube-proxy DaemonSet.
+4. The `server` of `/etc/kubernetes/kubelet.conf` on each other node, one node at a time, then a kubelet restart.
+
+A ConfigMap change replaces the object at the `resourceVersion` it read, so a concurrent change fails the step. One
+line changes: the step refuses a text whose parsed form changes in another field.
+
+A loopback kubeconfig of a control-plane component stays: it reaches its own API server. The stage does not
+regenerate the cluster CA, issue a certificate, replace a credential, reset kubeadm or change an etcd member.
+
+The plan is not signed when:
+
+- the endpoint is no IPv4 address, or is a WireGuard tunnel address;
+- the API server certificate holds no name for the endpoint, or is not valid;
+- a node does not reach the endpoint with the CA of the cluster;
+- the API server advertises another address, or no interface of a node holds its management address;
+- a kubeconfig of a node reaches an address the stage does not know;
+- the root binding of a node of a step lacks the executor action `cluster-lifecycle` or a grant of
+  `cluster-lifecycle-operator`.
+
+A DHCP management address is a warning. Pin it with `node bin ip --static-ipv4`.
+
+**Baseline stage.** The stage installs Rocky Linux 9 packages at the exact versions of the plan. It never moves a node
+to Rocky Linux 10.
+
+| Mode     | Installs                         | Node                                                                    |
+| -------- | -------------------------------- | ----------------------------------------------------------------------- |
+| `live`   | the upgrades that need no reboot | no drain, no reboot; restarts only services of a fixed list             |
+| `reboot` | every upgrade                    | download, drain, upgrade, reboot, uncordon; workers first, control last |
+
+A package needs a reboot when `dnf needs-restarting` lists it, when the node adds it to that list in
+`/etc/dnf/plugins/needs-restarting.d/`, or when it owns a file of the boot chain. Each other upgrade of its source
+package waits with it. The `live` plan names each deferred package and each security advisory it holds back.
+
+A node reboots only when `sshd -t` passes, the management address and the WireGuard interface are up, CRI-O and the
+kubelet are active, and the default boot entry is the kernel of the plan. The step waits up to 15 minutes for a new
+boot id. It then checks the kernel, the hostname, a WireGuard handshake, CRI-O and the kubelet. The step restarts the host
+itself: no manual reboot follows. `status` shows the running kernel and the boot time of each node.
+
+**Calico stage.** The stage upgrades a Calico that the Tigera operator installed. `latest` is the newest release of the
+table in `lifecycle-calico.js` that is tested with the running Kubernetes. The table pins the SHA-256 of both manifests of
+each release. The stage runs:
+
+1. A backup of the control plane.
+2. A hold of Typha, only for an upgrade from a release before 3.32 to 3.32 or newer. Typha of 3.32 refuses an older
+   `calico-node`, so without the hold each `calico-node` restarts at the same time.
+3. The custom resource definitions, then the operator. The node downloads each manifest and applies it only when its
+   SHA-256 is the pinned one. The step completes when `calico-node` runs the release on each node and each node is Ready.
+4. The release of Typha. Each component of the operator must be available.
+
+The plan is not signed for a downgrade, a release that the table does not pin, a Kubernetes release out of the tested
+range, a Calico with no operator, a component that is not available, or a feature that the target does not have. The
+Installation resource stays as it is. An address pool that contains the address of a node is a warning.
+
+**Kubernetes stage.** `latest` is the newest release that every node can install from `pkgs.k8s.io` and the CRI-O
+repository, and that Calico is tested with: the release of the Calico stage when the plan has one, or the installed one. The path takes one minor release at a time. Each hop runs:
+
+1. A backup of the control plane: an etcd snapshot and `/etc/kubernetes`, each read back with its digest.
+2. `kubeadm upgrade apply` on the control plane.
+3. The drain, kubelet and CRI-O upgrade, and uncordon of the control plane, then of each worker.
+4. A health check: each node Ready at the version, the system DaemonSets and CoreDNS ready.
+
+The stage never downgrades. The plan shows the limit that the Calico release sets. An admission webhook or a CSI driver is
+a warning: check that it supports the target before `apply`.
+
+**Rename stage.** The stage renames the control plane. It keeps the management address, the WireGuard peer, the cluster
+CA and the etcd member. It runs in this order:
+
+1. A backup of the control plane, then the drain of the old node.
+2. The node name in each workload template that names the old node.
+3. The `Retain` policy, then the node name, of each `local` or `hostPath` volume of the old node. The path and the claim
+   stay the same.
+4. The hostname, then the kubelet with a certificate of the existing CA for the new name.
+5. The labels, taints and kubeadm annotations on the new node.
+6. The removal of the old node object, once each moved workload is ready and each claim is Bound.
+
+Two commands change the configuration around the plan. Each one changes only `engine-private`, signs at most one policy
+revision, and changes nothing when it runs again:
+
+| Command   | Policy                                                                             | Node documents and groups                                                        |
+| --------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `prepare` | The new name gets each active binding of the old one, and each scope that names it | A copy of the document under the new name, in commissioning                      |
+| `finish`  | The bindings of the old name are revoked, and no scope names it                    | The groups name the new node, its document is in service, the old one is deleted |
+
+`finish` refuses a plan whose steps or verification are not complete.
+[Run cluster maintenance](../how-to/run-cluster-maintenance.md#rename-the-control-plane) gives the order.
+
+**Drains.** A plan with a drain is not signed when a pod of the node has no controller, keeps `emptyDir` data, or is
+held by a PodDisruptionBudget that allows no eviction. No step forces a drain. An `OUTAGE` interruption names each
+workload that no other node accepts, from its node selector, node affinity, volumes and tolerations. `--delete-emptydir-data` accepts the loss
+of `emptyDir` data only:
+
+- The plan lists each pod and its `emptyDir` volumes as an interruption. Each drain step names the workloads.
+- The node reads its pods again after the cordon. A workload that the plan does not name stops the step before any pod
+  moves.
+- A moved pod starts with empty volumes. A drain of its next node deletes them again.
+- A pod that tolerates each taint, such as the Tigera operator, can come back to the cordoned node after its eviction.
+  The drain is then complete, and the pod starts again with the node.
 
 ### What a development bootstrap sets up
 
@@ -999,10 +1152,10 @@ An instance belongs to a deploy through that deploy's own `conf.instances.json` 
 
 **Environment.** Instance hosts share the deploy's environment rather than getting a parallel one:
 
-| Environment | TLS (`node bin tls reconcile` of the deploy)                 | Hosts                                     |
-| ----------- | ------------------------------------------------------------ | ----------------------------------------- |
+| Environment | TLS (`node bin tls reconcile` of the deploy)                                        | Hosts                                     |
+| ----------- | ----------------------------------------------------------------------------------- | ----------------------------------------- |
 | development | self-signed secret per instance host (same `packages/underpost-cli/scripts/ssl.sh`) | written into the single `/etc/hosts` pass |
-| production  | cert-manager `Certificate` per instance host                 | resolved by real DNS                      |
+| production  | cert-manager `Certificate` per instance host                                        | resolved by real DNS                      |
 
 `/etc/hosts` is rewritten wholesale, so instance hosts are resolved _before_ any deploy runs and written together with the deploy hosts in one pass — the runner never passes `--etc-hosts` down to `run instance`, which would rewrite the file with only its own hosts.
 
@@ -1093,10 +1246,10 @@ node bin image --pull-dockerhub underpost --kind
 
 Two modules at the root of a checkout hold the defaults. The package and the base template carry both. Each has one default export, `config`.
 
-| Module                        | Owner           | Sections                                          | Where its defaults go                                                                                                                                                                                  |
-| ----------------------------- | --------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `underpost.config.js`         | The app runtime | `client`, `ssr`, `server`                         | `engine-private/conf/<deploy-id>/conf.<section>.json` (`node bin new --deploy-id`), and the manifest `underpost.config.<deploy-id>.js`                                                                 |
-| `underpost.cluster.config.js` | The cluster     | `users`, `wireguard`, `event`, `cron`, `profiles` | `engine-private/deploy/conf.users.json`, `conf.wireguard.json`, `conf.event.json`, and the `conf.cron.json` of the deployment `dd.cron` names (`node bin new --cluster`); `profiles` are read in place |
+| Module                        | Owner           | Sections                                 | Where its defaults go                                                                                                                                                               |
+| ----------------------------- | --------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `underpost.config.js`         | The app runtime | `client`, `ssr`, `server`                | `engine-private/conf/<deploy-id>/conf.<section>.json` (`node bin new --deploy-id`), and the manifest `underpost.config.<deploy-id>.js`                                              |
+| `underpost.cluster.config.js` | The cluster     | `wireguard`, `event`, `cron`, `profiles` | `engine-private/deploy/conf.wireguard.json`, `conf.event.json`, and the `conf.cron.json` of the deployment `dd.cron` names (`node bin new --cluster`); `profiles` are read in place |
 
 A deployment folder holds app configuration only. Each command writes a file only when it is missing; after that, change the file in `engine-private`.
 
@@ -1257,10 +1410,10 @@ node bin cron --generate-k8s-cronjobs --apply --cmd "cd /home/dd/engine && node 
 
 ### Available Job Types
 
-| Job ID   | Description        | Deploy ID Source             |
-| -------- | ------------------ | ---------------------------- |
-| `dns`    | DNS record updates | `dd.cron`                    |
-| `backup` | Database backups   | `dd.routes` (all deploy-ids) |
+| Job ID   | Description        | Deploy ID Source                           |
+| -------- | ------------------ | ------------------------------------------ |
+| `dns`    | DNS record updates | `dd.cron`                                  |
+| `backup` | Database backups   | each deploy of `dd.routes` with a database |
 
 ### Conf Cron JSON Format
 
@@ -1393,29 +1546,29 @@ node bin run deploy-job --pod-name my-job --image-name my-app:v1 --volume-host-p
 node bin run deploy-job --pod-name my-job --image-name my-app:v1 --host-aliases "127.0.0.1=foo.local,bar.local;10.1.2.3=baz.remote"
 ```
 
-| Option                              | Description                                                                              |
-| ----------------------------------- | ---------------------------------------------------------------------------------------- |
-| `--pod-name <name>`                 | The Pod name (default: `deploy-job`)                                                     |
-| `--image-name <name>`               | The container image                                                                      |
-| `--args <lines>`                    | Comma-separated script lines the command runs                                            |
-| `--cmd <cmd>`                       | Comma-separated command of the container (default: `/bin/bash -c`)                       |
-| `--namespace <name>`                | Kubernetes namespace override                                                            |
-| `--tty` / `--stdin`                 | Enables a TTY / keeps STDIN open                                                         |
-| `--restart-policy <policy>`         | Restart policy (default: `Never`)                                                        |
-| `--runtime-class-name <name>`       | Runtime class name                                                                       |
-| `--image-pull-policy <policy>`      | Image pull policy (default: `IfNotPresent`)                                              |
-| `--kind-type <kind>`                | Kubernetes kind of the manifest (default: `Pod`)                                         |
-| `--api-version <version>`           | Kubernetes API version of the manifest                                                   |
-| `--labels <labels>`                 | Comma-separated key-value pairs (e.g., `app=my-app,env=prod`)                            |
-| `--claim-name <name>`               | PVC claim name of the volume                                                             |
-| `--volume-host-path <path>`         | Host path of the volume                                                                  |
-| `--volume-mount-path <path>`        | Container mount path                                                                     |
-| `--volume-type <type>`              | hostPath type (`Directory`, `File`, …)                                                   |
-| `--host-network`                    | Uses host networking                                                                     |
-| `--host-aliases <aliases>`          | Pod `/etc/hosts` entries: semicolons separate entries, `=` separates IP from host names  |
-| `--monitor-status <status>`         | The status to wait for (default: `Running`)                                              |
-| `--logs`                            | Follows the logs once the status is reached                                              |
-| `--dry-run`                         | Prints the redacted manifest; changes nothing                                            |
+| Option                         | Description                                                                             |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `--pod-name <name>`            | The Pod name (default: `deploy-job`)                                                    |
+| `--image-name <name>`          | The container image                                                                     |
+| `--args <lines>`               | Comma-separated script lines the command runs                                           |
+| `--cmd <cmd>`                  | Comma-separated command of the container (default: `/bin/bash -c`)                      |
+| `--namespace <name>`           | Kubernetes namespace override                                                           |
+| `--tty` / `--stdin`            | Enables a TTY / keeps STDIN open                                                        |
+| `--restart-policy <policy>`    | Restart policy (default: `Never`)                                                       |
+| `--runtime-class-name <name>`  | Runtime class name                                                                      |
+| `--image-pull-policy <policy>` | Image pull policy (default: `IfNotPresent`)                                             |
+| `--kind-type <kind>`           | Kubernetes kind of the manifest (default: `Pod`)                                        |
+| `--api-version <version>`      | Kubernetes API version of the manifest                                                  |
+| `--labels <labels>`            | Comma-separated key-value pairs (e.g., `app=my-app,env=prod`)                           |
+| `--claim-name <name>`          | PVC claim name of the volume                                                            |
+| `--volume-host-path <path>`    | Host path of the volume                                                                 |
+| `--volume-mount-path <path>`   | Container mount path                                                                    |
+| `--volume-type <type>`         | hostPath type (`Directory`, `File`, …)                                                  |
+| `--host-network`               | Uses host networking                                                                    |
+| `--host-aliases <aliases>`     | Pod `/etc/hosts` entries: semicolons separate entries, `=` separates IP from host names |
+| `--monitor-status <status>`    | The status to wait for (default: `Running`)                                             |
+| `--logs`                       | Follows the logs once the status is reached                                             |
+| `--dry-run`                    | Prints the redacted manifest; changes nothing                                           |
 
 ---
 
@@ -1466,7 +1619,7 @@ node bin event --serve                      # run the Alertmanager webhook recei
 | Grafana 3000           | Cluster — provisioned datasource and dashboards                    |
 | Event dispatcher 39099 | Host — remediation needs the engine checkout and the SSH key store |
 
-Only `nodejs` paths are scraped: they are the ones that serve a `prom-client` registry. Which deploys those come from defaults to the cron deploy in `dd.cron` **plus** every deploy in `dd.routes` — the set `loadCronDeployEnv()` loads — so the cron deploy is not the one unmonitored runtime on the cluster. The Envoy data plane is discovered by pod label rather than named, because Envoy Gateway generates its Deployment name per GatewayClass. The webhook always carries a bearer token, minted on first provisioning into the host configuration store and projected into the cluster as the `alertmanager-webhook` Secret.
+Prometheus discovers the pods of each `express` and `static` deploy, and scrapes `/metrics` on their internal port. No public address serves it. Which deploys those come from defaults to the cron deploy in `dd.cron` **plus** every deploy in `dd.routes` — the set `loadCronDeployEnv()` loads — so the cron deploy is not the one unmonitored runtime on the cluster. The Envoy data plane is discovered by pod label rather than named, because Envoy Gateway generates its Deployment name per GatewayClass. The webhook always carries a bearer token, minted on first provisioning into the host configuration store and projected into the cluster as the `alertmanager-webhook` Secret.
 
 The stack runs on kubeadm, Kind and K3s. The one runtime-dependent value is the host address Alertmanager delivers to: on kubeadm and K3s the node's `InternalIP` is the machine, while on Kind it is a Docker container, so the bridge gateway is used instead.
 
@@ -1478,66 +1631,74 @@ Full reference: [Observability and Events](../how-to/run-observability-and-event
 
 **Command:** `node bin baremetal <workflow-id> [options]`
 
-Provisions a physical machine through MAAS commissioning, installs the OS, and dispatches a workflow-configured post-install infra setup. The infra setup type is read from the `infraSetup` attribute in `packages/underpost-cli/baremetal/commission-workflows.json` (first supported value: `underpost-kubeadm-contour`, which runs `packages/underpost-cli/scripts/kubeadm-node-setup.sh`).
+A node joins the cluster only in the `cluster-reconciled` stage of its commissioning: see
+[Commission a Rocky Node](../how-to/manage-baremetal-hosts.md#commission-a-rocky-node). The signed plan names the
+membership operation: `none`, `join-worker` or `join-control-plane`, with the topology `baremetal-kubeadm` and the
+fingerprint of the cluster (the UID of `kube-system`). The authority runs it as typed executor requests:
 
-The post-install role is selected with `--worker` (join an existing cluster) or omitted (initialize a control-plane). Two resume flags skip earlier phases so an already-installed node can be (re)driven into the cluster without re-imaging.
+| Request          | Node                   | What it does                                                                             |
+| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
+| `cluster-member` | the control-plane node | The membership of a node, the cluster endpoints, certificate names and versions          |
+| `cluster-token`  | the control-plane node | Issues a 15-minute token for one node, or revokes it by id                               |
+| `cluster-token`  | the control-plane node | Gives a node the role `worker`, or removes a worker with no workload                     |
+| `cluster-join`   | the node               | Joins: `packages/underpost-cli/scripts/kubeadm-node-setup.sh` with a root-only join file |
+| `cluster-join`   | the node               | Leaves (`leave-worker`): the kubeadm reset of a worker that the control plane removed    |
 
-```bash
-# Full worker flow: OS already deployed → run host prereqs + engine setup + join
-node bin baremetal machine-node-hostname --dev --worker \
-  --control 192.168.1.85 --deploy-id dd-core --user admin \
-  --engine-repo https://github.com/underpostnet/engine.git \
-  --engine-private-repo https://github.com/underpostnet/engine-private.git \
-  --resume-infra-setup
+The token goes in the request body only. The record holds its id, its expiry and its revocation. The authority
+revokes the token after the join, also when the join fails. The stage passes only when the API server reports the node
+`Ready` in the expected role. A control-plane join also takes the uploaded certificate key, and the revocation deletes
+the `kubeadm-certs` Secret.
 
-# Fast re-join only: node already has engine + Node.js + CRI-O + kubelet + kubeadm
-node bin baremetal machine-node-hostname --dev --worker \
-  --control 192.168.1.85 --deploy-id dd-core --user admin --resume-join
-```
+Each request first proves the cluster: the UID of `kube-system` on the control-plane node must be the fingerprint of
+the plan. The join uses the `cluster-info` endpoint of the cluster. The authority blocks the stage, before any token
+exists, when that endpoint is a loopback name, when the API server certificate lacks its name, when `kube-proxy`
+reaches another endpoint, or when an IPv4 endpoint is not the management address of the control plane. A cluster
+initialized with `--control-plane-endpoint=localhost.localdomain:6443` stops here: the endpoint stage of
+[Cluster lifecycle](#cluster-lifecycle) moves it.
 
-| Option                        | Description                                                                                                                                                                                                                                                                              |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--worker`                    | Post-install role: join the node as a Kubernetes worker (requires `--control <ip>`). Without it the node is set up as a control-plane.                                                                                                                                                   |
-| `--control <ip>`              | Control-plane IP the worker joins. The retrieved join command's endpoint host is auto-mapped to this IP on the worker so it never dials `localhost.localdomain`.                                                                                                                         |
-| `--deploy-id <id>` / `--user` | `--user` resolves the cluster scoped SSH key for orchestration (`engine-private/deploy/users/<user>/id_rsa`, or `engine-private/deploy/id_rsa` for root) and the login user on an existing control-plane; `--deploy-id` only selects the private engine repo. Mirrors the `ssh` command. |
-| `--engine-repo <url>`         | Engine repo cloned + normalized to `/home/dd/engine` on the node (default: `<GITHUB_USERNAME>/engine`).                                                                                                                                                                                  |
-| `--engine-private-repo <url>` | Private repo cloned + normalized to `/home/dd/engine/engine-private` on the node (default: `<GITHUB_USERNAME>/engine-<id>-config-private`).                                                                                                                                              |
-| `--resume-infra-setup`        | Skip commissioning + OS install + bootstrapping; resume only the SSH-based infra setup (kubeadm join/init) on a reachable, already-installed node.                                                                                                                                       |
-| `--resume-join`               | Skip everything except the kubeadm join — assumes engine, Node.js, CRI-O, kubelet, and kubeadm are already installed. Retrieves a fresh token and joins directly.                                                                                                                        |
+The roles: `cluster-membership-issuer` holds `cluster.membership-token` and `cluster.membership-read`, for the binding
+of the control-plane node with the actions `cluster-token` and `cluster-member`. `cluster-membership-joiner` holds
+`cluster.membership-join` and `cluster.host`, for the binding of the joining node with the action `cluster-join`.
 
-The join command is retrieved live from the control-plane over SSH (`kubeadm token create --print-join-command`) — no manual token paste. A failed `kubeadm join` aborts with a non-zero exit (no false-positive success).
+`kubeadm-node-setup.sh` takes no join command and edits no `/etc/hosts`. Before the join it checks that the endpoint
+resolves to no loopback address and answers on TCP. It installs the exact versions of the join file with
+`cluster --init-host --kubeadm --kubernetes-version <v> --crio-version <v>`, and stops when the installed packages
+are not the pins. The `cri-o` repository excludes `cri-o`, so a host update moves it no more than kubelet. Then
+`cluster --config` configures the host as it does on a control plane: SELinux, swap, sysctl and the firewall ports of the
+cluster. It is safe to run again on a node that joined. A failed
+join is fatal and leaves the state of the attempt for inspection: no implicit `kubeadm reset`. `baremetal --unenroll`
+resets it: see [Take a worker out of the cluster](../how-to/manage-baremetal-hosts.md#take-a-worker-out-of-the-cluster).
+A failed `cluster --init-host` is fatal. The script refuses a K3s node, and `k3s-node-setup.sh` refuses a kubeadm node.
 
-Rocky bare-metal images persist `SELINUX=enforcing`, restore SSH and sudoers contexts in the install root, and request a complete first-boot relabel. The initial boot can take longer and may reboot once before SSH becomes reachable. Custom SSH ports are registered as `ssh_port_t` before `sshd` starts. Node.js is installed system-wide; an NVM binary below `/root` or `/home` is not used by systemd services.
+Rocky bare-metal images persist `SELINUX=enforcing`, restore SSH and sudoers contexts in the install root, and request a complete first-boot relabel. The initial boot can take longer and may reboot once before SSH becomes reachable. Custom SSH ports are registered as `ssh_port_t` before `sshd` starts. Node.js 24 comes from the signed AppStream module; an NVM binary below `/root` or `/home` is not used by systemd services.
 
 ---
 
 ## Common Options
 
-| Option                           | Scope     | Description                                         |
-| -------------------------------- | --------- | --------------------------------------------------- |
-| `--env <environment>`            | Run       | The environment of a runner; `--dev` is refused     |
-| `--kind` / `--kubeadm` / `--k3s` | Cluster   | Cluster type                                        |
-| `--namespace <name>`             | Cluster   | Kubernetes namespace                                |
-| `--node-name <name>`             | Cluster   | Target node                                         |
-| `--labels <k=v,...>`             | Cluster   | Workload labels (deploy-job)                        |
-| `--dry-run`                      | Cluster   | Preview commands without applying                   |
-| `--remove`                       | Cluster   | Clear/teardown resources                            |
-| `--worker` / `--control <ip>`    | Baremetal | Post-install role + control-plane IP                |
-| `--resume-join`                  | Baremetal | Skip setup; run only kubeadm join                   |
-| `--replicas <n>`                 | Deploy    | Replica count                                       |
-| `--force`                        | Git       | Force push                                          |
-| `--pod-name <name>`              | Container | Pod name                                            |
-| `--image-name <name>`            | Container | Docker image                                        |
-| `--volume-host-path <path>`      | Container | Host directory                                      |
-| `--volume-mount-path <path>`     | Container | Container mount path                                |
-| `--claim-name <name>`            | Container | PVC name                                            |
-| `--host-network`                 | Container | Use host networking                                 |
-| `--tls`                          | Deploy    | Enable TLS                                          |
-| `run get-traffic [hosts]`        | Run       | Live colour and public probes of each deployment    |
-| `run expose <partial-name>`      | Run       | Expose matching Services, falling back to Pods      |
-| `--etc-hosts`                    | Deploy    | Modify /etc/hosts for local DNS                     |
-| `--build`                        | Build     | Trigger build                                       |
-| `--reset`                        | Cluster   | Reset cluster state; see [Cluster](#cluster)        |
+| Option                           | Scope     | Description                                      |
+| -------------------------------- | --------- | ------------------------------------------------ |
+| `--env <environment>`            | Run       | The environment of a runner; `--dev` is refused  |
+| `--kind` / `--kubeadm` / `--k3s` | Cluster   | Cluster type                                     |
+| `--namespace <name>`             | Cluster   | Kubernetes namespace                             |
+| `--node-name <name>`             | Cluster   | Target node                                      |
+| `--labels <k=v,...>`             | Cluster   | Workload labels (deploy-job)                     |
+| `--dry-run`                      | Cluster   | Preview commands without applying                |
+| `--remove`                       | Cluster   | Clear/teardown resources                         |
+| `--replicas <n>`                 | Deploy    | Replica count                                    |
+| `--force`                        | Git       | Force push                                       |
+| `--pod-name <name>`              | Container | Pod name                                         |
+| `--image-name <name>`            | Container | Docker image                                     |
+| `--volume-host-path <path>`      | Container | Host directory                                   |
+| `--volume-mount-path <path>`     | Container | Container mount path                             |
+| `--claim-name <name>`            | Container | PVC name                                         |
+| `--host-network`                 | Container | Use host networking                              |
+| `--tls`                          | Deploy    | Enable TLS                                       |
+| `run get-traffic [hosts] --env`  | Run       | Live colour and public probes of each deployment |
+| `run expose <partial-name>`      | Run       | Expose matching Services, falling back to Pods   |
+| `--etc-hosts`                    | Deploy    | Modify /etc/hosts for local DNS                  |
+| `--build`                        | Build     | Trigger build                                    |
+| `--reset`                        | Cluster   | Reset cluster state; see [Cluster](#cluster)     |
 
 ## Prerequisites
 
@@ -1593,10 +1754,8 @@ shellExec('npm ci', { cwd: '/home/dd/engine' });
 //    existence checks and other places where a non-zero exit is a
 //    valid answer (not an error). The returned ShellString has the
 //    usual .code/.stdout/.stderr; the caller decides what to do.
-const packerCheck = shellExec('packer version', { silentOnError: true });
-if (packerCheck.code !== 0) {
-  throw new Error('Packer not installed — install it before running this command.');
-}
+const probe = shellExec('docker compose version', { silent: true, silentOnError: true });
+if (probe.code === 0) return; // Docker Compose is installed: nothing to do.
 ```
 
 | Option              | Type     | Behaviour                                                                                                                                                                               |
@@ -1630,7 +1789,7 @@ This is the K8S-friendly model: pods receive `SIGTERM` from kubelet on shutdown 
 ### Usage guidance
 
 - **Default (fail-fast):** just call `shellExec(cmd)` — non-zero exits throw and the failure propagates to the workflow.
-- **Existence checks:** add `silentOnError: true` and inspect `result.code`. Examples in the codebase: `Underpost.kubectl.get` (no pods is OK), `getCurrentTraffic` (no HTTPProxy yet is OK), `packer version` (binary missing → throw a friendly error), `test -x …` and `which …` probes.
+- **Existence checks:** add `silentOnError: true` and inspect `result.code`. Examples in the codebase: `Underpost.kubectl.get` (no pods is OK), `getCurrentTraffic` (no HTTPProxy yet is OK), `docker compose version` (installed → skip the install), `test -x …` and `which …` probes.
 - **Async path:** `callback: fn` already owns its error handling; the fail-fast throw does not apply when a callback is provided.
 
 ---
@@ -1659,25 +1818,20 @@ The result:
 
 ## GitHub Actions failure propagation
 
-CD workflows that run remote shell commands over SSH (`appleboy/ssh-action`) use `script: |` blocks. Every such block now starts with:
+A CD workflow sends one signed request to the executor of the host (`packages/underpost-cli/bin/request.js`). The
+executor runs the deploy script of the request and returns its exit code in the result. The request client exits with
+that code, so the job step fails with the script.
 
-```yaml
-script: |
-  set -e
-  set -o pipefail
-  …
-```
-
-- `set -e` aborts the script on the first non-zero exit.
-- `set -o pipefail` makes the exit status of a pipeline the rightmost non-zero command's exit status — without it, `cmd | tee file` always exits 0 even when `cmd` failed.
-
-Wrapping pattern inside these scripts:
+Each deploy script starts with `set -euo pipefail`. A root step uses `as_root` (`deploy/lib/config.sh`): under the
+executor it runs the command directly, and for an operator it runs it through `sudo -n`.
 
 ```bash
-sudo -n -- /bin/bash -lc "node bin run sync --deploy-id dd-cyberia --deployment $DEPLOYMENT_ID --kubeadm"
+as_root /bin/bash -lc "cd $ENGINE_ROOT && node bin run deploy --deployment $DEPLOYMENT_ID --deploy-id $DEPLOY_ID --env $DEPLOY_ENV"
 ```
 
-`bash -lc "cmd"` exits with `cmd`'s exit code; `sudo -n --` preserves that exit; the outer `set -e` aborts the script. Three layers all forwarding the same code. The Node link in the chain is automatic now: `shellExec` is fail-fast by default, so any subprocess non-zero throws `ShellExecError`. Uncaught, that becomes a non-zero `process.exit` — observable by the SSH wrapper, observable by GitHub Actions.
+`bash -lc "cmd"` exits with the exit code of `cmd`; `as_root` keeps that code; `set -e` stops the script. The Node
+link of the chain is automatic: `shellExec` is fail-fast by default, so a subprocess that exits non-zero throws
+`ShellExecError`. Uncaught, it becomes a non-zero `process.exit`.
 
 The end-to-end chain:
 
@@ -1690,19 +1844,22 @@ node bin run … (uncaught)
     ↓ (process.exit non-zero)
 bash -lc "node bin run …"
     ↓ (exits non-zero)
-sudo -n -- bash -lc
+as_root bash -lc
     ↓ (exits non-zero)
-set -e in SSH script
-    ↓ (script aborts non-zero)
-appleboy/ssh-action
-    ↓ (action step fails)
+set -e in the deploy script
+    ↓ (script exits non-zero)
+executor of the host
+    ↓ (the result carries the exit code)
+bin/request.js
+    ↓ (exits with the code)
 GitHub Actions job
     ↓ (workflow step fails)
 ```
 
-If any single link drops the exit code, the chain fails silently above it. The hardened `shellExec` closes the bottom link; `set -e` + `set -o pipefail` closes the script link. Audit checklist for new CI flows:
+If one link drops the exit code, the chain fails silently above it. The fail-fast `shellExec` closes the bottom link;
+`set -euo pipefail` closes the script link. Audit checklist for new CI flows:
 
-- [ ] Every `script: |` starts with `set -e` and `set -o pipefail`.
+- [ ] Every deploy script starts with `set -euo pipefail`.
 - [ ] Every `shellExec` in deploy / CI paths uses the fail-fast default. Reserve `silentOnError: true` for explicit existence checks.
 - [ ] Every long-running runtime exits non-zero on startup failure (no silent recoveries).
 - [ ] Every K8S deployment has a `readinessProbe` so kubelet observes runtime readiness; never rely on in-container shell hooks for the orchestrator's "running" signal.

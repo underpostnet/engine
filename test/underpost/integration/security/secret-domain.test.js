@@ -7,6 +7,9 @@ import path from 'node:path';
 import shell from 'shelljs';
 import { vi } from 'vitest';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const secret = () => Underpost.secret;
 const MONGODB = { resource: 'mongodb', id: 'credentials', name: 'mongodb-secret' };

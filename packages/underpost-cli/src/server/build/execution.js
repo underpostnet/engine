@@ -44,12 +44,12 @@ const capabilityRank = (capability) => CAPABILITIES.indexOf(capability);
  * @memberof UnderpostExecution
  */
 const EXECUTION_PROFILES = {
-  // Full access. The default, and the only profile that may mutate a cluster or a host.
+  // Every side-effect class. The default, and the only profile that may mutate a cluster or a host.
   LIVE_CLUSTER: {
     name: 'LIVE_CLUSTER',
     permits: [...CAPABILITIES],
     reads: 'live',
-    description: 'Full access: cluster and host mutation permitted.',
+    description: 'Every side-effect class: cluster and host mutation may run. Grants no permission (see auth).',
   },
   // Manifest and artifact generation. Filesystem and git are build outputs, not
   // environment mutation, so they stay permitted — a build that regenerates manifests
@@ -287,14 +287,14 @@ const executionProfileFactory = (name = '') => {
 /**
  * Maps a CLI options object onto the profile it selects.
  *
- * An explicit `--profile` wins. Otherwise a legacy bypass flag selects the profile that
+ * An explicit `--execution-profile` wins. Otherwise a legacy bypass flag selects the profile that
  * subsumes it, but only in the mode where the two actually mean the same thing.
  * @param {object} [options] - Commander options.
  * @returns {string} Profile name.
  * @memberof UnderpostExecution
  */
 const profileFromOptionsFactory = (options = {}) => {
-  const explicit = `${options?.profile ?? ''}`.trim();
+  const explicit = `${options?.executionProfile ?? ''}`.trim();
   if (explicit) return executionProfileFactory(explicit).name;
   for (const [flag, alias] of Object.entries(PROFILE_ALIAS_FLAGS))
     if (options?.[flag] === true && alias.when(options)) return alias.profile;

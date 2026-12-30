@@ -26,35 +26,51 @@ Nothing before Stage E changes what players see: a candidate that fails stops th
 
 | Stage | Name                   | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A     | Source synchronization | The control plane checked at `CONTROL_PLANE_COMMIT`, never replaced; every product repository from one source channel at the revision the deployment lock pins                                                                                                                                                                                                                                                                                                                                                                                      |
+| A     | Source synchronization | Production: the signed private release verified (`private-release verify`): control plane, engine-private and product checkouts at its commits with private remotes only, every image on its nodes; no checkout changes. Another environment: the control plane checked at `CONTROL_PLANE_COMMIT` and every product repository from one source channel at the revision the deployment lock pins                                                                                                                                                     |
 | B     | Immutable artifacts    | Catalog install, release id `v<version>-<commit>-<content revision>`, the engine image built from a staged context of exact commits (`deployment build`), checked, described by its SBOM and provenance, and loaded into each workload node by digest                                                                                                                                                                                                                                                                                               |
-| C     | Configuration          | `app load`, `validate-domains`, manifests, locked content artifact, [client bundle](#client-bundle), then one immutable ConfigMap and one immutable Secret of the deployment descriptor                                                                                                                                                                                                                                                                                                                                                             |
+| C     | Configuration          | `app load`, `validate-domains`, manifests, then one immutable ConfigMap and one immutable Secret of the deployment descriptor. Outside production: the locked content artifact and the [client bundle](#client-bundle) first                                                                                                                                                                                                                                                                                                                        |
 | D     | Data                   | A Release Job makes the indexes of the runtime records the ones their models declare; a record that refuses a unique index stops the deploy and names the key. The host prepares the locked revision; a Release Job builds its artifact once, imports the foundation then each instance as durable steps, makes every definition canonical at the Object Layer authority as durable tasks, and validates it, with the data-release Secret alone. A rerun resumes the release. A third Job stops the deploy when the active release has live changes |
-| E     | Application rollout    | Starts the new colour from the image digest and mounts the ConfigMap and Secret of its descriptor; the pod clones nothing and restores the client bundle; blue/green traffic switches when it is Ready, then each pod is checked against the descriptor                                                                                                                                                                                                                                                                                             |
-| F     | Readiness              | Engine API, Object Layer authority, the TypeDoc entry of the client bundle                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| G     | Promotion              | Promote the release, wait until the runtime serves it and the game server is ready, then prune the databases, the release store and the client bundles                                                                                                                                                                                                                                                                                                                                                                                              |
+| E     | Application rollout    | Starts the new colour from the image digest and mounts the ConfigMap and Secret of its descriptor; the pod clones nothing and runs the client of its image (production) or restores the client bundle; blue/green traffic switches when it is Ready, then each pod is checked against the descriptor                                                                                                                                                                                                                                                |
+| F     | Readiness              | Engine API, Object Layer authority; outside production, the TypeDoc entry of the client bundle                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| G     | Promotion              | Promote the release, wait until the runtime serves it and the game server is ready, then prune the databases, the release store and, outside production, the client bundles                                                                                                                                                                                                                                                                                                                                                                         |
 
-Stage B never pulls an image: `node bin deployment build` builds it on the control host from the workload source and
-the locked product sources at their exact commits, with no Git credential and no environment file in the build. Every
-pod and Release Job of the deploy runs its digest.
+Stage B never pulls an image. In production, `node bin deployment build` takes the image the private release built
+offline and transferred, and checks its digest on each node. In another environment it builds the image on the control
+host from the workload source and the locked product sources at their exact commits, with no Git credential and no
+environment file in the build. Every pod and Release Job of the deploy runs its digest.
 
-Set `SKIP_CONTENT_RELEASE=1` to deploy the runtimes only. The content candidate of Stage D and Stage G do not run; the index sync still runs. The new pod serves the release that is already active.
+In production, the release pins the game checkouts with the files their build wrote, so Stage C builds them in another
+environment only. `DEPLOY_START` names the state that the target must have: `sync` (a colour serves), `init` (no
+deployment) or `recover` (stopped or inconsistent). When no colour serves, Stages E and F run before the content
+candidate of Stage D: the candidate publishes its definitions to the Object Layer authority, which the engine serves.
+Stage G waits for the game server only when it answered before the rollout.
+
+Set `SKIP_CONTENT_RELEASE=1` to deploy the runtimes only. The content candidate of Stage D and the promotion of
+Stage G do not run; the index sync still runs. The new pod serves the release that is already active, with its live
+changes: the engine reads the content artifact from the database of that release, not from its image. The deploy
+records that release, waits until the new pod serves it, and verifies the deploy. A release group then has no content
+step. `DISCARD_LIVE_CHANGES` needs a promotion, so the deploy refuses it with `SKIP_CONTENT_RELEASE=1`. A private
+release sets it with `private-release deploy --skip-content-release`.
 
 A live change is a change to the active release that its build does not hold
 ([Live changes](../explanation/content-releases.md#live-changes)). The promotion stops serving it, so
 Stage D stops the deploy before the rollout and names the changed content.
 [Export the live content](#export-the-live-content) to keep the changes. To promote and stop serving
-them, set `DISCARD_LIVE_CHANGES=<active-release-id>` and `DISCARD_REASON=<reason>`. The id must be the
-active release. The reason must not be empty and must not contain quotes, `$`, backticks or
-backslashes. The ledger records both with the changes.
+them, set `DISCARD_LIVE_CHANGES=active`, or the id of the active release, and `DISCARD_REASON=<reason>`. With no
+live change, the discard changes nothing. The reason must not be empty. It holds letters, digits, spaces and
+`._:/=,@+-` only, and does not start with `-`. The ledger records both with the changes.
 
 `REPLICAS` sets the pod count of each colour. It has no default: name the count of your capacity plan. Stage E and a
 switch back render this count.
 
 ## Client bundle
 
-The host builds the clients of the deploy once, in Stage C. Every pod restores that build. A pod never
-builds the client and never runs TypeDoc.
+In production the engine image builds the client once, TypeDoc included, from the locked sources
+(`client: 'image'` in the build capability of the catalog). The pod runs `underpost start <deploy-id>
+production --run`: it installs, builds and restores nothing. The host builds no client and no bundle.
+
+In another environment the host builds the clients of the deploy once, in Stage C. Every pod restores that build. A
+pod never builds the client and never runs TypeDoc.
 
 The public website lists the worlds of the content artifact, and a production build reads only the
 artifact the lock pins. Git does not carry that artifact, so the host builds it first, from the
@@ -100,10 +116,10 @@ manifest) and `build.log`. `UNDERPOST_CLIENT_BUNDLE_RECORDS` moves it.
 Stage G keeps the bundles both colours restore and the two newest bundles. It removes the other bundles
 and their records.
 
-| Variable       | Default | Effect                                                                       |
-| -------------- | ------- | ---------------------------------------------------------------------------- |
-| `BUNDLE_MODE`  | `1`     | `0` has a development pod build the client. A production deploy refuses `0`. |
-| `BUNDLE_SPLIT` | `8`     | Part size in MB                                                              |
+| Variable       | Default             | Effect                                                                                                   |
+| -------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
+| `BUNDLE_MODE`  | `1`, production `0` | `0` has a development pod build the client. A production deploy refuses `1`: its image holds the client. |
+| `BUNDLE_SPLIT` | `8`                 | Part size in MB                                                                                          |
 
 ## Export the live content
 
@@ -144,7 +160,7 @@ On the development host:
 
 4. Review `git diff` in `cyberia-content`, run its tests, and commit. Put the `Baseline:` line the
    export prints in the commit message: it records the provenance of the change.
-5. Build, lock and publish the source release: `cyberia release build --commit`,
+5. Build, lock and publish the source release: `cyberia release build --node-name <node> --commit`,
    `cyberia release lock --commit`, `cyberia release publish --channel private`.
 6. Deploy with `DISCARD_LIVE_CHANGES=<active-release-id>` and
    `DISCARD_REASON="exported to cyberia-content <revision>"`. The live changes are now source, but the

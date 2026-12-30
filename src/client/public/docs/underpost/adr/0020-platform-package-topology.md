@@ -78,11 +78,11 @@ supersedes part of it (see Supersession). The package names and repositories of 
      the data root and the database name rule are in Core (`mongo-bootstrap.js`). The Builder does not depend on it. The ownership map of the 17 shared modules is in the
      private engineering context (`engineering/inventory/runtime-foundation-ownership.json`).
 
-   The platform owns the `nodejs` runtime; a product catalog declares its own (`runtimes`), and the launcher checks
+   The platform owns the `express` runtime; a product catalog declares its own (`runtimes`), and the launcher checks
    the id, keeps the module inside the product directory, refuses a runtime of another product and checks
    `createApp`. Implemented for `dd-lampp`: its runtime lives in `src/projects/lampp/runtime/`, starts from its own
    entry point, and its graph holds its own modules only (`lampp:contract`); its image installs
-   `@underpost/runtime` from the lockfile. The `nodejs` runtime and Cyberia still reach the CLI.
+   `@underpost/runtime` from the lockfile. The `express` runtime and Cyberia still reach the CLI.
 
    `underpost` is the only canonical Core package. `@underpostnet/underpost` and `@underpost/underpost` are
    compatibility identities: first-party consumers move to `underpost`, the published versions stay available,

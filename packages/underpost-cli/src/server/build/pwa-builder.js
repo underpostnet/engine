@@ -5,7 +5,6 @@
  * @namespace PwaBuilder
  */
 
-import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { loadConfServerJson, loadReplicas, readConfJson } from '@underpostnet/runtime/config';
@@ -66,8 +65,7 @@ installBuilderHost({
   logging: { loggerFactory },
   project: {
     readConf: (deployId, kind, options) => readConfJson(deployId, kind, options),
-    readInstances: (deployId) =>
-      fs.existsSync(`./engine-private/conf/${deployId}/conf.instances.json`) ? readConfInstances(deployId) : [],
+    readInstances: readConfInstances,
     loadHook: loadProductHook,
     localAddress: localHostAddress,
     serverConf: (path, deployId) => loadReplicas(deployId, loadConfServerJson(path)),

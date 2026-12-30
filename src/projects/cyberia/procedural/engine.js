@@ -14,7 +14,7 @@
 import { DataBaseProviderService } from '../../../db/database-provider.js';
 import { purgeObjectLayers } from '../../../api/object-layer/object-layer.purge.js';
 import { isObjectLayerAuthority } from '../../../api/object-layer/object-layer.publication.js';
-import { purgeObjectLayer, resolveRegisteredCids } from '../../../runtime/express/domain/object-layer-resolver.js';
+import { purgeObjectLayer, resolveRegisteredCids } from '../../../api/object-layer/object-layer.resolver.js';
 import { ITEM_STATUS } from '../../../api/cyberia-procedural-job-item/cyberia-procedural-job-item.model.js';
 import { SYSTEM_ACTOR } from '../../../api/cyberia-procedural-audit/cyberia-procedural-audit.model.js';
 

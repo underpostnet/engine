@@ -85,7 +85,10 @@ describe('in-pod CLI surface', () => {
 
   it('keeps the pod entry command to `start` alone', () => {
     const deploySource = fs.readFileSync(new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url), 'utf8');
-    const block = deploySource.slice(deploySource.indexOf('if (!cmd)'), deploySource.indexOf('const packageJson'));
+    const block = deploySource.slice(
+      deploySource.indexOf('if (!cmd && !imageEntry)'),
+      deploySource.indexOf('if (!volumes) volumes = [];'),
+    );
     expect([...new Set([...block.matchAll(/`underpost ([a-z-]+)/g)].map((m) => m[1]))]).to.deep.equal(['start']);
   });
 });

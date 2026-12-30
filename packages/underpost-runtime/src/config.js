@@ -9,6 +9,7 @@ import fs from 'fs-extra';
 import dotenv from 'dotenv';
 import { loggerFactory } from './logging.js';
 import { isOciRuntime } from './status.js';
+import { productCheckoutPath } from './release.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -108,6 +109,39 @@ const getCapVariableName = (value = 'default') =>
 const privateRoot = (root) => `${root ?? (process.env.UNDERPOST_APP_ROOT || '.')}/engine-private`;
 
 /**
+ * The variable and the default value of an `env:` reference: the first colon after the prefix separates them.
+ * @param {any} value
+ * @returns {{key: string, defaultValue: string|undefined}|null} Null for a value that is no reference.
+ */
+const envReferenceOf = (value) => {
+  if (typeof value !== 'string' || !value.startsWith(ENV_REF_PREFIX)) return null;
+  const ref = value.slice(ENV_REF_PREFIX.length);
+  const colon = ref.indexOf(':');
+  return colon === -1
+    ? { key: ref, defaultValue: undefined }
+    : { key: ref.slice(0, colon), defaultValue: ref.slice(colon + 1) };
+};
+
+/**
+ * The variables a configuration needs that an environment does not hold: each `env:` reference with no default value
+ * whose variable is unset or empty. It reads no value out.
+ * @param {any} obj - The configuration object (or value).
+ * @param {Object<string, string>} [env=process.env] - The environment the configuration resolves against.
+ * @returns {string[]} Variable names, sorted, each once.
+ */
+const missingConfSecrets = (obj, env = process.env) => {
+  const missing = new Set();
+  const walk = (value) => {
+    const reference = envReferenceOf(value);
+    if (reference) {
+      if (reference.defaultValue === undefined && !env[reference.key]) missing.add(reference.key);
+    } else if (value && typeof value === 'object') Object.values(value).forEach(walk);
+  };
+  walk(obj);
+  return [...missing].sort();
+};
+
+/**
  * Recursively walks a configuration object and replaces every string value that
  * starts with {@link ENV_REF_PREFIX} (`"env:"`) with the corresponding
  * `process.env[VAR_NAME]` value.
@@ -148,12 +182,9 @@ const privateRoot = (root) => `${root ?? (process.env.UNDERPOST_APP_ROOT || '.')
 const resolveConfSecrets = (obj) => {
   if (obj === null || obj === undefined) return obj;
   if (typeof obj === 'string') {
-    if (obj.startsWith(ENV_REF_PREFIX)) {
-      const ref = obj.slice(ENV_REF_PREFIX.length);
-      // Support env:VAR_NAME:default_value syntax (first colon separates key from default)
-      const colonIdx = ref.indexOf(':');
-      const envKey = colonIdx !== -1 ? ref.slice(0, colonIdx) : ref;
-      const defaultValue = colonIdx !== -1 ? ref.slice(colonIdx + 1) : undefined;
+    const reference = envReferenceOf(obj);
+    if (reference) {
+      const { key: envKey, defaultValue } = reference;
       const envValue = process.env[envKey];
 
       let resolved;
@@ -428,10 +459,12 @@ const deepReplaceToken = (value, from, to) => {
  * object wrapper is still unwrapped for backward compatibility. Multi-instance is
  * declared per entry under `entry.multiInstance` (not deploy-wide).
  * @param {string} deployId - Deployment identifier (e.g. `dd-cyberia`).
- * @returns {Array<object>} Instance entries.
+ * @returns {Array<object>} Instance entries: none for a deploy with no `conf.instances.json`.
  */
 const readConfInstances = (deployId) => {
-  const raw = JSON.parse(fs.readFileSync(`./engine-private/conf/${deployId}/conf.instances.json`, 'utf8'));
+  const file = `./engine-private/conf/${deployId}/conf.instances.json`;
+  if (!fs.existsSync(file)) return [];
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   return Array.isArray(raw) ? raw : raw.instances || [];
 };
 
@@ -644,12 +677,13 @@ const deployBasePortFactory = (deployId, env) => {
  * built and versioned by the project the instance runs.
  *
  * The directory is the repository's own name — the same name `underpost clone`
- * checks it out under — falling back to the runtime and then the instance id.
+ * checks it out under — falling back to the runtime and then the instance id. A control host that deploys a private
+ * release reads it from the product checkouts of that release.
  * @param {object} instance - Expanded instance entry.
- * @returns {string} Project root, relative to the engine root.
+ * @returns {string} Project root, relative to the engine root unless a private release names its checkouts.
  */
 const instanceProjectPathFactory = (instance) =>
-  `./${`${instance?.metadata?.repository || instance?.runtime || instance?.id || ''}`.split('/').pop()}`;
+  productCheckoutPath(`${instance?.metadata?.repository || instance?.runtime || instance?.id || ''}`.split('/').pop());
 
 export {
   DEFAULT_DEPLOY_ID,
@@ -671,6 +705,7 @@ export {
   loadConfInstances,
   loadConfServerJson,
   loadReplicas,
+  missingConfSecrets,
   normalizeInstanceTopology,
   ociEnvContentFactory,
   readConfInstances,

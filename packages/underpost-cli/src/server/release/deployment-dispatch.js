@@ -16,17 +16,16 @@ import { assertWorkflowTakes, deploymentTargetFactory } from './deployment-targe
  * @param {string} params.deployId - The runtime deployment.
  * @param {string} params.operation - A key of `DEPLOY_OPERATIONS`.
  * @param {string} [params.deployment] - The verified deployment a `deploy` reconciles.
- * @param {boolean} [params.engineWorkflow=false] - Dispatch the workflow of the monorepo, not of the source repository.
  * @param {string} [params.owner] - The GitHub owner of the repositories.
  * @param {string} [params.root='.'] - The checkout.
  * @returns {Promise<{target: object, repository: string, ref: string}>}
  * @throws {Error} When the target is not configured, or the workflow of the repository does not take the dispatch.
  * @memberof DeploymentDispatch
  */
-const dispatchPlan = async ({ deployId, operation, deployment = '', engineWorkflow = false, owner, root = '.' }) => {
+const dispatchPlan = async ({ deployId, operation, deployment = '', owner, root = '.' }) => {
   // The target resolves from local files before any read of GitHub.
   const target = await deploymentTargetFactory({ deployId, operation, deployment, owner, root });
-  const repository = engineWorkflow ? target.engineRepository : target.cdRepository;
+  const repository = target.cdRepository;
   const { defaultBranch: ref } = await repositoryMetadata(repository);
   assertWorkflowTakes({
     target,

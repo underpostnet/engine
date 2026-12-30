@@ -32,6 +32,9 @@ const logger = loggerFactory(import.meta);
 // Every deployment builds and runs out of this path inside the workload container.
 const ENGINE_PATH = '/home/dd/engine';
 
+// The platform CLI of that tree: `node bin` is the CLI of the product there.
+const TREE_CLI = 'node packages/underpost-cli/bin/index.js';
+
 /**
  * @class UnderpostStartUp
  * @description Manages the startup and runtime configuration of Underpost applications.
@@ -91,7 +94,7 @@ class UnderpostStartUp {
       // One phase, and the source pull belongs to `build`: a pod arrives here either through
       // its bootstrap, which already replaced this checkout and linked the CLI, or with
       // `--build` and no `--skip-pull-repo-base`, which pulls it here. Every long step shells
-      // out through `node bin`, so those run the pulled source either way.
+      // out through the CLI of the tree, so those run the pulled source either way.
       //
       // Bring the internal status endpoint up first so Phase-2 readiness is
       // observable through every lifecycle phase, including build and init. Bind
@@ -228,14 +231,14 @@ class UnderpostStartUp {
       // synchronous child stalls the event loop for its whole duration — leaving the status
       // endpoint bound but unable to answer, so telemetry went dark across the entire build.
       await shellExecAsync(options?.underpostQuicklyInstall ? `underpost install` : `npm install`);
-      await shellExecAsync(`node bin app load --env ${env} --args deploy-id=${deployId}`);
+      await shellExecAsync(`${TREE_CLI} app load --env ${env} --args deploy-id=${deployId}`);
       if (options.bundle || options.pullBundle)
         await shellExecAsync(
-          `node bin pwa bundle pull --deploy-id ${deployId}${options.bundle ? ` --bundle ${shellArgumentFactory(options.bundle)}` : ''}`,
+          `${TREE_CLI} pwa bundle pull --deploy-id ${deployId}${options.bundle ? ` --bundle ${shellArgumentFactory(options.bundle)}` : ''}`,
         );
       // `--env` is explicit rather than inherited: the container's ambient NODE_ENV comes from
       // the injected `underpost-config`, and a build that guesses it renders the wrong conf.
-      else if (!options.skipFullBuild) await shellExecAsync(`node bin client ${deployId} --env ${env}`);
+      else if (!options.skipFullBuild) await shellExecAsync(`${TREE_CLI} client ${deployId} --env ${env}`);
     },
     /**
      * Runs a deployment.
@@ -251,7 +254,7 @@ class UnderpostStartUp {
       if (!Number.isNaN(internalPort) && internalPort !== basePort)
         throw new Error(
           `The manifest of ${deployId} names the internal port ${internalPort}, but its ${env} environment sets ` +
-            `PORT ${basePort}: redeploy ${deployId} with node bin deploy --build-manifest`,
+            `PORT ${basePort}: redeploy it with node bin deploy ${deployId} ${env} --build-manifest`,
         );
       const runCmd = env === 'production' ? 'run prod:container' : 'run dev:container';
       const makeDeployCallback = (cmd) => (code, out, msg) => {
@@ -264,7 +267,7 @@ class UnderpostStartUp {
         const replicas = await fs.readdir(`./engine-private/replica`);
         for (const replica of replicas) {
           if (!replica.match(deployId)) continue;
-          shellExec(`node bin app load --env ${env} --args deploy-id=${replica}`);
+          shellExec(`${TREE_CLI} app load --env ${env} --args deploy-id=${replica}`);
           const replicaCmd = `npm ${runCmd} ${replica}`;
           shellExec(replicaCmd, { async: true, callback: makeDeployCallback(replicaCmd) });
           const result = await awaitDeployMonitor();
@@ -274,7 +277,7 @@ class UnderpostStartUp {
           }
         }
       }
-      shellExec(`node bin app load --env ${env} --args deploy-id=${deployId}`);
+      shellExec(`${TREE_CLI} app load --env ${env} --args deploy-id=${deployId}`);
       const deployCmd = `npm ${runCmd} ${deployId}`;
       shellExec(deployCmd, { async: true, callback: makeDeployCallback(deployCmd) });
       const result = await awaitDeployMonitor(true);

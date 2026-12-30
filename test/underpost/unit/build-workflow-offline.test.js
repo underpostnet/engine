@@ -3,7 +3,10 @@
 import { expect } from 'chai';
 import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
-import { EXECUTION_PROFILE_ENV_KEY, withExecutionProfile } from '../../../packages/underpost-cli/src/server/build/execution.js';
+import {
+  EXECUTION_PROFILE_ENV_KEY,
+  withExecutionProfile,
+} from '../../../packages/underpost-cli/src/server/build/execution.js';
 import { runCommand, shellExec } from '../../../packages/underpost-cli/src/server/runtime/process.js';
 import Underpost from '../../../packages/underpost-cli/src/index.js';
 
@@ -86,11 +89,11 @@ describe('the cluster deployment manifest build runs without a cluster', () => {
     expect(runner).to.not.include('--disable-update-underpost-config');
   });
 
-  it('still builds both environments through the resolved CLI', () => {
+  it('builds only development: a production manifest needs a deployment descriptor', () => {
     const deployCommands = runner.match(/\$\{underpost\} deploy [^`]*/g) ?? [];
-    expect(deployCommands).to.have.lengthOf(2);
-    expect(runner).to.include('dd development');
-    expect(runner).to.include('dd production');
+    expect(deployCommands).to.have.lengthOf(1);
+    expect(runner).to.include('--all development');
+    expect(runner).to.not.include('production`');
   });
 
   it('re-enters this checkout rather than any globally installed underpost', () => {
@@ -103,7 +106,11 @@ describe('the cluster deployment manifest build runs without a cluster', () => {
 
 describe('binary resolution is centralized', () => {
   it('leaves no hand-rolled underpost/node-bin branch behind', () => {
-    for (const file of ['packages/underpost-cli/src/cli/run.js', 'packages/underpost-cli/src/cli/db.js', 'packages/underpost-cli/src/cli/monitor.js']) {
+    for (const file of [
+      'packages/underpost-cli/src/cli/run.js',
+      'packages/underpost-cli/src/cli/db.js',
+      'packages/underpost-cli/src/cli/monitor.js',
+    ]) {
       expect(readSource(file), file).to.not.include(`'node bin' : 'underpost'`);
     }
   });
@@ -139,7 +146,7 @@ describe('binary resolution is centralized', () => {
 
   it('exposes the profile as one root-level flag rather than per-command bypasses', () => {
     const cliSource = readSource('packages/underpost-cli/src/cli/index.js');
-    expect(cliSource).to.include(`program.option(\n  '--profile <profile>'`);
+    expect(cliSource).to.include(`program.option(\n  '--execution-profile <profile>'`);
     expect(cliSource).to.include(`program.hook('preAction'`);
   });
 });

@@ -12,7 +12,7 @@ DEPLOY_ENV="${DEPLOY_ENV:-production}"
 main() {
     deploy_start "Starting remote init deploy"
 
-    prepare_host "$ENGINE_ROOT"
+    prepare_fleet_host "$ENGINE_ROOT" "$DEPLOY_ID"
 
     require_deploy_state --init
 
@@ -22,7 +22,7 @@ main() {
         cluster_wait_any_node "$UNDERPOST_NODES_WORKLOADS"
 
     deploy_step "Init $DEPLOY_ID $DEPLOY_ENV" \
-        sudo -n -- /bin/bash -lc \
+        as_root /bin/bash -lc \
         "cd $ENGINE_ROOT && node bin run sync --init $(rollout_flags)"
 }
 

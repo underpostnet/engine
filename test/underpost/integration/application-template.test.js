@@ -10,6 +10,7 @@ import {
   packApplicationTemplate,
   unpackApplicationTemplate,
 } from '../../../packages/underpost-cli/src/server/release/application-template.js';
+import { importMetafileFactory } from '../../../packages/underpost-cli/src/server/build/package.js';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 const CLI = nodePath.join(ROOT, 'packages/underpost-cli/bin/index.js');
@@ -69,6 +70,16 @@ describe('application template', () => {
       );
     expect(coreImports).to.deep.equal([]);
   });
+
+  it('holds each module its runtime imports', async () => {
+    const root = nodePath.join(scratch, 'closed');
+    await unpackApplicationTemplate({ archive: first.archive, destination: root });
+    const { inputs } = await importMetafileFactory({
+      root,
+      entryPoints: ['src/runtime/express/**/*.js', 'src/ws/**/*.js'],
+    });
+    expect(Object.keys(inputs)).to.include('src/runtime/express/server.js');
+  }, 60000);
 
   it('refuses a directory that is not empty, and an archive that is not the pinned one', async () => {
     const used = nodePath.join(scratch, 'used');

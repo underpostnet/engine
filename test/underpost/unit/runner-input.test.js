@@ -409,7 +409,6 @@ describe('runner input: ssh-deploy', () => {
       deployId: 'dd-core',
       deployment,
       operation: 'deploy',
-      engineWorkflow: false,
       dryRun: false,
     });
     expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core' } })).toThrow(
@@ -418,16 +417,12 @@ describe('runner input: ssh-deploy', () => {
     expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core', sync: true, deployment } })).toThrow(
       '--deployment names the deployment a deploy reconciles: sync-and-deploy makes its own',
     );
-    expect(sshDeployInputFactory({ options: { deployId: 'dd-core', sync: true, engineWorkflow: true } })).toMatchObject(
-      {
-        operation: 'sync-and-deploy',
-        engineWorkflow: true,
-      },
-    );
+    expect(sshDeployInputFactory({ options: { deployId: 'dd-core', sync: true } })).toMatchObject({
+      operation: 'sync-and-deploy',
+    });
   });
 
-  it('refuses --test and --cd with the option that replaces each', () => {
-    expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core', test: true } })).toThrow('--engine-workflow');
+  it('refuses --cd: ssh-deploy dispatches the CD only', () => {
     expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core', cd: true } })).toThrow('it takes no --cd');
   });
 });
@@ -481,8 +476,17 @@ describe('runner input: one entry point', () => {
     expect(runnerInputFactory('deploy-state', state)).toEqual(deployStateInputFactory(state));
   });
 
+  it('reads the traffic of the environments it names, and refuses a call that names none', () => {
+    expect(runnerInputFactory('get-traffic', { options: { env: 'development,production' } })).toEqual({
+      env: ['development', 'production'],
+    });
+    for (const params of [{ options: {} }, { path: 'app.example.com', options: {} }])
+      expect(() => runnerInputFactory('get-traffic', params)).toThrow(
+        `get-traffic: ${RUNNER_INPUTS['get-traffic'].usage}`,
+      );
+  });
+
   it('gives the options of the caller for every other runner, each parsed to its type', () => {
-    expect(runnerInputFactory('get-traffic', { options: {} })).toEqual({});
     expect(
       runnerInputFactory('instance-build-manifest', {
         options: { deployId: 'dd-core', instanceId: 'api', env: 'production' },

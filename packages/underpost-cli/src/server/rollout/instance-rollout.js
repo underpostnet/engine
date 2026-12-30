@@ -278,7 +278,7 @@ const deployInstances = async (input, context = {}) => {
       if (!context.operation) operation.plan(plan.summary);
       const { deployId, instanceId, namespace, options, instances } = plan;
       const { descriptor, replicasById, liveTrafficById, targetTrafficById, serving } = plan;
-      const workloadTarget = workloadTargetFactory(options, env);
+      const workloadTarget = workloadTargetFactory(options, env, { nodes: descriptor?.cluster.nodes });
       const releasedImages = new Map();
       const imageReference = (instance) => {
         const image = plan.imageOf(instance);
@@ -445,7 +445,12 @@ ${Underpost.deploy
     containerPort: toPort,
     imagePullPolicy: options.imagePullPolicy || lifecycleImagePullPolicy,
     // The pod is pinned in the manifest of its only rollout: its volumes are on this node.
-    scheduling: Underpost.namespace.podScheduling({ resource: 'workloads', environment: env, node: options.nodeName }),
+    scheduling: Underpost.namespace.podScheduling({
+      resource: 'workloads',
+      environment: env,
+      node: options.nodeName,
+      nodes: descriptor?.cluster.nodes,
+    }),
     environment: descriptor
       ? {
           secret: descriptor.configuration.secrets[id].name,
@@ -474,7 +479,7 @@ EOF
             if (!ready) throw new Error(`${instanceDeployId} ${targetTraffic} did not become ready in time`);
           });
 
-        Underpost.deployment.verify(deploymentId, { state: 'ready' });
+        await Underpost.deployment.verify(deploymentId, { state: 'ready' });
         // A rollout that proved its fallback already routes the colour it deployed. A production deployment stops at
         // `ready`: its promotion is a separate step (`instance-promote --deployment`).
         promoting = true;

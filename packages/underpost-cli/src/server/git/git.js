@@ -8,7 +8,6 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { loggerFactory, traceOperation } from '@underpostnet/runtime/logging';
-import { shellArgumentFactory } from '@underpostnet/runtime/process';
 import {
   GitError,
   cloneRepository,
@@ -40,13 +39,14 @@ const isEmptyDirectory = (target) => fs.statSync(target).isDirectory() && fs.rea
 
 /**
  * The steps that point a checkout's `origin` at a repository and replace its working tree with the
- * tip of a branch: tracked changes and untracked files go, ignored files stay. Each step is an
- * argument vector with an optional `fallback`; {@link syncRepository} runs them here and
- * {@link syncScript} renders them for a host that runs plain Git.
+ * tip of a branch: tracked changes and untracked files go, ignored files stay. `origin` tracks every
+ * branch, so a single-branch or shallow clone can land on any branch. Each step is an argument vector
+ * with an optional `fallback`; {@link syncRepository} runs them.
  * @returns {Array<{args: string[], fallback?: string[]}>}
  */
 const syncSteps = ({ url, branch }) => [
   { args: ['remote', 'set-url', 'origin', url], fallback: ['remote', 'add', 'origin', url] },
+  { args: ['remote', 'set-branches', 'origin', '*'] },
   { args: ['fetch', '--quiet', '--force', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`] },
   { args: ['checkout', '--quiet', '--force', '-B', branch, '--track', `refs/remotes/origin/${branch}`] },
   { args: ['clean', '--quiet', '-f', '-d'] },
@@ -115,8 +115,8 @@ const syncRepository = ({ path: dir, repository, branch = '', dryRun = false, to
         discarded: record.discarded,
       };
     }
-    const [setOrigin, fetch, ...replace] = syncSteps({ url, branch: record.ref });
-    for (const step of [setOrigin, fetch]) runStep(step, { cwd: target, remote: url, token });
+    const [setOrigin, trackBranches, fetch, ...replace] = syncSteps({ url, branch: record.ref });
+    for (const step of [setOrigin, trackBranches, fetch]) runStep(step, { cwd: target, remote: url, token });
     const tip = `refs/remotes/origin/${record.ref}`;
     record.discarded = syncLoss(target, tip);
     if (record.discarded.commits || record.discarded.changed || record.discarded.untracked)
@@ -209,30 +209,6 @@ const mergeDependabot = ({ path: dir = '.', base = '', remote = 'origin', token 
       return result;
     },
   );
-};
-
-/**
- * The shell command that runs the {@link syncSteps} on a host with plain Git, where no Underpost of
- * a known version runs: the authentication variables live in a subshell no later step inherits.
- * The variables carry the GitHub credential when one resolves, so the command is a secret.
- * @param {object} params
- * @param {string} params.repository
- * @param {string} params.path - The checkout on that host.
- * @param {string} params.branch
- * @returns {string}
- * @memberof Git
- */
-const syncScript = ({ repository, path: dir, branch }) => {
-  const url = remoteUrlFactory(repository);
-  const git = `git -C ${shellArgumentFactory(dir)}`;
-  const render = (args) => `${git} ${args.map(shellArgumentFactory).join(' ')}`;
-  const variables = Object.entries(gitAuth(url, { env: {} }).variables)
-    .map(([key, value]) => `${key}=${shellArgumentFactory(value)}`)
-    .join(' ');
-  const steps = syncSteps({ url, branch: refName(branch) }).map(({ args, fallback }) =>
-    fallback ? `{ ${render(args)} || ${render(fallback)}; }` : render(args),
-  );
-  return `( export ${variables} && ${steps.join(' && ')} )`;
 };
 
 /**
@@ -437,7 +413,6 @@ export {
   mergeBase,
   mergeDependabot,
   syncRepository,
-  syncScript,
   trackedFiles,
   undoCommits,
   unpushedCommits,

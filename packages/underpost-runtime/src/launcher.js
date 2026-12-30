@@ -1,5 +1,5 @@
 /**
- * Launches the runtimes of an application. The platform owns `nodejs`; a product catalog declares the runtimes of its
+ * Launches the runtimes of an application. The platform owns `express`; a product catalog declares the runtimes of its
  * product (`runtimes: { <id>: '<path in the product directory>' }`). The loader validates the id, keeps the module
  * inside its owner's directory, refuses a runtime of another product, and checks the runtime contract: a default export
  * with `createApp(context)`, and an optional `service` with `start()`. Every path resolves from an explicit
@@ -10,7 +10,7 @@
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadProductCatalogs } from './catalog.js';
+import { PLATFORM_RUNTIMES, loadProductCatalogs } from './catalog.js';
 import { getInstanceContext, readConfJson } from './config.js';
 import { hostPortsFactory, listenPortController, listenServerFactory, logRuntimeRouter } from './http.js';
 import { loggerFactory } from './logging.js';
@@ -22,8 +22,6 @@ const logger = loggerFactory(import.meta);
  * The runtimes the platform owns, by id, relative to the application root.
  * @constant {Object<string, string>}
  */
-const PLATFORM_RUNTIMES = Object.freeze({ nodejs: 'src/runtime/express/express.js' });
-
 /** A runtime id. */
 const RUNTIME_ID = /^[a-z][a-z0-9-]*$/;
 
@@ -39,10 +37,12 @@ const runtimeError = (message) => Object.assign(new Error(`[runtime] ${message}`
 const runtimeRegistryFactory = async (root) => {
   if (!root) throw runtimeError('the registry needs the application root');
   const registry = new Map(
-    Object.entries(PLATFORM_RUNTIMES).map(([id, path]) => [
-      id,
-      { owner: 'platform', directory: nodePath.join(root, 'src/runtime'), module: nodePath.join(root, path) },
-    ]),
+    Object.entries(PLATFORM_RUNTIMES)
+      .filter(([, { module }]) => module)
+      .map(([id, { module }]) => [
+        id,
+        { owner: 'platform', directory: nodePath.join(root, 'src/runtime'), module: nodePath.join(root, module) },
+      ]),
   );
   for (const { deployId, runtimes = {} } of await loadProductCatalogs(root)) {
     const directory = nodePath.join(root, 'src/projects', deployId.slice('dd-'.length));
@@ -170,8 +170,8 @@ const buildRuntime = async ({ root } = {}) => {
       };
 
       switch (runtime) {
-        case 'nodejs':
-          logger.info('Build nodejs server runtime', `${host}${path}:${port}`);
+        case 'express':
+          logger.info('Build express server runtime', `${host}${path}:${port}`);
 
           const ExpressService = await loadRuntimeModule(runtime, { deployId, root });
           const { portsUsed } = await ExpressService.createApp({
@@ -239,4 +239,4 @@ const buildRuntime = async ({ root } = {}) => {
   logRuntimeRouter();
 };
 
-export { PLATFORM_RUNTIMES, buildRuntime, loadRuntimeModule, resolveRuntimeModule, runtimeRegistryFactory };
+export { buildRuntime, loadRuntimeModule, resolveRuntimeModule, runtimeRegistryFactory };

@@ -66,11 +66,24 @@ describe('CLI --json output', () => {
   });
 });
 
-// A refusal of `run` reads no cluster: the checkout holds one deployment and no cluster configuration.
+// A refusal of `run` reads no cluster. The checkout holds one deployment and no policy, so the guard refuses each run
+// before its action, on every host; run-callback.test.js checks the refusals of the contract in process.
 describe('run --json output', () => {
   let checkout;
   const run = (...args) =>
-    spawnSync(process.execPath, [CLI, 'run', ...args], { cwd: checkout, encoding: 'utf8', timeout: 240000 });
+    spawnSync(process.execPath, [CLI, 'run', ...args], {
+      cwd: checkout,
+      encoding: 'utf8',
+      timeout: 240000,
+      // The decision journal of the refusal stays in the checkout, and no global store changes the environment.
+      env: {
+        ...process.env,
+        npm_config_prefix: nodePath.join(checkout, 'npm-global'),
+        SUDO_USER: '',
+        XDG_CONFIG_HOME: nodePath.join(checkout, 'config'),
+        XDG_STATE_HOME: nodePath.join(checkout, 'state'),
+      },
+    });
 
   beforeAll(() => {
     checkout = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-run-json-'));
@@ -78,26 +91,15 @@ describe('run --json output', () => {
   });
   afterAll(() => fs.removeSync(checkout));
 
-  it('a refusal of the contract exits 3, keeps stdout empty and explains itself on stderr', () => {
+  it('a refusal exits 3, keeps stdout empty and explains itself on stderr in one JSON record', () => {
     const { status, stdout, stderr } = run(
       ...['deploy-state', '--deploy-id', 'dd-shop', '--env', 'development', '--json', '--replicas', '2'],
     );
     expect(status, stderr).to.equal(3);
     expect(stdout).to.equal('');
-    expect(stderr).to.include('deploy-state takes no --replicas');
-  }, 240000);
-
-  it('a deployment the configuration does not hold exits 3 with an empty stdout', () => {
-    const { status, stdout, stderr } = run(
-      'deploy-state',
-      '--deploy-id',
-      'dd-absent',
-      '--env',
-      'development',
-      '--json',
-    );
-    expect(status, stderr).to.equal(3);
-    expect(stdout).to.equal('');
-    expect(stderr).to.include('dd-absent is not a deployment of this configuration');
+    const records = stderr.split('\n').filter((line) => line.startsWith('{'));
+    expect(records).to.have.length(1);
+    expect(JSON.parse(records[0])).to.deep.include({ authorization: 'denied', route: 'run' });
+    expect(stderr).to.include('[auth] run is not authorized: run.deploy-state');
   }, 240000);
 });

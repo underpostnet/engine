@@ -6,8 +6,14 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { runManagedProcess, terminationReason } from '../../../packages/underpost-cli/src/server/runtime/managed-process.js';
-import { systemdScopeBoundary, systemdScopeSupport } from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
+import {
+  runManagedProcess,
+  terminationReason,
+} from '../../../packages/underpost-cli/src/server/runtime/managed-process.js';
+import {
+  systemdScopeBoundary,
+  systemdScopeSupport,
+} from '../../../packages/underpost-cli/src/server/runtime/linux-resources.js';
 import { alive } from '../../support/process.js';
 
 const MB = 1024 * 1024;
@@ -120,6 +126,18 @@ describe('managed process', () => {
     const outcome = await node("console.log('to out'); console.error('to err')", { logPath });
     expect(outcome.exitCode).to.equal(0);
     expect(fs.readFileSync(logPath, 'utf8').split('\n').sort()).to.deep.equal(['', 'to err', 'to out']);
+    fs.removeSync(nodePath.dirname(logPath));
+  });
+
+  it('reports a heap crash that a forking launcher turns into exit 0, also across two chunks', async () => {
+    const logPath = nodePath.join(scratch(), 'workload.log');
+    const outcome = await node(
+      "process.stderr.write('FATAL ERROR: Reached heap limit - JavaScript he'); setTimeout(() => process.stderr.write('ap out of memory\\n'), 100)",
+      { logPath },
+    );
+    expect(outcome.exitCode).to.equal(0);
+    expect(outcome.heapExhausted).to.equal(true);
+    expect(terminationReason(outcome)).to.equal('memory-limit');
     fs.removeSync(nodePath.dirname(logPath));
   });
 

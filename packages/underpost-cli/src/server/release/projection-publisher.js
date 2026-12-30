@@ -1,6 +1,6 @@
 /**
- * The one publisher of a private projection: the configuration of a workload, or its source. It writes one
- * catalogued branch of an existing private repository, in a scratch repository and index, so no checkout, index or
+ * The one publisher of a private projection: the configuration of a workload, or its source. It writes one branch of
+ * an existing private repository (its role's default, or a named branch channel), in a scratch repository and index, so no checkout, index or
  * local ref of the operator changes. The new commit has the observed remote head as its parent and is pushed as a
  * plain fast-forward of that one ref: a remote that moved rejects it. The receipt names paths, commits, digests and
  * workflow risks, never a value.
@@ -8,15 +8,17 @@
  * @namespace ProjectionPublisher
  */
 
+import crypto from 'node:crypto';
 import fs from 'fs-extra';
-import os from 'node:os';
 import nodePath from 'node:path';
 import { loggerFactory } from '@underpostnet/runtime/logging';
-import { gitIdentity, gitOutput, remoteUrlFactory, runGit } from '@underpostnet/runtime/git';
+import { branchHead, gitIdentity, gitOutput, remoteUrlFactory, runGit } from '@underpostnet/runtime/git';
 import { publicationBranch } from '@underpostnet/runtime/repository';
 import { assertPrivateDestination } from '../github/repository-catalog.js';
+import { repositoryMetadata } from '../github/github-client.js';
 import { pushWorkflows } from '../github/workflow-audit.js';
 import { configProblemsSummary } from '../runtime/config-guard.js';
+import { bulkScratch, removeScratch } from '../runtime/scratch.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -36,16 +38,11 @@ const expectedHeadOf = (value) => {
   return value;
 };
 
-/** The head of one branch of a remote, read with `ls-remote`; '' when the branch does not exist. */
-const branchHead = (url, branch) =>
-  /^([0-9a-f]{40})\t/m.exec(runGit(['ls-remote', '--', url, `refs/heads/${branch}`], { remote: url }).stdout)?.[1] ??
-  '';
-
 const moved = (repository, from, to, when) =>
   new Error(`${repository} moved from ${from || '(empty)'} to ${to || '(empty)'} ${when}: review a new dry run`);
 
 /**
- * Publishes a projection to the catalogued branch of an existing private repository.
+ * Publishes a projection to one branch of an existing private repository.
  * @param {object} params
  * @param {string} params.repository - `owner/name`.
  * @param {string} params.role - The catalog role of the destination.
@@ -56,10 +53,13 @@ const moved = (repository, from, to, when) =>
  * @param {(tree: {tree: string, paths: string[]}) => Promise<{problems: object[], scan?: object}>} params.check -
  *   Refuses the projection: credential paths, credential content, scanner findings.
  * @param {string} params.subject - The commit subject.
+ * @param {string} [params.branch] - The branch channel; the default branch of the role otherwise.
  * @param {boolean} [params.dryRun] - Stage, check and report; push nothing.
  * @param {string} [params.expectHead] - The remote head of the reviewed dry run, or `empty`.
+ * @param {string} [params.token] - The GitHub credential of every read and write of the destination; the ambient one
+ *   otherwise.
  * @param {Function} [params.metadata] - Reads the live repository metadata.
- * @returns {Promise<object>} The receipt.
+ * @returns {Promise<object>} The receipt. `newHead` is the head of the branch after the publication, changed or not.
  * @memberof ProjectionPublisher
  */
 const publishProjection = async ({
@@ -71,20 +71,22 @@ const publishProjection = async ({
   force = [],
   check,
   subject,
+  branch: channel,
   dryRun = false,
   expectHead,
-  metadata,
+  token,
+  metadata = (slug) => repositoryMetadata(slug, { token }),
 }) => {
-  await assertPrivateDestination({ slug: repository, role, ...(metadata ? { metadata } : {}) });
-  const branch = publicationBranch(role);
+  await assertPrivateDestination({ slug: repository, role, metadata });
+  const branch = publicationBranch(role, channel);
   const expected = expectedHeadOf(expectHead);
   const url = remoteUrlFactory(repository);
-  const remote = branchHead(url, branch);
+  const remote = branchHead(url, branch, { token });
   if (expected !== undefined && expected !== remote) throw moved(repository, expected, remote, 'since the dry run');
-  if (!remote && expected !== '')
+  if (!remote && expected !== '' && !dryRun)
     throw new Error(`${repository} has no ${branch} branch: a first publication needs --expect-head ${EMPTY_HEAD}`);
 
-  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-projection-'));
+  const scratch = bulkScratch('projection');
   try {
     const gitDir = nodePath.join(scratch, 'repo.git');
     const tree = nodePath.join(scratch, 'tree');
@@ -93,7 +95,7 @@ const publishProjection = async ({
       runGit([`--git-dir=${gitDir}`, `--work-tree=${tree}`, ...args], { cwd: scratch, env, ...options });
     runGit(['init', '-q', '--bare', gitDir]);
     if (remote) {
-      git(['fetch', '--quiet', '--no-tags', '--', url, `refs/heads/${branch}`], { remote: url });
+      git(['fetch', '--quiet', '--no-tags', '--', url, `refs/heads/${branch}`], { remote: url, token });
       const fetched = git(['rev-parse', 'FETCH_HEAD']).stdout.trim();
       if (fetched !== remote) throw moved(repository, remote, fetched, 'during the publication');
     }
@@ -136,6 +138,8 @@ const publishProjection = async ({
       expectedHead: expected ?? remote,
       tree: treeId,
       files: paths.length,
+      // The SHA-256 of the projected paths in Git order, one per line: the inventory the tree holds.
+      pathsDigest: crypto.createHash('sha256').update(paths.join('\n')).digest('hex'),
       added: lists.A,
       modified: [...lists.M, ...lists.T],
       removed: lists.D,
@@ -146,8 +150,14 @@ const publishProjection = async ({
       throw new Error(`Refusing to publish ${repository}: ${configProblemsSummary(checked.problems)}`);
     const changed = receipt.added.length + receipt.modified.length + receipt.removed.length > 0 || !remote;
     if (dryRun || !changed) {
-      receipt.result = dryRun ? 'dry-run' : 'unchanged';
-      logger.info('Projection publication', { repository, branch, result: receipt.result, files: receipt.files });
+      Object.assign(receipt, dryRun ? { result: 'dry-run' } : { newHead: remote, result: 'unchanged' });
+      logger.info('Projection publication', {
+        repository,
+        branch,
+        result: receipt.result,
+        files: receipt.files,
+        ...(dryRun ? { expectHead: remote || EMPTY_HEAD } : {}),
+      });
       return receipt;
     }
     const writers = receipt.workflows.filter(({ risk }) => risk === 'external-write');
@@ -168,14 +178,17 @@ const publishProjection = async ({
       [...identity, `--git-dir=${gitDir}`, 'commit-tree', treeId, ...(remote ? ['-p', remote] : []), '-F', '-'],
       { cwd: scratch, input: message },
     ).stdout.trim();
-    git(['push', '--porcelain', '--no-follow-tags', '--', url, `${commit}:refs/heads/${branch}`], { remote: url });
-    const after = branchHead(url, branch);
+    git(['push', '--porcelain', '--no-follow-tags', '--', url, `${commit}:refs/heads/${branch}`], {
+      remote: url,
+      token,
+    });
+    const after = branchHead(url, branch, { token });
     if (after !== commit) throw new Error(`${repository} ${branch} reads ${after || '(empty)'} after the push`);
     Object.assign(receipt, { newHead: commit, fastForward: true, result: 'published' });
     logger.info('Projection publication', { repository, branch, result: receipt.result, newHead: commit });
     return receipt;
   } finally {
-    fs.removeSync(scratch);
+    removeScratch(scratch);
   }
 };
 
@@ -193,17 +206,17 @@ const projectionTrailers = (message) => ({
 /**
  * The projection a private repository serves at the tip of its catalogued branch: its exact commit and tree and the
  * provenance its trailers record. Read with `ls-remote` and one fetch into a scratch repository.
- * @param {{repository: string, role: string}} params
+ * @param {{repository: string, role: string, branch?: string}} params - `branch`: the branch channel.
  * @returns {{repository: string, branch: string, commit: string, tree: string, source: string, generator: string}}
  * @throws {Error} When the branch is empty or the tip records no provenance.
  * @memberof ProjectionPublisher
  */
-const readProjection = ({ repository, role }) => {
-  const branch = publicationBranch(role);
+const readProjection = ({ repository, role, branch: channel }) => {
+  const branch = publicationBranch(role, channel);
   const url = remoteUrlFactory(repository);
   const commit = branchHead(url, branch);
   if (!commit) throw new Error(`${repository} has no ${branch} branch: publish its projection first`);
-  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-projection-'));
+  const scratch = bulkScratch('projection');
   try {
     const gitDir = nodePath.join(scratch, 'repo.git');
     runGit(['init', '-q', '--bare', gitDir]);
@@ -222,7 +235,7 @@ const readProjection = ({ repository, role }) => {
       );
     return { repository, branch, commit, tree, ...trailers };
   } finally {
-    fs.removeSync(scratch);
+    removeScratch(scratch);
   }
 };
 

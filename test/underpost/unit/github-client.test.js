@@ -8,12 +8,12 @@ import { githubCredential, isGithubHttpsUrl, githubSlug, remoteUrl } from '@unde
 import {
   branchPullRequests,
   dispatchWorkflow,
-  downloadDirectory,
   githubGraphql,
   githubRequest,
   issueMetadata,
   ownerRepositories,
   repositoryMetadata,
+  tokenState,
 } from '../../../packages/underpost-cli/src/server/github/github-client.js';
 import UnderpostGithub from '../../../packages/underpost-cli/src/cli/github.js';
 
@@ -249,6 +249,14 @@ describe('owner repository listings', () => {
       'other (user): listed 1 public, 0 private, 0 internal; GitHub reports 1 public, ? private: partial',
     ]);
   });
+
+  it('reads with a credential file of a known purpose only, and refuses another before any request', async () => {
+    const requests = github({});
+    await expect(UnderpostGithub.API.reposObserved('other', { credential: 'deploy' })).rejects.toThrow(
+      'deploy is no GitHub credential purpose: release-read, source-write',
+    );
+    expect(requests).to.deep.equal([]);
+  });
 });
 
 describe('Issues, pull requests and GraphQL', () => {
@@ -384,43 +392,6 @@ describe('workflow dispatch', () => {
   });
 });
 
-describe('repository contents', () => {
-  let root;
-  beforeEach(() => (root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-contents-'))));
-  afterEach(() => fs.removeSync(root));
-
-  it('downloads a directory recursively, bytes as they are, at the ref asked for', async () => {
-    const requests = github({
-      'GET /repos/o/r/contents/images/rocky?ref=main': {
-        body: [
-          { name: 'a.json', path: 'images/rocky/a.json', type: 'file' },
-          { name: 'sub', path: 'images/rocky/sub', type: 'dir' },
-          { name: 'link', path: 'images/rocky/link', type: 'symlink' },
-        ],
-      },
-      'GET /repos/o/r/contents/images/rocky/a.json?ref=main': { body: Buffer.from([0, 255, 1]) },
-      'GET /repos/o/r/contents/images/rocky/sub?ref=main': {
-        body: [{ name: 'b.txt', path: 'images/rocky/sub/b.txt', type: 'file' }],
-      },
-      'GET /repos/o/r/contents/images/rocky/sub/b.txt?ref=main': { body: Buffer.from('b') },
-    });
-    const target = path.join(root, 'rocky');
-    const { files } = await downloadDirectory({ repository: 'o/r', directory: 'images/rocky', target, ref: 'main' });
-    expect(files).to.deep.equal([path.join(target, 'a.json'), path.join(target, 'sub/b.txt')]);
-    expect([...fs.readFileSync(path.join(target, 'a.json'))]).to.deep.equal([0, 255, 1]);
-    expect(requests.filter(({ headers }) => headers.Accept === 'application/vnd.github.raw+json')).to.have.length(2);
-  });
-
-  it('refuses an existing target, and removes a partial one when the download fails', async () => {
-    github({ 'GET /repos/o/r/contents/d': { body: [{ name: 'x', path: 'd/x', type: 'file' }] } });
-    await expect(downloadDirectory({ repository: 'o/r', directory: 'd', target: root })).rejects.toThrow('exists');
-    const target = path.join(root, 'partial');
-    const error = await downloadDirectory({ repository: 'o/r', directory: 'd', target }).catch((thrown) => thrown);
-    expect(error.reason).to.equal('not-found');
-    expect(fs.existsSync(target)).to.equal(false);
-  });
-});
-
 describe('the github command', () => {
   it('acts on the GitHub origin of the working directory when no repository is named', async () => {
     const origin = githubSlug(remoteUrl('.'));
@@ -446,5 +417,23 @@ describe('the github command', () => {
       process.chdir(previous);
       fs.removeSync(plain);
     }
+  });
+});
+
+describe('the state of a token at GitHub', () => {
+  it('takes only 401 as rejected, asks with that token only, and throws when GitHub does not answer', async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'environment-token');
+    const requests = github({ 'GET /user': { status: 200, body: { login: 'owner' } } });
+    expect(await tokenState(TOKEN)).to.deep.equal({ accepted: true, status: 200, login: 'owner' });
+    expect(requests[0].headers.Authorization).to.equal(`Bearer ${TOKEN}`);
+    github({ 'GET /user': { status: 401, body: { message: 'Bad credentials' } } });
+    expect(await tokenState(TOKEN)).to.deep.equal({ accepted: false, status: 401, login: '' });
+    github({ 'GET /user': { status: 403, body: { message: 'Forbidden' } } });
+    expect((await tokenState(TOKEN)).accepted).to.equal(true);
+    github({ 'GET /user': { status: 503, body: { message: 'Unavailable' } } });
+    const unanswered = await tokenState(TOKEN).catch((error) => error);
+    expect(unanswered.reason).to.equal('unavailable');
+    const empty = await tokenState(' ').catch((error) => error);
+    expect(empty.reason).to.equal('invalid');
   });
 });

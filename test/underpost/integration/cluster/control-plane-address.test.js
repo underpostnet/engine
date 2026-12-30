@@ -2,6 +2,9 @@
 
 import { expect } from 'chai';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 // A control plane binds its node address into certificates and leases. The bring-up is stopped at
 // the first host step after the binding, so the assertion is over the order, not the cluster.

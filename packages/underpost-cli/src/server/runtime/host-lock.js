@@ -46,6 +46,20 @@ const groupAlive = ({ pgid, startTicks }) =>
 const recordAlive = (record) =>
   record.bootId === bootId() && (processAlive(record) || Boolean(record.workload && groupAlive(record.workload)));
 
+/**
+ * The identity of a process in this boot: a record of it names no other process later.
+ * @param {number} [pid]
+ * @returns {{pid: number, startTicks: number|null, bootId: string|null}}
+ */
+export const processRecord = (pid = process.pid) => ({ pid, startTicks: processStartTicks(pid), bootId: bootId() });
+
+/**
+ * Whether the process of a {@link processRecord} still runs.
+ * @param {{pid: number, startTicks: number|null, bootId: string|null}|null} record
+ * @returns {boolean}
+ */
+export const processRecordAlive = (record) => Boolean(record?.pid) && recordAlive(record);
+
 const recordsOf = (directory, prefix) => {
   if (!fs.existsSync(directory)) return [];
   return fs
@@ -192,9 +206,7 @@ export const acquireHostLock = async ({
     }
   }
   const owner = {
-    pid: process.pid,
-    startTicks: processStartTicks(process.pid),
-    bootId: bootId(),
+    ...processRecord(),
     command: process.argv.slice(1).join(' '),
     acquiredAt: new Date().toISOString(),
   };

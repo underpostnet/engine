@@ -15,7 +15,10 @@ import { hostLockHolders } from '../../../packages/underpost-cli/src/server/runt
 import { alive } from '../../support/process.js';
 import { freePort, installSandbox, sandboxDescriptor } from '../../support/sandbox.js';
 import { mongodBinary, startMongod } from '../../support/mongod.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
 import mongoose from 'mongoose';
+
+authorizeTestProcess();
 
 // The host that runs the suite is never a container: a case stubs KUBERNETES_SERVICE_HOST to run in a pod.
 vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
@@ -25,6 +28,7 @@ vi.mock('@underpostnet/runtime/status', async (importOriginal) => ({
 
 const ENTRY = fileURLToPath(new URL('../../../packages/underpost-cli/src/index.js', import.meta.url));
 const CLI = fileURLToPath(new URL('../../../packages/underpost-cli/bin/index.js', import.meta.url));
+const AUTHORIZED = fileURLToPath(new URL('../support/authorized-process.js', import.meta.url));
 const CLUSTER = 'underpost-test';
 const FIXTURE = Object.freeze({
   clusters: [CLUSTER],
@@ -526,6 +530,18 @@ console.log(JSON.stringify(hostConfigRootFactory()));`,
   });
 });
 
+// The guard denies the command in a checkout with no signed policy. The child enters the context of an allowed call,
+// then runs the command as the CLI does after its guard: in the cluster of the live sandbox, with the parsed options.
+const INSPECT_USERS = `
+const { authorizeTestProcess } = await import(${JSON.stringify(AUTHORIZED)});
+const { default: Underpost } = await import(${JSON.stringify(ENTRY)});
+const options = { dev: true, deployId: 'dd-dev', host: 'app.test' };
+authorizeTestProcess('db collection inspect');
+options.context = Underpost.sandbox.live().descriptor.kubeContext;
+Underpost.namespace.pin({ environment: '', options, runtime: '' });
+await Underpost.db.collection.run('inspect', 'user', options);
+`;
+
 describe.skipIf(!mongodBinary)('a --dev command', () => {
   it('reaches MongoDB through the forward of the live sandbox, whatever host the configuration names', async () => {
     const mongod = await startMongod('dev-command');
@@ -569,11 +585,10 @@ console.log('ready');`,
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DB_')));
       expect(env.UNDERPOST_CONFIG_DIR).toBe(process.env.UNDERPOST_CONFIG_DIR);
       const run = await new Promise((resolve) => {
-        const child = spawn(
-          process.execPath,
-          [CLI, 'db', 'collection', 'inspect', 'user', '--dev', '--deploy-id', 'dd-dev', '--host', 'app.test'],
-          { cwd: scratch, env: { ...env, DB_HOST: 'mongodb-0.mongodb-service:27017', DB_REPLICA_SET: 'rs0' } },
-        );
+        const child = spawn(process.execPath, ['--input-type=module', '-e', INSPECT_USERS], {
+          cwd: scratch,
+          env: { ...env, DB_HOST: 'mongodb-0.mongodb-service:27017', DB_REPLICA_SET: 'rs0' },
+        });
         let output = '';
         child.stdout.on('data', (chunk) => (output += chunk));
         child.stderr.on('data', (chunk) => (output += chunk));

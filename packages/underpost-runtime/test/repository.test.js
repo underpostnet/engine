@@ -8,6 +8,7 @@ import {
   configRepoFactory,
   engineSourceRepoFactory,
   parseRepositoryName,
+  publicationBranch,
   repositoryName,
 } from '@underpostnet/runtime/repository';
 
@@ -32,6 +33,7 @@ describe('repository roles', () => {
       'workload-config',
       'package-projection',
       'deployment-product',
+      'control-plane-source',
     ]);
     for (const role of Object.keys(WORKLOAD_REPOSITORY_NAMES)) expect(REPOSITORY_ROLES).toHaveProperty(role);
     expect(new Set(Object.values(WORKLOAD_REPOSITORY_NAMES)).size).toBe(Object.keys(WORKLOAD_REPOSITORY_NAMES).length);
@@ -64,6 +66,25 @@ describe('repository roles', () => {
     expect(() => repositoryName({ role: 'private-source-channel' })).toThrow(/engine has no private-source-channel/);
   });
 
+  it('give the private control-plane source its own role, never a workload private source', () => {
+    expect(parseRepositoryName('git@github.com:underpostnet/engine-control-private.git')).toEqual({
+      name: 'engine-control-private',
+      role: 'control-plane-source',
+      id: '',
+    });
+    expect(repositoryName({ role: 'control-plane-source' })).toBe('engine-control-private');
+    expect(confIdFactory('engine-control-private')).toBe('');
+    expect(() => assertWorkloadId('control')).toThrow(/Invalid workload id/);
+  });
+
+  it('publish to the default branch of a role, or to a valid branch channel the operator names', () => {
+    expect(publicationBranch('control-plane-source')).toBe('main');
+    expect(publicationBranch('workload-config', 'release/cyberia-x')).toBe('release/cyberia-x');
+    for (const invalid of ['-x', 'a..b', 'a b', 'x.lock', 'x/', 'a:b'])
+      expect(() => publicationBranch('private-source-channel', invalid)).toThrow(/not a valid branch name/);
+    expect(() => publicationBranch('canonical-monorepo', 'main')).toThrow(/takes no private publication/);
+  });
+
   it('give a product name its channel only: the catalog declares its role', () => {
     expect(parseRepositoryName('underpostnet/cyberia-server')).toEqual({
       name: 'cyberia-server',
@@ -85,7 +106,18 @@ describe('repository roles', () => {
 
   it('refuse a workload id that would make one role read as another', () => {
     for (const id of ['core', 'cyberia', 'shop-2', 'test', 'test-shop']) expect(assertWorkloadId(id)).toBe(id);
-    for (const id of ['', 'Shop', 'engine', 'private', 'config', 'ghpkg', 'ghpkg-x', 'x-private', 'x-config'])
+    for (const id of [
+      '',
+      'Shop',
+      'engine',
+      'private',
+      'config',
+      'ghpkg',
+      'control',
+      'ghpkg-x',
+      'x-private',
+      'x-config',
+    ])
       expect(() => assertWorkloadId(id), id).toThrow(/Invalid workload id/);
     expect(() => parseRepositoryName('engine-')).toThrow(/names no repository/);
     expect(() => parseRepositoryName('engine-ghpkg')).toThrow(/matches no engine repository role/);

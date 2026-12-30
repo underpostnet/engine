@@ -9,6 +9,8 @@ import {
 } from '../../../src/runtime/express/network/public-routes.js';
 import { publicRouteRenderersFactory } from '../../../src/runtime/express/network/public-route-renderers.js';
 
+// A product API renders this route: a base template ships none.
+const productRoutes = PUBLIC_ROUTE_RENDERER_NAMES.filter((name) => name !== 'entry');
 const owner = { host: 'site.test', path: '/', apis: ['document', 'user'], db: { name: 'site' } };
 
 describe('public route declaration', () => {
@@ -18,8 +20,8 @@ describe('public route declaration', () => {
 
   it('accepts no declaration, and the routes a host can serve', () => {
     expect(publicRouteErrorsOf({ ...owner })).toEqual([]);
-    expect(publicRouteErrorsOf({ ...owner, publicRoutes: ['entry', 'objectLayer'] })).toEqual([]);
-    expect(publicRouteErrorsOf({ host: 'site.test', path: '/', publicRoutes: ['objectLayer'] })).toEqual([]);
+    expect(publicRouteErrorsOf({ ...owner, publicRoutes: ['entry', ...productRoutes] })).toEqual([]);
+    expect(publicRouteErrorsOf({ host: 'site.test', path: '/', publicRoutes: productRoutes })).toEqual([]);
   });
 
   it('refuses an unknown route, a repeated route and a value that is not an array', () => {
@@ -40,15 +42,12 @@ describe('public route declaration', () => {
   });
 
   it('keeps the declared routes a host can render, in their order', () => {
-    const declared = { publicRoutes: ['entry', 'objectLayer', 'profile'] };
-    expect(servablePublicRoutesOf({ ...owner, ...declared })).toEqual(['entry', 'objectLayer']);
-    expect(servablePublicRoutesOf({ ...owner, ...declared, apiBaseHost: 'localhost:4001' })).toEqual(['objectLayer']);
+    const declared = { publicRoutes: ['entry', ...productRoutes, 'profile'] };
+    expect(servablePublicRoutesOf({ ...owner, ...declared })).toEqual(['entry', ...productRoutes]);
+    expect(servablePublicRoutesOf({ ...owner, ...declared, apiBaseHost: 'localhost:4001' })).toEqual(productRoutes);
     expect(servablePublicRoutesOf({ ...owner })).toEqual([]);
   });
 });
-
-// A sliced tree ships the renderer module without the client protocol it reads.
-const objectLayerShipped = fs.existsSync('./src/client/components/objectlayer-studio/ObjectLayerProtocol.js');
 
 describe('public route renderers', () => {
   it('loads nothing for a host that declares no route', async () => {
@@ -56,7 +55,7 @@ describe('public route renderers', () => {
   });
 
   it('builds one renderer for each declared route', async () => {
-    const publicRoutes = objectLayerShipped ? ['entry', 'objectLayer'] : ['entry'];
+    const publicRoutes = ['entry', ...productRoutes];
     const renderers = await publicRouteRenderersFactory({ ...owner, publicRoutes });
     expect(Object.keys(renderers)).toEqual(publicRoutes);
     for (const render of Object.values(renderers)) expect(render).toBeTypeOf('function');

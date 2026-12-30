@@ -135,7 +135,7 @@ run_quiet() {
     -v label="$label" \
     -v width="$width" \
     -v rows="$rows" \
-    -v started="$(date +%H:%M:%S)" \
+    -v started="$(date -u +%H:%M:%S)" \
     -v fail_flag="$fail_flag" \
     -v handoff="$RUN_QUIET_NODE_TAG $(date -Is) ▶ Switch traffic" '
         function strip(s) {
@@ -380,7 +380,7 @@ run_quiet() {
         # The iteration and the clock are one per frame, not one per pod: they
         # title the table instead of repeating down two columns of it.
         function title_line() {
-            put(paint(sprintf("%s (refresh #%d, %s)", label, cycles,
+            put(paint(sprintf("%s (refresh #%d, %s UTC)", label, cycles,
             cycle_time != "" ? cycle_time : started), "1"))
         }
         function header_lines() {

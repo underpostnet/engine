@@ -92,16 +92,6 @@ const config = {
       },
     },
   },
-  users: [
-    {
-      user: 'root',
-      password: '',
-      groups: 'wheel',
-      keyPath: './engine-private/deploy/id_rsa',
-      pubKeyPath: './engine-private/deploy/id_rsa.pub',
-      hosts: [{ host: '00.000.00.000', port: 22 }],
-    },
-  ],
   profiles: {
     legacy: {
       namespaces: {

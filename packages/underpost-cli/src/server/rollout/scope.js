@@ -7,7 +7,7 @@
 
 import fs from 'fs-extra';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
-import { clusterTypeFactory, loadConfInstances, selectConfInstances } from '../runtime/conf.js';
+import { clusterTypeFactory, loadConfInstances, readConfInstances, selectConfInstances } from '../runtime/conf.js';
 import { shellExec } from '../runtime/process.js';
 import Underpost from '../../index.js';
 
@@ -37,6 +37,15 @@ const rolloutDeclaration = async (deployId) => {
   const { rollout = {}, build = null } = (await loadDeployCatalog(deployId)).capabilities ?? {};
   return { profile: rollout, build };
 };
+
+/**
+ * Whether the image of a build serves the workload itself. Its pod holds no engine: Kubernetes readiness is its running
+ * signal, and it starts only from an image a rollout names or builds.
+ * @param {object|null} build - The `build` capability of a catalog.
+ * @returns {boolean}
+ * @memberof RolloutScope
+ */
+const servesFromImage = (build) => build?.routes === 'image';
 
 /**
  * The pods of a rollout: the first source that names a count. A re-deployment keeps the pods of the colour that
@@ -108,21 +117,38 @@ const selectedInstancesFactory = ({ deployId, instanceId, instanceOnly = false }
 };
 
 /**
+ * The rollout target of each instance family of a deployment: `<deploy-id>-<family>`. None without instances.
+ * @param {string} deployId
+ * @returns {string[]}
+ * @memberof RolloutScope
+ */
+const instanceFamilyTargets = (deployId) => readConfInstances(deployId).map(({ id }) => `${deployId}-${id}`);
+
+/**
  * Where the pods of a deployment run, and how this host reaches them: the cluster type of the scope, the workload
- * nodes of the placement and the key that replaces their peer key. Image releases, pulls and volumes use it.
+ * nodes of its deployment, else of the placement, and the key that replaces their peer key. Image releases, pulls and
+ * volumes use it.
  * @param {object} options - A result of {@link helperOptionsFactory}.
  * @param {string} env
- * @param {string} [defaultType='kind'] - The cluster type when the scope names none.
+ * @param {{defaultType?: string, nodes?: string[]}} [target] - The cluster type when the scope names none, and the nodes
+ *   of the deployment descriptor.
  * @returns {{clusterType: string, nodes: string[], kind: boolean, k3s: boolean, sshKeyPath: string}}
  * @memberof RolloutScope
  */
-const workloadTargetFactory = (options, env, defaultType = 'kind') => {
+const workloadTargetFactory = (options, env, { defaultType = 'kind', nodes = [] } = {}) => {
   const clusterType = clusterTypeFactory(options, defaultType);
   const kind = clusterType === 'kind';
   const k3s = clusterType === 'k3s';
   return {
     clusterType,
-    nodes: Underpost.deploy.resolveDeployNodes({ node: options.nodeName, kind, kubeadm: !kind && !k3s, k3s, env }),
+    nodes: Underpost.deploy.resolveDeployNodes({
+      node: options.nodeName,
+      nodes,
+      kind,
+      kubeadm: !kind && !k3s,
+      k3s,
+      env,
+    }),
     kind,
     k3s,
     sshKeyPath: options.sshKeyPath || '',
@@ -172,11 +198,13 @@ export {
   clusterFlagOf,
   declaredReplicas,
   helperOptionsFactory,
+  instanceFamilyTargets,
   liveField,
   refusal,
   replicasFactory,
   rolloutDeclaration,
   selectedInstancesFactory,
+  servesFromImage,
   unreservedSnapshot,
   workloadTargetFactory,
 };

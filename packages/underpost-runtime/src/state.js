@@ -17,13 +17,29 @@ import { ensureStorageDirectory, storageRootsFactory, writeStorageFile } from '.
 const logger = loggerFactory(import.meta);
 
 /**
- * Environment values as dotenv text.
+ * One dotenv line that parses back to its value: bare when it can, else in the first quote that keeps it, so a
+ * multi-line key survives. A value no quote keeps throws.
+ * @param {string} key
+ * @param {*} value
+ * @returns {string}
+ */
+const renderEnvLine = (key, value) => {
+  const text = `${value}`;
+  for (const quote of ['', "'", '"', '`']) {
+    const line = `${key}=${quote}${text}${quote}`;
+    if (dotenv.parse(line)[key] === text) return line;
+  }
+  throw new Error(`[state] ${key} has a value that no dotenv quote keeps`);
+};
+
+/**
+ * Environment values as dotenv text; each value parses back unchanged.
  * @param {Object<string, *>} values
  * @returns {string}
  */
 const renderEnv = (values) =>
   Object.keys(values)
-    .map((key) => `${key}=${values[key]}`)
+    .map((key) => renderEnvLine(key, values[key]))
     .join('\n');
 
 /**

@@ -16,7 +16,7 @@ import {
 } from '../object-layer/object-layer.identity.js';
 import { objectLayerCache } from '../object-layer/object-layer.publication.js';
 import { CACHE_POLICY, CacheService } from '../../runtime/express/storage/cache.js';
-import { resolveObjectLayer } from '../../runtime/express/domain/object-layer-resolver.js';
+import { resolveObjectLayer } from '../object-layer/object-layer.resolver.js';
 
 const logger = loggerFactory(import.meta);
 

@@ -92,10 +92,10 @@ describe('manifest switch plan', () => {
   });
   afterEach(() => fs.removeSync(nodePath.dirname(root)));
 
-  const nodeCatalog = { runtime: 'nodejs', entryPoints: ['src/runtime/express/server.js'] };
+  const nodeCatalog = { runtime: 'express', entryPoints: ['src/runtime/express/server.js'] };
 
   it('starts the product image with no shell and keeps the secrets, probes, selectors and placement', () => {
-    expect(currentWorkloadImages({ root, deployId: 'dd-x', runtime: 'nodejs' }).images).to.deep.equal([
+    expect(currentWorkloadImages({ root, deployId: 'dd-x', runtime: 'express' }).images).to.deep.equal([
       'underpost/underpost-engine:v4.5.0',
     ]);
     const before = fs.readFileSync(

@@ -397,11 +397,8 @@ const groupOf = ({ owner, members, observation, environment, routes }) => {
     return controllers.find(({ name }) => colourOf(name) === colour) ?? controllers[0];
   });
   const instances = serving.filter((live) => instanceOf(live));
-  const conf = `./engine-private/conf/${owner}/conf.instances.json`;
   const templates = new Map(
-    instances.length && fs.existsSync(conf)
-      ? loadConfInstances(owner).map(({ id, templateId }) => [id, templateId ?? id])
-      : [],
+    instances.length ? loadConfInstances(owner).map(({ id, templateId }) => [id, templateId ?? id]) : [],
   );
   const families = [...Map.groupBy(instances, (live) => templates.get(instanceOf(live)) ?? '')].map(
     ([template, lives]) => ({

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { PLATFORM_RUNTIME_CATALOGS } from '@underpostnet/runtime/catalog';
+import { PLATFORM_RUNTIMES } from '@underpostnet/runtime/catalog';
 import {
   declaredReplicas,
   replicasFactory,
@@ -66,8 +66,8 @@ describe('the rollout profile a catalog declares', () => {
   let scratch;
   const platformCatalog = (capabilities) =>
     fs.outputFileSync(
-      PLATFORM_RUNTIME_CATALOGS.nodejs,
-      `export default { runtime: 'nodejs', capabilities: ${JSON.stringify(capabilities)} };\n`,
+      PLATFORM_RUNTIMES.express.catalog,
+      `export default { runtime: 'express', capabilities: ${JSON.stringify(capabilities)} };\n`,
     );
 
   beforeEach(() => {

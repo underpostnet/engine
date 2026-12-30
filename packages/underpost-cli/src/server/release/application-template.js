@@ -15,6 +15,7 @@ import { runGit } from '@underpostnet/runtime/git';
 import { runCommandSync } from '@underpostnet/runtime/process';
 import { importMetafileFactory, importReachFactory } from '../build/package.js';
 import { validateTemplatePath } from '../runtime/conf.js';
+import { loadWorkspaceModule } from '../runtime/workspace-contract.js';
 import { packageChannelFactory, resolveLockfile } from './package-channel.js';
 
 /** The schema of a generated project: what the record of a project says it follows. */
@@ -50,13 +51,17 @@ const stop = (message) => Object.assign(new Error(`[template] ${message}`), { ex
 
 /**
  * The files of a workspace the template holds: committed or untracked and not ignored, in the allowlist, kept by the
- * base template filter, and none that the template excludes.
+ * base template filter or restored by the catalog of the base template, and none that the template excludes.
  * @param {string} root - The workspace.
- * @returns {string[]} Sorted paths, relative to the root.
+ * @returns {Promise<string[]>} Sorted paths, relative to the root.
  * @memberof ApplicationTemplate
  */
-const templateFilesOf = (root) =>
-  runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...TEMPLATE_ALLOWLIST], { cwd: root })
+const templateFilesOf = async (root) => {
+  const { TEMPLATE_RESTORE_PATHS } = await loadWorkspaceModule('catalog', { root });
+  const restored = new Set(TEMPLATE_RESTORE_PATHS.map((path) => nodePath.posix.normalize(path)));
+  return runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...TEMPLATE_ALLOWLIST], {
+    cwd: root,
+  })
     .stdout.split('\0')
     .filter(
       (file) =>
@@ -64,9 +69,10 @@ const templateFilesOf = (root) =>
         fs.existsSync(nodePath.join(root, file)) &&
         fs.statSync(nodePath.join(root, file)).isFile() &&
         !TEMPLATE_EXCLUDED.test(file) &&
-        validateTemplatePath(file),
+        (validateTemplatePath(file) || restored.has(file)),
     )
     .sort();
+};
 
 /**
  * The manifest of a template application: the packages its runtime loads, and the packages its client build bundles
@@ -123,7 +129,7 @@ const templatePackageJson = async ({ root, files, version }) => {
  */
 const packApplicationTemplate = async ({ root, out, version, env = process.env }) => {
   if (!/^\d+\.\d+\.\d+$/.test(`${version ?? ''}`)) throw stop(`"${version}" is not a template version`);
-  const files = templateFilesOf(root);
+  const files = await templateFilesOf(root);
   const packageJson = await templatePackageJson({ root, files, version });
   const channel = packageChannelFactory(env);
   const locked = channel.configured ? resolveLockfile({ packageJson, channel, env }) : null;

@@ -16,7 +16,7 @@ const refused = (argv) => {
 
 describe('Core Job runtime', () => {
   it('runs a job of its catalog only, with a deploy list, --dry-run and --cluster only', () => {
-    expect(jobRequestOf(['backup'])).to.deep.equal({ job: 'backup', deployList: 'dd', options: {} });
+    expect(jobRequestOf(['backup'])).to.deep.equal({ job: 'backup', deployList: '', options: {} });
     expect(jobRequestOf(['dns', 'dd-core,dd-test', '--dry-run', '--cluster', 'kubeadm'])).to.deep.equal({
       job: 'dns',
       deployList: 'dd-core,dd-test',
@@ -27,7 +27,7 @@ describe('Core Job runtime', () => {
     expect(refused(['__proto__'])).to.match(/is not a job/);
     expect(refused([])).to.match(/is not a job/);
     expect(refused(['backup', '--cmd', 'id'])).to.match(/--cmd is not an option/);
-    expect(refused(['backup', 'dd-a;rm -rf /'])).to.match(/is not a deploy list/);
+    for (const list of ['dd-a;rm -rf /', 'dd']) expect(refused(['backup', list])).to.match(/is not a deploy list/);
     expect(refused(['backup', 'dd-a', 'extra'])).to.match(/unexpected arguments/);
     expect(refused(['backup', '--cluster', 'eks'])).to.match(/--cluster takes/);
   });

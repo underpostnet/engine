@@ -7,12 +7,11 @@ Quick reference for the `underpost monitor` command — run health checks, wait 
 ## Usage
 
 ```
-node bin monitor [deploy-id] [env] [options]
-# or
-underpost monitor [deploy-id] [env] [options]
+node bin monitor <deploy-list> [env] [options]
+node bin monitor --all [env] [options]
 ```
 
-`deploy-id` defaults to `dd`, every deploy listed in `./engine-private/deploy/dd.routes`.
+`<deploy-list>` is a comma-separated list of deployment IDs. `--all` is every one of `engine-private/deploy/dd.routes`. The health watch needs one of the two; the observability flags need none.
 
 ## Main options
 
@@ -57,7 +56,7 @@ node bin monitor my-service production --now --single
 node bin monitor my-service production --ms-interval 30000 --replicas 3
 node bin monitor my-service production --type blue-green --sync
 node bin monitor my-service production --ready-deployment --versions v1.2.0 --promote
-node bin monitor dd                                # monitor all deploy-ids listed in ./engine-private/deploy/dd.routes
+node bin monitor --all                             # every deploy of engine-private/deploy/dd.routes
 
 node bin monitor --observability                  # deploy/converge the cluster observability stack
 node bin monitor --sync-prom                      # refresh scrape config + alert rules, reload in place
@@ -72,8 +71,8 @@ node bin monitor --expose-grafana --grafana-host www.nexodev.org   # https://www
 
 ## Notes
 
-- Passing `dd` runs monitoring for all deploy-ids listed in `./engine-private/deploy/dd.routes` (if present).
+- `[env]` selects the cluster context of `conf.cluster.json`, also for the cluster-scoped flags. It is `development` by default: give `--all production` to change the production cluster.
 - For `blue-green` type, sustained failures trigger proxy/ConfigMap updates, a rollout restart of the affected deployment, and a traffic switch automatically.
 - The observability, `--metrics-server` and Cockpit flags are cluster- or host-scoped and skip the per-deploy health loop entirely; scrape targets are derived from each deploy's `conf.server.json`, and probes and alert rules from the event registry. See [Observability and Events](run-observability-and-events.md).
-- With no `deploy-id`, or with `dd`, the scrape set is the cron deploy from `engine-private/deploy/dd.cron` plus every deploy in `engine-private/deploy/dd.routes`.
+- Without a deploy list, or with `--all`, the scrape set is the cron deploy from `engine-private/deploy/dd.cron` plus every deploy in `engine-private/deploy/dd.routes`.
 - See `node bin monitor --help` or `underpost monitor --help` for full option details.

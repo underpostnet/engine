@@ -27,6 +27,7 @@ import {
   installHostTool,
   uninstallHostTool,
   updateHostPackages,
+  packagePinsOf,
 } from '../server/ops/host-tooling.js';
 import {
   runSELinuxCommands,
@@ -83,6 +84,7 @@ const KIND_NODE_IMAGE = 'kindest/node:v1.33.1@sha256:050072256b9a903bd914c0b2866
 const GATEWAY_API_RELEASE = 'v1.5.1';
 /** The kubeconfig each cluster type writes for its administrator. */
 const KUBECONFIG_SOURCES = Object.freeze({ kubeadm: '/etc/kubernetes/admin.conf', k3s: '/etc/rancher/k3s/k3s.yaml' });
+
 const ENVOY_GATEWAY_VERSION = 'v1.8.3';
 const GPU_OPERATOR_VERSION = 'v25.3.1';
 const SPARK_IMAGE = 'spark:3.5.5';
@@ -213,16 +215,17 @@ class UnderpostCluster {
      * @param {boolean} [options.dedicatedGpu=false] - Configure for dedicated GPU usage (e.g., NVIDIA GPU Operator).
      * @param {boolean} [options.kubeadm=false] - Initialize the cluster using Kubeadm.
      * @param {string} [options.podNetworkCidr='192.168.0.0/16'] - Custom pod network CIDR for Kubeadm cluster initialization. Defaults to '192.168.0.0/16'.
-     * @param {string} [options.controlPlaneEndpoint=''] - Custom control plane endpoint for Kubeadm cluster initialization. Defaults to '${os.hostname()}:6443'.
+     * @param {string} [options.controlPlaneEndpoint=''] - The `<host>:<port>` of the API server for the cluster. Empty: kubeadm uses the advertise address.
+     * @param {string} [options.kubernetesVersion=''] - With `initHost`: the exact kubelet, kubeadm and kubectl version.
+     * @param {string} [options.crioVersion=''] - With `initHost`: the exact cri-o version.
      * @param {boolean} [options.k3s=false] - Initialize the cluster using K3s.
      * @param {boolean} [options.initHost=false] - Perform initial host setup (install Docker, Podman, Kind, Kubeadm, Helm).
      * @param {boolean} [options.grafana=false] - Initialize the cluster with a Grafana deployment.
-     * @param {string} [options.prom=''] - Initialize the cluster with a Prometheus Operator deployment and monitor scrap for specified hosts.
+     * @param {boolean} [options.prom=false] - Initialize the cluster with the observability stack.
      * @param {boolean} [options.uninstallHost=false] - Uninstall all host components.
      * @param {boolean} [options.config=false] - Apply general host configuration (SELinux, containerd, sysctl, firewalld).
      * @param {boolean} [options.chown=false] - Set up kubectl configuration for the current user.
      * @param {boolean} [options.removeVolumeHostPaths=false] - Remove data from host paths used by Persistent Volumes.
-     * @param {string} [options.hosts] - Set custom hosts entries.
      * @param {string} [options.replicas] - Set the number of replicas for certain deployments.
      * @param {boolean} [options.nodePort=false] - Expose enabled ready services (e.g. MongoDB 4.4, Valkey)
      *   to the host/public network via their NodePort Service manifest. The node port value lives directly
@@ -257,15 +260,16 @@ class UnderpostCluster {
         kubeadm: false,
         podNetworkCidr: '192.168.0.0/16',
         controlPlaneEndpoint: '',
+        kubernetesVersion: '',
+        crioVersion: '',
         k3s: false,
         initHost: false,
         grafana: false,
-        prom: '',
+        prom: false,
         uninstallHost: false,
         config: false,
         chown: false,
         removeVolumeHostPaths: false,
-        hosts: '',
         replicas: '',
         nodePort: false,
         nodeName: '',
@@ -274,7 +278,11 @@ class UnderpostCluster {
       const underpostRoot = resourceRootFactory();
 
       if (options.initHost)
-        return Underpost.cluster.initHost({ underpostRoot, runtime: clusterTypeFactory(options, '') });
+        return Underpost.cluster.initHost({
+          underpostRoot,
+          runtime: clusterTypeFactory(options, ''),
+          pins: packagePinsOf(options),
+        });
 
       if (options.uninstallHost) return Underpost.cluster.uninstallHost();
 
@@ -392,19 +400,21 @@ class UnderpostCluster {
           // K3s manages its own CNI (flannel) and iptables rules. nat-iptables.sh
           // is neither needed nor desirable for a single K3s node in a VM.
         } else if (options.kubeadm) {
-          Underpost.cluster.config();
-          Underpost.cluster.natSetup({ underpostRoot });
+          Underpost.cluster.config({ underpostRoot });
           Underpost.cluster.ensureContainerStorageContexts({ controlPlane: true });
           logger.info('Initializing Kubeadm control plane...');
           // Set default values if not provided
           const podNetworkCidr = options.podNetworkCidr || '192.168.0.0/16';
-          const controlPlaneEndpoint = options.controlPlaneEndpoint || `${os.hostname()}:6443`;
+          // A host name is no endpoint: it can resolve to a loopback address.
+          const endpointFlag = options.controlPlaneEndpoint
+            ? ` --control-plane-endpoint=${shellArgumentFactory(options.controlPlaneEndpoint)}`
+            : '';
 
           // Initialize kubeadm control plane against whichever CRI runtime the
           // host actually exposes.
           const criSocket = resolveCriSocket(options);
           shellExec(
-            `kubeadm init --pod-network-cidr=${shellArgumentFactory(podNetworkCidr)} --control-plane-endpoint=${shellArgumentFactory(controlPlaneEndpoint)} --cri-socket=${shellArgumentFactory(criSocket)}`,
+            `kubeadm init --pod-network-cidr=${shellArgumentFactory(podNetworkCidr)}${endpointFlag} --cri-socket=${shellArgumentFactory(criSocket)}`,
             { privileged: 'initializes the kubeadm control plane' },
           );
           // The rest of this command acts on the new cluster; the current context of the user stays.
@@ -452,14 +462,12 @@ class UnderpostCluster {
       // converges the whole of it — including Alertmanager and the Blackbox
       // Exporter, which the alert rules and probes are useless without. The
       // scrape configuration is rendered from the deploy configuration and the
-      // event registry by the monitor CLI; `--prom [hosts]` only adds hosts
-      // that configuration does not name.
+      // event registry by the monitor CLI.
       if (options.grafana || options.prom) {
         await Underpost.monitor.deployObservability({
           ...Underpost.namespace.overrides(options),
           dev: options.dev,
           nodeName: options.nodeName,
-          hosts: typeof options.prom === 'string' ? options.prom : options.hosts,
         });
       }
 
@@ -1667,16 +1675,17 @@ EOF
     /**
      * @method config
      * @description Configures host-level settings required for Kubernetes.
-     * This method ensures proper SELinux, Docker, Containerd, and Sysctl settings
-     * are applied for a healthy Kubernetes environment. It explicitly avoids
-     * iptables flushing commands to prevent conflicts with Kubernetes' own network management.
+     * This method ensures proper SELinux, Docker, Containerd, Sysctl and firewall settings
+     * are applied for a healthy Kubernetes environment, on a control plane and on a worker. It explicitly
+     * avoids iptables flushing commands to prevent conflicts with Kubernetes' own network management.
+     * It is safe to run again on a node that joined: its pods keep running.
      * @param {object} [options] - Configuration options for host setup.
      * @param {string} [options.underpostRoot] - The root path of the underpost project, used for locating scripts if needed.
      * @memberof UnderpostCluster
      */
     config(options = { underpostRoot: resourceRootFactory() }) {
       const { underpostRoot } = options;
-      console.log('Applying host configuration: SELinux, Docker, Containerd, and Sysctl settings.');
+      console.log('Applying host configuration: SELinux, Docker, Containerd, Sysctl and firewall settings.');
       // Label before enforcing, never after: flipping the mode first would put the host into
       // Enforcing with the storage trees still carrying the policy default, and every pod that
       // mounts one would start failing for real instead of only logging a denial.
@@ -1687,7 +1696,9 @@ EOF
       // unless the mapping is already in the store.
       ensureSELinuxTooling();
       Underpost.cluster.ensureContainerStorageContexts();
-      enforceSELinux(['/var/lib/kubelet', '/var/lib/containerd']);
+      // The pods of a joined node own the labels of their volumes: a restore would take them away.
+      const joined = fs.existsSync('/etc/kubernetes/kubelet.conf');
+      enforceSELinux(joined ? [] : ['/var/lib/kubelet', '/var/lib/containerd']);
 
       controlHostService('enable --now', 'docker');
       controlHostService('enable --now', 'kubelet');
@@ -1707,6 +1718,7 @@ EOF
       disableSwap();
       controlHostService('daemon-reload');
       ensureInotifyLimits();
+      Underpost.cluster.natSetup({ underpostRoot });
     },
 
     /**
@@ -1790,8 +1802,7 @@ EOF
      * @memberof UnderpostCluster
      */
     async createKind({ underpostRoot, replicas }) {
-      Underpost.cluster.config();
-      Underpost.cluster.natSetup({ underpostRoot });
+      Underpost.cluster.config({ underpostRoot });
       logger.info('Initializing Kind cluster...');
       const devReplicaCount = resolveReplicaCount(replicas, MONGODB_DEFAULT_REPLICA_COUNT);
       for (const directory of [
@@ -1861,11 +1872,13 @@ EOF
      * @method chown
      * @description Gives the kubeconfig of a cluster to the user the command acts for, and to root
      * when the command runs as root for that user, because the kubectl of a root process reads root's.
-     * The cluster context is merged into each file: its other contexts and its current context stay.
-     * Each file belongs to its user with mode 0600.
+     * On kubeadm and K3s only root takes the admin credential: a routine account holds no Kubernetes
+     * credential, and workloads use their own ServiceAccounts. A Kind cluster of this host goes to its
+     * user. The cluster context is merged into each file: its other contexts and its current context
+     * stay. Each file belongs to its user with mode 0600.
      * @param {string} clusterType - 'kubeadm', 'k3s' or 'kind'.
-     * @returns {Promise<{context: string, written: string[]}>} The context of the cluster and the
-     *   kubeconfig files it wrote.
+     * @returns {Promise<{context: string, written: string[], skipped: string[]}>} The context of the
+     *   cluster, the kubeconfig files it wrote and the accounts it gave none.
      * @memberof UnderpostCluster
      */
     async chown(clusterType) {
@@ -1882,10 +1895,21 @@ EOF
       fs.writeFileSync(staged, source.stdout, { mode: 0o600 });
       const kubectl = (args, env) => runCommand('kubectl', args, { disableLog: true, env: { ...process.env, ...env } });
       const written = [];
+      const skipped = [];
       let context = '';
       try {
         context = (await kubectl(['config', 'current-context', '--kubeconfig', staged])).stdout.trim();
         for (const owner of owners) {
+          if (clusterType !== 'kind' && owner.uid !== 0) {
+            skipped.push(owner.name ?? owner.username);
+            logger.warn(
+              `No kubeconfig for ${owner.name ?? owner.username}: only root holds the ${clusterType} credential`,
+              {
+                next: 'run cluster commands as root',
+              },
+            );
+            continue;
+          }
           const target = path.join(owner.home, '.kube', 'config');
           const existed = fs.existsSync(target);
           const current = existed
@@ -1912,7 +1936,7 @@ EOF
       } finally {
         fs.removeSync(path.dirname(staged));
       }
-      return { context, written };
+      return { context, written, skipped };
     },
 
     // Shared reset helpers of safeResetKubeadm and safeResetK3s.
@@ -2118,12 +2142,10 @@ done`,
       Underpost.cluster.ensureContainerStorageContexts();
       enforceSELinux(['/var/lib/kubelet', '/var/lib/containerd']);
 
-      logger.info('Phase 3/7: Stopping host kubelet and container runtimes (kubeadm-scope only)...');
-      for (const unit of ['kubelet', 'docker', 'crio']) stopHostService(unit);
-      Underpost.cluster._lazyUmountKubeletMounts();
-
-      logger.info('Phase 4/7: Killing control-plane processes and running kubeadm reset...');
+      logger.info('Phase 3/7: Removing the pods, then stopping the container runtimes (kubeadm-scope only)...');
       const reason = 'resets the kubeadm state of the host';
+      // Only a running CRI removes pods, and a running kubelet starts them again.
+      stopHostService('kubelet');
       shellExec(`if command -v crictl >/dev/null 2>&1; then ${crictlCommandFactory('rm -a -f')}; fi`, {
         silentOnError: true,
         privileged: CRICTL_PRIVILEGE,
@@ -2135,6 +2157,10 @@ done`,
         silentOnError: true,
         privileged: CRICTL_PRIVILEGE,
       });
+      for (const unit of ['docker', 'crio']) stopHostService(unit);
+      Underpost.cluster._lazyUmountKubeletMounts();
+
+      logger.info('Phase 4/7: Killing control-plane processes and running kubeadm reset...');
       stopHostService('etcd');
       for (const port of [6443, 10259, 10257, 2379, 2380])
         shellExec(`if fuser ${port}/tcp >/dev/null 2>&1; then fuser -k ${port}/tcp; fi`, {
@@ -2155,7 +2181,7 @@ done`,
       shellExec('iptables -F && iptables -t nat -F', { privileged: 'flushes the iptables rules of the host' });
       Underpost.cluster._pruneContainerCaches({ all: true, crictl: true });
 
-      logger.info('Phase 7/7: Re-applying host configuration (Docker, containerd, sysctl).');
+      logger.info('Phase 7/7: Re-applying host configuration (Docker, containerd, sysctl, firewall).');
       Underpost.cluster.config();
 
       logger.info('=== KUBEADM SAFE RESET COMPLETE ===');
@@ -2253,14 +2279,15 @@ done`,
      * @param {object} params
      * @param {string} params.underpostRoot - The root that holds `packages/underpost-cli/scripts/rocky-setup.sh`.
      * @param {string} [params.runtime] - 'kind', 'kubeadm' or 'k3s'; the tools of every runtime when empty.
+     * @param {Object<string, string>} [params.pins] - The exact version of each pinned package ({@link packagePinsOf}).
      * @memberof UnderpostCluster
      */
-    initHost({ underpostRoot, runtime = '' }) {
+    initHost({ underpostRoot, runtime = '', pins = {} }) {
       const { alias: arch } = Underpost.baremetal.getHostArch();
       const tools = hostToolsFor(runtime);
       logger.info('Installing the host prerequisites of Kubernetes...', { runtime: runtime || 'every runtime', tools });
       updateHostPackages({ underpostRoot });
-      for (const tool of tools) installHostTool(tool, { arch });
+      for (const tool of tools) installHostTool(tool, { arch, pins });
       Underpost.secret.installTooling();
       logger.info('Host prerequisites installed.');
     },

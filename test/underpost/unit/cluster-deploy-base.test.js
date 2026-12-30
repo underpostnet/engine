@@ -33,7 +33,6 @@ beforeEach(() => {
   cwd = process.cwd();
   scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-cluster-base-'));
   process.chdir(scratch);
-  for (const key of ['id_rsa', 'id_rsa.pub']) fs.outputFileSync(deployFile(key), 'key', { mode: 0o600 });
 });
 
 afterEach(() => {
@@ -48,6 +47,8 @@ describe('the base of a cluster deploy folder', () => {
       expect.arrayContaining([deployFile('conf.cluster.json'), deployFile('dd.cron'), deployFile('dd.routes')]),
     );
     expect(fs.readJsonSync(deployFile('conf.cluster.json'))).toEqual(Underpost.namespace.template());
+    // A connection takes the linked key of its account binding: the deploy folder holds no key.
+    expect(fs.readdirSync('./engine-private/deploy').filter((name) => name.startsWith('id_'))).toEqual([]);
     // The configuration references the profile and copies none of it.
     expect(fs.readJsonSync(deployFile('conf.cluster.json'))).not.toHaveProperty('profiles');
 
@@ -122,10 +123,10 @@ describe('the base of a cluster deploy folder', () => {
     }
   });
 
-  it('writes the users, WireGuard, event and cron defaults of the cluster config, the cron one for the cron deployment', () => {
+  it('writes the WireGuard, event and cron defaults of the cluster config, the cron one for the cron deployment', () => {
     fs.outputFileSync(deployFile('dd.cron'), 'dd-cron');
     const { created } = Underpost.repo.clusterDeployFactory();
-    for (const section of ['users', 'wireguard', 'event'])
+    for (const section of ['wireguard', 'event'])
       expect(fs.readJsonSync(deployFile(`conf.${section}.json`)), section).toEqual(clusterConfig[section]);
     expect(created).toContain('./engine-private/conf/dd-cron/conf.cron.json');
     expect(fs.readJsonSync('./engine-private/conf/dd-cron/conf.cron.json')).toEqual(clusterConfig.cron);
@@ -155,7 +156,7 @@ describe('the base of a cluster deploy folder', () => {
     fs.outputJsonSync(deployFile('conf.cluster.json'), invalid);
     expect(() => Underpost.repo.clusterDeployFactory()).toThrow('staging is not an environment');
     expect(fs.readJsonSync(deployFile('conf.cluster.json'))).toEqual(invalid);
-    expect(fs.readdirSync('./engine-private/deploy').sort()).toEqual(['conf.cluster.json', 'id_rsa', 'id_rsa.pub']);
+    expect(fs.readdirSync('./engine-private/deploy').sort()).toEqual(['conf.cluster.json']);
   });
 
   itWithWorkflows(

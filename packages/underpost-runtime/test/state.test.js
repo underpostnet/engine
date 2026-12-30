@@ -10,6 +10,7 @@ import {
   CONTAINER_STATE_SCHEMA,
   containerStateLocation,
   containerStateStore as store,
+  renderEnv,
 } from '@underpostnet/runtime/state';
 
 const AWAIT = 'await-deploy';
@@ -211,5 +212,26 @@ describe('container state contract and bridge', () => {
     process.env.UNDERPOST_CONTAINER_STATE_FILE = file;
     store.set(AWAIT, 'now');
     expect(store.get(AWAIT, undefined, { disableLog: true })).to.equal('now');
+  });
+});
+
+describe('dotenv text of a store', () => {
+  it('parses back to each value: a multi-line key, a comment sign, quotes and edge spaces', () => {
+    const values = {
+      PLAIN: 'plain',
+      KEY: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA+/=\n-----END OPENSSH PRIVATE KEY-----\n',
+      HASH: 'a#b',
+      EDGE: ' pad ',
+      APOSTROPHE: "it's",
+      BOTH: 'say "x"\nline',
+      EMPTY: '',
+    };
+    const text = renderEnv(values);
+    expect(dotenv.parse(text)).to.deep.equal(values);
+    expect(text.split('\n')[0]).to.equal('PLAIN=plain');
+  });
+
+  it('refuses a value that no dotenv quote keeps', () => {
+    expect(() => renderEnv({ ALL: 'a\'b"c`d\ne' })).to.throw(/ALL has a value that no dotenv quote keeps/);
   });
 });

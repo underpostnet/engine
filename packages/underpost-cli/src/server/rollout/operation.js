@@ -16,7 +16,8 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import { redactSensitiveText } from '@underpostnet/runtime/logging';
 import { writeStorageFile } from '@underpostnet/runtime/storage';
-import { canonicalJson, lifecycleRoot } from '../release/lifecycle.js';
+import { canonicalJson } from '../runtime/canonical-json.js';
+import { lifecycleRoot } from '../release/lifecycle.js';
 import { acquireHostLock, hostLockHolders } from '../runtime/host-lock.js';
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
@@ -380,6 +381,7 @@ const withRolloutOperation = async ({ recover = false, held = null, ...params },
 
 export {
   ENDED_STATES,
+  OPERATION_ID,
   OPERATION_SCHEMA,
   RECORD_STATES,
   acquireRolloutLocks,
@@ -389,6 +391,7 @@ export {
   lockRecord,
   openOperationRecords,
   openRolloutOperation,
+  operationIdFactory,
   operationRecords,
   planDigest,
   recordStage,

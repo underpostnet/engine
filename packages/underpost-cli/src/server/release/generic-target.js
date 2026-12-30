@@ -23,9 +23,12 @@ import {
 const GENERIC_WORKFLOW_TEMPLATE = 'deploy/lib/generic/cd-workflow.yml';
 
 /** The host operations of every target: each one is `deploy/lib/generic/<operation>.sh` unless its product owns it. */
-const GENERIC_OPERATIONS = Object.freeze(['deploy', 'init', 'package', 'state', 'sync-deploy']);
+const GENERIC_OPERATIONS = Object.freeze(['deploy', 'init', 'package', 'release-group', 'state', 'sync-deploy']);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
+
+/** The GitHub account of the workload source repositories: the guard of each generated workflow names it. */
+const GITHUB_OWNER = () => process.env.GITHUB_USERNAME || 'underpostnet';
 
 /**
  * The text of the CD workflow of a generic target.
@@ -37,10 +40,11 @@ const refusal = (message) => Object.assign(new Error(message), { expected: true 
  * @throws {Error} When the conf id names no workload source repository.
  * @memberof GenericTarget
  */
-const cdWorkflowFactory = ({ deployId, deployConfId, template }) => {
+const cdWorkflowFactory = ({ deployId, deployConfId, template, owner = GITHUB_OWNER() }) => {
   const source = parseRepositoryName(deployConfId);
   if (source.role !== 'workload-source') throw refusal(`${deployConfId} is not a workload source repository`);
   return template
+    .replaceAll('__OWNER__', owner)
     .replaceAll('__NAME__', source.id)
     .replaceAll('__DEPLOY_ID__', deployId)
     .replaceAll('__CONF_ID__', deployConfId);

@@ -14,11 +14,15 @@ import os from 'node:os';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { installHostFile, linkHostPath, removeHostPath, shellExec, writeHostFile } from '../runtime/process.js';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
+import { rockyHostPackages } from '../provisioning/rocky-baseline.js';
 
 const logger = loggerFactory(import.meta);
 
-/** The Kubernetes minor release of the Kubernetes and CRI-O package repositories. */
+/** The Kubernetes minor release of the Kubernetes and CRI-O package repositories when no version is pinned. */
 const KUBERNETES_MINOR = 'v1.33';
+
+/** A Kubernetes minor release: `v<major>.<minor>`. */
+const MINOR_RELEASE = /^v1\.[0-9]{1,2}$/;
 
 /**
  * @constant DOCKER_PRIVILEGE
@@ -37,6 +41,7 @@ const BINARY_LINK_DIRECTORY = '/bin';
 /** A yum repository that pkgs.k8s.io and the CRI-O project serve: its file, its content and its excludes. */
 const yumRepository = ({ id, name, baseurl, exclude = '' }) => ({
   path: `/etc/yum.repos.d/${id}.repo`,
+  baseurl,
   exclude,
   content: [
     `[${id}]`,
@@ -51,6 +56,30 @@ const yumRepository = ({ id, name, baseurl, exclude = '' }) => ({
 });
 
 /**
+ * The Kubernetes and CRI-O repositories of one Kubernetes minor release.
+ * @param {string} minor - `v<major>.<minor>`, such as `v1.33`.
+ * @returns {{kubernetes: object, 'cri-o': object}}
+ * @memberof HostTooling
+ */
+const kubernetesRepositoriesOf = (minor) => {
+  if (!MINOR_RELEASE.test(`${minor}`)) throw new Error(`[host-tooling] ${minor} is no Kubernetes minor release`);
+  return {
+    kubernetes: yumRepository({
+      id: 'kubernetes',
+      name: 'Kubernetes',
+      baseurl: `https://pkgs.k8s.io/core:/stable:/${minor}/rpm/`,
+      exclude: 'kubelet kubeadm kubectl cri-tools kubernetes-cni',
+    }),
+    'cri-o': yumRepository({
+      id: 'cri-o',
+      name: 'CRI-O',
+      baseurl: `https://download.opensuse.org/repositories/isv:/cri-o:/stable:/${minor}/rpm/`,
+      exclude: 'cri-o',
+    }),
+  };
+};
+
+/**
  * @constant HOST_REPOSITORIES
  * @description Each package repository: its file, and its content or the URL that serves it. `exclude` names
  * the packages only an install that disables the excludes of the repository receives.
@@ -58,17 +87,7 @@ const yumRepository = ({ id, name, baseurl, exclude = '' }) => ({
  */
 const HOST_REPOSITORIES = Object.freeze({
   docker: { path: '/etc/yum.repos.d/docker-ce.repo', url: 'https://download.docker.com/linux/rhel/docker-ce.repo' },
-  kubernetes: yumRepository({
-    id: 'kubernetes',
-    name: 'Kubernetes',
-    baseurl: `https://pkgs.k8s.io/core:/stable:/${KUBERNETES_MINOR}/rpm/`,
-    exclude: 'kubelet kubeadm kubectl cri-tools kubernetes-cni',
-  }),
-  'cri-o': yumRepository({
-    id: 'cri-o',
-    name: 'CRI-O',
-    baseurl: `https://download.opensuse.org/repositories/isv:/cri-o:/stable:/${KUBERNETES_MINOR}/rpm/`,
-  }),
+  ...kubernetesRepositoriesOf(KUBERNETES_MINOR),
   'nvidia-container-toolkit': {
     path: '/etc/yum.repos.d/nvidia-container-toolkit.repo',
     url: 'https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo',
@@ -155,9 +174,8 @@ const HOST_TOOLS = Object.freeze({
   },
   'nfs-root-build': {
     runtimes: [],
-    packages: ['iptables-legacy', 'debootstrap', `kernel-modules-extra-${os.release()}`],
+    packages: ['iptables-legacy', `kernel-modules-extra-${os.release()}`],
   },
-  'grub-efi-modules': { runtimes: [], packages: ['grub2-efi-x64-modules', 'grub2-efi-aa64-modules'] },
   'ipxe-build': { runtimes: [], packages: [...IPXE_BUILD_PACKAGES, 'gcc'] },
   'ipxe-cross-build': { runtimes: [], packages: [...IPXE_BUILD_PACKAGES, 'gcc-aarch64-linux-gnu'] },
 });
@@ -229,16 +247,21 @@ const ensureIptablesRule = (chain, rule) => {
 };
 
 /**
- * Updates the base packages of a Rocky Linux host with `packages/underpost-cli/scripts/rocky-setup.sh`.
+ * Updates the base packages of a Rocky Linux host with `packages/underpost-cli/scripts/rocky-setup.sh`: the packages
+ * of {@link rockyHostPackages}.
  * @param {{underpostRoot: string, dev?: boolean}} options - `dev` adds the Development Tools group.
  * @memberof HostTooling
  */
 const updateHostPackages = ({ underpostRoot, dev = false }) =>
   shellExec(
-    `bash ${shellArgumentFactory(nodePath.join(underpostRoot, 'scripts/rocky-setup.sh'))}${dev ? ' --install-dev' : ''}`,
-    {
-      privileged: 'updates the base packages of the host',
-    },
+    [
+      'bash',
+      shellArgumentFactory(nodePath.join(underpostRoot, 'scripts/rocky-setup.sh')),
+      ...(dev ? ['--install-dev'] : []),
+      '--',
+      ...rockyHostPackages().map(shellArgumentFactory),
+    ].join(' '),
+    { privileged: 'updates the base packages of the host' },
   );
 
 /**
@@ -293,18 +316,56 @@ const installRelease = (name, { release }, arch) => {
   logger.info(`${name} ${release.version} installed.`, { reported });
 };
 
+/** The packages whose version a node pins to the cluster it joins. */
+const PINNED_PACKAGES = Object.freeze({
+  kubernetesVersion: ['kubelet', 'kubeadm', 'kubectl'],
+  crioVersion: ['cri-o'],
+});
+
+/** The minor release of a `1.<minor>.<patch>` version. */
+const minorOf = (version) => `v${version}`.split('.').slice(0, 2).join('.');
+
+/**
+ * The exact package versions of `--kubernetes-version` and `--crio-version`, by package name. Both pins are of one
+ * minor release: the Kubernetes and CRI-O repositories of that release serve them.
+ * @param {{kubernetesVersion?: string, crioVersion?: string}} versions
+ * @returns {Object<string, string>}
+ * @memberof HostTooling
+ */
+const packagePinsOf = (versions = {}) => {
+  const pins = {};
+  for (const [option, names] of Object.entries(PINNED_PACKAGES)) {
+    const version = `${versions[option] ?? ''}`.trim();
+    if (!version) continue;
+    if (!/^1\.[0-9]{1,2}\.[0-9]{1,3}$/.test(version))
+      throw new Error(`[host-tooling] ${option} ${version} is no 1.<minor>.<patch> release`);
+    for (const name of names) pins[name] = version;
+  }
+  const minors = [...new Set(Object.values(pins).map(minorOf))];
+  if (minors.length > 1) throw new Error(`[host-tooling] the pins are of ${minors.join(' and ')}, not of one minor`);
+  return pins;
+};
+
+/** The Kubernetes minor release of the pins, or {@link KUBERNETES_MINOR} without one. */
+const pinnedMinorOf = (pins = {}) => {
+  const pinned = pins.kubelet ?? pins['cri-o'];
+  return pinned ? minorOf(pinned) : KUBERNETES_MINOR;
+};
+
 /**
  * Installs one tool of {@link HOST_TOOLS}. Each step is idempotent, and a failed step fails the install.
  * @param {string} name - Tool name.
- * @param {{arch: string}} options - The `amd64` or `arm64` alias of the host architecture.
+ * @param {{arch: string, pins?: Object<string, string>}} options - The `amd64` or `arm64` alias of the host
+ *   architecture, and the version of each pinned package ({@link packagePinsOf}).
  * @memberof HostTooling
  */
-const installHostTool = (name, { arch }) => {
+const installHostTool = (name, { arch, pins = {} }) => {
   const tool = HOST_TOOLS[name];
   if (!tool) throw new Error(`Unknown host tool: ${name}`);
   logger.info(`Installing ${name}...`);
+  const repositories = { ...HOST_REPOSITORIES, ...kubernetesRepositoriesOf(pinnedMinorOf(pins)) };
   for (const id of tool.repositories ?? []) {
-    const repository = HOST_REPOSITORIES[id];
+    const repository = repositories[id];
     writeHostFile({
       target: repository.path,
       content:
@@ -313,8 +374,9 @@ const installHostTool = (name, { arch }) => {
     });
   }
   if (tool.packages) {
-    const unexcluded = (tool.repositories ?? []).filter((id) => HOST_REPOSITORIES[id].exclude);
-    shellExec(`dnf -y install ${quoted([...unexcluded.map((id) => `--disableexcludes=${id}`), ...tool.packages])}`, {
+    const unexcluded = (tool.repositories ?? []).filter((id) => repositories[id].exclude);
+    const packages = tool.packages.map((name) => (pins[name] ? `${name}-${pins[name]}` : name));
+    shellExec(`dnf -y install ${quoted([...unexcluded.map((id) => `--disableexcludes=${id}`), ...packages])}`, {
       privileged: `installs the ${name} packages`,
     });
   }
@@ -372,6 +434,9 @@ export {
   hostToolsFor,
   installHostBinary,
   installHostTool,
+  KUBERNETES_MINOR,
+  kubernetesRepositoriesOf,
+  packagePinsOf,
   setHostTimezone,
   uninstallHostTool,
   updateHostPackages,

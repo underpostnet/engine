@@ -7,14 +7,17 @@
  */
 
 import crypto from 'node:crypto';
-import { canonicalJson } from './lifecycle.js';
+import { canonicalJson } from '../runtime/canonical-json.js';
 import { OPEN_STATES, imageDigestOf } from './deployment-descriptor.js';
+
+/** The verified release groups kept for a rollback besides the serving one: the operator retention policy. */
+const RETAINED_PREVIOUS_GROUPS = 2;
 
 /** Why an object stays, in the order the plan reports them. */
 const PROTECTIONS = Object.freeze({
   active: 'referenced by the active verified deployment',
   previous: 'referenced by the previous verified deployment',
-  'rollback-eligible': 'referenced by a deployment of the active or previous verified release group',
+  'rollback-eligible': `referenced by a deployment of the serving verified release group or of the ${RETAINED_PREVIOUS_GROUPS} before it`,
   open: 'referenced by an open deployment',
   live: 'referenced by a live Pod, ReplicaSet, controller revision, Job or CronJob',
   retention: 'unreferenced, within the retention period',
@@ -128,7 +131,7 @@ const prunePlan = ({
   for (const descriptor of descriptors)
     if (OPEN_STATES.includes(descriptor.state))
       for (const reference of descriptorReferences(descriptor)) protect(reference, 'open');
-  const kept = groups.filter(({ state }) => state === 'verified').slice(0, 2);
+  const kept = groups.filter(({ state }) => state === 'verified').slice(0, 1 + RETAINED_PREVIOUS_GROUPS);
   const members = new Set(kept.flatMap(({ components }) => Object.values(components ?? {})));
   for (const descriptor of descriptors)
     if (members.has(descriptor.deploymentId))
@@ -159,4 +162,4 @@ const prunePlan = ({
   return { ...content, digest: crypto.createHash('sha256').update(canonicalJson(content)).digest('hex') };
 };
 
-export { PROTECTIONS, descriptorReferences, liveReferences, prunePlan };
+export { PROTECTIONS, RETAINED_PREVIOUS_GROUPS, descriptorReferences, liveReferences, prunePlan };

@@ -609,9 +609,9 @@ digest and revision. A release carries the worlds the deploy serves: one instanc
 production runtime promotes only a release built from an exact source revision.
 
 A promotion stops serving the live changes of the active release. `promote` and `build --promote`
-refuse while there are any, unless the operator discards them by name:
-`--discard-live-changes <active-release-id> --discard-reason <reason>`. The id must be the active
-release, and the reason must not be empty. The ledger records both with the changes in an audit
+refuse while there are any, unless the operator discards them:
+`--discard-live-changes <release-id> --discard-reason <reason>`. It takes the id of the active
+release, or `active`, and the reason must not be empty. The ledger records both with the changes in an audit
 entry. To keep the changes, export them first with `content source export-live`.
 
 ```bash
@@ -775,24 +775,24 @@ repository, its release profile and its code graph directory come from `releaseR
 | `cyberia-server`     | `container-release` | the code graph, status pages, instance manifests, the dashboard, deploy scripts, `README.md`, Dockerfiles, the CD workflow |
 | `cyberia-client`     | `container-release` | the code graph, status pages, instance manifests, deploy scripts, `README.md`, Dockerfiles, the CD workflow                |
 
-| Subcommand                        | Description                                                                                                                                                                                                                                                                                                                        |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list [--profile <p>] [--locked]` | Print `<name> <repository> <profile>`; `--locked` prints only the repositories the lock pins, with the revision as a fourth field                                                                                                                                                                                                  |
-| `build [names...]`                | Set the [release instances](../how-to/run-the-docker-stack-locally.md#release-instances) in `conf.instances.json`, then build the named repositories (`--dev`, `--node-name`). With no names: the runtime contract, every repository, then the secret scan                                                                         |
-| `lock`                            | Pin the committed revision of every repository but the deployment, and the content artifact, in `underpost.lock.json` of the deployment                                                                                                                                                                                            |
-| `verify`                          | Exit non-zero unless the installed content artifact is the one the lock pins                                                                                                                                                                                                                                                       |
-| `publish [names...]`              | Push the named checkouts (default: all of them) to the repositories of `--channel public` or `--channel private` (required), and track them as origin; the deployment goes last. `--dry-run` prints each destination with its branch, remote head and local head, tracks it as origin and lists the commits it lacks, with no push |
-| `clean [names...]`                | Discard every change not committed in the checkouts a build writes: the game, Hardhat and deployment checkouts. Commits stay                                                                                                                                                                                                       |
+| Subcommand                        | Description                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list [--profile <p>] [--locked]` | Print `<name> <repository> <profile>`; `--locked` prints only the repositories the lock pins, with the revision as a fourth field                                                                                                                                                                                                            |
+| `build [names...]`                | Set the [release instances](../how-to/run-the-docker-stack-locally.md#release-instances) in `conf.instances.json`, then build the named repositories. A build of a game checkout takes `--node-name <node>`, the node its production manifests name, or `--dev`. With no names: the runtime contract, every repository, then the secret scan |
+| `lock`                            | Pin the committed revision of every repository but the deployment, and the content artifact, in `underpost.lock.json` of the deployment                                                                                                                                                                                                      |
+| `verify`                          | Exit non-zero unless the installed content artifact is the one the lock pins                                                                                                                                                                                                                                                                 |
+| `publish [names...]`              | Push the named checkouts (default: all of them) to the repositories of `--channel public` or `--channel private` (required), and track them as origin; the deployment goes last. `--dry-run` prints each destination with its branch, remote head and local head, tracks it as origin and lists the commits it lacks, with no push           |
+| `clean [names...]`                | Discard every change not committed in the checkouts a build writes: the game, Hardhat and deployment checkouts. Commits stay                                                                                                                                                                                                                 |
 
 ```bash
-cyberia release build --commit                        # the contract, every repository, the secret scan
+cyberia release build --node-name <node> --commit     # the contract, every repository, the secret scan
 cyberia release lock --commit                         # pin what the build committed
 cyberia release publish --channel private --dry-run  # each destination: branch, remote head, local head
 cyberia release publish --channel private            # to the private counterparts
 cyberia release publish cyberia-server --channel public  # one checkout, to its public repository
 cyberia release -f publish cyberia-server --channel private  # force push: it can rewrite the history
 cyberia release list --locked                         # <name> <repository> <profile> <revision>
-cyberia release build cyberia-server cyberia-client --no-graphify   # what a deploy node builds
+cyberia release build cyberia-server cyberia-client --dev --no-graphify   # what a deploy outside production builds
 cyberia release verify                                # the content check of the image build
 cyberia release build cyberia-audio --commit          # only the code graph of cyberia-audio
 ```
@@ -1057,7 +1057,7 @@ database of the host, so Studio lists them whichever content release the host se
 
 ```bash
 cyberia cache status --dev
-cyberia cache status --metrics-url http://localhost:4008/metrics --dev
+cyberia cache status --metrics-url http://localhost:4000/metrics --dev
 cyberia cache clear --scope content --dry-run --dev
 cyberia cache clear --scope content --dev
 cyberia cache clear --dev

@@ -468,6 +468,7 @@ describe.skipIf(!mongodBinary || !hasContentArtifact())('content import --saga t
         IPFS_API_URL: 'http://127.0.0.1:9',
         IPFS_CLUSTER_API_URL: 'http://127.0.0.1:9',
         npm_config_prefix: `${pod}/npm-global`,
+        UNDERPOST_BIN: new URL('../support/underpost-guard.cjs', import.meta.url).pathname,
       };
       for (const key of ['DB_USER', 'DB_PASSWORD', 'DB_AUTH_SOURCE', 'DB_REPLICA_SET']) delete env[key];
       const child = spawn(process.execPath, [cli, ...args, '--mongo-host', mongod.host], { cwd: pod, env });

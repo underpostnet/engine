@@ -14,14 +14,15 @@ import {
   templateGitignoreFactory,
   updatePrivateEngineSourceRepo,
 } from 'underpost/server/runtime/conf';
-import { resolveDeployList } from 'underpost/server/network/router';
+import { selectDeployIds } from 'underpost/server/network/router';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
 import { clientPublicTreesFactory } from '@underpostnet/runtime/routes';
 import { SOURCE_CHANNELS, STAGED_CLI_PACKAGE } from '@underpostnet/runtime/release';
-import { runGit } from '@underpostnet/runtime/git';
+import { credentialFileToken, runGit } from '@underpostnet/runtime/git';
 import {
   buildProductPackageJson,
   installDeployDependencies,
+  lockDeployManifest,
   productPackageOptionsFactory,
 } from 'underpost/server/build/package';
 import {
@@ -188,6 +189,8 @@ const buildDeployTemplate = async (confName, { force = false, channel }) => {
     ...packageOptions,
   });
   fs.writeFileSync(`${basePath}/package.json`, JSON.stringify(packageJson, null, 4), 'utf8');
+  // The catalog adds packages the engine lockfile does not hold: `npm ci` needs the lockfile of this manifest.
+  lockDeployManifest({ manifestPath: `${basePath}/package.json` });
   if (fs.existsSync(`./deploy/${confName}`))
     fs.copySync(`./deploy/${confName}`, `${basePath}/deploy/${confName}`, {
       overwrite: true,
@@ -271,16 +274,18 @@ const deployReports = (deployId) => {
 /**
  * Runs, once each, the test suites the deploy ids' coverage reports name. A product suite
  * imports the modules its catalog pins, so those dependencies are installed into this
- * checkout first — the same install a product deploy performs before it builds.
+ * checkout first — the same install a product deploy performs before it builds — and the run names those products.
  * @param {string[]} deployIds - Concrete deploy ids.
  */
 const runDeployCoverage = async (deployIds) => {
   const suites = new Set();
+  const products = [];
   for (const deployId of deployIds) {
-    await installDeployDependencies(deployId);
+    if ((await installDeployDependencies(deployId)).length) products.push(deployId);
     for (const { suite } of deployReports(deployId)) if (suite) suites.add(suite);
   }
-  for (const suite of suites) shellExec(coverageReportCommand({ suite }));
+  const context = products.length ? ` --product-context ${products.join(',')}` : '';
+  for (const suite of suites) shellExec(`${coverageReportCommand({ suite })}${context}`);
 };
 
 /**
@@ -305,8 +310,9 @@ const program = new Command();
 program
   .name('build')
   .description('Assemble deploy id public templates and sync their private configuration repos.')
-  .argument('<conf-name>', 'Deploy id, comma-separated list, or the "dd" meta id (fans out via dd.routes).')
+  .argument('[conf-name]', 'Deploy id or comma-separated list.')
   .argument('[env]', 'Environment label (informational; kept for CI invocation compatibility).')
+  .option('--all', 'Every deploy id of dd.routes, instead of <conf-name>.')
   .option(
     '--conf',
     'Publish the runtime configuration of each deploy id to its private configuration repository and exit: an explicit Git write. The repository becomes the allowlisted projection of engine-private HEAD; a credential refuses it.',
@@ -336,6 +342,10 @@ program
   .option(
     '--expect-head <commit>',
     'With --source-sync or --conf and one deploy id: publish only while the remote branch holds this commit, the remote head of the reviewed dry run; `empty` for a first publication to a branch that does not exist.',
+  )
+  .option(
+    '--branch <branch>',
+    'With --source-sync or --conf: the branch channel to publish to, instead of main. `private-release plan --branch` reads the same branch.',
   )
   .addOption(
     new Option(
@@ -369,11 +379,16 @@ program
         );
       }
     }
-    const deployList = resolveDeployList(confName);
+    const deployList = selectDeployIds({ deployList: confName, all: options.all });
     if (options.expectHead !== undefined && deployList.length !== 1)
       throw new Error('--expect-head names the remote head of one deploy id');
-    const publication = { dryRun: options.dryRun, expectHead: options.expectHead };
-    logger.info('Build repository', { confName, basePath, deployList, conf: !!options.conf, channel: options.channel });
+    const publication = {
+      dryRun: options.dryRun,
+      expectHead: options.expectHead,
+      branch: options.branch,
+      ...(options.conf || options.sourceSync ? { token: credentialFileToken('source-write') } : {}),
+    };
+    logger.info('Build repository', { basePath, deployList, conf: !!options.conf, channel: options.channel });
 
     if (options.conf) {
       for (const deployId of deployList)

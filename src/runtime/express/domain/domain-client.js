@@ -15,7 +15,7 @@
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { hostPortsFactory } from '@underpostnet/runtime/http';
 import { deployConfServer, ownerHostOf } from './consumed-api.js';
-import { API_BASE_PATH, DOMAIN_API_VERSION } from '@underpostnet/runtime/routes';
+import { API_BASE_PATH, DOMAIN_API_VERSION, domainOriginVariable } from '@underpostnet/runtime/routes';
 import { retryAfterMs, retryDelayMs } from '@underpostnet/runtime/retry';
 
 const logger = loggerFactory(import.meta);
@@ -26,9 +26,6 @@ const DEFAULTS = {
   retries: Number(process.env.DOMAIN_API_RETRIES || 2),
   cacheTtlMs: Number(process.env.DOMAIN_API_CACHE_TTL_MS || 30000),
 };
-
-/** The variable that sets the origin of a domain: `OBJECT_LAYER_API_ORIGIN` for `object-layer`. */
-const originVariableOf = (domain) => `${String(domain).toUpperCase().replaceAll('-', '_')}_API_ORIGIN`;
 
 /** The host of this deploy that owns the API a domain is named by, or '' when none does. */
 const ownerHost = (domain) => ownerHostOf(deployConfServer(), domain);
@@ -53,7 +50,7 @@ const localDomainUrl = (domain) => {
  * @returns {string}
  * @memberof DomainClient
  */
-export const domainOrigin = (domain) => process.env[originVariableOf(domain)] || localDomainUrl(domain);
+export const domainOrigin = (domain) => process.env[domainOriginVariable(domain)] || localDomainUrl(domain);
 
 /**
  * The public host of a domain, as provenance names it: the host of the configured origin, else the
@@ -63,7 +60,7 @@ export const domainOrigin = (domain) => process.env[originVariableOf(domain)] ||
  * @memberof DomainClient
  */
 export const domainHost = (domain) => {
-  const origin = process.env[originVariableOf(domain)];
+  const origin = process.env[domainOriginVariable(domain)];
   if (origin) return new URL(origin).host;
   return localDomainUrl(domain) ? ownerHost(domain) : '';
 };

@@ -458,39 +458,52 @@ const observedSettings = async ({ catalog, observed, token }) => {
 };
 
 /**
- * Refuses a publication destination that is not an existing, private, unarchived repository of the role its name
- * gives, answering under exactly that name. A read: the operator alone creates, renames, archives or changes the
- * visibility of a private repository.
+ * Refuses a repository that is not an existing, private, unarchived one that answers under exactly its name. A read:
+ * the operator alone creates, renames, archives or changes the visibility of a private repository.
  * @param {object} params
  * @param {string} params.slug - `owner/name`.
- * @param {string} params.role - The role the publication writes, e.g. `workload-config`.
  * @param {(slug: string) => Promise<{repository: string, visibility: string, archived: boolean, defaultBranch: string}>}
  *   [params.metadata]
  * @returns {Promise<{repository: string, visibility: string, archived: boolean, defaultBranch: string}>}
  * @memberof RepositoryCatalog
  */
-const assertPrivateDestination = async ({ slug, role, metadata = repositoryMetadata }) => {
-  const [owner, name] = `${slug}`.split('/');
-  if (!owner || !name || parseRepositoryName(name).role !== role)
-    throw new Error(`${slug} is not a ${role} repository`);
+const assertPrivateRepository = async ({ slug, metadata = repositoryMetadata }) => {
   let live;
   try {
     live = await metadata(slug);
   } catch (error) {
-    throw new Error(`${slug} is not reachable (${error.message}): the operator creates private repositories`);
+    throw new Error(
+      `${slug} is not reachable (${error.message}): the operator creates private repositories, and the token of this operation must read them (release-read for a private release, source-write for a publication)`,
+    );
   }
   if (`${live.repository}`.toLowerCase() !== `${slug}`.toLowerCase())
     throw new Error(`${slug} answers as ${live.repository}: the operator manages repository names`);
   if (live.visibility !== 'private' || live.archived)
     throw new Error(
-      `${slug} is ${live.archived ? 'archived' : live.visibility}: a private publication writes private repositories only`,
+      `${slug} is ${live.archived ? 'archived' : live.visibility}: the private channel uses private repositories only`,
     );
   return live;
+};
+
+/**
+ * Refuses a private-channel repository (a publication destination or a release source) whose name does not give its
+ * role, or that {@link assertPrivateRepository} refuses.
+ * @param {{slug: string, role: string, metadata?: Function}} params - `role`: the role the publication writes, e.g.
+ *   `workload-config`.
+ * @returns {Promise<{repository: string, visibility: string, archived: boolean, defaultBranch: string}>}
+ * @memberof RepositoryCatalog
+ */
+const assertPrivateDestination = async ({ slug, role, metadata }) => {
+  const [owner, name] = `${slug}`.split('/');
+  if (!owner || !name || parseRepositoryName(name).role !== role)
+    throw new Error(`${slug} is not a ${role} repository`);
+  return assertPrivateRepository({ slug, metadata });
 };
 
 export {
   CATALOG_ENUMS,
   assertPrivateDestination,
+  assertPrivateRepository,
   CATALOG_SCHEMA_VERSION,
   catalogProblems,
   observedSettings,

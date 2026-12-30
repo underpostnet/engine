@@ -198,13 +198,10 @@ describe('the publication pipeline', () => {
         `[ "$DEPLOY_ID" != "${deployId}" ] || [ "$DEPLOY_CONF_ID" != "${deployConfId}" ]`,
       );
       expect(validate.run, name).to.include('deploy | sync-and-deploy | init) ;;');
-      expect(Object.keys(jobs), name).to.deep.equal(operations);
-      for (const operation of operations) {
-        expect(jobs[operation].needs, `${name}#${operation}`).to.equal('target');
-        expect(jobs[operation].if, `${name}#${operation}`).to.include(
-          `github.event.inputs.deploy_operation == '${operation}'`,
-        );
-      }
+      // One request job carries the validated operation to the executor of the host.
+      expect(Object.keys(jobs), name).to.deep.equal(['deploy']);
+      expect(jobs.deploy.needs, name).to.equal('target');
+      expect(jobs.deploy.permissions, name).to.deep.equal({ contents: 'read' });
     }
   });
 
@@ -293,7 +290,7 @@ describe('workflow security', () => {
     expect(runs).to.not.match(/\b(push|dispatch|publish|deploy)\b/);
   });
 
-  it('installs and loads the native packages on Node 26 with a read-only token', () => {
+  inEngine('installs and loads the native packages on Node 26 with a read-only token', () => {
     const lane = workflow('pull-request.ci.yml').document.jobs['node-26'];
     expect(lane.permissions).to.deep.equal({ contents: 'read' });
     expect(lane.steps.find(({ uses }) => uses?.startsWith('actions/setup-node@')).with['node-version']).to.equal(
@@ -333,26 +330,19 @@ describe('the deployment workflows and their host scripts', () => {
   };
 
   inEngine(
-    'runs each operation of a target in its own job, through the entry point or the script of its product',
+    'sends each operation of a target as one deploy-target request, which the host runs through its entry point',
     async () => {
       const targets = await deploymentTargets();
       expect(targets.length).to.be.greaterThan(0);
-      for (const { deployId, workflow: name, operations, generic } of targets) {
+      for (const { deployId, workflow: name, operations } of targets) {
         const { document } = workflow(name);
         expect(operations, name).to.deep.equal(Object.keys(DEPLOY_OPERATIONS));
-        for (const operation of operations) {
-          const job = document.jobs[operation];
-          expect(job?.if, `${name} ${operation}`).to.equal(`github.event.inputs.deploy_operation == '${operation}'`);
-          const steps = JSON.stringify(job.steps);
-          const entry = `bash /home/dd/engine/deploy/target.sh ${deployId} ${SCRIPTS[operation]}`;
-          const own = `bash /home/dd/engine/deploy/${deployId}/${SCRIPTS[operation]}.sh`;
-          // A generic workflow names no script of a deployment; a product workflow can name the one it owns.
-          if (generic) expect(steps, `${name} ${operation}`).to.include(entry);
-          else expect(steps.includes(entry) || steps.includes(own), `${name} ${operation}`).to.equal(true);
-          if (steps.includes(own))
-            expect(fs.existsSync(`deploy/${deployId}/${SCRIPTS[operation]}.sh`), own).to.equal(true);
+        const steps = JSON.stringify(document.jobs.deploy.steps);
+        expect(steps, name).to.include('--action deploy-target');
+        expect(steps, name).to.include(`deployId: \\"${deployId}\\"`);
+        expect(steps, name).to.not.include('appleboy/ssh-action');
+        for (const operation of operations)
           expect(fs.existsSync(scriptOf(deployId, operation)), `${deployId} ${operation}`).to.equal(true);
-        }
       }
     },
   );
@@ -360,13 +350,18 @@ describe('the deployment workflows and their host scripts', () => {
   inEngine('checks the state of the target before each host script changes it', async () => {
     for (const { deployId } of await deploymentTargets()) {
       const read = (operation) => fs.readFileSync(scriptOf(deployId, operation), 'utf8');
-      expect(read('sync-and-deploy'), deployId).to.match(/^\s+require_deploy_state --sync$/m);
+      // A script that names its start takes `sync` by default: the release group of the workload names another one.
+      const sync = read('sync-and-deploy');
+      expect(sync, deployId).to.match(/^\s+require_deploy_state (--sync|"--\$DEPLOY_START")$/m);
+      if (sync.includes('DEPLOY_START')) expect(sync, deployId).to.include('DEPLOY_START="${DEPLOY_START:-sync}"');
       expect(read('init'), deployId).to.match(/^\s+require_deploy_state --init$/m);
       // The deploy runner reads the state of its target itself, and reconciles the one deployment the dispatch names.
       expect(read('deploy'), deployId).to.include(
         'node bin run deploy --deployment $DEPLOYMENT_ID --deploy-id $DEPLOY_ID --env $DEPLOY_ENV',
       );
-      expect(read('deploy'), deployId).not.to.include('prepare_host');
+      // The fleet sync owns the control-plane checkout: no deployment replaces it.
+      for (const operation of ['sync-and-deploy', 'init'])
+        expect(read(operation), `${deployId} ${operation}`).not.to.include('node bin run pull');
     }
     expect(fs.readFileSync('deploy/lib/host.sh', 'utf8')).to.include(
       'node bin run deploy-state --deploy-id $DEPLOY_ID --env ${DEPLOY_ENV:-production}${1:+ $1}',
@@ -382,6 +377,39 @@ describe('the deployment workflows and their host scripts', () => {
     }
   });
 
+  inEngine('sends each instance CD as one deploy-instance request of its one instance family', async () => {
+    const { instanceTargetsOf } =
+      await import('../../../packages/underpost-cli/src/server/release/deployment-target.js');
+    const scripts = Object.fromEntries(
+      instanceTargetsOf('dd-cyberia').map(({ instanceId, script }) => [instanceId, script]),
+    );
+    for (const [name, instanceId] of [
+      ['cyberia-client.cd.yml', 'mmo-client'],
+      ['cyberia-server.cd.yml', 'mmo-server'],
+    ]) {
+      const { document, source } = workflow(name);
+      expect(document.on.workflow_dispatch.inputs.release_id, name).to.include({ required: true, type: 'string' });
+      expect(document.permissions, name).to.deep.equal({});
+      expect(document.jobs.deploy.permissions, name).to.deep.equal({ contents: 'read' });
+      expect(source, name).to.include('--action deploy-instance');
+      expect(source, name).to.include(`instanceId: "${instanceId}"`);
+      expect(source, name).to.include('SSH_KNOWN_HOSTS');
+      expect(source, name).to.not.match(/appleboy|sudo|bash \/home\//);
+      // The instance families are private configuration: a public checkout holds none.
+      if (Object.keys(scripts).length)
+        expect(scripts[instanceId], instanceId).to.equal(`deploy/${name.replace('.cd.yml', '')}/deploy.sh`);
+    }
+  });
+
+  inEngine('keeps the release CD off every host: it starts the image build of the engine only', () => {
+    const { document, source } = workflow('release.cd.yml');
+    expect(Object.keys(document.jobs)).to.deep.equal(['images']);
+    expect(document.jobs.images.permissions).to.deep.equal({ actions: 'write' });
+    expect(source).to.include('gh workflow run docker-image.ci.yml');
+    expect(source).to.not.match(/ssh|SSH_|appleboy|sudo|secrets\./);
+    expect(fs.existsSync('deploy/release')).to.equal(false);
+  });
+
   inEngine('sets no pod count by default: an unset count keeps the count of the colour that serves', () => {
     const counted = workflows.filter(({ document }) => document.on?.workflow_dispatch?.inputs?.replicas);
     expect(counted.map(({ name }) => name).sort()).to.deep.equal([
@@ -393,8 +421,8 @@ describe('the deployment workflows and their host scripts', () => {
       const input = document.on.workflow_dispatch.inputs.replicas;
       expect(input.default, name).to.equal('live');
       expect(input.options[0], name).to.equal('live');
-      expect(source, name).to.include(
-        "export REPLICAS=${{ github.event.inputs.replicas != 'live' && github.event.inputs.replicas || '' }}",
+      expect(source, name).to.match(
+        /(export )?REPLICAS(=|: )\$\{\{ github\.event\.inputs\.replicas != 'live' && github\.event\.inputs\.replicas \|\| '' \}\}/,
       );
     }
   });

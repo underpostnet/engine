@@ -5,6 +5,9 @@ import fs from 'fs-extra';
 import Underpost from '../../../../packages/underpost-cli/src/index.js';
 import { program } from '../../../../packages/underpost-cli/src/cli/index.js';
 import { shellHarness } from '../../../support/shell-harness.js';
+import { authorizeTestProcess } from '../../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const host = () => Underpost.host;
 
@@ -135,10 +138,16 @@ describe('ipfs cluster origin credentials', () => {
 
   it('registers an origin for every Secret of the catalog, leaving none unmapped', () => {
     // A resource seeds unless its environment declares another source, so every Secret needs an origin.
-    for (const { name } of Underpost.namespace.secrets()) {
-      const seeded = Object.keys(secret().seedSources(name)).length > 0;
-      const envMapped = Object.keys(secret().seedEnvKeys(name)).length > 0;
-      expect(seeded || envMapped, `${name} has no registered origin`).to.equal(true);
+    // A scope-backed Secret maps the entitled keys the environment sets: one is pinned here.
+    vi.stubEnv('DEFAULT_SSH_USER', 'fixture');
+    try {
+      for (const { name } of Underpost.namespace.secrets()) {
+        const seeded = Object.keys(secret().seedSources(name)).length > 0;
+        const envMapped = Object.keys(secret().seedEnvKeys(name)).length > 0;
+        expect(seeded || envMapped, `${name} has no registered origin`).to.equal(true);
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -338,13 +347,12 @@ describe('image bootstrap ABI', () => {
     new URL('../../../../packages/underpost-cli/src/cli/deploy.js', import.meta.url),
     'utf8',
   );
-  const cmdBlock = deploySource.slice(deploySource.indexOf('if (!cmd)'), deploySource.indexOf('const packageJson'));
 
   it('names only `start` in the pod command', () => {
     // The pod command is executed by whatever underpost the image ships, which is only as new
     // as the last npm publish. Naming a newer command there kills the pod before it can pull
     // the source that would have defined it.
-    const invoked = [...cmdBlock.matchAll(/`underpost ([a-z-]+)/g)].map((m) => m[1]);
+    const invoked = [...deploySource.matchAll(/^\s*`underpost ([a-z-]+)/gm)].map((m) => m[1]);
     expect(invoked.length).to.be.greaterThan(0);
     expect([...new Set(invoked)]).to.deep.equal(['start']);
   });
@@ -376,20 +384,6 @@ describe('container status read', () => {
     expect(read).to.include('underpost state get container-status');
     expect(read).to.not.include('underpost config');
     expect(read).to.not.include('host get container-status');
-  });
-
-  it('never fails the read itself when the pod has recorded nothing yet', () => {
-    // An image that has the command but has not recorded a status exits zero with empty
-    // output; one too old to carry it exits non-zero. Both must reach the caller as "no
-    // reading", which classifies the pod as unreadable rather than as a status.
-    expect(read).to.include('|| true');
-  });
-
-  it('reports what the pod said instead of collapsing every failure to one label', () => {
-    const start = monitorSource.indexOf('readRuntimeStatusViaExec(podName, namespace) {');
-    const exec = monitorSource.slice(start, monitorSource.indexOf('async readRuntimeStatusViaHttp(', start));
-    expect(exec).to.include('result?.stderr');
-    expect(exec).to.include('exit ${result?.code');
   });
 
   it('prints nothing for an absent key so an empty read is unambiguous', () => {

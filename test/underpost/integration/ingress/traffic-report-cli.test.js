@@ -5,7 +5,20 @@ import net from 'node:net';
 import nodePath from 'node:path';
 import os from 'node:os';
 
-const BIN = new URL('../../../../packages/underpost-cli/bin/index.js', import.meta.url).pathname;
+const moduleOf = (path) => JSON.stringify(new URL(path, import.meta.url).href);
+
+// The guard denies run.get-traffic in a checkout with no policy. The child enters the context of an allowed call, then
+// runs the command as the CLI does after its guard: logs on stderr for --json, the placement, the run callback.
+const GET_TRAFFIC = `
+const { routeLogsToStderr } = await import(${moduleOf('../../../../packages/underpost-runtime/src/logging.js')});
+const { authorizeTestProcess } = await import(${moduleOf('../../support/authorized-process.js')});
+const { default: Underpost } = await import(${moduleOf('../../../../packages/underpost-cli/src/index.js')});
+const options = { env: 'production', namespace: 'qa', probeConcurrency: '1', probeTimeout: '30', json: true };
+routeLogsToStderr();
+authorizeTestProcess('run');
+Underpost.namespace.pin({ environment: '', options, runtime: '' });
+await Underpost.run.callback('get-traffic', '', options, { getOptionValueSource: () => 'cli' });
+`;
 
 /** Resolves when the stream has printed text that matches, or rejects after the limit. */
 const waitFor = (stream, pattern, limitMs) =>
@@ -21,7 +34,7 @@ const waitFor = (stream, pattern, limitMs) =>
     });
   });
 
-describe('get-traffic from the CLI', () => {
+describe('get-traffic', () => {
   let scratch;
   let server;
   let port;
@@ -54,18 +67,14 @@ describe('get-traffic from the CLI', () => {
   });
 
   it('stops the probes on Ctrl+C, prints the partial report as JSON and exits 130', async () => {
-    const child = spawn(
-      process.execPath,
-      [BIN, 'run', 'get-traffic', '--namespace', 'qa', '--probe-concurrency', '1', '--probe-timeout', '30', '--json'],
-      {
-        cwd: nodePath.join(scratch, 'ws'),
-        env: {
-          PATH: `${nodePath.join(scratch, 'bin')}:${process.env.PATH}`,
-          HOME: scratch,
-          npm_config_prefix: nodePath.join(scratch, 'npm-global'),
-        },
+    const child = spawn(process.execPath, ['--input-type=module', '-e', GET_TRAFFIC], {
+      cwd: nodePath.join(scratch, 'ws'),
+      env: {
+        PATH: `${nodePath.join(scratch, 'bin')}:${process.env.PATH}`,
+        HOME: scratch,
+        npm_config_prefix: nodePath.join(scratch, 'npm-global'),
       },
-    );
+    });
     let stdout = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
     const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));

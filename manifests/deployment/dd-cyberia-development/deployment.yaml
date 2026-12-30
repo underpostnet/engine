@@ -34,6 +34,9 @@ spec:
           env:
             - name: UNDERPOST_INTERNAL_PORT
               value: "4000"
+          ports:
+            - name: internal
+              containerPort: 4000
 
           command:
             - /bin/sh

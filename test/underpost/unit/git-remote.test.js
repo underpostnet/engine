@@ -2,7 +2,6 @@
 
 import { expect } from 'chai';
 import { gitAuth, githubSlug, remoteUrlFactory } from '@underpostnet/runtime/git';
-import { syncScript } from '../../../packages/underpost-cli/src/server/git/git.js';
 
 const store = vi.hoisted(() => ({ token: '' }));
 vi.mock('../../../packages/underpost-cli/src/server/runtime/environment.js', async (importOriginal) => ({
@@ -141,27 +140,5 @@ describe('Git authentication', () => {
     const { credential, variables } = gitAuth('https://github.com/o/r', { token: TOKEN, env: {} });
     expect(credential).to.equal('explicit');
     expect(header(variables.GIT_CONFIG_VALUE_2)).to.equal(`x-access-token:${TOKEN}`);
-  });
-});
-
-describe('the checkout replacement a node runs with plain Git', () => {
-  it('points origin at the repository, fetches the branch and replaces the tree, in a subshell of its own', () => {
-    vi.stubEnv('GITHUB_TOKEN', TOKEN);
-    const script = syncScript({ repository: 'o/r', path: './engine-private', branch: 'main' });
-    expect(script).to.match(/^\( export GIT_TERMINAL_PROMPT='0' GIT_CONFIG_KEY_0=/);
-    expect(script).to.match(/ \)$/);
-    const steps = script.slice(script.indexOf(' && ') + 4, -2).split(' && ');
-    expect(steps).to.deep.equal([
-      "{ git -C './engine-private' 'remote' 'set-url' 'origin' 'https://github.com/o/r' || git -C './engine-private' 'remote' 'add' 'origin' 'https://github.com/o/r'; }",
-      "git -C './engine-private' 'fetch' '--quiet' '--force' 'origin' '+refs/heads/main:refs/remotes/origin/main'",
-      "git -C './engine-private' 'checkout' '--quiet' '--force' '-B' 'main' '--track' 'refs/remotes/origin/main'",
-      "git -C './engine-private' 'clean' '--quiet' '-f' '-d'",
-    ]);
-    expect(script).to.not.include(TOKEN);
-  });
-
-  it('refuses a branch that an argument parser would read as an option or a revision expression', () => {
-    for (const branch of ['--upload-pack=touch /tmp/x', 'a..b', 'a b', 'main~1', 'x.lock', ''])
-      expect(() => syncScript({ repository: 'o/r', path: '.', branch }), branch).to.throw('is not a valid branch name');
   });
 });

@@ -25,6 +25,7 @@ const coverageReportDirectory = coverageReportKey(vitestProjectSelector(process.
 
 // The storage roots of a run: no test reads or writes the XDG directories of the operator.
 const storageRoots = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-test-roots-'));
+process.on('exit', () => fs.rmSync(storageRoots, { recursive: true, force: true }));
 const storageEnv = {
   ...Object.fromEntries(
     ['XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'].map((key) => [

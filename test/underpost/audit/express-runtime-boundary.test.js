@@ -3,7 +3,7 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { NON_LITERAL_IMPORT, importMetafileFactory, importReachFactory } from '../../../packages/underpost-cli/src/server/build/package.js';
 import expressCatalog from '../../../src/runtime/express/catalog-express.js';
-import cyberiaCatalog from '../../../src/projects/cyberia/catalog-cyberia.js';
+import { loadProductCatalogs } from '@underpostnet/runtime/catalog';
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 const glob = (pattern) => fs.globSync(pattern, { cwd: ROOT }).sort();
@@ -15,6 +15,7 @@ const RUNTIME_ENTRIES = ['src/runtime/express/server.js', 'src/runtime/express/e
 const LOADED_BY_NAME = [
   'src/api/*/*.router.js',
   'src/api/*/*.model.js',
+  'src/api/*/*.shell.js',
   'src/ws/*/*.ws.server.js',
   'src/grpc/*/grpc-server.js',
   'src/projects/*/*.extension.js',
@@ -23,7 +24,12 @@ const LOADED_BY_NAME = [
 /** Each module of the runtime that computes an import: the platform catalog, and the products that run on it. */
 const COMPUTED_IMPORTS = {
   ...expressCatalog.computedImports,
-  ...cyberiaCatalog.computedImports,
+  ...Object.assign(
+    {},
+    ...(await loadProductCatalogs(ROOT))
+      .filter(({ runtime }) => (runtime || 'express') === 'express')
+      .map(({ computedImports }) => computedImports),
+  ),
 };
 
 /** Core, the Builder, the runtime package by path, and the other product runtimes. */

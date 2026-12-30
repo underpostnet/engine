@@ -23,6 +23,8 @@ const {
   contentPartitionOf,
   contentReleaseRowFactory,
   importArtifactContent,
+  liveChangeRefusal,
+  ipfsDurabilityCheck,
   pruneContentReleases,
   requiredCanonicalCids,
   settleCanonical,
@@ -263,6 +265,7 @@ describe('candidate validation', () => {
       'skills',
       'render',
       'global',
+      'ipfs',
       'instances',
       'economy',
       'schema',
@@ -520,6 +523,67 @@ describe('candidate validation', () => {
       'skipped: the content is not published',
     ]);
     expect(resolve).not.toHaveBeenCalled();
+  });
+});
+
+describe('the IPFS Cluster durability of a release', () => {
+  const ipfs = (states, fields = {}) => ({
+    endpoint: 'http://ipfs-cluster.underpost-data.svc.cluster.local:9094',
+    deadlineMs: 0,
+    pollMs: 1,
+    status: async (cid) => states(cid),
+    ...fields,
+  });
+  const pinned = (cid) => ({ cid, tracked: true, pinnedPeers: 1, requiredPeers: 1, pendingPeers: [], durable: true });
+
+  it('is skipped for a product that requires no IPFS, and passes when each render is pinned on enough peers', async () => {
+    expect(await ipfsDurabilityCheck(['bafkreia'], undefined)).toMatchObject({
+      ok: true,
+      findings: ['skipped: the product requires no IPFS Cluster pin'],
+    });
+    expect(await ipfsDurabilityCheck(['bafkreia', 'bafkreib', 'bafkreia', undefined], ipfs(pinned))).toEqual({
+      name: 'ipfs',
+      ok: true,
+      count: 2,
+      findings: [],
+    });
+  });
+
+  it('fails with one summary when the Cluster does not answer or a render is not pinned', async () => {
+    const silent = await ipfsDurabilityCheck(
+      ['bafkreia', 'bafkreib'],
+      ipfs(() => null),
+    );
+    expect(silent.ok).toBe(false);
+    expect(silent.findings).toEqual([
+      'the IPFS Cluster at http://ipfs-cluster.underpost-data.svc.cluster.local:9094 does not answer: no render of the release is proven pinned',
+    ]);
+    const untracked = (cid) => ({
+      cid,
+      tracked: false,
+      pinnedPeers: 0,
+      requiredPeers: 1,
+      pendingPeers: [],
+      durable: false,
+    });
+    const partial = await ipfsDurabilityCheck(
+      ['bafkreia', 'bafkreib'],
+      ipfs((cid) => (cid === 'bafkreia' ? pinned(cid) : untracked(cid))),
+    );
+    expect(partial.ok).toBe(false);
+    expect(partial.findings[0]).toBe(
+      '1 of 2 render CID(s) are not pinned on enough peers of http://ipfs-cluster.underpost-data.svc.cluster.local:9094 ' +
+        '(1 not tracked): the import of the release pins each render, so check that its Jobs reach IPFS',
+    );
+    expect(partial.findings[1]).toBe('bafkreib: 0/1 peers');
+  });
+
+  it('waits a bounded time for a pin in progress', async () => {
+    let reads = 0;
+    const settling = (cid) =>
+      ++reads < 3 ? { ...pinned(cid), pinnedPeers: 0, pendingPeers: ['peer-0'], durable: false } : pinned(cid);
+    expect((await ipfsDurabilityCheck(['bafkreia'], ipfs(settling, { deadlineMs: 5000 }))).ok).toBe(true);
+    expect(reads).toBe(3);
   });
 });
 
@@ -1041,6 +1105,27 @@ describe('deploy pipeline', () => {
     expect(dockerfile).not.toMatch(/app load/);
   });
 
+  it('builds the content at the locked commit and the client with the platform CLI of the tree', () => {
+    const dockerfile = fs.readFileSync(
+      new URL('../../../src/runtime/engine-cyberia/Dockerfile.staged', import.meta.url),
+      'utf8',
+    );
+    expect(dockerfile).toContain('underpost.lock.json").sources["cyberia-content"].revision');
+    expect(dockerfile).toContain('node bin/cyberia-content.js build --revision "$content_revision"');
+    expect(dockerfile).toContain('node packages/underpost-cli/bin/index.js client dd-cyberia');
+    expect(dockerfile).not.toMatch(/node bin client/);
+  });
+
+  it('runs only scripts that the engine tree holds in each engine Dockerfile', () => {
+    for (const name of ['Dockerfile', 'Dockerfile.dev', 'Dockerfile.staged', 'Dockerfile.test']) {
+      const text = fs.readFileSync(new URL(`../../../src/runtime/engine-cyberia/${name}`, import.meta.url), 'utf8');
+      const scripts = [...text.matchAll(/\/home\/dd\/engine\/(\S+\.sh)\b/g)].map(([, path]) => path);
+      expect(scripts.length, name).toBeGreaterThan(0);
+      for (const path of scripts)
+        expect(fs.existsSync(new URL(`../../../${path}`, import.meta.url)), `${name}: ${path}`).toBe(true);
+    }
+  });
+
   it('runs the stages in order: the data before the rollout, the promotion after readiness', () => {
     const order = [
       'stage_sources',
@@ -1052,40 +1137,86 @@ describe('deploy pipeline', () => {
       'stage_readiness',
       'stage_promotion',
     ];
-    const main = script.slice(script.indexOf('main() {'));
+    // The order while a colour serves: the other branch rolls the engine out first.
+    const main = script
+      .slice(script.indexOf('main() {'))
+      .replace(/ENGINE_FIRST" = 1 \]; then\n[\s\S]*?\n {4}else\n/, '');
     const positions = order.map((stage) => main.indexOf(`    ${stage}\n`));
     expect(positions.every((position) => position > 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
   });
 
-  it('skips the content candidate and the promotion when SKIP_CONTENT_RELEASE is 1', () => {
+  it('keeps the served content release with SKIP_CONTENT_RELEASE=1, and still verifies the deploy', () => {
     expect(script).toContain('SKIP_CONTENT_RELEASE="${SKIP_CONTENT_RELEASE:-0}"');
+    expect(script).not.toContain('needs the content release: unset SKIP_CONTENT_RELEASE');
     const helper = script.slice(script.indexOf('content_release_skipped() {'), script.indexOf('# ── Stage D'));
-    const run = (skip) =>
+    const candidate = script.slice(script.indexOf('stage_content_candidate() {'), script.indexOf('# ── Stage E'));
+    const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
+    const run = (skip, served = 'v1') =>
       spawnSync(
         'bash',
         [
           '-c',
           `set -euo pipefail
-          RUN_QUIET_NODE_TAG=[tag] SKIP_CONTENT_RELEASE=${skip}
+          RUN_QUIET_NODE_TAG=[tag] SKIP_CONTENT_RELEASE=${skip} DISCARD_LIVE_CHANGES= DISCARD_REASON=
+          DEPLOY_ENV=production RELEASE_ID=rel-1 CONTENT_RELEASE_ID=${served} DEPLOY_IMAGE=engine:1 CONTENT_RELEASES_KEEP=2 ENGINE_ROOT=/engine
+          CYBERIA_API_ORIGIN=https://api ENGINE_API_PATH=api/v1 READINESS_TIMEOUT=1 SERVER_SERVED=1
+          CYBERIA_SERVER_ORIGIN=https://server CYBERIA_SOURCE_CHANNEL=private CONTENT_INSTANCES= DEPLOYMENT_ID=dep-1
           deploy_step() { echo "step: $1"; }
+          group_step() { echo "group: $*"; }
+          served_content_release() { echo v1; }
           ${helper}
-          stage_content_candidate() { ! content_release_skipped "content candidate" || return 0; deploy_step candidate; }
-          stage_promotion() { if content_release_skipped "content promotion"; then RELEASE_STATE=committed; return 0; fi; deploy_step promotion; }
+          ${candidate}
+          ${promotion}
           stage_content_candidate
           stage_promotion
           echo "state: \${RELEASE_STATE:-}"`,
         ],
         { encoding: 'utf8' },
       );
-    expect(run(1).stdout).not.toContain('step:');
-    expect(run(1).stdout).toContain('content promotion skipped');
-    expect(run(1).stdout).toContain('state: committed');
-    expect(run(0).stdout).toContain('state: \n');
-    expect(run(0).stdout).toContain('step: candidate');
-    expect(run(0).stdout).toContain('step: promotion');
-    for (const stage of ['stage_content_candidate() {', 'stage_promotion() {'])
-      expect(script.slice(script.indexOf(stage), script.indexOf(stage) + 200)).toContain('content_release_skipped');
+    const kept = run(1);
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(kept.stdout).toContain('content candidate skipped');
+    expect(kept.stdout).not.toMatch(/step: (Prepare|Build|Promote|Prune) content release/);
+    expect(kept.stdout).toContain('step: Runtime still serves v1');
+    expect(kept.stdout).toContain('step: Cyberia server ready');
+    expect(kept.stdout).toMatch(
+      /group: engine.verified begin\nstep: Record dep-1 verified\ngroup: engine.verified done/,
+    );
+    expect(kept.stdout).toContain('state: committed');
+    // The workspace serves: nothing to wait for, and the deploy still verifies.
+    const workspace = run(1, '');
+    expect(workspace.stdout).not.toContain('Runtime still serves');
+    expect(workspace.stdout).toContain('group: engine.verified done');
+    const released = run(0);
+    expect(released.status, released.stderr).toBe(0);
+    expect(released.stdout).toContain('step: Build content release v1');
+    expect(released.stdout).toContain('step: Promote content release v1');
+    expect(released.stdout).toContain('step: Prune content releases');
+  });
+
+  it('records the served content release, and refuses a discard, when it keeps the content release', () => {
+    const build = script.slice(script.indexOf('stage_build() {'), script.indexOf('# ── Stage C'));
+    expect(build).toMatch(
+      /if \[ "\$SKIP_CONTENT_RELEASE" = 1 \]; then\n\s+CONTENT_RELEASE_ID="\$\(served_content_release "\$CYBERIA_API_ORIGIN\/\$ENGINE_API_PATH"\)"/,
+    );
+    expect(script).toContain('${CONTENT_RELEASE_ID:+--content-release "$CONTENT_RELEASE_ID"}');
+    const guard = script.slice(
+      script.indexOf('require_content_for_discard() {'),
+      script.indexOf('# Refuses a production'),
+    );
+    const run = (skip, discard) =>
+      spawnSync(
+        'bash',
+        ['-c', `SKIP_CONTENT_RELEASE=${skip} DISCARD_LIVE_CHANGES=${discard}\n${guard}\nrequire_content_for_discard`],
+        {
+          encoding: 'utf8',
+        },
+      );
+    expect(run(1, 'active').status).toBe(1);
+    expect(run(1, 'active').stderr).toContain('DISCARD_LIVE_CHANGES needs the content release');
+    expect(run(1, '').status).toBe(0);
+    expect(run(0, 'active').status).toBe(0);
   });
 
   it('starts the pod on the served release, and builds the candidate in a Release Job', () => {
@@ -1129,9 +1260,7 @@ describe('deploy pipeline', () => {
       );
     const synced = run(0);
     expect(synced.status).toBe(0);
-    expect(synced.stdout).toBe(
-      'job[data.runtime-indexes]: runtime-indexes engine:2 node bin/cyberia runtime-indexes --apply\nnext\n',
-    );
+    expect(synced.stdout).toBe('job[data.runtime-indexes]: runtime-indexes engine:2 runtime-indexes --apply\nnext\n');
     const failed = run(1);
     expect(failed.status).not.toBe(0);
     expect(failed.stdout).not.toContain('next');
@@ -1150,23 +1279,26 @@ describe('deploy pipeline', () => {
     const helper = script.slice(script.indexOf('content_release_skipped() {'), script.indexOf('# ── Stage D'));
     const candidate = script.slice(script.indexOf('stage_content_candidate() {'), script.indexOf('# ── Stage E'));
     const promotion = script.slice(script.indexOf('stage_promotion() {'), script.indexOf('stage_bundle_retention() {'));
-    const run = (discard, live = false, reason = 'the hotfix is in the next release', served = 'v1') =>
+    const run = (discard, live = false, reason = 'the hotfix is in the next release', served = 'echo v1') =>
       spawnSync(
         'bash',
         [
           '-c',
           `set -euo pipefail
           RUN_QUIET_NODE_TAG=[tag] SKIP_CONTENT_RELEASE=0 DISCARD_LIVE_CHANGES=${discard} DISCARD_REASON='${reason}'
+          DEPLOY_ENV=production RELEASE_ID=rel-1
           CONTENT_RELEASE_ID=v2 DEPLOY_IMAGE=engine:1 CONTENT_RELEASES_KEEP=2 ENGINE_ROOT=/engine
           CYBERIA_SOURCE_CHANNEL=public CYBERIA_API_ORIGIN=https://api ENGINE_API_PATH=api/v1
-          CYBERIA_SERVER_ORIGIN=https://server READINESS_TIMEOUT=1
+          CYBERIA_SERVER_ORIGIN=https://server READINESS_TIMEOUT=1 SERVER_SERVED=1
           deploy_step() { shift; "$@"; }
-          content_release_job() { echo "job: $*"; ${live ? '[ "$1" != content-release-live-changes ]' : ':'}; }
+          release_cli() { shift; echo "cli: $*"; }
+          content_release_job() { printf 'job:'; for word in "$@"; do case "$word" in *' '*) word="[$word]" ;; esac; printf ' %s' "$word"; done; echo; ${live ? '[ "$1" != content-release-live-changes ]' : ':'}; }
           sudo() { :; }
+          engine_shell() { sudo -n -- /bin/bash -lc "$@"; }
           group_step() { :; }
           deployment() { :; }
           DEPLOYMENT_ID=dep-1
-          served_content_release() { echo '${served}'; }
+          served_content_release() { ${served}; }
           wait_for_http() { :; }
           wait_for_content_release() { :; }
           ${helper}
@@ -1179,7 +1311,10 @@ describe('deploy pipeline', () => {
         { encoding: 'utf8' },
       );
     const guarded = run('');
-    expect(guarded.status).toBe(0);
+    expect(guarded.status, guarded.stderr).toBe(0);
+    expect(guarded.stdout).toContain(
+      'cli: source-release workspace v2 --private-release rel-1 --source cyberia-content\n',
+    );
     const jobs = guarded.stdout.split('\n').filter((line) => line.startsWith('job: '));
     expect(jobs.slice(0, 3)).toEqual([
       'job: v2 engine:1 build v2 --from source',
@@ -1192,7 +1327,8 @@ describe('deploy pipeline', () => {
     expect(stopped.stderr).toContain('content source export-live');
     expect(stopped.stderr).toContain('DISCARD_LIVE_CHANGES');
     // The live-change job checks the discard before the rollout, with the flags the promotion takes.
-    const flags = '--discard-live-changes v1 --discard-reason "the hotfix is in the next release"';
+    // The reason is one word of the Job command line: the stub prints a word that holds a space in brackets.
+    const flags = '--discard-live-changes v1 --discard-reason [the hotfix is in the next release]';
     const discarded = run('v1');
     expect(discarded.status).toBe(0);
     expect(discarded.stdout).toContain(`job: content-release-live-changes engine:1 live-changes ${flags}`);
@@ -1200,16 +1336,12 @@ describe('deploy pipeline', () => {
     const refused = run('v9', true);
     expect(refused.status).toBe(1);
     expect(refused.stdout).not.toContain('content-release-promote');
-    // `active` names the release the engine serves, once for the check and the promotion.
-    const active = run('active');
-    expect(active.stdout).toContain(`job: content-release-live-changes engine:1 live-changes ${flags}`);
-    expect(active.stdout).toContain(`job: content-release-promote engine:1 promote v2 ${flags}`);
-    const first = run('active', false, 'the hotfix is in the next release', '');
-    expect(first.status).toBe(0);
-    expect(first.stdout).toContain('job: content-release-live-changes engine:1 live-changes\n');
-    expect(first.stdout).not.toContain('--discard-live-changes');
+    // The Job reads the active release from the ledger: a host that does not answer yet stops no discard.
+    const active = run('active', false, 'the hotfix is in the next release', 'false');
+    const activeFlags = flags.replace('changes v1', 'changes active');
+    expect(active.stdout).toContain(`job: content-release-live-changes engine:1 live-changes ${activeFlags}`);
     // A discard without a reason, or with one a shell could read, stops before any stage.
-    for (const reason of ['', 'quote"d'])
+    for (const reason of ['', 'quote"d', 'a (b)', '-x'])
       expect(run('v1', false, reason)).toMatchObject({ status: 1, stdout: expect.not.stringContaining('job: ') });
     const main = script.slice(script.indexOf('main() {'));
     expect(main.indexOf('require_discard_reason')).toBeLessThan(main.indexOf('stage_sources'));
@@ -1236,6 +1368,7 @@ describe('deploy pipeline', () => {
           content_release_job() { echo "job: $*"; }
           live_colour() { echo green; }
           sudo() { echo "host: \${@: -1}"; }
+          engine_shell() { sudo -n -- /bin/bash -lc "$@"; }
           DEPLOY_ID=dd-cyberia DEPLOY_ENV=production DEPLOY_IMAGE=engine:1 ENGINE_ROOT=/engine ROUTING_FLAGS='--kubeadm'
           DEPLOYMENT_ID=dep-20261206T000000000Z-abcdef
           CONTENT_RELEASE_ID=v2 PREVIOUS_COLOUR=blue PREVIOUS_RELEASE=${previousRelease} RELEASE_STATE=${state}
@@ -1260,38 +1393,6 @@ describe('deploy pipeline', () => {
     const finish = script.slice(script.indexOf('finish_deployment() {'), script.indexOf('revert_release() {'));
     expect(finish).toMatch(/elif \[ "\$RELEASE_STATE" = committed \]; then\n\s+deployment record --error/);
     expect(finish).toMatch(/else\n\s+revert_release "\$status"/);
-  });
-
-  it('runs a content release in a Release Job with the data-release Secret alone, outside production its projection', () => {
-    // A stub sudo hands the host command to the real CLI with --dry-run.
-    const libDir = new URL('../../../deploy/lib/', import.meta.url).pathname;
-    const manifest = execFileSync(
-      'bash',
-      [
-        '-c',
-        `sudo() { shift 2; /bin/bash -lc "$3 --dry-run"; }; ` +
-          `source ${libDir}github-actions-logging.sh; source ${libDir}host.sh; source ${libDir}content-release.sh; ` +
-          'DEPLOY_ID=dd-cyberia DEPLOY_ENV=development ENGINE_ROOT=' +
-          new URL('../../../', import.meta.url).pathname +
-          '; content_release_job v1-abc engine:1 build v1-abc --from source --instances a,b',
-      ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    );
-    const [container] = load(manifest).spec.template.spec.containers;
-    expect(container.envFrom).toEqual([{ secretRef: { name: 'dd-cyberia-development-data-release' } }]);
-    expect(container.env.map(({ name }) => name)).toEqual([
-      'NODE_ENV',
-      'OBJECT_LAYER_API_ORIGIN',
-      'UNDERPOST_RELEASE_STORE',
-    ]);
-    // The Job runs the engine this host deploys, staged in the release store, not the image's CLI.
-    expect(container.command[2]).toBe(
-      'cp -r --no-preserve=mode "$UNDERPOST_RELEASE_STORE/.engine/." /home/dd/engine/ && ' +
-        'cd /home/dd/engine && npm install --no-audit --no-fund && ' +
-        'rm -f .env && node bin/cyberia content release build v1-abc --from source --instances a,b',
-    );
-    expect(container.volumeMounts[0].readOnly).toBe(true);
-    expect(manifest).not.toMatch(/underpost-config|GITHUB_TOKEN|underpost clone/);
   });
 
   // `script` gives the operator script a terminal, where a quiet step hides what it prints.
@@ -1398,9 +1499,10 @@ describe('deploy pipeline', () => {
     expect(sources.indexOf('prepare_control_plane')).toBeLessThan(sources.indexOf('sync_release_sources'));
     expect(sources).toContain('sync_release_sources "$CYBERIA_SOURCE_CHANNEL"');
     expect(script).toContain('content_revision="$(checkout_revision cyberia-content)"');
-    expect(script).toContain('CYBERIA_SOURCE_CHANNEL="${CYBERIA_SOURCE_CHANNEL:-private}"');
+    expect(script).toContain('CYBERIA_SOURCE_CHANNEL="${CYBERIA_SOURCE_CHANNEL:-${DEPLOY_SOURCE_CHANNEL:-private}}"');
     expect(script).not.toMatch(/underpostnet\/cyberia-/);
-    // The CLI answers through stubs: two repositories, the deployment holding the lock that pins the content.
+    // The CLI answers through stubs: two repositories, the deployment holding the lock that pins the content. A
+    // non-root `id` makes `as_root` call the `sudo` stub for root too.
     const run = execFileSync(
       'bash',
       [
@@ -1412,10 +1514,12 @@ describe('deploy pipeline', () => {
             *) printf '[log] start\\ncyberia-content underpostnet/cyberia-content data-release\\ncyberia-deployment underpostnet/cyberia-deployment source-sync\\n' ;;
           esac
         }
+        id() { echo 1000; }
         source_repository() { printf '%s-private' "$1"; }
         sync_checkout() { echo "sync $*"; }
         pin_checkout() { echo "pin $*"; }
         ENGINE_ROOT=/engine
+        source "${new URL('../../../deploy/lib/config.sh', import.meta.url).pathname}"
         source "${new URL('../../../deploy/lib/release-sources.sh', import.meta.url).pathname}"
         sync_release_sources private`,
       ],
@@ -1435,7 +1539,9 @@ describe('deploy pipeline', () => {
         '-c',
         `set -euo pipefail
         sudo() { echo 'error No underpost.lock.json: run cyberia release lock --commit'; return 1; }
+        id() { echo 1000; }
         ENGINE_ROOT=/engine
+        source "${new URL('../../../deploy/lib/config.sh', import.meta.url).pathname}"
         source "${new URL('../../../deploy/lib/release-sources.sh', import.meta.url).pathname}"
         locked="$(release_repositories --locked)"
         echo unreachable`,
@@ -1471,7 +1577,7 @@ describe('deploy pipeline', () => {
   it('builds the game checkouts on the host, without code graphs, and only `release lock` writes the lock', () => {
     // The content repository builds on the host only through build_locked_content_artifact.
     expect(script).not.toMatch(/cyberia-content\.js|npm ci|merge-base|release lock/);
-    expect(script).toContain('node bin/cyberia release build cyberia-server cyberia-client --no-graphify');
+    expect(script).toContain('node bin/cyberia release build cyberia-server cyberia-client --dev --no-graphify');
     expect(cli.match(/writeSourceLockFile\(/g)).toHaveLength(1);
   });
 
@@ -1491,6 +1597,7 @@ describe('deploy pipeline', () => {
         '-c',
         `set -euo pipefail
         sudo() { if [ "$#" -gt 5 ]; then echo "$4 $6 $7"; else echo "$4 $5"; fi; }
+        engine_shell() { sudo -n -- /bin/bash -lc "$@"; }
         source "${new URL('../../../deploy/lib/content-release.sh', import.meta.url).pathname}"
         build_locked_content_artifact /engine`,
       ],
@@ -1504,6 +1611,26 @@ describe('deploy pipeline', () => {
   });
 });
 
+describe('the live changes that a promotion stops serving', () => {
+  const live = { release: { releaseId: 'v1' }, notice: 'Release v1 serves live changes: cyberia-map' };
+
+  it('blocks the promotion until the discard names the active release, by its id or as active, and says why', () => {
+    expect(liveChangeRefusal(live)).toContain('or pass --discard-live-changes v1 --discard-reason <why>');
+    for (const discardLiveChanges of ['v1', 'active']) {
+      expect(liveChangeRefusal(live, { discardLiveChanges })).toContain('Say why they stop serving');
+      expect(liveChangeRefusal(live, { discardLiveChanges, discardReason: 'exported' })).toBe('');
+    }
+    expect(liveChangeRefusal(live, { discardLiveChanges: 'v0', discardReason: 'exported' })).toContain(
+      'names v0, but the active release is v1',
+    );
+  });
+
+  it('blocks nothing with no live change or no active release, whatever the discard names', () => {
+    for (const release of [live.release, null])
+      expect(liveChangeRefusal({ release, notice: '' }, { discardLiveChanges: 'active' })).toBe('');
+  });
+});
+
 describe('locked content build on the host', () => {
   it('fails the deploy step when the build fails, although a step runs where set -e does not apply', () => {
     const run = spawnSync(
@@ -1512,6 +1639,7 @@ describe('locked content build on the host', () => {
         '-c',
         `set -euo pipefail
         sudo() { echo "$5" | head -c 4; echo; [ "$#" -le 5 ]; }
+        engine_shell() { sudo -n -- /bin/bash -lc "$@"; }
         source "${new URL('../../../deploy/lib/content-release.sh', import.meta.url).pathname}"
         build_locked_content_artifact /engine || echo "step failed"`,
       ],
@@ -1528,6 +1656,7 @@ describe('locked content build on the host', () => {
         '-c',
         `set -euo pipefail
         DEPLOY_ID=dd-cyberia DEPLOY_ENV=production
+        source "${new URL('../../../deploy/lib/host.sh', import.meta.url).pathname}"
         source "${new URL('../../../deploy/lib/content-release.sh', import.meta.url).pathname}"
         cluster_placement() { [ -n "\${UNDERPOST_NAMESPACE_WORKLOADS:-}" ] || UNDERPOST_NAMESPACE_WORKLOADS=underpost-workloads; }
         cluster_kubectl() { if [ "$2" = service ]; then echo dd-cyberia-production-blue; else echo "$3 in $5"; fi; }

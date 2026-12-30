@@ -34,6 +34,9 @@ spec:
           env:
             - name: UNDERPOST_INTERNAL_PORT
               value: "4022"
+          ports:
+            - name: internal
+              containerPort: 4022
 
           command:
             - /bin/sh

@@ -1,12 +1,13 @@
 /**
  * Repository naming: each GitHub repository of the platform has one role, and the name of an engine-family repository
- * follows from its role and a workload id. This module composes and parses those names; `deploy_id_from_repo` and
- * `engine_source_repo` in `deploy/lib/host.sh` are its shell twins for a node that has no CLI yet. A name outside the
- * engine family gives its product and channel only: the repository catalog declares its role.
+ * follows from its role and a workload id. This module composes and parses those names; `engine_source_repo` in
+ * `deploy/lib/host.sh` is its shell twin for a node that has no CLI yet. A name outside the engine family gives its
+ * product and channel only: the repository catalog declares its role.
  * @module @underpostnet/runtime/repository
  */
 'use strict';
 
+import { refName } from './git.js';
 import { assertSourceChannel } from './release.js';
 
 /** The repository roles, with what each repository holds. Role, source channel, environment and visibility are independent. */
@@ -19,24 +20,32 @@ export const REPOSITORY_ROLES = Object.freeze({
   'workload-config': 'Private deploy configuration: the shared engine-private, or the configuration of one workload.',
   'package-projection': 'A GitHub Packages repository built from a workload source.',
   'deployment-product': 'A product repository with its own history: a service, its content or its deployment state.',
+  'control-plane-source':
+    'The private projection of the engine at one approved commit: the source a control host runs.',
 });
 
-/** The one branch a private publication writes, per role it publishes to. No other role takes a publication. */
+/** The name of the private control-plane source. */
+export const CONTROL_PLANE_SOURCE_NAME = 'engine-control-private';
+
+/** The default branch a private publication writes, per role it publishes to. No other role takes a publication. */
 export const PUBLICATION_BRANCHES = Object.freeze({
   'private-source-channel': 'main',
   'workload-config': 'main',
+  'control-plane-source': 'main',
 });
 
 /**
- * The branch a private publication writes to a repository of a role.
+ * The branch a private publication writes to, and a release reads from, a repository of a role: the branch channel the
+ * operator names, else the default branch of the role.
  * @param {string} role
+ * @param {string} [branch] - A branch channel, e.g. `--branch release-x`.
  * @returns {string}
- * @throws {Error} When the role takes no publication.
+ * @throws {Error} When the role takes no publication, or the branch name is invalid.
  */
-export function publicationBranch(role) {
-  const branch = PUBLICATION_BRANCHES[role];
-  if (!branch) throw new Error(`A ${role} repository takes no private publication`);
-  return branch;
+export function publicationBranch(role, branch = '') {
+  const catalogued = PUBLICATION_BRANCHES[role];
+  if (!catalogued) throw new Error(`A ${role} repository takes no private publication`);
+  return branch ? refName(branch) : catalogued;
 }
 
 /** The name of each engine-family role; `<id>` is a workload id. */
@@ -56,7 +65,7 @@ const ENGINE_FORMS = Object.freeze([
 ]);
 
 /** Workload ids that would make the name of one role read as the name of another. */
-const RESERVED_IDS = Object.freeze(['engine', 'private', 'config', 'ghpkg']);
+const RESERVED_IDS = Object.freeze(['engine', 'private', 'config', 'ghpkg', 'control']);
 const RESERVED_ID_PREFIXES = Object.freeze(['ghpkg-']);
 const RESERVED_ID_SUFFIXES = Object.freeze(['-private', '-config']);
 
@@ -122,6 +131,7 @@ const assertProductName = (name) => {
 export function repositoryName({ role, id = '', name = '' }) {
   if (!Object.hasOwn(REPOSITORY_ROLES, role)) throw new Error(`Unknown repository role "${role}"`);
   if (role === 'canonical-monorepo') return 'engine';
+  if (role === 'control-plane-source') return CONTROL_PLANE_SOURCE_NAME;
   if (role === 'private-source-channel' && name) return `${assertProductName(name)}-private`;
   if (!Object.hasOwn(WORKLOAD_REPOSITORY_NAMES, role))
     throw new Error(`The ${role} role has no name pattern: the repository catalog names it`);
@@ -144,6 +154,7 @@ export function parseRepositoryName(reference) {
   if (!ID_PATTERN.test(name)) throw new Error(`"${reference}" names no repository`);
   if (name === 'engine') return { name, role: 'canonical-monorepo', id: '' };
   if (name === 'engine-private') return { name, role: 'workload-config', id: '' };
+  if (name === CONTROL_PLANE_SOURCE_NAME) return { name, role: 'control-plane-source', id: '' };
   if (name.startsWith('engine-')) {
     for (const { role, pattern } of ENGINE_FORMS) {
       const id = name.match(pattern)?.[1];

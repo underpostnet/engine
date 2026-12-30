@@ -1,0 +1,29 @@
+{
+  "type": "iso-ram",
+  "architecture": "amd64",
+  "os": {
+    "distribution": "rocky",
+    "version": 9,
+    "release": "9.9",
+    "repositories": {
+      "baseos": "https://dl.rockylinux.org/pub/rocky/9.9/BaseOS/x86_64/os/",
+      "appstream": "https://dl.rockylinux.org/pub/rocky/9.9/AppStream/x86_64/os/"
+    },
+    "bootIso": {
+      "url": "https://dl.rockylinux.org/pub/rocky/9.9/isos/x86_64/Rocky-9.9-x86_64-boot.iso",
+      "sha256": "2fda244142dcf746dcbfb476acd66f3ca757081edfa560f907c125142c47617c"
+    },
+    "gpgKey": {
+      "url": "https://dl.rockylinux.org/pub/rocky/RPM-GPG-KEY-Rocky-9",
+      "fingerprint": "21CB256AE16FC54C6E652949702D426D350D275D"
+    }
+  },
+  "storage": {
+    "selectionPolicy": "primary-internal-v1",
+    "onAmbiguous": "fail"
+  },
+  "system": {
+    "timezone": "UTC",
+    "keyboard": "us"
+  }
+}

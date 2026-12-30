@@ -1,599 +1,193 @@
-# SSH Management Guide
+# Manage SSH access
 
-## Overview
+An account binding of the policy owns SSH access. One Unix account on one node has one binding, and the binding holds
+exactly one `ssh-login` key, its grants and its sudo state. `node bin auth reconcile`, which `wireguard --sync` runs on
+every node, writes each binding of the node into the `authorized_keys` and the sudoers file of its account, and
+OpenSSH and sudo enforce it. [Identity and authorization](../reference/identity-and-authorization.md) is the
+reference.
 
-The SSH management system provides a comprehensive set of commands for managing SSH users, keys, and secure connections on Linux systems.
+| Concern                          | Owner                                                         |
+| -------------------------------- | ------------------------------------------------------------- |
+| Who may log in, to which account | the account bindings of `conf.identity.json`                  |
+| The key that logs in             | the owner of the key: a workstation, or the host of a service |
+| Sudo on the account              | the `privilege`: `none`, `executor` (service), `break-glass`  |
+| What a service key can run       | the executor of the node only, one signed request at a time   |
+| Which host answers               | the `sshHostKeys` its node document pins                      |
+| Where a node is                  | its document under `deploy/nodes/` and its WireGuard peer     |
 
-SSH credentials are **cluster scoped**, not per deploy id. One registry and one key store serve every deploy running on the cluster, so an account is provisioned once instead of once per app:
+Only the root-workstation authority changes the policy: run each `auth users` command as root on that workstation.
 
-| Concern               | Location                                    |
-| --------------------- | ------------------------------------------- |
-| Users registry        | `./engine-private/deploy/conf.users.json`   |
-| Key backup store      | `./engine-private/deploy/users/<username>/` |
-| Controller (root) key | `./engine-private/deploy/id_rsa`            |
+## Give a person SSH access to a node
 
-There is no `--deploy-id` flag on `underpost ssh`: every invocation reads and writes the cluster registry, and key backup/restore is always on.
+1. The person makes a key on their workstation and sends the `.pub` file. The private key never leaves it.
 
-## Quick Start
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/underpost-login
+   ```
 
-### Basic User Management
+2. The authority binds the account with one scoped grant, in one signed revision. Check it with `--dry-run` first.
 
-```bash
-# Add a new SSH user
-underpost ssh --user-add --user myuser
+   ```bash
+   node bin auth users add user:alice --node worker-01 --user alice --ssh-key underpost-login.pub \
+     --grant cluster-viewer --scope nodeIds=worker-01 --dry-run
+   node bin auth users add user:alice --node worker-01 --user alice --ssh-key underpost-login.pub \
+     --grant cluster-viewer --scope nodeIds=worker-01
+   ```
 
-# Add user with custom configuration
-underpost ssh --user-add --user myuser --password "mypass" --groups "wheel,sudo" --port 2222
+3. Commit and push `engine-private`, then sync the fleet. The sync runs `auth reconcile` on each node, which makes the
+   Unix account when it is missing.
 
-# Remove a user
-underpost ssh --user-remove --user myuser
+   ```bash
+   node bin wireguard --sync --nodes worker-01
+   ```
 
-# List system users (with optional filter)
-underpost ssh --user-ls
-underpost ssh --user-ls --filter "deploy"
-```
+4. On the node, the person logs in to the CLI with the same key:
 
-### Cluster Registry
+   ```bash
+   node bin auth login --key ~/.ssh/underpost-login
+   node bin auth whoami
+   ```
 
-```bash
-# Add a cluster user (registered and key-backed automatically)
-underpost ssh --user-add --user devuser
+Without `--ssh-key` the binding takes the one active login key of the person. A second key for the same account is
+refused. Give a binding one more grant, or more scope values of a grant, with
+`auth users grant`. Give an account sudo only as `--privilege break-glass`: a host administrator outside every
+restriction of the policy, who types a password for each sudo session.
 
-# Remove the cluster user, its keys, and its registry entry
-underpost ssh --user-remove --user devuser
+## Open a session on a node
 
-# Print the connection command for a registered node (see Edge Hub WireGuard and HAProxy)
-underpost wireguard --connect-uri --nodes hp-envy-iso-ram-rocky9
-```
-
----
-
-## Core Commands
-
-### User Operations
-
-#### `--user-add`
-
-Creates a new SSH user with ED25519 key pair and configures secure access.
-
-**Options:**
-
-- `--user <username>` - Username to create (default: `root`)
-- `--password <password>` - User password (auto-generated if not provided)
-- `--groups <groups>` - Comma-separated group list (default: `wheel`)
-- `--port <port>` - SSH port number (default: `22`)
-- `--disable-password` - Disable password authentication
-
-**Features:**
-
-- Automatically generates ED25519 SSH key pair
-- Configures `authorized_keys` for key-based authentication
-- Sets up proper file permissions (600/700)
-- Configures sudo access
-- Backs up keys to the cluster key store
-- Imports existing keys if the user is already in the cluster registry (a key already trusted cluster wide is reinstalled, never re-issued)
-
-**Example:**
+A person logs in by node id. The command takes the account binding of this user, the login key linked on this host and
+the pinned host key of the node document:
 
 ```bash
-underpost ssh --user-add --user alice --password "SecurePass123" --groups "wheel,docker"
+node bin ssh worker-01                  # the one account your bindings give you there
+node bin ssh worker-01 --user alice     # when you have more than one
 ```
 
-#### `--user-remove`
+It refuses a service binding, and it never asks for a password or tries another key. `--user` is the only option with a
+node id. An exit code of 255 is a connection that `ssh` refused or could not open: the command names what to check.
 
-Removes an SSH user and cleans up all associated files.
+An administrator has `--privilege break-glass`: `sudo <command>` asks for the password of the Unix account. A
+commissioned node takes that password at its installation (see
+[Log in on the machine](manage-baremetal-hosts.md#log-in-on-the-machine)). On another node the operator sets it with
+`passwd <account>`. The MAAS administrator is an account of
+MAAS only: never use its name or password on a node.
 
-**What it does:**
+## Give a service its own access
 
-- Deletes system user and home directory
-- Removes sudo configuration
-- Deletes backed-up keys from the cluster key store
-- Removes the user from the cluster registry
+A service never shares a key, an account or a session with a person or another service.
 
-**Example:**
+1. Make the key of the service where the service runs: in the home of the account for a daemon, in the secret store of
+   the CI for a workflow, in the host configuration of root for a CronJob. A daemon needs its account first:
+   `node bin ssh --user-add --user <account> --disable-password` on its node.
+
+2. The authority binds it with `--privilege executor` and the grants the service needs, in one signed revision:
+
+   ```bash
+   node bin auth users add service:cd --node localhost.localdomain --user underpost-cd --privilege executor \
+     --ssh-key underpost-cd.pub --grant workload-operator --scope deployIds=dd-core --scope environments=production
+   ```
+
+3. Commit and push `engine-private`, then `node bin wireguard --sync`. Reconcile makes the account when it is missing,
+   with no password, and writes the key with
+   `restrict,command="sudo -n /usr/local/libexec/underpost/exec"` and the sudo rule of the executor only.
+
+4. The service sends requests, never commands. A CD workflow runs `bin/request.js` with its secrets
+   (`SSH_HOST`, `SSH_PORT`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_KNOWN_HOSTS` with the pinned host key of the node):
+
+   ```bash
+   node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --user underpost-cd --key key \
+     --known-hosts known_hosts --action deploy-target \
+     --args '{"deployId":"dd-core","operation":"sync-deploy","deploymentId":"","environment":"production"}'
+   ```
+
+A login with that key runs only the executor: `ssh underpost-cd@node id` prints the refusal of the executor, and a PTY
+or a forwarding is refused.
+
+## Converge and confirm the fleet
 
 ```bash
-underpost ssh --user-remove --user alice
+node bin wireguard --sync --canary hp-envy-iso-ram-rocky9 --dry-run
+node bin wireguard --sync --canary hp-envy-iso-ram-rocky9
+node bin wireguard --sync --confirm                       # renews the confirmation only
+node bin wireguard --sync --cmd 'auth whoami'              # CLI words, decided on each node
 ```
 
-#### `--user-ls`
+Run them as root on the workstation, from a checkout whose `engine-private` is the pushed tip of its branch. The
+fleet stops at the first node that fails; the nodes after it are not run.
 
-Lists system users and groups with optional filtering.
+## Rotate a key
 
-**Options:**
-
-- `--filter <pattern>` - Filter results by pattern
-
-**Example:**
+`auth users rotate-key` replaces the key of a binding in one revision. The old key is revoked when no other binding uses
+it, and a revoked key never returns.
 
 ```bash
-underpost ssh --user-ls --filter "deploy"
+node bin auth users rotate-key user:alice --node worker-01 --user alice --ssh-key underpost-login-2.pub
+node bin wireguard --sync --nodes worker-01
 ```
 
----
+The session of the old key ends at the new revision: the person logs in again with the new key.
 
-### SSH Service Management
-
-#### `--start`
-
-Starts the SSH service and configures permissions.
-
-**Example:**
+## Revoke access
 
 ```bash
-underpost ssh --start --port 22
+node bin auth users revoke user:alice --reason "left the team"                                # the principal
+node bin auth users revoke user:alice --node worker-01 --user alice --reason "moved"           # one binding
+node bin auth users revoke user:alice --node worker-01 --user alice --grant cron-operator      # one grant
+node bin wireguard --sync
 ```
 
-#### `--stop`
+`reconcile` empties the managed block of a revoked binding and removes its sudoers file. A key or a sudo rule that
+the policy does not know stays, and the report names it (`unmanaged`, `unmanaged-sudo`) and marks the node not
+converged: classify it as a binding or as recorded break-glass access, then remove it by hand.
 
-Stops the SSH service.
+## Check a node
 
-**Example:**
+As root on the node:
 
 ```bash
-underpost ssh --stop
+node bin auth reconcile --dry-run
+node bin auth doctor
 ```
 
-#### `--status`
-
-Checks SSH service status.
-
-**Example:**
+For every node of the cluster, from the workstation, as root:
 
 ```bash
-underpost ssh --status
+node bin cluster lifecycle status
 ```
 
----
+Its `Host access` part compares each node with the policy: the account, its shell, home and password state, the modes of
+`~/.ssh`, the bound key, the sudoers rule, and the `AllowUsers`, `AllowGroups` and root login settings of sshd. An
+account that no binding names is a warning. The command changes nothing.
 
-### Key Management
+## Reach a node from the CLI
 
-#### `--generate`
-
-Generates new SSH credential pair for root user.
-
-**Options:**
-
-- `--user <username>` - User to generate keys for
-- `--password <password>` - Key passphrase
-- `--host <hostname>` - Host identifier for key comment
-
-**Example:**
+`Underpost.ssh.resolveConnection` resolves a node document to its hub or WireGuard management address, then to the
+binding on that node whose login key this user linked here (`auth login` or `auth link`). `Underpost.ssh.runRequest`
+sends a request to the executor over that connection: the fleet sync, event remediation, the backup and egress jobs. A
+person's binding logs in with a shell: image transfers and private release use it. Every connection checks the host
+key strictly against the pins of the node document.
 
 ```bash
-underpost ssh --generate --user root --password "mypass"
+node bin wireguard --connect-uri --nodes worker-01
 ```
 
-#### `--keys-list`
+## Pin the host key of a node
 
-Lists authorized SSH keys for current user.
+`node bin wireguard --node-config` on the machine records its SSH host keys in its node document. Commit and push
+`engine-private`. After a reinstall, run it again: a changed host key fails every connection until the document holds
+the new key. A host outside the fleet, such as a new machine, needs its key in `~/.ssh/known_hosts` of the account that
+connects: read the fingerprint on its console and compare it with `ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -`.
 
-**Example:**
+## The local SSH service
 
-```bash
-underpost ssh --keys-list --user alice
-```
+`node bin ssh --start --user <account>` starts and hardens the SSH service of this host for an existing account. It
+refuses a missing account, authorizes no key and grants no sudo. `--user-remove` removes the account and its sudoers
+files.
 
-#### `--key-test`
+## Keys in `engine-private`
 
-Tests SSH key validity with passphrase.
-
-**Example:**
-
-```bash
-underpost ssh --key-test --user alice --password "mypass"
-```
-
----
-
-### Connection Management
-
-Connection URIs are built by node name, not by account: `underpost wireguard --connect-uri --nodes <node-name>`
-joins the node document under `./engine-private/deploy/nodes/` to the management address it is registered
-under in this registry. See [Edge Hub WireGuard and HAProxy](run-the-edge-hub.md).
-
-#### `--hosts-list`
-
-Lists known SSH hosts from `known_hosts` file.
-
-**Example:**
-
-```bash
-underpost ssh --hosts-list --user alice
-```
-
----
-
-### Configuration Management
-
-#### `--reset`
-
-Resets SSH configuration by clearing authorized keys and known hosts.
-
-**Warning:** This will remove all authorized keys and known hosts for the user.
-
-**Example:**
-
-```bash
-underpost ssh --reset --user alice
-```
-
----
-
-## Common Workflows
-
-### 1. Creating a Cluster User
-
-**Scenario:** Set up a new user with automatic key backup.
-
-```bash
-# Create the cluster user
-underpost ssh \
-  --user-add \
-  --user apiuser \
-  --groups "wheel,docker" \
-  --disable-password
-
-# Get the connection string for the node this account manages
-underpost wireguard --connect-uri --nodes hp-envy-iso-ram-rocky9 --copy
-```
-
-**What happens:**
-
-1. Creates system user `apiuser`
-2. Generates ED25519 key pair
-3. Configures passwordless sudo access
-4. Backs up keys to `./engine-private/deploy/users/apiuser/`
-5. Records the user in `./engine-private/deploy/conf.users.json`
-6. Copies SSH connection command to clipboard
-
----
-
-### 2. Restoring User from Backup
-
-**Scenario:** Re-create a user that is already registered at cluster level.
-
-```bash
-# If keys exist in backup, they will be automatically imported
-underpost ssh --user-add --user apiuser
-```
-
-**What happens:**
-
-1. Checks the cluster registry for the existing user
-2. Finds backed-up keys in `./engine-private/deploy/users/apiuser/`
-3. Creates system user (if doesn't exist)
-4. Imports existing keys instead of generating new ones
-5. Configures access with original keys
-
----
-
-### 3. Managing Multiple Users
-
-**Scenario:** Set up multiple users for team access.
-
-```bash
-# Add developer user
-underpost ssh --user-add --user dev1 \
-  --groups "wheel,developers"
-
-# Add another developer
-underpost ssh --user-add --user dev2 \
-  --groups "wheel,developers"
-
-# Add ops user with different permissions
-underpost ssh --user-add --user ops1 \
-  --groups "wheel,ops" \
-  --port 2222
-
-# List all users
-underpost ssh --user-ls --filter "dev"
-```
-
----
-
-### 4. Secure Deployment Setup
-
-**Scenario:** Set up SSH with maximum security for production.
-
-```bash
-# Create user with password authentication disabled
-underpost ssh \
-  --user-add \
-  --user produser \
-  --disable-password \
-  --groups "wheel"
-
-# Configure and start SSH service
-underpost ssh --start --port 22
-
-# Verify service is running
-underpost ssh --status
-
-# Test the key
-underpost ssh --user produser --key-test --password ""
-```
-
----
-
-### 5. User Cleanup
-
-**Scenario:** Remove a user and all associated data.
-
-```bash
-# Remove user completely
-underpost ssh \
-  --user-remove \
-  --user olduser
-
-# Verify removal
-underpost ssh --user-ls --filter "olduser"
-```
-
-**What gets removed:**
-
-- System user account
-- Home directory and all files
-- SSH keys and configuration
-- Sudo access configuration
-- Backed-up keys in the cluster key store
-- Cluster registry entry
-
----
-
-## Key File Locations
-
-### User SSH Directory
-
-```
-/home/<username>/.ssh/
-├── id_rsa              # Private key (600)
-├── id_rsa.pub          # Public key (644)
-├── authorized_keys     # Authorized public keys (600)
-└── known_hosts         # Known host fingerprints (644)
-```
-
-### Cluster Key Store
-
-```
-./engine-private/deploy/users/<username>/
-├── id_rsa              # Private key backup
-└── id_rsa.pub          # Public key backup
-```
-
-### System Configuration
-
-```
-/etc/sudoers.d/90_<username>    # Sudo configuration
-```
-
----
-
-## Security Best Practices
-
-### 1. Use Key-Based Authentication
-
-```bash
-# Always prefer --disable-password for production
-underpost ssh --user-add --user produser --disable-password
-```
-
-### 2. Use Strong Passwords for Keys
-
-```bash
-# If using password-protected keys, use strong passphrases
-underpost ssh --user-add --user secureuser --password "$(openssl rand -base64 32)"
-```
-
-### 3. Limit User Groups
-
-```bash
-# Only add users to necessary groups
-underpost ssh --user-add --user limiteduser --groups "wheel"
-```
-
-### 4. Regular Key Rotation
-
-```bash
-# Remove old user
-underpost ssh --user-remove --user oldkey
-
-# Add new user
-underpost ssh --user-add --user newkey
-```
-
-### 5. Use Non-Standard Ports
-
-```bash
-# Use custom SSH port for additional security
-underpost ssh --user-add --user secureuser --port 2222
-```
-
----
-
-## Configuration Storage
-
-### Users Registry Structure
-
-User records are stored at cluster level in:
-
-```
-./engine-private/deploy/conf.users.json
-```
-
-**Registry format** — a flat array of records, each carrying one connection per host:
-
-```json
-[
-  {
-    "user": "admin",
-    "password": "",
-    "groups": "wheel",
-    "keyPath": "./engine-private/deploy/users/admin/id_rsa",
-    "pubKeyPath": "./engine-private/deploy/users/admin/id_rsa.pub",
-    "hosts": [
-      { "host": "10.0.0.2", "port": 22 },
-      { "host": "10.0.0.3", "port": 22 }
-    ]
-  }
-]
-```
-
-A record holds only what cannot be derived at runtime:
-
-- `hosts` is a list because **one account reaches many hosts** — the same operator account on every WireGuard spoke is the normal case. The host is not a field of the record: it was, and registering the account for a second host silently replaced the first.
-- The port belongs to the connection, not the record: two hosts of one account can listen on different ports, and a single record-level port could only describe one of them.
-- `keyPath` / `pubKeyPath` point at the **key store**, which is the canonical copy. The on-host pair under `~/.ssh/` is a deployment of it, so it is never recorded.
-- An empty `password` means the account is key-only: passwordless sudo, and a forwarding-restricted `authorized_keys` entry. There is no separate flag.
-- The home directory is resolved from the system on every run, never stored.
-
-### Registering one account for several hosts
-
-`--user-add` is additive. Each run adds or updates the connection for `--host`, leaving the others in place:
-
-```bash
-underpost ssh --user admin --host 10.0.0.2 --user-add
-underpost ssh --user admin --host 10.0.0.3 --user-add
-underpost ssh --user-ls
-# admin@10.0.0.2:22
-# admin@10.0.0.3:22
-```
-
-Re-running for a host already registered updates that connection rather than appending a duplicate.
-
-Once an account has more than one host, the commands that act on **one** machine — `--user-add`, `--start`, `--key-test`, `--hosts-list` — require `--host` and refuse to guess:
-
-```
-[ssh] user 'admin' is registered for several hosts (10.0.0.2, 10.0.0.3); pass --host to select one
-```
-
-`--user-ls` and `--user-remove` are account-scoped and need no host.
-
----
-
-## Advanced Options
-
-### Custom Host Configuration
-
-```bash
-underpost ssh --user-add \
-  --user myuser \
-  --host "custom.example.com" \
-  --port 2222
-```
-
-The port is stored on that host's connection, so the same account can reach another host on a different port.
-
-### Filter System Users
-
-```bash
-# Find all deploy-related users
-underpost ssh --user-ls --filter "deploy"
-
-# Find all users in specific group
-underpost ssh --user-ls --filter "docker"
-```
-
-### Manual Configuration Reset
-
-```bash
-# Reset SSH config for specific user
-underpost ssh --reset --user myuser
-
-# This clears authorized_keys and known_hosts
-```
-
----
-
-## Troubleshooting
-
-### Key Permission Issues
-
-**Problem:** SSH rejects key due to incorrect permissions.
-
-**Solution:**
-
-```bash
-# Restart SSH service to fix permissions
-underpost ssh --start --user myuser
-```
-
-### User Already Exists
-
-**Problem:** User exists on the host but not in the cluster registry.
-
-**Solution:**
-
-```bash
-# Remove and re-add user
-underpost ssh --user-remove --user existinguser
-underpost ssh --user-add --user existinguser
-```
-
-### Lost Keys
-
-**Problem:** Keys were deleted but the user exists in the cluster registry.
-
-**Solution:**
-
-```bash
-# If backup exists, re-adding will restore keys
-underpost ssh --user-add --user myuser
-
-# Otherwise, remove and create fresh
-underpost ssh --user-remove --user myuser
-underpost ssh --user-add --user myuser
-```
-
-### Connection Testing
-
-```bash
-# Test key validity
-underpost ssh --user myuser --key-test --password "mypass"
-
-# Get connection command for the node
-underpost wireguard --connect-uri --nodes hp-envy-iso-ram-rocky9
-
-# Check service status
-underpost ssh --status
-```
-
----
-
-## Command Reference Summary
-
-| Command              | Purpose               | Touches the cluster registry |
-| -------------------- | --------------------- | ---------------------------- |
-| `--user-add`         | Create SSH user       | Reads and writes             |
-| `--user-remove`      | Remove SSH user       | Reads and writes             |
-| `--user-ls`          | List users/groups     | Reads                        |
-| `--start`            | Start SSH service     | Reads                        |
-| `--stop`             | Stop SSH service      | No                           |
-| `--status`           | Check service status  | No                           |
-| `--generate`         | Generate key pair     | No                           |
-| `--keys-list`        | List authorized keys  | No                           |
-| `--hosts-list`       | List known hosts      | No                           |
-| `--key-test`         | Test key validity     | No                           |
-| `--reset`            | Clear SSH config      | No                           |
-| `--disable-password` | Disable password auth | No                           |
-
----
-
-## Default Values
-
-- **User:** `root`
-- **Port:** `22`
-- **Groups:** `wheel`
-- **Host:** Auto-detected public IP
-- **Password:** Auto-generated 16-character random string
-- **Key Type:** ED25519
-
----
-
-## Notes
-
-- ED25519 keys are preferred over RSA for better security and performance
-- Keys are automatically backed up to the cluster key store on every `--user-add`
-- Existing keys are preserved when re-adding a user already in the cluster registry
-- Sudo access is automatically configured for wheel group members
-- File permissions are automatically set to secure defaults (600 for private keys, 700 for .ssh directory)
+A private key file in `engine-private` is a key in a shared repository: treat it as exposed, also after you delete it,
+because the history keeps it. Revoke it on every host and provider; deleting the file revokes nothing. `auth doctor`
+names each one that Git tracks; an ignored file is not in the repository. While the current tree holds one, no new node
+can be commissioned: its first pair would carry the key. No command reads a key from `engine-private`: a connection takes the linked key of its binding, an
+explicit key path, or the projected Secret of a pod.

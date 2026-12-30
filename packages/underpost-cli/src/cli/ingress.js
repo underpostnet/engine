@@ -82,7 +82,7 @@ const RESOURCES = Object.freeze({
 });
 
 /** The operations of `underpost ingress`. */
-const INGRESS_OPERATIONS = Object.freeze(['status', 'audit', 'reconcile', 'gateway', 'refresh', 'hosts']);
+export const INGRESS_OPERATIONS = Object.freeze(['status', 'audit', 'reconcile', 'gateway', 'refresh', 'hosts']);
 
 /** The finding codes of the routing a deployment leaves in a namespace where it no longer runs. */
 const STALE_CODES = Object.freeze(['gateway-stale', 'routing-stale', 'routing-orphaned', 'routing-unowned']);
@@ -110,9 +110,10 @@ const runsFactory =
  * The routing a deployment leaves in a namespace where none of its workloads runs, while its labeled Gateway
  * serves it where it runs, grouped by the Gateway it names there: that Gateway when it still exists, the routes
  * and policies it owns that attach only to such Gateways, the routes that keep a live parent, and the leftovers
- * Underpost cannot prove it owns. A Gateway it cannot prove it owns keeps its group.
+ * Underpost cannot prove it owns. A Gateway it cannot prove it owns keeps its group. The labeled Gateway of a
+ * deployment outside the route table that runs no workload is stale for the deployment that now serves its hosts.
  */
-const staleRouting = ({ gateways, routes, policies, controllers, deploymentOf }) => {
+const staleRouting = ({ environment, gateways, routes, policies, controllers, deploymentOf }) => {
   const runs = runsFactory({ controllers, deploymentOf });
   const hostnamesOf = ({ listeners }) => listeners.map(({ hostname }) => hostname).filter(Boolean);
   const targetsOf = ({ namespace, targets }) =>
@@ -122,20 +123,31 @@ const staleRouting = ({ gateways, routes, policies, controllers, deploymentOf })
     ...routes.flatMap(({ parents }) => parents),
     ...policies.flatMap(targetsOf),
   ]);
+  const covers = (gateway, hostnames) =>
+    hostnames.length > 0 && hostnames.every((hostname) => hostnamesOf(gateway).includes(hostname));
+  const movedTo = (namespace, name) => {
+    const deployment = deploymentOf(name);
+    return runs(deployment, namespace)
+      ? undefined
+      : gateways.find(
+          (other) => other.namespace !== namespace && ownerLabel(other) === name && runs(deployment, other.namespace),
+        );
+  };
+  const succeededBy = (gateway) => {
+    if (!gateway || ownerLabel(gateway) !== gateway.name) return undefined;
+    const retiredId = baseOf(gateway.name, environment);
+    return controllers.some(({ labels = {} }) => ownerOf(baseOf(labels['deploy-id'] ?? '', environment), [retiredId]))
+      ? undefined
+      : gateways.find((other) => deploymentOf(ownerLabel(other)) && covers(other, hostnamesOf(gateway)));
+  };
   const groups = [...named].flatMap((key) => {
     const [namespace, name] = key.split('/');
-    const deployment = deploymentOf(name);
-    const servedBy =
-      deployment && !runs(deployment, namespace)
-        ? gateways.find(
-            (other) => other.namespace !== namespace && ownerLabel(other) === name && runs(deployment, other.namespace),
-          )
-        : undefined;
-    if (!servedBy) return [];
-    const served = hostnamesOf(servedBy);
-    const copies = (hostnames) => hostnames.length > 0 && hostnames.every((hostname) => served.includes(hostname));
-    const own = (object, copy) => ownerLabel(object) === name || (!ownerLabel(object) && copy);
     const gateway = gateways.find((entry) => entry.namespace === namespace && entry.name === name);
+    const servedBy = deploymentOf(name) ? movedTo(namespace, name) : succeededBy(gateway);
+    if (!servedBy) return [];
+    const deployment = deploymentOf(ownerLabel(servedBy));
+    const copies = (hostnames) => covers(servedBy, hostnames);
+    const own = (object, copy) => ownerLabel(object) === name || (!ownerLabel(object) && copy);
     return [
       {
         key,
@@ -320,7 +332,7 @@ const statusFindings = ({ gateways, routes, proxies, policies, services, retired
  * deployment, the leftovers Underpost cannot prove it owns, the live status, the steps of a reconcile and the
  * findings of an audit. Each finding and step names the deployment it belongs to, when one does.
  * @param {Object} observation - {@link UnderpostNamespace.observe}.
- * @param {string[]} deployments - The deployments of the route table: a stale object needs a known owner.
+ * @param {string[]} deployments - The deployments of the route table: one of them owns each finding and step.
  * @param {{gatewayClass?:string}} [expected] - The GatewayClass of the labeled Gateways.
  * @returns {{stale:Object[], retired:string[], steps:Object[], findings:Object[]}} `retired` holds the ids of
  *   the Gateways a reconcile removes.
@@ -332,7 +344,7 @@ export const routingPlan = ({ environment, controllers, routing, services = [] }
   const policies = routing.policies ?? [];
   const proxies = routing.proxies ?? [];
   const deploymentOf = (name) => ownerOf(baseOf(name, environment), deployments);
-  const { stale, unowned } = staleRouting({ gateways, routes, policies, controllers, deploymentOf });
+  const { stale, unowned } = staleRouting({ environment, gateways, routes, policies, controllers, deploymentOf });
   const retired = stale.filter(({ gateway }) => gateway).map(({ gateway }) => objectId(gateway));
   const steps = [
     ...stale.flatMap(({ deployment, detached }) =>
@@ -379,8 +391,8 @@ export const routingPlan = ({ environment, controllers, routing, services = [] }
               severity: 'error',
               code: 'gateway-stale',
               message:
-                `${objectId(gateway)} belongs to ${name}, which runs no workload in ${namespace} and is served by ` +
-                `${objectId(servedBy)}: reconcile removes it with the routes and policies it owns`,
+                `${objectId(gateway)} belongs to ${name}, which runs no workload in ${namespace}, and ` +
+                `${objectId(servedBy)} has its hosts: reconcile removes it with the routes and policies it owns`,
               deployId: deployment,
             },
           ]
@@ -1687,9 +1699,10 @@ ${services.map((name) => `    - group: ''\n      kind: Service\n      name: ${na
 
     /**
      * Removes the stale routing of the selected deployments: each owned Gateway that stays where its
-     * deployment no longer runs, with the routes and policies it owns, and detaches each route that keeps a live
-     * parent. It never removes a shared object, an object it cannot prove it owns, or a workload. A dry run
-     * sends each change as a server dry run; a change needs a selection and `--env`.
+     * deployment no longer runs, and each Gateway of a retired deployment whose hosts a selected one serves, with
+     * the routes and policies it owns, and detaches each route that keeps a live parent. It never removes a shared
+     * object, an object it cannot prove it owns, or a workload. A dry run sends each change as a server dry run; a
+     * change needs a selection and `--env`.
      * @param {{apply?:boolean, options?:Object}} [params]
      * @returns {Promise<{context:string, plan:Object[], applied:boolean, unchanged:string[]}>}
      * @memberof UnderpostIngress

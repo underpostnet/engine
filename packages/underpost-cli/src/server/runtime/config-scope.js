@@ -65,6 +65,8 @@ const CONFIG_OWNERSHIP = Object.freeze([
   { match: /^(GITHUB_|DEFAULT_SSH_|FORWARD_PROXY_|DEFAULT_DEPLOY_)/, owner: 'host' },
   { match: /^(GF_SECURITY_|CLUSTER_MAILER_)/, owner: 'host' },
   { match: /^UNDERPOST_EVENT_TOKEN$/, owner: 'host' },
+  // The login key of the binding of a CronJob that sends executor requests; its Secret projects it.
+  { match: /^UNDERPOST_CRON_[A-Z]+_SSH_KEY$/, owner: 'host' },
   // Certificate paths of a host; a workload reads its TLS from the Gateway.
   { match: /^CERTBOT_LIVE_PATH(_WINDOWS)?$/, owner: 'host' },
   // The Socket audit runs on hosts and in CI, never in a workload.
@@ -72,7 +74,7 @@ const CONFIG_OWNERSHIP = Object.freeze([
 
   { match: /^(DB_|MARIADB_|VALKEY_|IPFS_)/, owner: 'app' },
   { match: /^(JWT_SECRET|ACCESS_EXPIRE_MINUTES|REFRESH_EXPIRE_MINUTES|PORT|DEPLOY_ID)$/, owner: 'app' },
-  { match: /^(DEFAULT_ADMIN_|CLOUDINARY_|WP_)/, owner: 'app' },
+  { match: /^(DEFAULT_ADMIN_|CLOUDINARY_)/, owner: 'app' },
   { match: /^(ANTHROPIC_API_KEY|NVIDIA_API_KEY|HUGGINGFACE_API_KEY)$/, owner: 'app' },
   { match: /^(DOMAIN_API_SERVICE_KEY|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET)$/, owner: 'app' },
   // The mail transport `conf.server.json` names through `env:` references, and the origin of each API domain.
@@ -85,9 +87,7 @@ const CONFIG_OWNERSHIP = Object.freeze([
  * @description Exactly what each workload scope may read, by key name.
  *
  * Every entry is a key some code in this repository reads. A value the workload does not consume
- * is not listed, because projecting one is not merely waste: `*_SSH_KEY_PATH` named a path that
- * only exists on a host, and handing it to a pod made the resolver prefer it over the Secret
- * mount holding the actual key.
+ * is not listed. A login key reaches a workload as a Secret mount, never as a host path.
  * @memberof ConfigScope
  */
 const SCOPE_ENTITLEMENTS = Object.freeze({
@@ -102,13 +102,8 @@ const SCOPE_ENTITLEMENTS = Object.freeze({
     'FORWARD_PROXY_API_KEY',
     'FORWARD_PROXY_HOST',
     'FORWARD_PROXY_PORT',
-    // backup and vultr: the connection out of the pod. The key itself is a Secret volume.
+    // backup: the account it connects as. The node documents give the address; the key is a Secret volume.
     'DEFAULT_SSH_USER',
-    'DEFAULT_SSH_HOST',
-    'DEFAULT_SSH_PORT',
-    // backup: the identity its git operations authenticate as.
-    'GITHUB_TOKEN',
-    'GITHUB_USERNAME',
     // dns: the provider it updates and the host it probes.
     'DDNS_HOST',
     'DDNS_PROVIDER',
@@ -131,10 +126,11 @@ const SCOPE_ENTITLEMENTS = Object.freeze({
     // The names of its databases are the keys its product catalog declares: see {@link scopeCatalogKeys}.
     // The write it makes to the Object Layer authority.
     'DOMAIN_API_SERVICE_KEY',
-    // The IPFS node and cluster that store and pin its files.
+    // The IPFS node and cluster that store and pin its files, and whether it lists them in MFS.
     'IPFS_API_URL',
     'IPFS_CLUSTER_API_URL',
     'IPFS_GATEWAY_URL',
+    'IPFS_MFS_ENABLED',
   ]),
 });
 

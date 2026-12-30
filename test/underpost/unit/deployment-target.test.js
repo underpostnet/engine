@@ -110,7 +110,6 @@ describe('deployment targets', () => {
         supportedOperations: ['deploy', 'sync-and-deploy', 'init'],
         sourceRepository: 'acme/engine-core',
         cdRepository: 'acme/engine-core',
-        engineRepository: 'acme/engine',
         cdWorkflow: 'engine-core.cd.yml',
         cdWorkflowPath: '.github/workflows/engine-core.cd.yml',
         generic: true,
@@ -194,6 +193,7 @@ describe('deployment targets', () => {
       operations: ['deploy', 'sync-and-deploy', 'init'],
     };
     const defects = (source) => workflowContractDefects({ target, source });
+    const GUARD = "github.repository == 'acme/engine-core'";
 
     it('accepts a manual dispatch with the three typed inputs and no token permission', () => {
       expect(defects(cdWorkflow())).to.deep.equal([]);
@@ -232,20 +232,33 @@ describe('deployment targets', () => {
       ]);
     });
 
-    it('names a workflow with no permissions block, and one that grants its token a permission', () => {
+    it('names a workflow with no permissions block, and one that grants its token more than a read of its repository', () => {
+      const more =
+        'it grants its job token more than a read of its repository: the jobs reach the host with their own secrets';
       expect(defects(cdWorkflow({ permissions: null }))).to.deep.equal([
         'it declares no permissions: the default token can write',
       ]);
-      expect(defects(cdWorkflow({ permissions: { contents: 'write' } }))).to.deep.equal([
-        'it grants its job token a permission: the jobs reach the host with their own secrets',
-      ]);
+      expect(defects(cdWorkflow({ permissions: { contents: 'write' } }))).to.deep.equal([more]);
+      expect(defects(cdWorkflow({ permissions: { contents: 'read' } }))).to.deep.equal([more]);
       expect(
-        defects(cdWorkflow({ jobs: { deploy: { permissions: { 'id-token': 'write' }, steps: [] } } })),
-      ).to.deep.equal(['it grants its job token a permission: the jobs reach the host with their own secrets']);
+        defects(cdWorkflow({ jobs: { deploy: { if: GUARD, permissions: { 'id-token': 'write' }, steps: [] } } })),
+      ).to.deep.equal([more]);
+      expect(
+        defects(cdWorkflow({ jobs: { deploy: { if: GUARD, permissions: { contents: 'read' }, steps: [] } } })),
+      ).to.deep.equal([]);
+    });
+
+    it('names a job that runs in any repository, or in a repository of another target', () => {
+      const anywhere = "job deploy runs in any repository: guard it with github.repository == '<owner>/engine-core'";
+      expect(defects(cdWorkflow({ jobs: { deploy: { steps: [] } } }))).to.deep.equal([anywhere]);
+      expect(
+        defects(cdWorkflow({ jobs: { deploy: { if: "github.repository == 'acme/engine-test'", steps: [] } } })),
+      ).to.deep.equal([anywhere]);
+      expect(defects(cdWorkflow({ jobs: { deploy: { if: GUARD, steps: [] } } }))).to.deep.equal([]);
     });
 
     it('names a secret that is not the SSH access of the host, and an action with no commit pin', () => {
-      const job = (steps) => cdWorkflow({ jobs: { deploy: { steps } } });
+      const job = (steps) => cdWorkflow({ jobs: { deploy: { if: GUARD, steps } } });
       expect(CD_SECRETS).to.include('SSH_PRIV_KEY');
       expect(defects(job([{ uses: PINNED, with: { key: '${{ secrets.SSH_PRIV_KEY }}' } }]))).to.deep.equal([]);
       expect(defects(job([{ uses: PINNED, with: { token: '${{ secrets.GITHUB_TOKEN }}' } }]))).to.deep.equal([

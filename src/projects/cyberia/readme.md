@@ -259,7 +259,7 @@ cyberia content lifecycle doctor <cycle-id>
 cyberia content lifecycle handoff <cycle-id>
 
 # Product repositories: build, pin in the deployment lock, publish
-cyberia release build --commit
+cyberia release build --node-name <node> --commit
 cyberia release lock --commit
 cyberia release publish --channel public
 

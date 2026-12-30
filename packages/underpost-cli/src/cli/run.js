@@ -7,7 +7,7 @@
 
 import { actionInitLog, loggerFactory } from '@underpostnet/runtime/logging';
 import { cli, activeExecutionTarget } from '../server/build/execution.js';
-import { resolveDeployList, readDeployRoutes } from '../server/network/router.js';
+import { readDeployRoutes } from '../server/network/router.js';
 import { dispatchDeployment, dispatchReport } from '../server/release/deployment-dispatch.js';
 import { configuredDeployIds } from '../server/release/deployment-target.js';
 import { deployTemplate } from '../server/release/template-deploy.js';
@@ -17,7 +17,12 @@ import { promoteInstances } from '../server/rollout/instance-promotion.js';
 import { deployInstances } from '../server/rollout/instance-rollout.js';
 import { buildInstanceImage, renderInstanceManifests } from '../server/rollout/instance-manifest.js';
 import { redeployDeployment } from '../server/rollout/redeploy.js';
-import { assertDeployment, declaredReplicas, helperOptionsFactory } from '../server/rollout/scope.js';
+import {
+  assertDeployment,
+  declaredReplicas,
+  helperOptionsFactory,
+  instanceFamilyTargets,
+} from '../server/rollout/scope.js';
 import { promoteTraffic } from '../server/rollout/traffic-promotion.js';
 import { stopWorkloads } from '../server/rollout/workload-stop.js';
 import { bootstrapCluster } from '../server/cluster/bootstrap.js';
@@ -86,8 +91,9 @@ class UnderpostRun {
   static RUNNERS = {
     /**
      * @method deploy-state
-     * @description Reads the state of one deployment in one environment and checks that it takes an operation. It
-     * changes nothing. The policy is {@link module:packages/underpost-cli/src/server/rollout/deploy-state.js}.
+     * @description Reads the state of one deployment in one environment and checks that it takes an operation. A
+     * stopped rollout of one of its instance families blocks it too. It changes nothing. The policy is
+     * {@link module:packages/underpost-cli/src/server/rollout/deploy-state.js}.
      * @memberof UnderpostRun
      */
     'deploy-state': async (path = '', options = {}) => {
@@ -96,6 +102,7 @@ class UnderpostRun {
         deployId: assertDeployment(input.deployId),
         env: input.env,
         options: helperOptionsFactory(input.scope, input.env, input.deployId),
+        families: instanceFamilyTargets(input.deployId),
       });
       let refused = '';
       try {
@@ -290,7 +297,8 @@ class UnderpostRun {
      * @method pull
      * @description Brings the engine checkout of this node and its private checkout to the tip of their
      * repositories, then installs the engine. The positional path names the engine repository; the pair is derived
-     * from it. `--dry-run` reports what each sync discards.
+     * from it. `--branch` names the branch of both; the default branch of each otherwise. `--dry-run` reports what
+     * each sync discards.
      * @memberof UnderpostRun
      */
     pull: async (path = '', options = {}) => {
@@ -300,7 +308,13 @@ class UnderpostRun {
         enginePrivate: given.repoEnginePrivate,
       });
       // In process: the global bin is linked at the checkout this replaces.
-      const result = syncSourcePair({ root: '/home/dd/engine', engine, enginePrivate, dryRun: given.dryRun === true });
+      const result = syncSourcePair({
+        root: '/home/dd/engine',
+        engine,
+        enginePrivate,
+        branch: given.branch,
+        dryRun: given.dryRun === true,
+      });
       return reportResult(given, result, () => [
         `Engine        ${engine}: ${result.engine.action} ${result.engine.revision}`,
         `Private       ${enginePrivate}: ${result.enginePrivate.action} ${result.enginePrivate.revision}`,
@@ -318,9 +332,7 @@ class UnderpostRun {
      */
     cluster: async (path = '', options = {}) => {
       const given = runnerInputFactory('cluster', { path, options });
-      const deployList = (given.deployId ? resolveDeployList(given.deployId.join(',')) : readDeployRoutes()).map(
-        assertDeployment,
-      );
+      const deployList = (given.deployId ?? readDeployRoutes()).map(assertDeployment);
       if (deployList.length === 0) throw refusal('cluster: no deployment in --deploy-id or the route table');
       const result = await bootstrapCluster({
         cli: cli('underpost', { local: true }),
@@ -383,7 +395,7 @@ class UnderpostRun {
       let report;
       try {
         report = await reportTraffic({
-          envs: given.env ?? ['production'],
+          envs: given.env,
           hosts: given.path ?? [],
           deployList: given.deployId ?? configuredDeployIds(),
           namespace: Underpost.namespace.of('workloads', { options: given }),

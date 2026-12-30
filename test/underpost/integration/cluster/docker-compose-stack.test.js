@@ -128,7 +128,7 @@ describe('docker compose stack', () => {
     });
 
     it('scrapes the app service in the rendered prometheus config', () => {
-      expect(UnderpostDockerCompose.prometheusContent()).to.include('app:4001');
+      expect(UnderpostDockerCompose.prometheusContent()).to.include('app:4000');
       expect(UnderpostDockerCompose.grafanaDatasourceContent()).to.include('http://prometheus:9090');
       expect(UnderpostDockerCompose.envExampleContent()).to.include('=');
       expect(UnderpostDockerCompose.mongoEntrypointContent()).to.include('BOOTSTRAP_USER_CREATED');

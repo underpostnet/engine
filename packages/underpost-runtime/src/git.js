@@ -51,6 +51,40 @@ const githubCredential = ({ token } = {}) => {
 };
 
 /**
+ * The file and the holder of each purpose. `release-read` reads the release repositories on the control host.
+ * `source-write` writes the private workload and product repositories from the root workstation. No host
+ * configuration, environment or other node holds one.
+ * @constant
+ */
+const CREDENTIAL_FILES = Object.freeze({
+  'release-read': Object.freeze({ file: '/etc/underpost/secrets/github/release-read', holder: 'the control host' }),
+  'source-write': Object.freeze({ file: '/etc/underpost/secrets/github/source-write', holder: 'the root workstation' }),
+});
+
+/**
+ * The token of one purpose, from its root-owned file of mode 0600.
+ * @param {string} purpose - A key of {@link CREDENTIAL_FILES}.
+ * @param {{file?: string, uid?: number}} [params] - `uid`: the owner the file must have, root.
+ * @returns {string}
+ */
+const credentialFileToken = (purpose, { file = CREDENTIAL_FILES[purpose]?.file, uid = 0 } = {}) => {
+  const entry = CREDENTIAL_FILES[purpose];
+  if (!entry)
+    throw new Error(`${purpose} is no GitHub credential purpose: ${Object.keys(CREDENTIAL_FILES).join(', ')}`);
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch {
+    throw new Error(`No ${purpose} credential at ${file}: ${entry.holder} alone holds it`);
+  }
+  if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o077) !== 0)
+    throw new Error(`${file} is no regular file of uid ${uid} with mode 0600`);
+  const token = fs.readFileSync(file, 'utf8').trim();
+  if (!token || /\s/.test(token)) throw new Error(`${file} holds no single token`);
+  return token;
+};
+
+/**
  * Whether a URL is an HTTPS URL of a GitHub host, the only transport the GitHub credential is sent over.
  * @param {string} url
  * @returns {boolean}
@@ -647,6 +681,21 @@ const defaultBranch = (repository, { token } = {}) => {
 };
 
 /**
+ * The commit a branch of a remote repository points at, read from the remote.
+ * @param {string} repository - `owner/repo`, a clone URL or a path.
+ * @param {string} branch
+ * @param {object} [options]
+ * @param {string} [options.token]
+ * @returns {string} '' when the remote has no such branch.
+ * @throws {GitError} When the remote is unreachable or refuses the read.
+ */
+const branchHead = (repository, branch, { token } = {}) => {
+  const url = remoteUrlFactory(repository);
+  const { stdout } = runGit(['ls-remote', '--', url, `refs/heads/${refName(branch)}`], { remote: url, token });
+  return /^([0-9a-f]{40})\t/m.exec(stdout)?.[1] ?? '';
+};
+
+/**
  * Whether a remote repository answers with at least one ref.
  * @param {string} repository
  * @returns {boolean}
@@ -767,11 +816,14 @@ const initLocalRepo = ({ path: repoPath, origin }) => {
 };
 
 export {
+  CREDENTIAL_FILES,
   GITHUB_HOSTS,
   GitError,
   REPOSITORY_DEFAULTS,
+  branchHead,
   cloneRepository,
   commitChanges,
+  credentialFileToken,
   currentBranch,
   declareSafeDirectory,
   defaultBranch,

@@ -12,6 +12,7 @@ import {
   buildProductPackageJson,
   deployPackageNameFactory,
   deployPackagePathFactory,
+  lockDeployManifest,
   productDevDependenciesFactory,
   productPackageOptionsFactory,
   publishedProductPackageJson,
@@ -392,11 +393,42 @@ describe('the package command is the one entry point to these manifests', () => 
       '--template-version',
       '--stage-cli',
       '--write-manifest',
+      '--lockfile',
       '--runtime-map',
       '--switch-plan',
       '--json',
     ]);
     expect(command.registeredArguments.map((argument) => argument.name())).to.deep.equal(['deploy-id']);
+  });
+
+  it('locks a deploy manifest against the workspace packages and the lockfile of the checkout', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-lock-deploy-'));
+    try {
+      const root = path.join(scratch, 'engine');
+      fs.outputJsonSync(path.join(root, 'package-lock.json'), { lockfileVersion: 3, packages: { '': {} } });
+      fs.outputJsonSync(path.join(root, 'packages/runtime/package.json'), { name: '@x/runtime', version: '1.0.0' });
+      const manifestPath = path.join(scratch, 'deployment/conf/dd-x/package.json');
+      fs.outputJsonSync(manifestPath, { name: 'x', workspaces: ['packages/runtime'] });
+      const seen = [];
+      const run = (command, args, { cwd }) => {
+        seen.push([command, args, cwd]);
+        expect(fs.readJsonSync(path.join(cwd, 'package.json')).name).to.equal('x');
+        expect(fs.readJsonSync(path.join(cwd, 'packages/runtime/package.json')).name).to.equal('@x/runtime');
+        const seeded = fs.readJsonSync(path.join(cwd, 'package-lock.json'));
+        fs.outputJsonSync(path.join(cwd, 'package-lock.json'), { ...seeded, name: 'x' });
+      };
+      const { lockfile, sha256 } = lockDeployManifest({ manifestPath, root, run });
+      expect(lockfile).to.equal(path.join(path.dirname(manifestPath), 'package-lock.json'));
+      expect(fs.readJsonSync(lockfile)).to.deep.equal({ lockfileVersion: 3, packages: { '': {} }, name: 'x' });
+      expect(sha256).to.match(/^[0-9a-f]{64}$/);
+      expect(seen).to.have.lengthOf(1);
+      expect(seen[0][1]).to.include.members(['--package-lock-only', '--ignore-scripts']);
+      expect(fs.existsSync(seen[0][2])).to.equal(false);
+      fs.outputJsonSync(manifestPath, { name: 'x', workspaces: ['packages/absent'] });
+      expect(() => lockDeployManifest({ manifestPath, root, run })).to.throw(/packages\/absent has no package.json/);
+    } finally {
+      fs.removeSync(scratch);
+    }
   });
 
   it('pins its installs from the catalog it generates manifests from', () => {

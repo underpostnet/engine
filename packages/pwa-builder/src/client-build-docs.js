@@ -14,8 +14,6 @@ import { INTERRUPT_SIGNALS, appContract, builderLogger, hostCapability } from '.
 /** Beside the sites: the resource history of the TypeDoc workload of a client, and its last publication. */
 const TYPEDOC_RUN_RECORD = '.typedoc-run.json';
 
-const HEAP_EXHAUSTED = /JavaScript heap out of memory/;
-
 const megabytes = (bytes) => `${Math.round(bytes / (1024 * 1024))} MB`;
 
 /**
@@ -43,6 +41,14 @@ const TYPEDOC_PREVIEW = 'preview';
  */
 const TYPEDOC_MODES = Object.freeze(['auto', 'skip', 'build', 'watch']);
 
+/**
+ * @constant TYPEDOC_PROFILES
+ * @description The resource profiles a TypeDoc task runs in: `heavy` on a shared host, `container` alone in a build
+ * container.
+ * @memberof clientBuildDocs
+ */
+const TYPEDOC_PROFILES = Object.freeze(['heavy', 'container']);
+
 /** The `client` operations that build no client, by option name. */
 const CLIENT_OPERATIONS = Object.freeze({
   unzip: '--unzip',
@@ -61,13 +67,16 @@ const CLIENT_OPERATIONS = Object.freeze({
  * @param {string} [options.docs='auto'] - One of {@link TYPEDOC_MODES}.
  * @param {boolean} [options.docsOnly] - Build the documentation without the client assets.
  * @param {string} [env='development'] - The resolved build environment.
- * @returns {{assets: boolean, typedoc: 'skip'|'build'|'watch', required: boolean}}
+ * @returns {{assets: boolean, typedoc: 'skip'|'build'|'watch', required: boolean, profile: string}}
  * @throws {Error} On a combination that cannot run.
  * @memberof clientBuildDocs
  */
 const docsPlanFactory = (options = {}, env = 'development') => {
   const mode = options.docs || 'auto';
   if (!TYPEDOC_MODES.includes(mode)) throw new Error(`--docs '${mode}': expected one of ${TYPEDOC_MODES.join(', ')}`);
+  const profile = options.docsProfile || 'heavy';
+  if (!TYPEDOC_PROFILES.includes(profile))
+    throw new Error(`--docs-profile '${profile}': expected one of ${TYPEDOC_PROFILES.join(', ')}`);
   const docsOnly = options.docsOnly === true;
   const required = docsOnly || mode !== 'auto';
   const operation = Object.keys(CLIENT_OPERATIONS).find((name) => options[name]);
@@ -85,7 +94,7 @@ const docsPlanFactory = (options = {}, env = 'development') => {
     throw new Error(
       `--${assetOption === 'buildZip' ? 'build-zip' : 'icons-build'} builds client assets: it cannot run with --docs-only or --docs watch`,
     );
-  return { assets: !docsOnly && typedoc !== 'watch', typedoc, required };
+  return { assets: !docsOnly && typedoc !== 'watch', typedoc, required, profile };
 };
 
 const readJson = (path) => {
@@ -134,11 +143,21 @@ const typedocSiteProblems = (directory) => {
  * @param {Object} options.docs - Documentation config from client conf.
  * @param {string} options.version - Package version the site documents.
  * @param {'build'|'watch'} options.mode
+ * @param {string} [options.profile='heavy'] - One of {@link TYPEDOC_PROFILES}.
  * @param {string} options.buildId - Identity of the client build, in every event.
  * @returns {Promise<{status: 'published'|'stopped'|'skipped'|'rejected'|'failed'|'cancelled', reason?: string,
  *   metrics?: object}>} `metrics` of a run that started, from `runMetricsFactory`.
  */
-const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buildId }) => {
+const runTypedoc = async ({
+  host,
+  path,
+  metadata = {},
+  docs,
+  version,
+  mode,
+  profile: profileName = 'heavy',
+  buildId,
+}) => {
   const logger = builderLogger(import.meta);
   const typedocOptions = hostCapability('documentation').typedocOptionsFactory({ docs });
   if (!typedocOptions) {
@@ -154,7 +173,7 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
     if (name === 'TASK_START') for (const lock of locks) lock.attach(fields.pid);
     logger[hostCapability('tasks').WARNING_EVENTS.has(name) ? 'warn' : 'info'](name, { buildId, taskId, ...fields });
   };
-  const profile = hostCapability('tasks').resourceProfileFactory('heavy');
+  const profile = hostCapability('tasks').resourceProfileFactory(profileName);
   const abort = new AbortController();
   const control = {};
   const onSignal = (signal) => {
@@ -285,8 +304,7 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
       onEvent: event,
     });
     const output = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-    const heapExhausted = HEAP_EXHAUSTED.test(output);
-    const reason = heapExhausted ? 'memory-limit' : hostCapability('tasks').terminationReason(outcome);
+    const reason = hostCapability('tasks').terminationReason(outcome);
     const metrics = { reason, ...hostCapability('tasks').runMetricsFactory({ outcome, budget }) };
     if (mode === 'watch') return { status: reason === 'cancelled' ? 'stopped' : 'failed', reason, metrics };
     const history = hostCapability('tasks').resourceHistoryFactory({
@@ -306,7 +324,7 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
           timeout: `TypeDoc ran longer than ${profile.maxRuntimeMs / 60000} minutes`,
           'memory-limit':
             outcome.overBudget ||
-            (heapExhausted
+            (outcome.heapExhausted
               ? `TypeDoc used up its ${megabytes(budget.heapBytes)} heap`
               : `the kernel stopped TypeDoc at its ${megabytes(budget.memoryBytes)} memory limit`),
           'host-pressure': outcome.overBudget,
@@ -503,10 +521,22 @@ const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', cli
  * @param {string} options.client - The client id
  * @param {boolean} options.references - Publish the coverage reports and the documents.
  * @param {'skip'|'build'} options.typedoc - What the build does with the TypeDoc site.
+ * @param {string} [options.profile] - One of {@link TYPEDOC_PROFILES}.
  * @param {string} options.buildId - Identity of the client build.
  * @returns {Promise<{status: string, reason?: string}>} The outcome of the TypeDoc site.
  */
-const buildDocs = async ({ host, path, metadata = {}, packageData, docs, client, references, typedoc, buildId }) => {
+const buildDocs = async ({
+  host,
+  path,
+  metadata = {},
+  packageData,
+  docs,
+  client,
+  references,
+  typedoc,
+  profile,
+  buildId,
+}) => {
   const logger = builderLogger(import.meta);
   const pathPrefix = path === '/' ? '/' : `${path}/`;
   const version = (packageData?.version || '').replace(/^v/, '');
@@ -516,7 +546,7 @@ const buildDocs = async ({ host, path, metadata = {}, packageData, docs, client,
     await buildCoverage({ docs, docsDestination });
     await buildDocsReferences({ docs, docsDestination, proxyPath: pathPrefix, client });
   }
-  if (typedoc === 'build') return runTypedoc({ host, path, metadata, docs, version, mode: 'build', buildId });
+  if (typedoc === 'build') return runTypedoc({ host, path, metadata, docs, version, mode: 'build', profile, buildId });
   const site = `./public/${host}${pathPrefix}${TYPEDOC_DIRECTORY}/${version}/index.html`;
   if (!fs.existsSync(site))
     logger.warn('No TypeDoc site published', { site, build: 'node bin client <deploy-id> --docs-only' });

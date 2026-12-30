@@ -72,11 +72,11 @@ const colourOf = ({ deployId, env }, input) => {
  * @param {{deployId: string, env: string}} target
  * @param {object} input
  * @param {{ownLock?: boolean}} [options] - The caller holds the rollout lock of the target.
- * @returns {object} The plan of the target.
+ * @returns {Promise<object>} The plan of the target.
  * @throws {Error} When the state takes no promotion, or the colour is not ready, or its pods differ from its deployment.
  * @memberof TrafficPromotion
  */
-const promotionPlanOf = (target, input, { ownLock = false } = {}) => {
+const promotionPlanOf = async (target, input, { ownLock = false } = {}) => {
   const { deployId, env } = target;
   const { traffic, deployment, ownDeployment } = colourOf(target, input);
   const options = helperOptionsFactory(input.scope, env, deployId);
@@ -94,7 +94,7 @@ const promotionPlanOf = (target, input, { ownLock = false } = {}) => {
   // A production route moves only to pods that a deployment descriptor proves.
   if (!serves && env === 'production' && !deployment)
     throw refusal(`No deployment of ${deployId} production deployed ${traffic}: nothing proves what it runs`);
-  if (deployment) Underpost.deployment.verify(deployment, { colour: traffic, dryRun: true });
+  if (deployment) await Underpost.deployment.verify(deployment, { colour: traffic, dryRun: true });
   return {
     deployId,
     env,
@@ -151,7 +151,7 @@ const promoteTarget = (target, input) =>
   withRolloutOperation(
     { runner: 'promote', ...target, plan: { runner: 'promote', ...target }, recover: input.recover },
     async (operation) => {
-      const plan = promotionPlanOf(target, input, { ownLock: true });
+      const plan = await promotionPlanOf(target, input, { ownLock: true });
       const { deployId, env, from, to, action, replicas, deployment } = plan;
       const summary = { runner: 'promote', deployId, env, from, to, action, replicas, deployment };
       operation.plan(summary);
@@ -190,15 +190,16 @@ const stoppedResult = ({ operation } = {}) =>
  */
 const promoteTraffic = async (input) => {
   const targets = promotionTargets(input);
-  if (input.dryRun)
+  if (input.dryRun) {
+    const plans = [];
+    for (const target of targets) plans.push(await promotionPlanOf(target, input));
     return {
       runner: 'promote',
       dryRun: true,
       ...unreservedSnapshot(),
-      targets: targets
-        .map((target) => promotionPlanOf(target, input))
-        .map((plan) => ({ ...plan, result: plan.action === 'none' ? 'already-serving' : 'planned' })),
+      targets: plans.map((plan) => ({ ...plan, result: plan.action === 'none' ? 'already-serving' : 'planned' })),
     };
+  }
   const results = [];
   for (const [index, target] of targets.entries())
     try {

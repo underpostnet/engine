@@ -22,6 +22,13 @@ const DOMAIN_API_VERSION = 'v1';
 const API_BASE_PATH = `api/${DOMAIN_API_VERSION}`;
 
 /**
+ * The environment variable that sets the origin of a domain API: `OBJECT_LAYER_API_ORIGIN` for `object-layer`.
+ * @param {string} domain
+ * @returns {string}
+ */
+const domainOriginVariable = (domain) => `${String(domain).toUpperCase().replaceAll('-', '_')}_API_ORIGIN`;
+
+/**
  * The path a host path serves its APIs under.
  * @param {string} [path='/'] - Host path.
  * @returns {string} `/api/v1`, or `/<path>/api/v1`.
@@ -34,13 +41,6 @@ const apiPathOf = (path = '/') => `${path === '/' ? '' : path}/${API_BASE_PATH}`
  * @returns {string} `/socket.io/`, or `/<path>/socket.io/`.
  */
 const socketPathOf = (path = '/') => (path !== '/' ? `${path}/socket.io/` : '/socket.io/');
-
-/**
- * The path a host path serves its Prometheus metrics under.
- * @param {string} [path='/'] - Host path.
- * @returns {string} `/metrics`, or `/<path>/metrics`.
- */
-const metricsPathFactory = (path = '/') => `${path === '/' ? '' : path}/metrics`;
 
 /** A view whose route path is a bare status code (`/404`, `/500`, `/503`). */
 const STATUS_PAGE_VIEW_PATH = /^\/([1-5]\d{2})$/;
@@ -164,8 +164,8 @@ export {
   DOMAIN_API_VERSION,
   apiPathOf,
   clientPublicTreesFactory,
+  domainOriginVariable,
   instanceOriginsFactory,
-  metricsPathFactory,
   publicClientIdFactory,
   socketPathOf,
   staticContextRoutesFactory,

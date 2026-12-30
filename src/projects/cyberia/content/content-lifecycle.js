@@ -210,7 +210,7 @@ export const LIFECYCLE_STAGES = Object.freeze([
     target: 'source',
     contexts: ['source-authoring'],
     commands: ({ cycleId }) => [
-      step(cyberia(`release build --commit --cycle ${cycleId}`), RELEASE_OPERATIONS.build),
+      step(cyberia(`release build --commit --node-name <workload-node> --cycle ${cycleId}`), RELEASE_OPERATIONS.build),
       step(cyberia(`release lock --commit --cycle ${cycleId}`), RELEASE_OPERATIONS.lock),
       step(cyberia(`release publish --channel private --cycle ${cycleId}`), RELEASE_OPERATIONS.publish),
       step(cyberia(`content lifecycle verify source-release --cycle ${cycleId}`)),

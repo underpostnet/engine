@@ -119,7 +119,7 @@ To ensure enterprise stability, physical nodes rely on segregated management net
               | VLAN 100 (192.168.100.0/24)                 | VLAN 10 (192.168.10.0/24)
               |                                             |
    1. Redfish / IPMI API                         2. DHCP / PXE / TFTP Boot
-  (Power On/Off/Reset Cmds)                     (OS Kernel & Cloud-Init)
+  (Power On/Off/Reset Cmds)                     (iPXE, Installer, NFS Root)
               |                                             |
               v                                             v
 +---------------------------+                 +----------------------------+

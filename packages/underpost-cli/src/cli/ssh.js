@@ -4,7 +4,7 @@
  * @namespace UnderpostSSH
  */
 
-import { chownHostPath, hostAccount, removeHostPath, shellExec } from '../server/runtime/process.js';
+import { chownHostPath, hostAccount, removeHostPath, runCommandSync, shellExec } from '../server/runtime/process.js';
 import { loggerFactory, redactSensitiveText } from '@underpostnet/runtime/logging';
 import { generateSecurePassword, waitForPort } from '../server/runtime/conf.js';
 import {
@@ -17,8 +17,19 @@ import {
 } from '../server/security/selinux.js';
 import ContainerStorageService from '../server/security/container-storage.js';
 import fs from 'fs-extra';
-import os from 'node:os';
-import nodePath from 'node:path';
+import {
+  connectionFor,
+  fleetNodes,
+  hostKeyOptions,
+  invocationOperations,
+  knownHostsFiles,
+  nodeConnection,
+} from './auth.js';
+import { principalTypeOf } from '../server/auth/policy.js';
+import { sendRequest } from '../server/auth/request-client.js';
+import { DIAGNOSTICS, EGRESS_STATES, probePath } from '../server/auth/executor-actions.js';
+import { sudoersPath } from '../server/auth/ssh-access.js';
+import { SSHD_BASELINE_DROP_IN, sshdBaselineFactory } from './system.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
@@ -32,9 +43,11 @@ const restrictKeyMode = (key) => {
   }
 };
 
-/** The options of a key-only, non-interactive `ssh` session that trusts the host it reaches. */
-const sshSessionOptionsFactory = (key, port) =>
-  `-i ${key} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p ${port}`;
+/** The host-key options of `ssh` as shell words: an unknown or changed host key fails the connection. */
+const hostKeyShellOptions = () => hostKeyOptions().map(shellArgumentFactory).join(' ');
+
+/** The options of a key-only, non-interactive `ssh` session that checks the host key strictly. */
+const sshSessionOptionsFactory = (key, port) => `-i ${key} -o BatchMode=yes ${hostKeyShellOptions()} -p ${port}`;
 
 const shellExecRedacted = (command, options = {}) => {
   const silent = options.silent === true;
@@ -58,50 +71,51 @@ const shellExecRedacted = (command, options = {}) => {
 };
 
 /**
- * SSH users are cluster scoped: one registry and one key store serve every
- * deploy id running on the cluster, so an account is provisioned once instead
- * of once per app.
- *
- * A record is `{ user, password, groups, keyPath, pubKeyPath, hosts }`, where an
- * empty password means key-only and `hosts` carries one connection per host:
- *
- *   hosts: [{ host: '10.0.0.2', port: 22 }, { host: '10.0.0.3', port: 22 }]
- *
- * One account reaches many hosts — the same operator account on every WireGuard
- * spoke is the normal case — so the host cannot be a field of the record. It was,
- * and registering that account for a second host silently replaced the first,
- * leaving remediation unable to resolve a spoke it had just been given.
- *
- * The port belongs to the connection for the same reason: two hosts of one
- * account can listen on different ports, and a single record-level port could
- * only describe one of them.
+ * A writer of request output to this terminal that redacts each whole line: a secret never splits across two writes.
+ * @param {Array<'stdout'|'stderr'>} names - The streams it writes.
+ * @returns {(name: 'stdout'|'stderr', text: string, end?: boolean) => void}
  */
-const USERS_CONF_PATH = './engine-private/deploy/conf.users.json';
-const USERS_KEYS_PATH = './engine-private/deploy/users';
+const redactedWriter = (names) => {
+  const pending = { stdout: '', stderr: '' };
+  return (name, text, end = false) => {
+    if (!names.includes(name)) return;
+    pending[name] += text;
+    const cut = end ? pending[name].length : pending[name].lastIndexOf('\n') + 1;
+    if (cut > 0) process[name].write(redactSensitiveText(pending[name].slice(0, cut)));
+    pending[name] = pending[name].slice(cut);
+  };
+};
+
+/** SSH connections come from the account bindings of the policy (`auth.js`). */
 const DEFAULT_SSH_PORT = 22;
-/** The checkout's own key, and where a workload receives it instead: a projected Secret volume. */
-const HOST_KEY_PATH = './engine-private/deploy/id_rsa';
+/** Where a workload receives its connection key: a projected Secret volume. */
 const SECRET_KEY_PATH = '/etc/underpost/secrets/ssh/id_rsa';
 
 /**
- * The private key this process authenticates with.
- *
- * One resolver for every SSH caller, because the answer differs by where the process runs and
- * nothing else should have to know that. A pod has the key as a projected Secret and no checkout
- * to read it from; the host CLI has the checkout and no mount. The mount is preferred over the
- * checkout default but never over a caller's own path, because on a host the key is per target —
- * the hub answers to a different one than the LAN nodes — and only the caller knows which.
+ * The private key this process authenticates with: the caller's own path, else the projected Secret of a pod. On a
+ * host the key is per target, so only the caller or the policy connection names it.
  * @param {string} [keyPath] - Explicit path, which always wins.
- * @returns {string} Path to the private key.
+ * @returns {string} Path to the private key, or '' when none applies.
  * @memberof UnderpostSSH
  */
 const sshKeyPathFactory = (keyPath = '') =>
-  `${keyPath || ''}`.trim() || (fs.existsSync(SECRET_KEY_PATH) ? SECRET_KEY_PATH : '') || HOST_KEY_PATH;
+  `${keyPath || ''}`.trim() || (fs.existsSync(SECRET_KEY_PATH) ? SECRET_KEY_PATH : '');
+
+/** The key of a connection to a host; refused when no key applies. */
+const connectionKeyOf = (keyPath, host) => {
+  const key = sshKeyPathFactory(keyPath);
+  if (!key)
+    throw Object.assign(
+      new Error(`[ssh] no key reaches ${host}: link the key of its account binding (auth link) or give the key path`),
+      { expected: true },
+    );
+  return key;
+};
 
 /**
  * @method hostNameFactory
- * @description A host as the registry compares it: the bare address, so a value
- * written with a prefix (`10.0.0.2/32`) matches one without.
+ * @description A host as a connection compares it: the bare address, so a value written with a prefix
+ * (`10.0.0.2/32`) matches one without.
  * @param {string} host - Host or IP, with or without a CIDR suffix.
  * @returns {string} Normalized host.
  * @memberof UnderpostSSH
@@ -109,160 +123,149 @@ const sshKeyPathFactory = (keyPath = '') =>
 const hostNameFactory = (host) => `${host || ''}`.trim().split('/')[0];
 
 /**
- * @method connectionFactory
- * @description Normalizes one connection entry.
- * @param {object} [connection] - Raw connection entry.
- * @returns {?{host: string, port: number}} Normalized connection, or null without a host.
- * @memberof UnderpostSSH
+ * The `ssh` arguments of an interactive login: one key, no SSH configuration file, no password and no other
+ * identity, and the strict host-key options.
+ * @param {{user: string, host: string, port: number, keyPath: string}} connection
+ * @param {string[]} hostKeys - {@link hostKeyOptions}.
+ * @returns {string[]}
  */
-const connectionFactory = (connection = {}) => {
-  const host = hostNameFactory(connection.host);
-  return host ? { host, port: Number(connection.port) || DEFAULT_SSH_PORT } : null;
-};
+const sessionArgsOf = ({ user, host, port, keyPath }, hostKeys) => [
+  '-t',
+  '-F',
+  'none',
+  '-o',
+  'IdentitiesOnly=yes',
+  '-o',
+  'PreferredAuthentications=publickey',
+  '-o',
+  'PasswordAuthentication=no',
+  '-i',
+  keyPath,
+  '-p',
+  `${port}`,
+  ...hostKeys,
+  `${user}@${host}`,
+];
 
-/**
- * @method upsertConnection
- * @description Adds a connection to a host list, replacing the entry for that
- * host when one is already present.
- *
- * The one write path for `hosts`, so re-registering an account for a host it
- * already reaches updates that connection instead of appending a duplicate the
- * reverse lookup would then have to choose between.
- * @param {Array<{host: string, port: number}>} [hosts] - Existing connections.
- * @param {object} connection - Connection to add.
- * @returns {Array<{host: string, port: number}>} Updated connections.
- * @memberof UnderpostSSH
- */
-const upsertConnection = (hosts = [], connection) => {
-  const entry = connectionFactory(connection);
-  if (!entry) return hosts;
-  return [...hosts.filter((existing) => existing.host !== entry.host), entry];
-};
-
-/**
- * @method userRecordFactory
- * @description Normalizes one registry entry, so every consumer reads one shape
- * whether the file was written by hand, partially, or not at all.
- * @param {object} [entry] - Raw registry entry.
- * @returns {object} Normalized record.
- * @memberof UnderpostSSH
- */
-const userRecordFactory = (entry = {}) => ({
-  user: `${entry.user || ''}`.trim(),
-  password: `${entry.password ?? ''}`,
-  groups: `${entry.groups || ''}`,
-  keyPath: `${entry.keyPath || ''}`,
-  pubKeyPath: `${entry.pubKeyPath || ''}`,
-  hosts: (Array.isArray(entry.hosts) ? entry.hosts : []).reduce(
-    (hosts, connection) => upsertConnection(hosts, connection),
-    [],
-  ),
-});
+const sshRefusal = (message) => Object.assign(new Error(`[ssh] ${message}`), { expected: true });
 
 /**
  * @class UnderpostSSH
  * @description Manages SSH key generation and connection setup.
  * @memberof UnderpostSSH
  */
+
+/**
+ * The main sshd configuration of `ssh --init-service`. It reads the drop-ins first: sshd keeps the first value of a
+ * keyword, so the root policy (`00-underpost-root.conf`) and the baseline (`10-underpost-baseline.conf`) win.
+ */
+const SSHD_MAIN_CONFIG = `Include /etc/ssh/sshd_config.d/*.conf
+HostKey /etc/ssh/ssh_host_ed25519_key
+SyslogFacility AUTHPRIV
+LogLevel VERBOSE
+PermitRootLogin prohibit-password
+StrictModes yes
+MaxAuthTries 3
+LoginGraceTime 60
+UsePAM yes
+ClientAliveInterval 300
+ClientAliveCountMax 0
+UseDNS no
+Subsystem sftp /usr/libexec/openssh/sftp-server
+`;
+
 class UnderpostSSH {
   static API = {
     /**
-     * Path of the cluster users registry.
+     * The interactive login of a person to a fleet node, by its node id: the account binding of this user on that
+     * node, the login key linked on this host and the pinned host key. It refuses a service binding, which runs the
+     * executor only, and never takes a password or another key.
      * @method
-     * @function usersConfPath
+     * @function session
      * @memberof UnderpostSSH
-     * @returns {string} Path to the users configuration file
+     * @param {{nodeId: string, user?: string, run?: Function, nodes?: object[], connect?: Function,
+     *   hostKeys?: Function}} params - `hostKeys`: the strict host-key options ({@link hostKeyOptions}).
+     * @returns {number} The exit status of `ssh`.
      */
-    usersConfPath: () => USERS_CONF_PATH,
-
-    /**
-     * Key store directory for a user.
-     * @method
-     * @function userKeyDir
-     * @memberof UnderpostSSH
-     * @param {string} user - SSH user name
-     * @returns {string} Directory holding `<dir>/id_rsa` and `<dir>/id_rsa.pub`
-     */
-    userKeyDir: (user) => `${USERS_KEYS_PATH}/${user}`,
-
-    /**
-     * Loads the cluster users registry from disk.
-     * @method
-     * @function loadUsers
-     * @memberof UnderpostSSH
-     * @returns {Array<Object>} Registered user records, empty when unregistered
-     */
-    loadUsers: () =>
-      (fs.existsSync(USERS_CONF_PATH) ? JSON.parse(fs.readFileSync(USERS_CONF_PATH, 'utf8')) : [])
-        .map(userRecordFactory)
-        .filter((entry) => entry.user),
-
-    /**
-     * Saves the cluster users registry to disk.
-     * @method
-     * @function saveUsers
-     * @memberof UnderpostSSH
-     * @param {Array<Object>} users - User records to persist
-     * @returns {void}
-     */
-    saveUsers: (users) => {
-      fs.outputFileSync(USERS_CONF_PATH, JSON.stringify(users.map(userRecordFactory), null, 2), 'utf8');
+    session: ({
+      nodeId,
+      user = '',
+      run = runCommandSync,
+      nodes = fleetNodes(),
+      connect = nodeConnection,
+      hostKeys = hostKeyOptions,
+    } = {}) => {
+      const target = nodes.find(({ nodeName }) => nodeName === nodeId);
+      if (!target)
+        throw sshRefusal(`no node document names ${nodeId}: the nodes are ${nodes.map((n) => n.nodeName).join(', ')}`);
+      if (!target.host) throw sshRefusal(`node ${nodeId} has no management address in the WireGuard topology`);
+      const connection = connect({ node: nodeId, user });
+      if (!connection)
+        throw sshRefusal(
+          `no login key of yours reaches ${user ? `${user}@` : ''}${nodeId}: give your account on ${nodeId} a ` +
+            'binding with auth users add, link its key with auth link, then let a fleet sync run auth reconcile',
+        );
+      if (principalTypeOf(connection.principalId) !== 'human')
+        throw sshRefusal(
+          `the binding of ${connection.user} on ${nodeId} is the service ${connection.principalId}: it runs the ` +
+            'executor only. Log in with the account of a person (--user <account>)',
+        );
+      restrictKeyMode(connection.keyPath);
+      logger.info(
+        `[ssh] ${connection.user}@${nodeId} (${connection.host}:${connection.port}) with ${connection.credentialId}`,
+      );
+      const { code: status } = run('ssh', sessionArgsOf(connection, hostKeys()), {
+        disableLog: true,
+        silentOnError: true,
+        terminal: true,
+      });
+      if (status === 255)
+        logger.error(
+          `[ssh] no session on ${nodeId} at ${connection.host}:${connection.port}: check the route to the node, the ` +
+            'host key its document pins, and auth reconcile on the node',
+        );
+      return status;
     },
 
     /**
-     * Looks up a registered user record.
-     * @method
-     * @function findUser
-     * @memberof UnderpostSSH
-     * @param {string} user - SSH user name
-     * @returns {Object|undefined} The record, or undefined when unregistered
-     */
-    findUser: (user) => Underpost.ssh.loadUsers().find((entry) => entry.user === user),
-
-    /**
-     * Resolves the connection an account uses to reach one host.
+     * Resolves the connection this host uses to reach one host: the account binding and the linked key the policy
+     * gives for the node at that address ({@link connectionFor}).
      * @method
      * @function resolveConnection
      * @memberof UnderpostSSH
      * @param {object} params
-     * @param {string} params.host - Host or IP the account was registered against.
+     * @param {string} params.host - Management address of the node.
      * @param {string} [params.user] - Restrict the lookup to this account.
-     * @returns {Object|undefined} Flat connection `{ user, host, port, password, keyPath, pubKeyPath }`, or undefined
-     * @description
-     * The reverse of {@link UnderpostSSH.findUser}, for callers that know where
-     * they must act but not who acts there — remediation resolving a WireGuard
-     * spoke's tunnel address to the account that can repair it. Returns the flat
-     * view every SSH caller needs, so no consumer has to know the registry is
-     * keyed by host.
+     * @returns {Object|undefined} The connection `{ node, user, host, port, keyPath, principalId, credentialId }`, or
+     *   undefined
      */
     resolveConnection: ({ host, user = '' } = {}) => {
       const target = hostNameFactory(host);
-      if (!target) return undefined;
-      for (const record of Underpost.ssh.loadUsers()) {
-        if (user && record.user !== user) continue;
-        const connection = record.hosts.find((entry) => entry.host === target);
-        if (!connection) continue;
-        return {
-          user: record.user,
-          host: connection.host,
-          port: connection.port,
-          password: record.password,
-          keyPath: record.keyPath,
-          pubKeyPath: record.pubKeyPath,
-        };
-      }
-      return undefined;
+      return (target && connectionFor({ host: target, user })) || undefined;
     },
 
     /**
-     * Lists every host an account is registered for.
+     * The management address and sshd port of the one fleet node with a role: the address its host key is pinned at.
      * @method
-     * @function userHosts
+     * @function fleetTarget
      * @memberof UnderpostSSH
-     * @param {string} user - SSH user name
-     * @returns {Array<{host: string, port: number}>} Connection metadata per host
+     * @param {string} role - The node role, such as `control`.
+     * @returns {{node: string, host: string, port: number}} The target.
+     * @throws {Error} When the node documents name no such node with an address, or several.
      */
-    userHosts: (user) => Underpost.ssh.findUser(user)?.hosts || [],
+    fleetTarget: (role) => {
+      const nodes = fleetNodes().filter((entry) => entry.role === role && entry.host);
+      if (nodes.length !== 1)
+        throw Object.assign(
+          new Error(
+            `[ssh] the node documents name ${nodes.length || 'no'} ${role} node${nodes.length > 1 ? 's' : ''} with a ` +
+              'management address: one is necessary',
+          ),
+          { expected: true },
+        );
+      const [{ nodeName, host, sshPort }] = nodes;
+      return { node: nodeName, host, port: sshPort };
+    },
 
     /**
      * Checks if a system user exists.
@@ -348,218 +351,49 @@ class UnderpostSSH {
     },
 
     /**
-     * Configures authorized_keys for a user.
-     * @method
-     * @function configureAuthorizedKeys
-     * @memberof UnderpostSSH
-     * @param {string} sshDir - SSH directory path
-     * @param {string} pubKeyPath - Public key file path
-     * @param {boolean} restrictForwarding - Whether to add no-forwarding restrictions
-     * @returns {void}
-     */
-    configureAuthorizedKeys: (sshDir, pubKeyPath, restrictForwarding) => {
-      const key = fs.readFileSync(pubKeyPath, 'utf8').trim();
-      const entry = restrictForwarding ? `no-port-forwarding,no-X11-forwarding,no-agent-forwarding ${key}` : key;
-      const authorizedKeysPath = `${sshDir}/authorized_keys`;
-      shellExec(
-        `grep -qxF ${shellArgumentFactory(entry)} ${shellArgumentFactory(authorizedKeysPath)} || printf '%s\n' ${shellArgumentFactory(entry)} >> ${shellArgumentFactory(authorizedKeysPath)}`,
-      );
-    },
-
-    /**
-     * Configures known_hosts with SSH server keys.
-     * @method
-     * @function configureKnownHosts
-     * @memberof UnderpostSSH
-     * @param {string} sshDir - SSH directory path
-     * @param {number} port - SSH port number
-     * @param {string} [host] - Optional external host to add
-     * @returns {void}
-     */
-    configureKnownHosts: (sshDir, port, host) => {
-      const sshPort = Number(port);
-      if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)
-        throw new RangeError('SSH port must be 1-65535');
-      const knownHostsPath = shellArgumentFactory(`${sshDir}/known_hosts`);
-      shellExec(`ssh-keyscan -p ${sshPort} -H localhost >> ${knownHostsPath}`);
-      shellExec(`ssh-keyscan -p ${sshPort} -H 127.0.0.1 >> ${knownHostsPath}`);
-      if (host) shellExec(`ssh-keyscan -p ${sshPort} -H ${shellArgumentFactory(host)} >> ${knownHostsPath}`);
-    },
-
-    /**
-     * Grants passwordless sudo to a key-only account, or sets the user password.
-     * @method
-     * @function configureSudoAccess
-     * @memberof UnderpostSSH
-     * @param {string} username - Username to configure
-     * @param {string} password - User password; empty means key-only
-     * @returns {void}
-     */
-    configureSudoAccess: (username, password) => {
-      if (!password) {
-        if (!/^[a-z_][a-z0-9_-]*[$]?$/i.test(username)) throw new TypeError('Invalid sudo username');
-        const sudoersPath = `/etc/sudoers.d/90_${username}`;
-        const temporaryPath = `/tmp/underpost-sudoers-${process.pid}-${username}`;
-        const rule = `${username} ALL=(ALL) NOPASSWD: ALL`;
-        try {
-          shellExec(`printf '%s\n' ${shellArgumentFactory(rule)} > ${shellArgumentFactory(temporaryPath)}`);
-          shellExec(`sudo visudo -cf ${shellArgumentFactory(temporaryPath)}`);
-          shellExec(
-            `sudo install -m 0440 -o root -g root ${shellArgumentFactory(temporaryPath)} ${shellArgumentFactory(sudoersPath)}`,
-          );
-          runSELinuxCommands([selinuxRestoreconCommandFactory(sudoersPath, { recursive: false })], {
-            execute: shellExec,
-          });
-        } finally {
-          fs.removeSync(temporaryPath);
-        }
-      } else {
-        shellExec(`printf '%s\n' ${shellArgumentFactory(`${username}:${password}`)} | sudo chpasswd`, {
-          disableLog: true,
-        });
-      }
-    },
-
-    /**
-     * Initializes the default SSH files and credentials for a local SSH service.
-     * @method
-     * @function initializeDefaultSshConfig
-     * @memberof UnderpostSSH
-     * @param {object} params - SSH configuration values.
-     * @param {string} params.user - SSH user name.
-     * @param {string} params.password - SSH key passphrase and user password; empty means key-only.
-     * @param {string} params.host - Host used in the SSH key comment.
-     * @param {number} params.port - SSH port.
-     * @param {string} [params.controllerPubKeyPath='./engine-private/deploy/id_rsa.pub'] - Preferred controller public key to authorize.
-     * @returns {void}
-     */
-    initializeDefaultSshConfig: ({
-      user,
-      password,
-      host,
-      port,
-      controllerPubKeyPath = './engine-private/deploy/id_rsa.pub',
-    }) => {
-      const sshDir = `${Underpost.ssh.getUserHome(user)}/.ssh`;
-      const keyPath = `${sshDir}/id_rsa`;
-      const pubKeyPath = `${sshDir}/id_rsa.pub`;
-
-      Underpost.ssh.ensureSSHDirectory(sshDir);
-      fs.ensureFileSync(`${sshDir}/authorized_keys`);
-      fs.ensureFileSync(`${sshDir}/known_hosts`);
-
-      if (!fs.existsSync(keyPath)) {
-        shellExec(
-          `ssh-keygen -t ed25519 -f ${shellArgumentFactory(keyPath)} -N ${shellArgumentFactory(password)} -q -C ${shellArgumentFactory(`${user}@${host}`)}`,
-          { disableLog: true },
-        );
-      }
-      if (!fs.existsSync(pubKeyPath))
-        shellExec(
-          `ssh-keygen -y -f ${shellArgumentFactory(keyPath)} -P ${shellArgumentFactory(password)} > ${shellArgumentFactory(pubKeyPath)}`,
-          { disableLog: true },
-        );
-
-      const authorizedKeyPath = fs.existsSync(controllerPubKeyPath) ? controllerPubKeyPath : pubKeyPath;
-      Underpost.ssh.configureAuthorizedKeys(sshDir, authorizedKeyPath, !password);
-      Underpost.ssh.configureKnownHosts(sshDir, port, host);
-      Underpost.ssh.configureSudoAccess(user, password);
-      Underpost.ssh.setSSHFilePermissions(sshDir, user, keyPath, pubKeyPath);
-    },
-
-    /**
-     * Main callback function for SSH operations including user management, key import/export, and SSH service configuration.
+     * Main callback of `ssh`: the SSH service of this host and its Unix accounts. It never authorizes a key and never
+     * grants sudo: the account bindings of the policy do both (`auth reconcile`).
      * @async
      * @function callback
      * @memberof UnderpostSSH
+     * @param {string} [nodeId] - Log in to this fleet node ({@link session}); it takes only `--user`.
      * @param {Object} options - Configuration options for SSH operations
-     * @param {boolean} [options.generate=false] - Generate new SSH credentials
-     * @param {string} [options.user=''] - SSH user name (defaults to 'root')
-     * @param {string} [options.password=''] - SSH user password (taken from the registry, else generated unless --disable-password)
-     * @param {string} [options.host=''] - SSH host address (taken from the registry, else the public IP)
+     * @param {string} [options.user=''] - The Unix account (defaults to 'root')
+     * @param {string} [options.password=''] - The account password for --user-add; generated unless --disable-password
      * @param {string} [options.filter=''] - Filter for user/group listings
-     * @param {string} [options.groups=''] - Comma-separated list of groups for the user (defaults to 'wheel')
+     * @param {string} [options.groups=''] - For --user-add: comma-separated Unix groups; none by default
      * @param {number} [options.port=22] - SSH port number
-     * @param {boolean} [options.start=false] - Start SSH service with hardened configuration
-     * @param {boolean} [options.userAdd=false] - Add a new SSH user and generate keys
-     * @param {boolean} [options.userRemove=false] - Remove an SSH user and cleanup keys
-     * @param {boolean} [options.userLs=false] - List all SSH users and groups
-     * @param {boolean} [options.reset=false] - Reset SSH configuration (clear authorized_keys and known_hosts)
-     * @param {boolean} [options.keysList=false] - List authorized SSH keys
-     * @param {boolean} [options.hostsList=false] - List known SSH hosts
+     * @param {boolean} [options.start=false] - Start the SSH service with hardened configuration
+     * @param {boolean} [options.userAdd=false] - Create the Unix account and its ~/.ssh
+     * @param {boolean} [options.userRemove=false] - Remove the Unix account and its managed sudoers file
+     * @param {boolean} [options.userLs=false] - List the Unix users and groups
+     * @param {boolean} [options.reset=false] - Clear the authorized_keys and known_hosts of the account
+     * @param {boolean} [options.keysList=false] - List the authorized keys of the account
+     * @param {boolean} [options.hostsList=false] - List the known hosts of the account
      * @param {boolean} [options.disablePassword=false] - Create the account key-only instead of generating a password
-     * @param {boolean} [options.keyTest=false] - Test SSH key generation
-     * @param {boolean} [options.stop=false] - Stop SSH service
-     * @param {boolean} [options.status=false] - Check SSH service status
+     * @param {boolean} [options.stop=false] - Stop the SSH service
+     * @param {boolean} [options.status=false] - Check the SSH service status
      * @returns {Promise<void>}
-     * @description
-     * Handles SSH operations against the cluster users registry
-     * (`engine-private/deploy/conf.users.json`) and key store
-     * (`engine-private/deploy/users/<user>`):
-     * - User creation with automatic key generation and backup
-     * - User removal with key cleanup
-     * - Key import/export between SSH directory and the key store
-     * - SSH service initialization and hardening
-     * - User and group listing with optional filtering
      */
-    callback: async (
-      options = {
-        generate: false,
-        user: '',
-        password: '',
-        host: '',
-        filter: '',
-        groups: '',
-        port: 22,
-        start: false,
-        userAdd: false,
-        userRemove: false,
-        userLs: false,
-        reset: false,
-        keysList: false,
-        hostsList: false,
-        disablePassword: false,
-        keyTest: false,
-        stop: false,
-        status: false,
-      },
-    ) => {
+    callback: async (nodeId, options = {}) => {
+      if (nodeId) {
+        try {
+          const others = Object.keys(options).filter((name) => name !== 'user' && options[name] !== undefined);
+          if (others.length) throw sshRefusal(`a login to ${nodeId} takes only --user, not --${others.join(', --')}`);
+          process.exitCode = Underpost.ssh.session({ nodeId, user: options.user || '' });
+        } catch (error) {
+          logger.error(error.message);
+          process.exitCode = error.expected ? 3 : 1;
+        }
+        return;
+      }
       if (!options.user) options.user = 'root';
-
-      const users = Underpost.ssh.loadUsers();
-      const confUserIndex = users.findIndex((entry) => entry.user === options.user);
-      const confUser = users[confUserIndex];
-      const registeredHosts = confUser?.hosts || [];
-
-      // Explicit flags win; the registry fills in what was omitted, but only for
-      // the operations that act on one host. A single registered host is
-      // unambiguous and several are not — an account on many spokes must be told
-      // which one is meant rather than acting on whichever the registry lists
-      // first. Listing and removal are account-scoped and need no host at all.
-      const hostScoped = options.userAdd || options.start || options.keyTest || options.hostsList;
-      if (!options.host && hostScoped) {
-        if (registeredHosts.length > 1)
-          throw new Error(
-            `[ssh] user '${options.user}' is registered for several hosts ` +
-              `(${registeredHosts.map((entry) => entry.host).join(', ')}); pass --host to select one`,
-          );
-        options.host = registeredHosts[0]?.host || (await Underpost.ip.getPublicIp());
-      }
-      if (!options.port)
-        options.port =
-          registeredHosts.find((entry) => entry.host === hostNameFactory(options.host))?.port || DEFAULT_SSH_PORT;
-      if (!options.groups) options.groups = 'wheel';
-      if (!options.password) {
-        const generatePassword = !confUser && !options.disablePassword;
-        options.password = generatePassword ? generateSecurePassword(16) : confUser?.password || '';
-      }
-
-      const keyDir = Underpost.ssh.userKeyDir(options.user);
-      const keyPath = confUser?.keyPath || `${keyDir}/id_rsa`;
-      const pubKeyPath = confUser?.pubKeyPath || `${keyDir}/id_rsa.pub`;
+      if (!options.port) options.port = DEFAULT_SSH_PORT;
+      if (!options.password && options.userAdd && !options.disablePassword)
+        options.password = generateSecurePassword(16);
       const sshDirFactory = () => `${Underpost.ssh.getUserHome(options.user)}/.ssh`;
 
-      logger.info('options', options);
+      logger.info('options', { ...options, password: options.password ? '(set)' : '' });
 
       if (options.reset) {
         const sshDir = sshDirFactory();
@@ -583,32 +417,15 @@ class UnderpostSSH {
         console.log('Users'.bold.blue);
         console.log(`user : x : UID : GID : GECOS : home_dir : shell`.blue);
         console.log(filter ? usersOut.replaceAll(filter, filter.red) : usersOut);
-        console.log('Registered cluster users'.bold.blue);
-        users.forEach((entry) =>
-          entry.hosts.forEach((connection) => console.log(`${entry.user}@${connection.host}:${connection.port}`)),
-        );
       }
 
       if (options.userRemove) {
         const groups = shellExec(`id -Gn ${options.user}`, { silent: true, stdout: true }).trim().replace(/ /g, ', ');
         shellExec(`userdel -r ${options.user}`);
-
-        const sudoersFile = `/etc/sudoers.d/90_${options.user}`;
-        if (fs.existsSync(sudoersFile)) {
-          removeHostPath(sudoersFile, { reason: `removes the sudoers rule of ${options.user}` });
-          logger.info(`Sudoers file removed: ${sudoersFile}`);
+        if (fs.existsSync(sudoersPath(options.user))) {
+          removeHostPath(sudoersPath(options.user), { reason: `removes the sudoers rule of ${options.user}` });
+          logger.info(`Sudoers file removed: ${sudoersPath(options.user)}`);
         }
-
-        if (fs.existsSync(keyDir)) {
-          fs.removeSync(keyDir);
-          logger.info(`Key store removed from ${keyDir}`);
-        }
-
-        if (confUser) {
-          users.splice(confUserIndex, 1);
-          Underpost.ssh.saveUsers(users);
-        }
-
         logger.info(`User removed`);
         if (groups) logger.info(`User removed from groups: ${groups}`);
         return;
@@ -617,108 +434,32 @@ class UnderpostSSH {
       if (options.userAdd) {
         if (!Underpost.ssh.checkUserExists(options.user))
           Underpost.ssh.createSystemUser(options.user, options.password, options.groups);
-
         const sshDir = sshDirFactory();
         Underpost.ssh.ensureSSHDirectory(sshDir);
-        const hostKeyPath = `${sshDir}/id_rsa`;
-        const hostPubKeyPath = `${sshDir}/id_rsa.pub`;
-
-        // A key already trusted cluster wide is reinstalled, never re-issued:
-        // regenerating it would invalidate every host that already holds it.
-        const storedKeys = fs.existsSync(keyPath) && fs.existsSync(pubKeyPath);
-        if (storedKeys) {
-          fs.copyFileSync(keyPath, hostKeyPath);
-          fs.copyFileSync(pubKeyPath, hostPubKeyPath);
-          logger.info(`Keys imported from ${keyDir} to ${sshDir}`);
-        } else if (!fs.existsSync(hostKeyPath)) {
-          shellExec(
-            `ssh-keygen -t ed25519 -f ${hostKeyPath} -N "${options.password}" -q -C "${options.user}@${options.host}"`,
-            { disableLog: true },
-          );
-        } else if (!fs.existsSync(hostPubKeyPath)) {
-          shellExec(`ssh-keygen -y -f ${hostKeyPath} -P "${options.password}" > ${hostPubKeyPath}`, {
-            disableLog: true,
-          });
-        }
-
-        Underpost.ssh.configureAuthorizedKeys(sshDir, hostPubKeyPath, !options.password);
-        Underpost.ssh.configureSudoAccess(options.user, options.password);
-        Underpost.ssh.configureKnownHosts(sshDir, options.port, options.host);
-        Underpost.ssh.setSSHFilePermissions(sshDir, options.user, hostKeyPath, hostPubKeyPath);
-
-        if (!storedKeys) {
-          fs.ensureDirSync(keyDir);
-          fs.copyFileSync(hostKeyPath, keyPath);
-          fs.copyFileSync(hostPubKeyPath, pubKeyPath);
-          logger.info(`Keys backed up to ${keyDir}`);
-        }
-
-        // Additive: registering the account for another host adds that host,
-        // it does not replace the record. One operator account across several
-        // spokes is the normal case, and replacing here is what previously left
-        // remediation unable to resolve a spoke that had just been registered.
-        const record = {
-          ...(confUser || {}),
+        fs.ensureFileSync(`${sshDir}/authorized_keys`);
+        Underpost.ssh.chmod({ user: options.user });
+        logger.info('User added: its login key and its privilege come from its account binding', {
           user: options.user,
-          password: options.password,
-          groups: options.groups,
-          keyPath,
-          pubKeyPath,
-          hosts: upsertConnection(registeredHosts, { host: options.host, port: options.port }),
-        };
-        if (confUser) users[confUserIndex] = record;
-        else users.push(record);
-        Underpost.ssh.saveUsers(users);
-
-        logger.info(`User added`, { user: options.user, hosts: record.hosts });
+          groups: options.groups || '(none)',
+          next:
+            `node bin auth users add <principal> --node <node> --user ${options.user} --ssh-key <key>.pub, ` +
+            'then node bin auth reconcile --nodes <node>',
+        });
         return;
       }
-
-      if (options.generate)
-        Underpost.ssh.generateKeys({ user: options.user, password: options.password, host: options.host });
 
       if (options.keysList) shellExec(`cat ${sshDirFactory()}/authorized_keys`);
       if (options.hostsList) shellExec(`cat ${sshDirFactory()}/known_hosts`);
 
-      if (options.keyTest) shellExec(`ssh-keygen -y -f ${keyPath} -P "${options.password}"`);
-
       if (options.stop) shellExec('service sshd stop');
 
       if (options.start) {
-        if (!confUser) {
-          Underpost.ssh.initializeDefaultSshConfig({
-            user: options.user,
-            password: options.password,
-            host: options.host,
-            port: options.port,
-          });
-        } else {
-          // Hardening sshd on a host where the account does not exist produces a
-          // daemon that starts cleanly and refuses the only user it was meant to
-          // admit. Nothing downstream reports that, so the run has to.
-          if (!Underpost.ssh.checkUserExists(options.user))
-            throw new Error(
-              `[ssh] user '${options.user}' does not exist on this host; ` +
-                `run: node bin ssh --user ${options.user} --user-add`,
-            );
-          // The registry records the key pair this cluster authenticates with, so
-          // a box whose authorized_keys was lost converges here rather than
-          // needing the key re-issued — which would invalidate every other host
-          // holding it.
-          if (fs.existsSync(pubKeyPath)) {
-            const sshDir = sshDirFactory();
-            Underpost.ssh.ensureSSHDirectory(sshDir);
-            fs.ensureFileSync(`${sshDir}/authorized_keys`);
-            Underpost.ssh.configureAuthorizedKeys(sshDir, pubKeyPath, !options.password);
-            logger.info(`Authorized key present for ${options.user}`, { source: pubKeyPath });
-          } else {
-            logger.warn('Registered public key is missing; authorized_keys left untouched', {
-              user: options.user,
-              expected: pubKeyPath,
-            });
-          }
-          Underpost.ssh.chmod({ user: options.user });
-        }
+        if (!Underpost.ssh.checkUserExists(options.user))
+          throw new Error(
+            `[ssh] account ${options.user} does not exist: create it with --user-add; ` +
+              'its login key comes from its account binding (auth reconcile)',
+          );
+        Underpost.ssh.chmod({ user: options.user });
         Underpost.ssh.initService({ port: options.port });
       }
 
@@ -743,7 +484,7 @@ class UnderpostSSH {
      * @param {string} params.remoteDir - Destination directory on the node.
      * @param {number} [params.port=22] - SSH port.
      * @param {string} [params.user='root'] - SSH user (key-only); another user writes through `sudo`.
-     * @param {string} [params.keyPath] - Private key path; resolved by {@link sshKeyPathFactory} when empty.
+     * @param {string} [params.keyPath] - Private key path; resolved by {@link connectionKeyOf} when empty.
      * @param {string} [params.owner='1000:1000'] - chown target on the node (empty to skip).
      * @param {string} [params.mode='755'] - chmod mode on the node (empty to skip).
      * @param {boolean} [params.containerStorage=false] - Give the destination tree the persistent
@@ -766,7 +507,7 @@ class UnderpostSSH {
       if (!host) throw new Error('copyDirToNode requires a host');
       if (!localDir || !fs.existsSync(localDir)) throw new Error(`copyDirToNode: local dir not found: ${localDir}`);
       if (!remoteDir) throw new Error('copyDirToNode requires a remoteDir');
-      const key = sshKeyPathFactory(keyPath);
+      const key = connectionKeyOf(keyPath, host);
       const sudo = user === 'root' ? '' : 'sudo ';
       try {
         restrictKeyMode(key);
@@ -824,7 +565,7 @@ class UnderpostSSH {
      * @returns {string}
      */
     rootSshCommandFactory: ({ host, port = 22, user = 'root', keyPath = '' }, command) => {
-      const key = sshKeyPathFactory(keyPath);
+      const key = connectionKeyOf(keyPath, host);
       restrictKeyMode(key);
       return `ssh ${sshSessionOptionsFactory(key, port)} ${user}@${host} ${shellArgumentFactory(
         Underpost.ssh.rootCommandFactory(user, `sh -c ${shellArgumentFactory(command)}`),
@@ -863,74 +604,91 @@ class UnderpostSSH {
     keyPathFactory: sshKeyPathFactory,
 
     /**
-     * Generic SSH remote command runner that SSH execution logic.
-     * Executes arbitrary shell commands on a remote server via SSH with proper credential handling.
+     * Runs one request here, or sends it to the executor of a node when `remote` holds. A request is a CLI argument
+     * vector (`cli`), a fixed diagnostic (`diagnose`), a Blackbox probe read (`probe`) or one egress state (`egress`):
+     * no shell reads its text.
+     * The connection of a remote request is `keyPath` with `host` and `user` when a key is given or a pod projects
+     * one, else the connection of the policy for the node at `host`; with no host a pod reaches its `DEFAULT_SSH_*`
+     * target. A `cli` request names its operations as the CLI of the node resolves them.
      * @async
-     * @function sshRemoteRunner
-     * @param {string} remoteCommand - The command to execute on the remote server
-     * @param {Object} options - Configuration options for SSH execution
-     * @param {string} [options.user] - SSH user for cluster credential lookup
-     * @param {string} [options.host] - Host to reach; selects the connection when the user has several
-     * @param {boolean} [options.dev=false] - Development mode flag
-     * @param {string} [options.cd='/home/dd/engine'] - Working directory on remote server
-     * @param {boolean} [options.useSudo=true] - Whether to use sudo for command execution
-     * @param {boolean} [options.remote=true] - Whether to execute as remote command (if false, runs locally in `cd`)
-     * @param {boolean} [options.silent=false] - Suppress the command's output; it is still returned to the caller
-     * @returns {Promise<string>} Output from the shell execution
+     * @function runRequest
+     * @param {{action: 'cli'|'diagnose'|'probe'|'egress', args: object, remote?: boolean, host?: string, user?: string,
+     *   port?: number, keyPath?: string, cd?: string, silent?: boolean|'stdout'}} request - `cd`: the checkout a local
+     *   `cli` request runs in. `silent`: writes no output here; `stdout` still writes the progress on stderr.
+     * @returns {Promise<string>} The output.
      * @memberof UnderpostSSH
      */
-    sshRemoteRunner: async (remoteCommand, options = {}) => {
-      const {
-        user = '',
-        host = '',
-        dev = false,
-        cd = '/home/dd/engine',
-        useSudo = true,
-        remote = true,
-        silent = false,
-      } = options;
-
-      // Local execution still honours `cd`: the underpost CLI resolves its deploy
-      // configuration relative to the working directory, so running it from
-      // wherever the caller happened to start would act on a different cluster's
-      // config, or none. It honours it only when that directory exists — a checkout
-      // that lives elsewhere (a CI container, a developer tree) has no deploy path to
-      // enter, and chdir failing there turns a runnable local command into an error
-      // reported as a failed remediation.
-      // The generated wrapper is transport, not information: echoing it buries
-      // whatever the command actually said under a page of boilerplate.
+    runRequest: async ({
+      action,
+      args,
+      remote = false,
+      host = '',
+      user = '',
+      port = 0,
+      keyPath = '',
+      cd = '/home/dd/engine',
+      silent = false,
+    }) => {
       if (!remote) {
-        const cwd = cd && fs.existsSync(cd) ? cd : '';
-        return shellExecRedacted(remoteCommand, { ...(cwd ? { cwd } : {}), silent, disableLog: true });
+        const command =
+          action === 'cli'
+            ? `node bin ${args.argv.map(shellArgumentFactory).join(' ')}`
+            : action === 'egress'
+              ? `node bin ip ${EGRESS_STATES[args.state]}`
+              : action === 'diagnose'
+                ? DIAGNOSTICS[args.name]
+                : `kubectl get --raw ${shellArgumentFactory(probePath(args))}`;
+        const cwd = ['cli', 'egress'].includes(action) && cd && fs.existsSync(cd) ? cd : '';
+        return shellExecRedacted(command, { ...(cwd ? { cwd } : {}), silent, disableLog: true });
       }
-
-      // Set up SSH credentials from the cluster config
-      if (user) await Underpost.ssh.setDefautlSshCredentials({ user, host });
-
-      // The store holds the key `setDefautlSshCredentials` just resolved for this target, which is
-      // the only per-target answer; a pod has no such key on disk and takes its mount instead.
-      const sshKey = fs.existsSync(SECRET_KEY_PATH)
-        ? shellArgumentFactory(SECRET_KEY_PATH)
-        : '$(node bin host get --plain DEFAULT_SSH_KEY_PATH)';
-
-      const sshScript = `#!/usr/bin/env bash
-set -euo pipefail
-
-REMOTE_USER=$(node bin host get --plain DEFAULT_SSH_USER)
-REMOTE_HOST=$(node bin host get --plain DEFAULT_SSH_HOST)
-REMOTE_PORT=$(node bin host get --plain DEFAULT_SSH_PORT)
-SSH_KEY=${sshKey}
-
-# A projected Secret is read-only, and its mode is already restrictive enough for ssh.
-chmod 600 "$SSH_KEY" 2>/dev/null || true
-
-ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$REMOTE_USER@$REMOTE_HOST" -p $REMOTE_PORT sh <<EOF
-${cd ? `cd ${cd}` : ''}
-${useSudo ? `sudo -n -- /bin/bash -lc "${remoteCommand}"` : remoteCommand}
-EOF
-`;
-
-      return shellExecRedacted(sshScript, { silent, disableLog: true });
+      const key = sshKeyPathFactory(keyPath);
+      const target = hostNameFactory(host) || process.env.DEFAULT_SSH_HOST || '';
+      const account = user || process.env.DEFAULT_SSH_USER || '';
+      const connection =
+        key && target && account
+          ? {
+              host: target,
+              user: account,
+              port: Number(port || process.env.DEFAULT_SSH_PORT) || DEFAULT_SSH_PORT,
+              keyPath: key,
+            }
+          : Underpost.ssh.resolveConnection({ host: target, user });
+      if (!connection)
+        throw Object.assign(
+          new Error(
+            `[ssh] no connection reaches ${user ? `${user}@` : ''}${host || 'the DEFAULT_SSH_* target'}: give the ` +
+              'account of the node a binding with auth users add and link its key with auth link',
+          ),
+          { expected: true },
+        );
+      restrictKeyMode(connection.keyPath);
+      const operations =
+        action === 'cli'
+          ? async (status) => {
+              const { resolveInvocation } = await import('./index.js');
+              const resolved = invocationOperations({ ...(await resolveInvocation(args.argv)), node: status.nodeId });
+              const unclassified = resolved.find((entry) => entry.unclassified);
+              if (unclassified) throw new Error(`[ssh] ${unclassified.unclassified}`);
+              return resolved.map(({ operation, scope }) => ({ operation, scope }));
+            }
+          : undefined;
+      const result = await sendRequest({
+        connection: { ...connection, knownHosts: knownHostsFiles() },
+        action,
+        args,
+        operations,
+        stream: silent === true ? false : redactedWriter(silent ? ['stderr'] : ['stdout', 'stderr']),
+      });
+      const stdout = redactSensitiveText(result.stdout);
+      if (!result.ok)
+        throw Object.assign(
+          new Error(`[ssh] the ${action} request to ${connection.host} failed: exit ${result.code}`),
+          {
+            stdout,
+            stderr: redactSensitiveText(result.stderr),
+          },
+        );
+      return stdout;
     },
 
     /**
@@ -978,7 +736,7 @@ EOF
      * @param {string} params.command - Remote command batch to execute.
      * @param {number} [params.port=22] - SSH port.
      * @param {string} [params.user='root'] - SSH user (key-only).
-     * @param {string} [params.keyPath] - Private key path; resolved by {@link sshKeyPathFactory} when empty.
+     * @param {string} [params.keyPath] - Private key path; resolved by {@link connectionKeyOf} when empty.
      * @param {number} [params.connectTimeoutSec=15] - Per-attempt SSH connect timeout.
      * @param {number} [params.retries=3] - Auth/exec retry attempts.
      * @param {number} [params.retryDelayMs=5000] - Base backoff between retries.
@@ -1004,7 +762,7 @@ EOF
         if (!reachable) return { ok: false, code: 255, stdout: '', stderr: 'ssh port unreachable', attempts: 0 };
       }
 
-      const key = sshKeyPathFactory(keyPath);
+      const key = connectionKeyOf(keyPath, host);
       restrictKeyMode(key);
 
       const sshOpts = [
@@ -1013,8 +771,7 @@ EOF
         `-o PreferredAuthentications=publickey`,
         `-o PubkeyAuthentication=yes`,
         `-o PasswordAuthentication=no`,
-        `-o StrictHostKeyChecking=no`,
-        `-o UserKnownHostsFile=/dev/null`,
+        hostKeyShellOptions(),
         `-o ConnectTimeout=${connectTimeoutSec}`,
         // Tolerate a freshly-booted node whose network briefly flaps (e.g. while
         // NetworkManager applies a static profile): retry the TCP connect and
@@ -1107,109 +864,6 @@ EOF
     },
 
     /**
-     * Loads a user's SSH credentials for one host and sets them in the host
-     * configuration store.
-     *
-     * `host` is what selects the connection: an account registered for several
-     * hosts has several, and picking one without being told would send a repair
-     * to the wrong machine. Omitting it is only unambiguous for an account with
-     * exactly one registered host.
-     *
-     * A named host is resolved against the registry and nowhere else. The root
-     * env store is ambient — whatever the previous command left there — so
-     * substituting it for a host the registry does not know would silently point
-     * an operation at a different machine, which for remediation means repairing
-     * one host because another was unreachable. Its `DEFAULT_SSH_*` values are
-     * promoted only when no host was named, for a controller that dispatches
-     * work but was never itself provisioned by `--user-add`.
-     * @async
-     * @function setDefautlSshCredentials
-     * @memberof UnderpostSSH
-     * @param {Object} options - Options for setting default SSH credentials
-     * @param {string} options.user - SSH user name registered at cluster scope
-     * @param {string} [options.host] - Host to connect to; required when the account has several
-     * @returns {Promise<void>}
-     * @throws {Error} When a named host has no connection registered for that account.
-     */
-    setDefautlSshCredentials: async (options = { user: '', host: '' }) => {
-      const hosts = Underpost.ssh.userHosts(options.user);
-      if (!options.host && hosts.length > 1)
-        throw new Error(
-          `[ssh] user '${options.user}' is registered for several hosts ` +
-            `(${hosts.map((entry) => entry.host).join(', ')}); the caller must name one`,
-        );
-
-      const registered = Underpost.ssh.resolveConnection({
-        user: options.user,
-        host: options.host || hosts[0]?.host,
-      });
-
-      if (!registered && options.host)
-        throw new Error(
-          `[ssh] no connection is registered for '${options.user}@${options.host}' in ${USERS_CONF_PATH}; ` +
-            `run: node bin ssh --user ${options.user} --host ${options.host} --user-add`,
-        );
-
-      const connection =
-        registered ||
-        (process.env.DEFAULT_SSH_USER && process.env.DEFAULT_SSH_HOST && process.env.DEFAULT_SSH_KEY_PATH
-          ? {
-              user: process.env.DEFAULT_SSH_USER,
-              host: process.env.DEFAULT_SSH_HOST,
-              keyPath: process.env.DEFAULT_SSH_KEY_PATH,
-              port: process.env.DEFAULT_SSH_PORT || DEFAULT_SSH_PORT,
-            }
-          : undefined);
-
-      if (!connection) {
-        logger.warn(`No SSH credentials for '${options.user}'`, {
-          host: options.host || '(unspecified)',
-          registry: USERS_CONF_PATH,
-        });
-        return;
-      }
-      if (!registered) logger.warn(`Using the deploy environment DEFAULT_SSH_* values`, { requested: options.user });
-
-      Underpost.host.store.set('DEFAULT_SSH_USER', connection.user);
-      Underpost.host.store.set('DEFAULT_SSH_HOST', connection.host);
-      Underpost.host.store.set('DEFAULT_SSH_KEY_PATH', connection.keyPath);
-      Underpost.host.store.set('DEFAULT_SSH_PORT', connection.port);
-    },
-
-    /**
-     * Generates new SSH ED25519 key pair and stores copies in multiple locations.
-     * @function generateKeys
-     * @memberof UnderpostSSH
-     * @param {Object} params - Key generation parameters
-     * @param {string} params.user - Username for the SSH key comment
-     * @param {string} params.password - Password to encrypt the private key
-     * @param {string} params.host - Host address for the SSH key comment
-     * @returns {void}
-     * @description
-     * Creates a new SSH ED25519 key pair and distributes it to:
-     * - User's ~/.ssh/ directory
-     * - ./engine-private/deploy/ directory
-     * Cleans up temporary key files after copying.
-     */
-    generateKeys: ({ user, password, host }) => {
-      const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-ssh-keys-'));
-      try {
-        const key = nodePath.join(scratch, 'id_rsa');
-        shellExec(
-          `ssh-keygen -t ed25519 -f ${shellArgumentFactory(key)} -N ${shellArgumentFactory(password)} -q -C ${shellArgumentFactory(`${user}@${host}`)}`,
-          { disableLog: true },
-        );
-        const sshDir = nodePath.join(os.homedir(), '.ssh');
-        Underpost.ssh.ensureSSHDirectory(sshDir);
-        for (const directory of [sshDir, './engine-private/deploy'])
-          for (const file of ['id_rsa', 'id_rsa.pub'])
-            fs.copyFileSync(nodePath.join(scratch, file), nodePath.join(directory, file));
-      } finally {
-        fs.removeSync(scratch);
-      }
-    },
-
-    /**
      * Sets proper permissions and ownership for SSH directories and files.
      * @function chmod
      * @memberof UnderpostSSH
@@ -1254,13 +908,10 @@ EOF
      * @param {number} params.port - Port number for SSH service
      * @returns {void}
      * @description
-     * Configures SSH daemon with hardened security settings:
-     * - Disables password authentication (key-only)
-     * - Allows key-only root login
-     * - Enables ED25519 host key
-     * - Disables X11 forwarding and TCP forwarding
-     * - Sets client alive intervals to prevent ghost connections
-     * - Configures PAM for RHEL/SELinux compatibility
+     * Configures the SSH daemon. sshd keeps the first value it reads, so `sshd_config` reads its drop-ins first:
+     * - the SSH baseline drop-in: key-only logins, no forwarding, no tunnel, no X11
+     * - the root login drop-in of `auth reconcile`, on a node whose root has a service binding
+     * - then the defaults of `sshd_config`: the ED25519 host key, key-only root login, client alive intervals, PAM
      *
      * After configuration:
      * - Enables sshd service for auto-start on boot
@@ -1271,30 +922,9 @@ EOF
       const sshPort = Number(port || 22);
       const portCommands = selinuxSshPortCommandsFactory({ port: sshPort });
       const temporaryPath = `/tmp/underpost-sshd-config-${process.pid}`;
-      const configuration = `Port ${sshPort}
-HostKey /etc/ssh/ssh_host_ed25519_key
-SyslogFacility AUTHPRIV
-LogLevel VERBOSE
-PubkeyAuthentication yes
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitEmptyPasswords no
-PermitRootLogin prohibit-password
-StrictModes yes
-MaxAuthTries 3
-LoginGraceTime 60
-UsePAM yes
-ClientAliveInterval 300
-ClientAliveCountMax 0
-X11Forwarding no
-UseDNS no
-PermitTunnel no
-AllowTcpForwarding no
-Include /etc/ssh/sshd_config.d/*.conf
-Subsystem sftp /usr/libexec/openssh/sftp-server
-`;
-
-      fs.writeFileSync(temporaryPath, configuration, { mode: 0o600 });
+      const baselinePath = `${temporaryPath}.baseline`;
+      fs.writeFileSync(temporaryPath, SSHD_MAIN_CONFIG, { mode: 0o600 });
+      fs.writeFileSync(baselinePath, `${sshdBaselineFactory({ port: sshPort }).join('\n')}\n`, { mode: 0o600 });
       try {
         if (sshPort !== 22) {
           shellExec(
@@ -1304,10 +934,30 @@ Subsystem sftp /usr/libexec/openssh/sftp-server
         }
         runSELinuxCommands(portCommands, { execute: shellExec });
         shellExec(`sudo ssh-keygen -A`);
+        shellExec(`sudo install -d -m 0755 /etc/ssh/sshd_config.d`);
+        shellExec(
+          `sudo install -m 0600 -o root -g root ${shellArgumentFactory(baselinePath)} ${SSHD_BASELINE_DROP_IN}`,
+        );
         shellExec(`sudo /usr/sbin/sshd -t -f ${shellArgumentFactory(temporaryPath)}`);
+        const effective = shellExec(
+          `sudo /usr/sbin/sshd -T -f ${shellArgumentFactory(temporaryPath)} -C user=root,host=localhost,addr=127.0.0.1`,
+          { silent: true, stdout: true },
+        );
+        const rootLogin = /^permitrootlogin (\S+)$/m.exec(`${effective}`)?.[1] ?? 'unknown';
+        // `sshd -T` prints prohibit-password as `without-password`.
+        if (!['without-password', 'prohibit-password', 'forced-commands-only', 'no'].includes(rootLogin))
+          throw new Error(
+            `[ssh] a drop-in of /etc/ssh/sshd_config.d sets PermitRootLogin ${rootLogin}: remove it first`,
+          );
         shellExec(`sudo install -m 0600 -o root -g root ${shellArgumentFactory(temporaryPath)} /etc/ssh/sshd_config`);
         runSELinuxCommands(
-          [selinuxRestoreconCommandFactory(['/etc/ssh/sshd_config', '/etc/ssh/ssh_host_ed25519_key'])],
+          [
+            selinuxRestoreconCommandFactory([
+              '/etc/ssh/sshd_config',
+              SSHD_BASELINE_DROP_IN,
+              '/etc/ssh/ssh_host_ed25519_key',
+            ]),
+          ],
           { execute: shellExec },
         );
         if (sshPort !== 22) {
@@ -1319,6 +969,7 @@ Subsystem sftp /usr/libexec/openssh/sftp-server
         shellExec(`sudo systemctl restart sshd`);
       } finally {
         fs.removeSync(temporaryPath);
+        fs.removeSync(baselinePath);
       }
 
       const status = shellExec(`sudo systemctl status sshd`, { silent: true, stdout: true });
@@ -1331,6 +982,6 @@ Subsystem sftp /usr/libexec/openssh/sftp-server
   };
 }
 
-export { connectionFactory, hostNameFactory, upsertConnection, userRecordFactory };
+export { SSHD_MAIN_CONFIG, hostNameFactory, sessionArgsOf };
 
 export default UnderpostSSH;

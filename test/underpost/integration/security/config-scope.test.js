@@ -13,9 +13,18 @@
 
 import { expect } from 'chai';
 import fs from 'fs-extra';
-import UnderpostCron, { cronJobYamlFactory, engineMirrorContentsFactory } from '../../../../packages/underpost-cli/src/server/ops/cron.js';
+import os from 'node:os';
+import nodePath from 'node:path';
+import { spawnSync } from 'node:child_process';
+import UnderpostCron, {
+  cronJobYamlFactory,
+  engineMirrorContentsFactory,
+} from '../../../../packages/underpost-cli/src/server/ops/cron.js';
 import UnderpostSecret from '../../../../packages/underpost-cli/src/cli/secrets.js';
-import UnderpostHost from '../../../../packages/underpost-cli/src/cli/host.js';
+import UnderpostHost, {
+  HOST_SECRET_OVERLAY,
+  hostSecretOverlay,
+} from '../../../../packages/underpost-cli/src/cli/host.js';
 import {
   CONFIG_OWNERSHIP,
   CONFIG_SCOPES,
@@ -44,13 +53,14 @@ const FOREIGN_CREDENTIALS = {
   GF_SECURITY_ADMIN_PASSWORD: 'host-grafana-secret',
   CLUSTER_MAILER_SMTP_AUTH_PASS: 'host-mailer-secret',
   UNDERPOST_EVENT_TOKEN: 'host-dispatcher-secret',
+  GITHUB_TOKEN: 'host-github-secret',
+  GITHUB_USERNAME: 'host-github-owner',
 };
 
 const CRON_CREDENTIALS = {
   VULTR_API_KEY: 'cron-vultr',
   DDNS_API_KEY: 'cron-ddns',
-  GITHUB_TOKEN: 'cron-github',
-  DEFAULT_SSH_HOST: '10.0.0.1',
+  DEFAULT_SSH_USER: 'cron-backup',
   FORWARD_PROXY_API_KEY: 'cron-proxy',
 };
 
@@ -94,13 +104,15 @@ describe('configuration scope ownership', () => {
 
   it('projects only by an explicit rule, never by inheritance', () => {
     // A projection is an edit to the ownership table, so it is reviewable.
-    expect(configOwnershipFactory('GITHUB_TOKEN')).to.deep.equal({ owner: 'host', projectedTo: ['cron'] });
+    expect(configOwnershipFactory('FORWARD_PROXY_API_KEY')).to.deep.equal({ owner: 'host', projectedTo: ['cron'] });
+    expect(configOwnershipFactory('GITHUB_TOKEN')).to.deep.equal({ owner: 'host', projectedTo: [] });
     expect(configOwnershipFactory('GF_SECURITY_ADMIN_PASSWORD')).to.deep.equal({ owner: 'host', projectedTo: [] });
     // The GitHub target of the secret writes and the Socket audit stay on the host.
     for (const key of ['GITHUB_TARGET_TYPE', 'GITHUB_ORG_NAME', 'GITHUB_SECRET_TOKEN', 'SOCKET_CLI_API_TOKEN'])
       expect(configOwnershipFactory(key), key).to.deep.equal({ owner: 'host', projectedTo: [] });
-    // Both are host-owned; only one reaches cron.
-    expect(scopeReceivesKey('GITHUB_TOKEN', 'cron')).to.equal(true);
+    // All are host-owned; only the forward proxy key reaches cron.
+    expect(scopeReceivesKey('FORWARD_PROXY_API_KEY', 'cron')).to.equal(true);
+    expect(scopeReceivesKey('GITHUB_TOKEN', 'cron')).to.equal(false);
     expect(scopeReceivesKey('GF_SECURITY_ADMIN_PASSWORD', 'cron')).to.equal(false);
   });
 
@@ -168,10 +180,49 @@ describe('cron cannot see what it does not own', () => {
 
   it('mirrors the sources of the workspace packages that node_modules links to', () => {
     const rules = engineMirrorContentsFactory();
-    for (const rule of ['/packages/*/package.json', '/packages/*/src/**'])
+    for (const rule of ['/packages/*/package.json', '/packages/*/bin/**', '/packages/*/src/**'])
       expect(rules).to.include(`--include=${rule}`);
     expect(rules.join(' ')).to.not.include('/packages/*/node_modules');
   });
+
+  it.skipIf(spawnSync('rsync', ['--version']).status !== 0)(
+    'mirrors the module the entrypoint imports, and no environment file',
+    () => {
+      const entry = /^import '\.\.\/(packages\/[^']+)';$/m.exec(fs.readFileSync('bin/index.js', 'utf8'))?.[1];
+      expect(entry, 'bin/index.js imports a package entrypoint').to.be.a('string');
+      const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'cron-mirror-'));
+      try {
+        const files = [
+          'bin/index.js',
+          entry,
+          'packages/underpost-cli/src/index.js',
+          'packages/underpost-cli/package.json',
+          'packages/underpost-cli/node_modules/dependency/index.js',
+          'engine-private/conf/dd-cron/conf.server.json',
+          'engine-private/conf/dd-cron/.env.production',
+        ];
+        for (const file of files) fs.outputFileSync(nodePath.join(root, 'source', file), '');
+        const run = spawnSync(
+          'rsync',
+          ['-a', '--dry-run', '--out-format=%n', ...engineMirrorContentsFactory(), 'source/', 'target/'],
+          { cwd: root, encoding: 'utf8' },
+        );
+        expect(run.status, run.stderr).to.equal(0);
+        const mirrored = run.stdout.split('\n').filter((line) => line && !line.endsWith('/'));
+        expect(mirrored.sort()).to.deep.equal(
+          [
+            'bin/index.js',
+            entry,
+            'packages/underpost-cli/src/index.js',
+            'packages/underpost-cli/package.json',
+            'engine-private/conf/dd-cron/conf.server.json',
+          ].sort(),
+        );
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('mirrors the configuration documents, which hold references rather than values', () => {
     const rules = engineMirrorContentsFactory();
@@ -216,7 +267,7 @@ describe('scope entitlement is explicit, not inferred from naming', () => {
       expect(scopeReceivesKey(key, 'cron'), key).to.equal(false);
     }
     // The named members it replaces stay entitled, so the narrowing is a policy and not an outage.
-    for (const key of ['GITHUB_TOKEN', 'VULTR_API_KEY', 'DDNS_API_KEY'])
+    for (const key of ['FORWARD_PROXY_API_KEY', 'VULTR_API_KEY', 'DDNS_API_KEY'])
       expect(scopeReceivesKey(key, 'cron'), key).to.equal(true);
   });
 
@@ -227,8 +278,8 @@ describe('scope entitlement is explicit, not inferred from naming', () => {
       expect(scopeReceivesKey(key, 'cron'), key).to.equal(false);
   });
 
-  it('carries the IPFS endpoints to the workloads and to a data release Job, and to no other scope', () => {
-    for (const key of ['IPFS_API_URL', 'IPFS_CLUSTER_API_URL', 'IPFS_GATEWAY_URL']) {
+  it('carries the IPFS endpoints and the MFS switch to the workloads and to a data release Job, and to no other scope', () => {
+    for (const key of ['IPFS_API_URL', 'IPFS_CLUSTER_API_URL', 'IPFS_GATEWAY_URL', 'IPFS_MFS_ENABLED']) {
       expect(scopeReceivesKey(key, 'app'), key).to.equal(true);
       expect(scopeReceivesKey(key, 'data-release'), key).to.equal(true);
       expect(scopeReceivesKey(key, 'cron'), key).to.equal(false);
@@ -287,6 +338,32 @@ describe('the host domain has one durable source per scope', () => {
     expect(UnderpostHost.API.scopedSources('production').length).to.be.greaterThan(0);
     expect(Object.keys(UnderpostHost.API.read('production')).length).to.be.greaterThan(0);
     expect(UnderpostHost.API.sourceLabel('production')).to.include('/scopes/');
+  });
+
+  it('lets the node-local secrets of a root-owned 0600 file override the shared sources', () => {
+    vi.spyOn(fs, 'lstatSync').mockImplementation((filePath) => {
+      if (`${filePath}` !== HOST_SECRET_OVERLAY) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { isFile: () => true, uid: 0, mode: 0o100600 };
+    });
+    fs.writeFileSync(HOST_SECRET_OVERLAY, 'GITHUB_TOKEN=node-local\n');
+    const values = UnderpostHost.API.read('production');
+    expect(values.GITHUB_TOKEN).to.equal('node-local');
+    expect(values.DDNS_API_KEY).to.equal('cron-ddns');
+  });
+
+  it('publishes no node-local secret back to a shared source', () => {
+    vi.spyOn(fs, 'lstatSync').mockImplementation((filePath) => {
+      if (`${filePath}` !== HOST_SECRET_OVERLAY) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return { isFile: () => true, uid: 0, mode: 0o100600 };
+    });
+    fs.writeFileSync(HOST_SECRET_OVERLAY, 'GITHUB_TOKEN=node-local\n');
+    vi.spyOn(UnderpostHost.API.store, 'list').mockReturnValue({
+      GITHUB_TOKEN: 'node-local',
+      DDNS_API_KEY: 'cron-ddns',
+    });
+    const written = vi.spyOn(UnderpostHost.API, 'writeScopes').mockReturnValue([]);
+    UnderpostHost.API.publish({ env: 'production', force: true, dryRun: true });
+    expect(written.mock.calls[0][0]).to.deep.equal({ DDNS_API_KEY: 'cron-ddns' });
   });
 
   it('keeps every scoped source unreadable to anyone but its owner', () => {
@@ -368,5 +445,21 @@ describe('the environment a workload pod receives', () => {
     for (const key of kept) expect(read[key], key).to.equal(values[key]);
     expect(text).to.not.include('fixture-not-a-token');
     expect(text).to.not.include('FIXTURE_UNKNOWN');
+  });
+});
+
+describe('the node-local secrets of a host', () => {
+  it('reads as no keys when the file is absent, and refuses a file others may read', () => {
+    const dir = fs.mkdtempSync(`${os.tmpdir()}/host-overlay-`);
+    try {
+      expect(hostSecretOverlay(`${dir}/absent.env`)).to.deep.equal({});
+      fs.writeFileSync(`${dir}/host.env`, 'GITHUB_TOKEN=x\n', { mode: 0o644 });
+      fs.chmodSync(`${dir}/host.env`, 0o644);
+      expect(() => hostSecretOverlay(`${dir}/host.env`)).to.throw('no root-owned file of mode 0600');
+      fs.symlinkSync(`${dir}/host.env`, `${dir}/link.env`);
+      expect(() => hostSecretOverlay(`${dir}/link.env`)).to.throw('no root-owned file of mode 0600');
+    } finally {
+      fs.removeSync(dir);
+    }
   });
 });

@@ -11,13 +11,64 @@ import crypto from 'crypto';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import Underpost from '../index.js';
 import { shellArgumentFactory } from '@underpostnet/runtime/process';
-import { shellExec } from '../server/runtime/process.js';
-import { CRI_SOCKETS, CRICTL_PRIVILEGE, crictlCommandFactory, resolveCriSocket } from '../server/ops/cri.js';
+import { runCommandSync, shellExec } from '../server/runtime/process.js';
+import {
+  CRI_SOCKETS,
+  CRICTL_PRIVILEGE,
+  crictlCommandFactory,
+  imageImportArgvFactory,
+  resolveCriSocket,
+} from '../server/ops/cri.js';
 import { assertSourceRevision } from '@underpostnet/runtime/release';
+import { RELEASE_ID } from '../server/release/private-release-manifest.js';
+import {
+  parseRetention,
+  releaseIdsOfImages,
+  retentionArgument,
+  storeRetention,
+} from '../server/release/release-retention.js';
 import { stageCliPackage } from '../server/build/package.js';
 import { parseList } from '../server/ops/cron.js';
+import { principalTypeOf } from '../server/auth/policy.js';
+import { listPrinter, rowsInState } from '../server/runtime/list-output.js';
 
 const logger = loggerFactory(import.meta);
+const refusal = (message) => Object.assign(new Error(`[image] ${message}`), { expected: true });
+
+/** The limit of one removal: a runtime deletes the layers of a large image before it answers. */
+const IMAGE_REMOVE_TIMEOUT = '10m';
+
+/** The columns of an image list. */
+const IMAGE_COLUMNS = Object.freeze({
+  node: 'NODE',
+  image: 'IMAGE',
+  tag: 'TAG',
+  id: 'ID',
+  size: 'SIZE',
+  state: 'STATE',
+  pods: 'PODS',
+});
+
+/** The columns of a prune report. */
+const PRUNE_COLUMNS = Object.freeze({
+  node: 'NODE',
+  image: 'IMAGE',
+  tag: 'TAG',
+  id: 'ID',
+  size: 'SIZE',
+  result: 'RESULT',
+  reason: 'REASON',
+});
+
+/** A size in bytes as `crictl` prints it: decimal units and three digits. */
+const sizeText = (bytes) => {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  const unit = Math.min(Math.floor(Math.log10(Math.max(bytes, 1)) / 3), units.length - 1);
+  return `${Number((bytes / 1000 ** unit).toPrecision(3))}${units[unit]}`;
+};
+
+/** What both image lists give besides their columns. */
+const IMAGE_OUTPUT = Object.freeze({ fields: ['digest'], format: { size: sizeText } });
 
 /** The base images every project build starts from. */
 const BASELINE_IMAGES = ['rockylinux/rockylinux:9'];
@@ -65,10 +116,9 @@ const DEFAULT_KIND_NODE = 'kind-worker';
  * @returns {string}
  */
 const imageImportCommandFactory = (criSocket, archive = '-') => {
-  const source = archive === '-' ? '-' : shellArgumentFactory(archive);
-  if (criSocket === CRI_SOCKETS.crio) return archive === '-' ? 'podman load' : `podman load -i ${source}`;
-  if (criSocket === CRI_SOCKETS.k3s) return `k3s ctr images import ${source}`;
-  return `ctr -n k8s.io images import --digests ${source}`;
+  if (criSocket === CRI_SOCKETS.crio && archive === '-') return 'podman load';
+  const argv = imageImportArgvFactory(criSocket, archive);
+  return [...argv.slice(0, -1), archive === '-' ? '-' : shellArgumentFactory(archive)].join(' ');
 };
 
 /**
@@ -103,10 +153,11 @@ const hostRuntimeFactory = ({ k3s = false } = {}) => ({
 
 /**
  * How this host drives the container runtime of a Kubernetes node: in a kind node container, or through
- * the node identity of `deploy/nodes`, here or on its peer over SSH.
+ * the node identity of `deploy/nodes`, here or on its peer over SSH. A service key opens no shell: its node carries
+ * `signed`, the connection that takes signed CLI requests only.
  * @param {string} node - A Kubernetes node name.
  * @param {{kind?:boolean, k3s?:boolean, sshKeyPath?:string}} [cluster] - `sshKeyPath` replaces the key of the peer.
- * @returns {{node:string, local:boolean, run:(command:string)=>string, criSocket:string}}
+ * @returns {{node:string, local:boolean, run?:(command:string)=>string, criSocket?:string, signed?:object}}
  */
 const nodeRuntimeFactory = (node, { kind = false, k3s = false, sshKeyPath = '' } = {}) => {
   if (kind)
@@ -118,6 +169,8 @@ const nodeRuntimeFactory = (node, { kind = false, k3s = false, sshKeyPath = '' }
     };
   const target = Underpost.event.kubernetesNodeTarget(node);
   if (target.via === 'local') return { ...hostRuntimeFactory({ k3s }), node };
+  if (!sshKeyPath && target.principalId && principalTypeOf(target.principalId) === 'service')
+    return { node, local: false, signed: target };
   const run = (command) =>
     Underpost.ssh.rootSshCommandFactory({ ...target, keyPath: sshKeyPath || target.keyPath }, command);
   return { node, local: false, run, criSocket: resolveCriSocket({ k3s, run }) };
@@ -135,6 +188,18 @@ const nodeRuntimesFactory = ({ nodes, kind = false, k3s = false, sshKeyPath = ''
   return [kind ? nodeRuntimeFactory(DEFAULT_KIND_NODE, { kind }) : hostRuntimeFactory({ k3s })];
 };
 
+/** The node runtimes of a selection, for an operation that needs a shell on each node. */
+const shellRuntimesFactory = (selection) => {
+  const runtimes = nodeRuntimesFactory(selection);
+  const signed = runtimes.filter((runtime) => runtime.signed).map(({ node }) => node);
+  if (signed.length)
+    throw refusal(
+      `the key of ${signed.join(', ')} takes signed requests only, and this operation needs a shell there: give ` +
+        "--ssh-key-path, or run it on the node with node bin wireguard --nodes <node> --cmd 'image ...'",
+    );
+  return runtimes;
+};
+
 /**
  * Runs `crictl` against the CRI of a node runtime.
  * @param {{run:(command:string)=>string, criSocket:string}} runtime
@@ -142,8 +207,191 @@ const nodeRuntimesFactory = ({ nodes, kind = false, k3s = false, sshKeyPath = ''
  * @param {object} [options] - Forwarded to `shellExec`.
  * @returns {*} The `shellExec` result.
  */
-const crictl = ({ run, criSocket }, args, options = {}) =>
-  shellExec(run(crictlCommandFactory(args, { criSocket })), { privileged: CRICTL_PRIVILEGE, ...options });
+const crictl = ({ run, criSocket }, args, { timeout, ...options } = {}) =>
+  shellExec(run(crictlCommandFactory(args, { criSocket, timeout })), { privileged: CRICTL_PRIVILEGE, ...options });
+
+/** An image id without its algorithm, as a container names it under any runtime. */
+const bareId = (id) => `${id ?? ''}`.replace(/^sha256:/, '');
+
+/**
+ * The images a node runtime holds, one row for each tag, with the pods whose containers use them.
+ * @param {{node:string, run:(command:string)=>string, criSocket:string}} runtime
+ * @returns {Array<{node: string, image: string, tag: string, id: string, size: number, state: string, pods: string[],
+ *   digest: string}>} `state`: `active` when a container uses the image, running or not; `pinned` when the runtime
+ *   itself needs it; else `inactive`.
+ * @throws {Error} When a container uses an image the list does not hold: then no state is sure.
+ */
+const runtimeImages = (runtime) => {
+  const read = (args) =>
+    JSON.parse(crictl(runtime, `${args} -o json`, { stdout: true, silent: true, disableLog: true }));
+  // The images first: a container that starts between the two reads is never missed.
+  const { images = [] } = read('images');
+  const { containers = [] } = read('ps -a');
+  const imageOf = new Map(
+    images.flatMap((image) =>
+      [bareId(image.id), ...(image.repoTags ?? []), ...(image.repoDigests ?? [])].map((name) => [name, image]),
+    ),
+  );
+  const podsOf = new Map();
+  for (const { image, imageId, imageRef, labels = {} } of containers) {
+    const pod = [labels['io.kubernetes.pod.namespace'], labels['io.kubernetes.pod.name']].filter(Boolean).join('/');
+    const used = [imageId, imageRef, image?.image].map((name) => imageOf.get(bareId(name))).find(Boolean);
+    if (!used)
+      throw refusal(`${runtime.node}: ${pod || 'a container'} uses ${imageRef || image?.image}, which is not listed`);
+    podsOf.set(used, [...new Set([...(podsOf.get(used) ?? []), ...(pod ? [pod] : [])])]);
+  }
+  return images.flatMap((entry) => {
+    const { id, repoTags = [], repoDigests = [], size = 0, pinned = false } = entry;
+    const [repository = '', digest = ''] = (repoDigests[0] ?? '').split('@');
+    const names = repoTags.length ? repoTags : [repository];
+    return names.map((name) => {
+      const [, image, tag = ''] = name.match(/^(.*?)(?::([^:/]+))?$/);
+      return {
+        node: runtime.node,
+        image,
+        tag,
+        id: bareId(id).slice(0, 13),
+        size: Number(size),
+        state: podsOf.has(entry) ? 'active' : pinned ? 'pinned' : 'inactive',
+        pods: podsOf.get(entry) ?? [],
+        digest,
+      };
+    });
+  });
+};
+
+/**
+ * Runs one `image` operation on a node as a signed CLI request and reads the rows it prints; its progress stays on
+ * stderr. A prune with a failed removal exits 1 and still prints its rows.
+ * @param {{node: string, signed: object}} runtime
+ * @param {string[]} argv - The options of the operation.
+ * @returns {Promise<object[]>}
+ */
+const signedRows = async ({ node, signed: { host, user } }, argv) => {
+  const stdout = await Underpost.ssh
+    .runRequest({
+      action: 'cli',
+      args: { argv: ['image', ...argv, '--json'] },
+      remote: true,
+      host,
+      user,
+      silent: 'stdout',
+    })
+    .catch((error) => {
+      if (error.stdout?.trim()) return error.stdout;
+      throw error;
+    });
+  try {
+    return JSON.parse(stdout).map((row) => ({ ...row, node }));
+  } catch {
+    throw refusal(`${node} printed no rows: sync this CLI to it with node bin wireguard --sync`);
+  }
+};
+
+/**
+ * The rows of one `image` operation on each node of a selection, at once: from its runtime here, or from the same
+ * operation on a node that takes signed requests.
+ * @param {object} selection - The node selection of {@link nodeRuntimesFactory}.
+ * @param {string[]} argv - The options of the operation, for a signed request.
+ * @param {(runtime: object) => object[]} rowsOf
+ * @returns {Promise<object[]>}
+ */
+const nodeRows = async (selection, argv, rowsOf) =>
+  (
+    await Promise.all(
+      nodeRuntimesFactory(selection).map((runtime) => (runtime.signed ? signedRows(runtime, argv) : rowsOf(runtime))),
+    )
+  ).flat();
+
+/** The pods that did not end: a finished Job keeps its pod until its time to live. */
+const UNFINISHED_PODS = '--field-selector=status.phase!=Succeeded,status.phase!=Failed';
+
+/**
+ * The images the pod specifications name, init containers included: one row for each image of each pod.
+ * @param {string} [namespace] - Every namespace by default.
+ * @param {{unfinished?: boolean}} [options] - `unfinished`: leave out the pods that ended.
+ * @returns {Array<{node: string, pod: string, image: string}>}
+ */
+const podImages = (namespace, { unfinished = false } = {}) =>
+  shellExec(
+    `kubectl get pods ${namespace ? `--namespace ${shellArgumentFactory(namespace)}` : '--all-namespaces'} ` +
+      (unfinished ? `${UNFINISHED_PODS} ` : '') +
+      `-o=jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{"\\t"}{.spec.nodeName}{"\\t"}` +
+      `{.spec.initContainers[*].image}{" "}{.spec.containers[*].image}{"\\n"}{end}'`,
+    { stdout: true, silent: true, disableLog: true },
+  )
+    .split('\n')
+    .filter(Boolean)
+    .flatMap((line) => {
+      const [pod, node, images] = line.split('\t');
+      return [...new Set(images.split(' ').filter(Boolean))].map((image) => ({ node, pod, image }));
+    });
+
+/**
+ * The release ids the pods of the cluster run: the active releases of every node. A pod that ended runs none. None
+ * when this host reads no cluster: each node runtime still keeps the images its own containers use.
+ * @returns {string[]}
+ */
+const podReleaseIds = () => {
+  try {
+    return releaseIdsOfImages(podImages('', { unfinished: true }).map(({ image }) => image));
+  } catch {
+    return [];
+  }
+};
+
+/** Whether a node runtime still reports an image as unused; a state that is not sure is no. */
+const isUnused = (runtime, id) => {
+  try {
+    return runtimeImages(runtime).every((row) => row.id !== id || row.state === 'inactive');
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Removes the images of one node runtime that nothing uses. It keeps an image a container uses, one the runtime
+ * pins, the default image of the workloads and the CronJobs, which have no container between two runs, and each
+ * `localhost/` image: no registry gives it back. `includeLocal` removes those too, except the images of the private
+ * releases the retention keeps ({@link ReleaseRetention.releaseRetention}); with no retention it keeps every release.
+ * @param {{node:string, run:(command:string)=>string, criSocket:string}} runtime
+ * @param {{includeLocal?: boolean, dryRun?: boolean, retention?: Map<string, string>|null}} options
+ * @returns {object[]} The rows that are not in use, with their `result` (`removed`, `removable`, `kept` or `failed`)
+ *   and `reason`.
+ */
+const pruneRuntime = (runtime, { includeLocal = false, dryRun = false, retention = null }) => {
+  const defaultImage = qualifiedImageName(Underpost.deploy.defaultImageFactory());
+  const images = runtimeImages(runtime);
+  const releaseReason = (tag) =>
+    RELEASE_ID.test(tag) ? (retention ? (retention.get(tag) ?? '') : 'release, no release records on this host') : '';
+  const keepReason = ({ image, tag }) =>
+    `${image}:${tag}` === defaultImage
+      ? 'default workload image'
+      : releaseReason(tag) ||
+        (!includeLocal && image.startsWith('localhost/') ? 'local image, no registry holds it' : '');
+  const rows = rowsInState(images, { inactive: true });
+  const kept = new Map(rows.filter(keepReason).map((row) => [row.id, keepReason(row)]));
+  const outcomes = new Map();
+  const remove = ({ id, image, tag, size }) => {
+    if (kept.has(id)) return { result: 'kept', reason: kept.get(id) };
+    if (dryRun) return { result: 'removable', reason: '' };
+    // A container can start while the earlier images are removed.
+    if (!isUnused(runtime, id)) return { result: 'kept', reason: 'in use now' };
+    logger.info('[image] removing', { node: runtime.node, image: `${image}:${tag}`, id, size: sizeText(size) });
+    const { code, stderr } = crictl(runtime, `rmi ${shellArgumentFactory(id)}`, {
+      timeout: IMAGE_REMOVE_TIMEOUT,
+      silent: true,
+      silentOnError: true,
+    });
+    return code === 0
+      ? { result: 'removed', reason: '' }
+      : { result: 'failed', reason: `${stderr}`.trim().split('\n').pop() };
+  };
+  return rows.map(({ state, pods, ...row }) => {
+    if (!outcomes.has(row.id)) outcomes.set(row.id, remove(row));
+    return { ...row, ...outcomes.get(row.id) };
+  });
+};
 
 /**
  * The status a node runtime reports for an image reference.
@@ -221,21 +469,6 @@ const loadImage = (runtimes, source) => {
       privileged: IMAGE_LOAD_PRIVILEGE,
     });
   }
-};
-
-/**
- * Parses the table `crictl images` prints into one object per row, keyed by its column heads.
- * @param {string} raw
- * @returns {Array<object>}
- */
-const crictlTableFactory = (raw) => {
-  const [head = '', ...rows] = `${raw}`.split('\n');
-  // The `IMAGE ID` head splits into a second `IMAGE`, which names no column of its own.
-  const heads = [...new Set(head.split(' ').filter((cell) => cell.trim()))];
-  return rows
-    .map((row) => row.split(' ').filter((cell) => cell.trim()))
-    .filter((cells) => cells.length > 0)
-    .map((cells) => Object.fromEntries(heads.map((name, index) => [name, cells[index]])));
 };
 
 /**
@@ -435,7 +668,7 @@ class UnderpostImage {
       const exact = assertSourceRevision(revision);
       const repository = `${imageName || ''}`.replace(/[:@].*$/, '');
       if (!repository) throw new Error('image --release needs --image-name <repository>');
-      const runtimes = nodeRuntimesFactory(selection);
+      const runtimes = shellRuntimesFactory(selection);
       if (!path) {
         pullImage(runtimes, `${repository}:latest`);
         return sharedDigest(runtimes, `${repository}:latest`);
@@ -465,15 +698,36 @@ class UnderpostImage {
      * registry, so a tag resolves to what the registry holds now, and the digest they share names it.
      * @param {object} options - Also the node selection of {@link nodeRuntimesFactory}.
      * @param {string} options.reference - A tag or digest reference, e.g. `underpost/engine-cyberia:v3.5.0`.
-     * @param {boolean} [options.pull=true] - Pull first; a locally built image is already in the runtime.
      * @returns {string} `<repository>@sha256:<digest>`.
      * @memberof UnderpostImage
      */
-    digest({ reference, pull = true, ...selection }) {
+    digest({ reference, ...selection }) {
       if (!repositoryNameFactory(reference)) throw new Error('image --digest needs an image reference');
-      const runtimes = nodeRuntimesFactory(selection);
-      if (pull) pullImage(runtimes, reference);
+      const runtimes = shellRuntimesFactory(selection);
+      pullImage(runtimes, reference);
       return sharedDigest(runtimes, reference);
+    },
+    /**
+     * @method resolveBase
+     * @description Pulls one base image of a release build by the fixed tag its Dockerfile writes, through `env` (the
+     * egress proxy), tags that name onto it for a build that pulls nothing, and returns its identity. `run` picks the
+     * store: the rootless builder of a release.
+     * @param {{image: string, env: object, run?: Function}} options
+     * @returns {{image: string, qualified: string, id: string, repoDigest: string, platform: string}}
+     * @memberof UnderpostImage
+     */
+    resolveBase({ image, env, run = runCommandSync }) {
+      const qualified = qualifiedImageName(image);
+      const tag = qualified.split('/').pop();
+      if (!/@sha256:[0-9a-f]{64}$/.test(qualified) && (!tag.includes(':') || tag.endsWith(':latest')))
+        throw new Error(`${image} names no fixed tag: a release resolves fixed tags or digests only`);
+      run('podman', ['pull', '--quiet', qualified], { env, disableLog: true });
+      const [inspect] = JSON.parse(run('podman', ['image', 'inspect', qualified], { disableLog: true }).stdout);
+      const repository = qualified.replace(/(@sha256:[0-9a-f]{64}|:[^/:]+)$/, '');
+      const repoDigest = (inspect.RepoDigests ?? []).find((entry) => entry.startsWith(`${repository}@`)) ?? '';
+      if (!repoDigest) throw new Error(`${qualified} has no registry digest after the pull`);
+      if (image !== qualified) run('podman', ['tag', qualified, image], { disableLog: true });
+      return { image, qualified, id: inspect.Id, repoDigest, platform: `${inspect.Os}/${inspect.Architecture}` };
     },
     /**
      * @method importTar
@@ -500,7 +754,7 @@ class UnderpostImage {
         return;
       }
       const archive = shellArgumentFactory(importTar);
-      const runtimes = cluster ? nodeRuntimesFactory(selection) : [];
+      const runtimes = cluster ? shellRuntimesFactory(selection) : [];
       loadImage(runtimes, `cat ${archive}`);
       if (dockerCompose) shellExec(`sudo docker load -i ${archive}`);
       logger.info('image --import-tar: archive loaded', {
@@ -511,34 +765,73 @@ class UnderpostImage {
     },
     /**
      * @method list
-     * @description Lists the images each node runtime holds, one row per image with its `NODE`. With
-     * `spec`, lists the images the pod specifications name instead.
-     * @param {object} [options] - Also the node selection of {@link nodeRuntimesFactory}.
+     * @description Prints the images each node runtime holds and what uses them ({@link runtimeImages}). With `spec`,
+     * prints the images the pod specifications name instead.
+     * @param {object} [options] - Also the node selection of {@link nodeRuntimesFactory} and the output of
+     *   {@link ListOutput.listPrinter}.
+     * @param {boolean} [options.active=false] - Only the images in use.
+     * @param {boolean} [options.inactive=false] - Only the images nothing uses.
      * @param {boolean} [options.spec=false] - List the images of the pod specifications.
      * @param {string} [options.namespace=''] - The namespace of the pods `spec` reads; all when empty.
-     * @param {boolean} [options.log=false] - Print the rows as a table.
-     * @returns {Array<object>}
+     * @returns {Promise<Array<object>>}
      * @memberof UnderpostImage
      */
-    list({ spec = false, namespace = '', log = false, ...selection } = {}) {
-      const rows = spec
-        ? shellExec(
-            `kubectl get pods ${namespace ? `--namespace ${shellArgumentFactory(namespace)}` : `--all-namespaces`} -o=jsonpath='{range .items[*]}{"\\n"}{.metadata.namespace}{"/"}{.metadata.name}{":\\t"}{range .spec.containers[*]}{.image}{", "}{end}{end}'`,
-            { stdout: true, silent: true },
-          )
-            .split('\n')
-            .map((line) => ({
-              pod: line.split('\t')[0].replaceAll(':', '').trim(),
-              image: line.split('\t')[1] ? line.split('\t')[1].replaceAll(',', '').trim() : null,
-            }))
-            .filter(({ image }) => image)
-        : nodeRuntimesFactory(selection).flatMap((runtime) =>
-            crictlTableFactory(crictl(runtime, 'images', { stdout: true, silent: true })).map((row) => ({
-              NODE: runtime.node,
-              ...row,
-            })),
-          );
-      if (log) console.table(rows);
+    async list({ spec = false, namespace = '', field, json, table, active, inactive, ...selection } = {}) {
+      if (spec) {
+        const print = listPrinter({ columns: { node: 'NODE', pod: 'POD', image: 'IMAGE' }, field, json, table });
+        const rows = podImages(namespace);
+        print(rows);
+        return rows;
+      }
+      const print = listPrinter({ ...IMAGE_OUTPUT, columns: IMAGE_COLUMNS, field, json, table });
+      const argv = ['--ls', ...(selection.k3s ? ['--k3s'] : [])];
+      const rows = rowsInState(await nodeRows(selection, argv, runtimeImages), { active, inactive });
+      print(rows);
+      return rows;
+    },
+    /**
+     * @method prune
+     * @description Removes the images of each node runtime that nothing uses ({@link pruneRuntime}) and prints the
+     * result of each. A removal that failed sets exit code 1.
+     * @param {object} [options] - Also the node selection of {@link nodeRuntimesFactory} and the output of
+     *   {@link ListOutput.listPrinter}.
+     * @param {boolean} [options.includeLocal=false] - Also remove the `localhost/` images.
+     * @param {boolean} [options.dryRun=false] - Print what it removes and change nothing.
+     * @param {boolean} [options.activeOnly=false] - With `includeLocal`: keep the active private releases alone.
+     * @param {string} [options.keepRelease] - The retention a requesting host computed ({@link
+     *   ReleaseRetention.retentionArgument}); else this host computes it from its lifecycle store, and sends it to
+     *   each node that takes signed requests.
+     * @returns {Promise<Array<object>>}
+     * @memberof UnderpostImage
+     */
+    async prune({
+      includeLocal = false,
+      dryRun = false,
+      activeOnly = false,
+      keepRelease,
+      field,
+      json,
+      table,
+      ...selection
+    } = {}) {
+      const print = listPrinter({ ...IMAGE_OUTPUT, columns: PRUNE_COLUMNS, field, json, table });
+      const retention = !includeLocal
+        ? null
+        : keepRelease !== undefined
+          ? parseRetention(keepRelease)
+          : storeRetention({ inUse: podReleaseIds(), activeOnly });
+      const argv = [
+        '--prune',
+        ...(includeLocal ? ['--include-local'] : []),
+        ...(dryRun ? ['--dry-run'] : []),
+        ...(selection.k3s ? ['--k3s'] : []),
+        ...(retention ? ['--keep-release', retentionArgument(retention)] : activeOnly ? ['--active-only'] : []),
+      ];
+      const rows = await nodeRows(selection, argv, (runtime) =>
+        pruneRuntime(runtime, { includeLocal, dryRun, retention }),
+      );
+      print(rows);
+      if (rows.some(({ result }) => result === 'failed')) process.exitCode = 1;
       return rows;
     },
     /**
@@ -546,10 +839,21 @@ class UnderpostImage {
      * @description Removes an image from each node runtime.
      * @param {object} options - Also the node selection of {@link nodeRuntimesFactory}.
      * @param {string} options.imageName - The image reference or id to remove.
+     * @returns {Promise<void>}
      * @memberof UnderpostImage
      */
-    rm({ imageName, ...selection }) {
-      for (const runtime of nodeRuntimesFactory(selection)) crictl(runtime, `rmi ${shellArgumentFactory(imageName)}`);
+    async rm({ imageName, ...selection }) {
+      for (const runtime of nodeRuntimesFactory(selection)) {
+        if (runtime.signed)
+          await Underpost.ssh.runRequest({
+            action: 'cli',
+            args: { argv: ['image', '--rm', imageName, ...(selection.k3s ? ['--k3s'] : [])] },
+            remote: true,
+            host: runtime.signed.host,
+            user: runtime.signed.user,
+          });
+        else crictl(runtime, `rmi ${shellArgumentFactory(imageName)}`, { timeout: IMAGE_REMOVE_TIMEOUT });
+      }
     },
     /**
      * @method pullDockerHubImage
@@ -571,7 +875,7 @@ class UnderpostImage {
         version ||= Underpost.version;
       }
       const image = dockerhubImage.includes(':') ? dockerhubImage : `${dockerhubImage}:${version || 'latest'}`;
-      for (const runtime of nodeRuntimesFactory(selection)) {
+      for (const runtime of shellRuntimesFactory(selection)) {
         if (inspectImage(runtime, image)) {
           logger.info('[image] pull skipped. Image already loaded', { image, node: runtime.node });
           continue;
@@ -582,3 +886,4 @@ class UnderpostImage {
   };
 }
 export default UnderpostImage;
+export { podReleaseIds };

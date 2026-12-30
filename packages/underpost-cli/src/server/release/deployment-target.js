@@ -11,7 +11,8 @@ import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { load as yamlLoad } from 'js-yaml';
 import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
-import { engineSourceRepoFactory, parseRepositoryName, repositoryName } from '@underpostnet/runtime/repository';
+import { engineSourceRepoFactory, parseRepositoryName } from '@underpostnet/runtime/repository';
+import { DEPLOY_ID_PATTERN } from '../network/router.js';
 
 /**
  * The deployment operations, with what each one does to a target.
@@ -36,9 +37,10 @@ const TARGET_INPUTS = Object.freeze({
 });
 
 /** The secrets a CD workflow reads: the SSH access of its host. */
-const CD_SECRETS = Object.freeze(['SSH_HOST', 'SSH_USERNAME', 'SSH_PRIV_KEY', 'SSH_PORT', 'SSH_KEY_PASSPHRASE']);
+const CD_SECRETS = Object.freeze(['SSH_HOST', 'SSH_USERNAME', 'SSH_PRIV_KEY', 'SSH_PORT', 'SSH_KNOWN_HOSTS']);
 
-const DEPLOY_ID = /^dd-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** The job token scopes a CD workflow may declare: none, or a read of its own repository for the request client. */
+const CD_TOKEN_SCOPES = Object.freeze(['{}', '{"contents":"read"}']);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
 
@@ -80,7 +82,7 @@ const configuredDeployIds = (root = '.') => {
  * @memberof DeploymentTarget
  */
 const deploymentTargetOf = async (deployId, { root = '.' } = {}) => {
-  if (!DEPLOY_ID.test(`${deployId ?? ''}`)) throw refusal(`"${deployId ?? ''}" is not a deploy id dd-<id>`);
+  if (!DEPLOY_ID_PATTERN.test(`${deployId ?? ''}`)) throw refusal(`"${deployId ?? ''}" is not a deploy id dd-<id>`);
   const owned = (await loadDeployCatalog(deployId, { root })).capabilities?.cdWorkflow;
   const cdWorkflowPath = owned ?? `${WORKFLOW_DIRECTORY}/${engineSourceRepoFactory(deployId)}.cd.yml`;
   const cdWorkflow = nodePath.posix.basename(cdWorkflowPath);
@@ -110,7 +112,7 @@ const workflowDeployIds = (source) =>
 
 /**
  * The defects of one CD workflow against the contract of its target: the manual dispatch, the typed inputs, the
- * token permissions, the secrets it reads and the pin of each action.
+ * repository guard of each job, the token permissions, the secrets it reads and the pin of each action.
  * @param {object} params
  * @param {object} params.target - A result of {@link deploymentTargetOf}.
  * @param {string} params.source - The text of the workflow.
@@ -136,10 +138,19 @@ const workflowContractDefects = ({ target, source }) => {
   if (!deployment) defects.push(`it has no input ${TARGET_INPUTS.deployment}`);
   else if (deployment.type !== 'string' || deployment.required === true)
     defects.push(`${TARGET_INPUTS.deployment} is not an optional string: only a deploy names one`);
-  const scopes = [workflow.permissions, ...Object.values(workflow.jobs ?? {}).map((job) => job?.permissions)];
+  const scopes = Object.values(workflow.jobs ?? {}).map((job) => job?.permissions);
   if (workflow.permissions === undefined) defects.push('it declares no permissions: the default token can write');
-  if (scopes.some((scope) => scope !== undefined && JSON.stringify(scope) !== '{}'))
-    defects.push('it grants its job token a permission: the jobs reach the host with their own secrets');
+  if (
+    (workflow.permissions !== undefined && JSON.stringify(workflow.permissions) !== '{}') ||
+    scopes.some((scope) => scope !== undefined && !CD_TOKEN_SCOPES.includes(JSON.stringify(scope)))
+  )
+    defects.push(
+      'it grants its job token more than a read of its repository: the jobs reach the host with their own secrets',
+    );
+  const guard = new RegExp(`github\\.repository == '[^'/]+/${target.deployConfId}'`);
+  for (const [name, job] of Object.entries(workflow.jobs ?? {}))
+    if (!guard.test(`${job?.if ?? ''}`))
+      defects.push(`job ${name} runs in any repository: guard it with github.repository == '<owner>/${target.deployConfId}'`);
   const secrets = [...new Set([...source.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map(([, name]) => name))];
   for (const name of secrets.filter((secret) => !CD_SECRETS.includes(secret)))
     defects.push(`it reads the secret ${name}: a CD workflow reads ${CD_SECRETS.join(', ')}`);
@@ -159,10 +170,9 @@ const workflowContractDefects = ({ target, source }) => {
  * @param {string} params.owner - The GitHub owner of the repositories.
  * @param {string} [params.root='.'] - The checkout.
  * @returns {Promise<Readonly<{deployId: string, deployConfId: string, operation: string, supportedOperations: string[],
- *   sourceRepository: string, cdRepository: string, engineRepository: string, cdWorkflow: string,
- *   cdWorkflowPath: string, generic: boolean, inputs: Object<string, string>}>>} `cdRepository` is the workload source
- *   repository, which carries the generated copy of the CD workflow; `engineRepository` is the monorepo that holds
- *   its source.
+ *   sourceRepository: string, cdRepository: string, cdWorkflow: string, cdWorkflowPath: string, generic: boolean,
+ *   inputs: Object<string, string>}>>} `cdRepository` is the workload source repository, which carries the generated
+ *   copy of the CD workflow: the only repository a CD dispatch reaches.
  * @throws {Error} When the configuration holds no such deployment, or its workflow is absent or breaks the contract.
  * @memberof DeploymentTarget
  */
@@ -199,7 +209,6 @@ const deploymentTargetFactory = async ({ deployId, operation = 'deploy', deploym
     supportedOperations: Object.freeze([...operations]),
     sourceRepository,
     cdRepository: sourceRepository,
-    engineRepository: `${owner}/${repositoryName({ role: 'canonical-monorepo' })}`,
     cdWorkflow,
     cdWorkflowPath,
     generic,
@@ -209,6 +218,40 @@ const deploymentTargetFactory = async ({ deployId, operation = 'deploy', deploym
       [TARGET_INPUTS.operation]: operation,
       [TARGET_INPUTS.deployment]: deployment,
     }),
+  });
+};
+
+/** A runtime name of an instance family: the directory of its deploy script under `deploy/`. */
+const RUNTIME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * The instance families one deployment configures (`conf.instances.json`), each with the deploy script of its runtime:
+ * `deploy/<runtime>/deploy.sh`, which must declare that deployment and that instance id. A family whose script is
+ * absent or declares another target has no script.
+ * @param {string} deployId
+ * @param {{root?: string}} [options]
+ * @returns {Array<{deployId: string, instanceId: string, runtime: string, repository: string, host: string,
+ *   path: string, variants: string[], script: string}>} Empty when the deployment configures no instance.
+ * @memberof DeploymentTarget
+ */
+const instanceTargetsOf = (deployId, { root = '.' } = {}) => {
+  const file = nodePath.join(root, 'engine-private/conf', deployId, 'conf.instances.json');
+  if (!fs.existsSync(file)) return [];
+  return fs.readJsonSync(file).map(({ id, runtime = '', metadata = {}, host = '', path = '/', multiInstance }) => {
+    const script = RUNTIME.test(runtime) ? `deploy/${runtime}/deploy.sh` : '';
+    const text =
+      script && fs.existsSync(nodePath.join(root, script)) ? fs.readFileSync(nodePath.join(root, script), 'utf8') : '';
+    const declares = (name, value) => text.split('\n').includes(`${name}=${value}`);
+    return {
+      deployId,
+      instanceId: id,
+      runtime,
+      repository: metadata.repository ?? '',
+      host,
+      path,
+      variants: multiInstance?.variants ?? [],
+      script: declares('DEPLOY_ID', deployId) && declares('INSTANCE_ID', id) ? script : '',
+    };
   });
 };
 
@@ -249,6 +292,7 @@ export {
   deployOperationFactory,
   deploymentTargetFactory,
   deploymentTargetOf,
+  instanceTargetsOf,
   workflowContractDefects,
   workflowDeployIds,
 };

@@ -34,7 +34,7 @@ Both arguments change meaning with the mode. In **direct execution** `deploy-lis
 deploy-id list handed to each job callback and `job-list` selects the callbacks to run. In the
 **manifest modes** the first entry of `deploy-list` is the deploy-id that owns
 `conf.cron.json` (falling back to `dd.cron`), and `job-list` **scopes** which of that file's
-jobs are generated, deleted, and applied — everything else in the file is left untouched.
+jobs are generated and applied — everything else in the file is left untouched.
 
 > **⚠️** `job-list` defaults to **every** job in `UnderpostCron.JOB`. `underpost cron dd-cron`
 > with no second argument runs `vultr` too — and `vultr` can block the edge VPS. Name the
@@ -101,8 +101,7 @@ node bin cron dd-cron vultr --apply --kubeadm
 node bin cron dd-cron dns,vultr --apply --kubeadm
 ```
 
-Only the named jobs are deleted and re-applied — `dd-cron-backup` keeps its existing schedule
-and history.
+Only the named jobs change — `dd-cron-backup` keeps its existing schedule and history.
 
 ### Immediate Job Creation
 
@@ -217,11 +216,11 @@ node bin cron --generate-k8s-cronjobs --apply --cmd "cd /home/dd/engine && node 
 
 ## Job Types
 
-| Job ID   | Description                | Deploy ID Source             | Callback                                                              |
-| -------- | -------------------------- | ---------------------------- | --------------------------------------------------------------------- |
-| `dns`    | Dynamic DNS record updates | `dd.cron`                    | Detects public IP changes and updates configured DNS provider records |
-| `backup` | Database backups           | `dd.routes` (all deploy-ids) | Runs `node bin db --export --prune` for each deploy-id                |
-| `vultr`  | Edge VPS bandwidth guard   | `dd.cron` (logged only)      | Meters the Vultr plan quota and blocks edge egress before overage     |
+| Job ID   | Description                | Deploy ID Source                           | Callback                                                              |
+| -------- | -------------------------- | ------------------------------------------ | --------------------------------------------------------------------- |
+| `dns`    | Dynamic DNS record updates | `dd.cron`                                  | Detects public IP changes and updates configured DNS provider records |
+| `backup` | Database backups           | each deploy of `dd.routes` with a database | Runs `node bin db --export --prune` for each deploy-id                |
+| `vultr`  | Edge VPS bandwidth guard   | `dd.cron` (logged only)                    | Meters the Vultr plan quota and blocks edge egress before overage     |
 
 ### DNS Job
 
@@ -229,9 +228,9 @@ Checks if the host's public IP has changed. When a new IP is detected, iterates 
 
 ### Backup Job
 
-Iterates through the comma-separated deploy-id list and runs `node bin db <deploy-id> --export --prune` for each: a sealed backup in the object store, then retention. No Git operation takes part. Backup commands are always executed via SSH on the remote node, which reads the object store credentials and the backup key from its own configuration.
+Iterates through the comma-separated deploy-id list and runs `node bin db <deploy-id> --export --prune` for each: a sealed backup in the object store, then retention. No Git operation takes part. Backup commands are always executed via SSH on the control node, which reads the object store credentials and the backup key from its own configuration. The job takes the address and sshd port of the control node from the node documents, where its host key is pinned.
 
-One deploy-id failing does not abort the rest — each export is caught per deploy-id, and the run ends with a `Backup completed with failures` summary naming every deploy-id that failed. See [DB and Backup Management](manage-databases-and-backups.md) for the backup format, verification, retention and metrics.
+One deploy-id failing does not abort the rest — each export is caught per deploy-id, and the run ends with a `Backup completed with failures` summary naming every deploy-id that failed. Then the job exits non-zero, so the Job fails and Kubernetes retries it. See [DB and Backup Management](manage-databases-and-backups.md) for the backup format, verification, retention and metrics.
 
 ### Vultr Bandwidth Job
 
@@ -349,23 +348,22 @@ There is **no `records`-style block for `vultr`**, and none is needed. `dns` rea
 
 Set these in `engine-private/conf/<dd.cron deploy-id>/.env.production` — the file `loadCronDeployEnv()` loads into `process.env` at the top of every cron run. Two fallbacks follow, in order, so a manual run resolves the same values: `./.env`, which `underpost app load --env <environment> --args deploy-id=<deploy-id>` writes, and then the host configuration store (`underpost host set …`).
 
-| Variable                    | Required | Description                                                                                             | Default                          |
-| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `VULTR_API_KEY`             | **yes**  | Vultr API v2 key. Sent as a bearer token; never logged.                                                 | —                                |
-| `VULTR_INSTANCE_ID`         | **yes**  | Instance id of the edge VPS to meter.                                                                   | —                                |
-| `VULTR_BANDWIDTH_THRESHOLD` | no       | Fraction of the plan quota that triggers the block. `0.80` and `80` both work.                          | `0.80`                           |
-| `VULTR_VPS_IP`              | no\*     | Edge VPS to SSH into. Falls back to `DEFAULT_SSH_HOST`.                                                 | —                                |
-| `VULTR_SSH_USER`            | no       | Falls back to `DEFAULT_SSH_USER`.                                                                       | `root`                           |
-| `VULTR_SSH_KEY_PATH`        | no       | Falls back to `DEFAULT_SSH_KEY_PATH`.                                                                   | `./engine-private/deploy/id_rsa` |
-| `VULTR_SSH_PORT`            | no       | Falls back to `DEFAULT_SSH_PORT`.                                                                       | `22`                             |
-| `VULTR_EGRESS_BLOCKED_AT`   | —        | Written by the job, not by you. The latch that stops a repeat block each run.                           | _(unset)_                        |
-| `FORWARD_PROXY_API_KEY`     | no       | Sends the API reads through the hub's forward proxy, so Vultr sees the VPS address. Unset means direct. | _(unset)_                        |
-| `FORWARD_PROXY_HOST`        | no       | Hub tunnel address the proxy listens on.                                                                | `10.0.0.1`                       |
-| `FORWARD_PROXY_PORT`        | no       | Proxy port.                                                                                             | `1080`                           |
+| Variable                    | Required | Description                                                                                             | Default            |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------- | ------------------ |
+| `VULTR_API_KEY`             | **yes**  | Vultr API v2 key. Sent as a bearer token; never logged.                                                 | —                  |
+| `VULTR_INSTANCE_ID`         | **yes**  | Instance id of the edge VPS to meter.                                                                   | —                  |
+| `VULTR_BANDWIDTH_THRESHOLD` | no       | Fraction of the plan quota that triggers the block. `0.80` and `80` both work.                          | `0.80`             |
+| `VULTR_VPS_IP`              | no\*     | Edge VPS to SSH into. A manual run falls back to `DEFAULT_SSH_HOST`.                                    | —                  |
+| `VULTR_SSH_USER`            | no       | The egress-guard account of the hub. Its executor binding runs `ip --block-all-egress` only.            | `underpost-egress` |
+| `VULTR_SSH_PORT`            | no       | A manual run falls back to `DEFAULT_SSH_PORT`.                                                          | `22`               |
+| `VULTR_EGRESS_BLOCKED_AT`   | —        | Written by the job, not by you. The latch that stops a repeat block each run.                           | _(unset)_          |
+| `FORWARD_PROXY_API_KEY`     | no       | Sends the API reads through the hub's forward proxy, so Vultr sees the VPS address. Unset means direct. | _(unset)_          |
+| `FORWARD_PROXY_HOST`        | no       | Hub tunnel address the proxy listens on.                                                                | `10.0.0.1`         |
+| `FORWARD_PROXY_PORT`        | no       | Proxy port.                                                                                             | `1080`             |
 
-> **⚠️ Set `VULTR_VPS_IP` explicitly.** `DEFAULT_SSH_HOST` exists in `dd-cron/.env.production` for the `backup` job and points at whatever that deploy's default SSH target is. If it is not the Vultr edge VPS, the fallback will run `--block-all-egress` **on the wrong machine**. The guard has no way to tell the two apart.
+> **⚠️ Set `VULTR_VPS_IP` explicitly.** The CronJob pod has no `DEFAULT_SSH_HOST`, so without `VULTR_VPS_IP` it reaches no edge. A manual run on a host falls back to the `DEFAULT_SSH_HOST` of that host. If it is not the Vultr edge VPS, the fallback runs `--block-all-egress` **on the wrong machine**. The guard cannot tell the two apart.
 
-The paths resolve inside the CronJob container because it mounts `/home/dd/engine` from the host and runs with that as its working directory — the same mount the `backup` job's SSH commands rely on. The latch survives between runs because the root env directory (`/usr/lib/node_modules/underpost`) is a hostPath mount too.
+No variable names a key path. The guard signs in with the key that the host configuration of root on the control host holds as `UNDERPOST_CRON_VULTR_SSH_KEY`, never `engine-private`. A Secret projects it, and the pod mounts it at `/etc/underpost/secrets/ssh/id_rsa`. A manual run on a host takes the key of the account binding of the hub, or `--key-path`. The latch survives between runs because the root env directory (`/usr/lib/node_modules/underpost`) is a hostPath mount too.
 
 #### Enabling it
 
@@ -404,10 +402,10 @@ Step 2 matters: a job enabled without credentials fails on every fire, and a job
 3. **Scope jobs** — keep only the jobs named in `job-list`; all of them when it is omitted
 4. **Generate YAML** — for each scoped, enabled job, produce a CronJob manifest at `./manifests/cronjobs/dd-<conf-id>/dd-<conf-id>-<job>.yaml`, carrying a `kubernetes.io/hostname` nodeSelector when `--node-name` is set
 5. **Check placement** — `--apply` with `--node-name`: warn when the target node is not registered on the cluster
-6. **Delete existing** — `--apply` only: `kubectl delete cronjob <name> --ignore-not-found`, scoped jobs only
+6. **Delete disabled** — `--apply` only: `kubectl delete cronjob <name> --ignore-not-found` for each scoped job with `enabled: false`
 7. **Load image** — `--apply` only: ensure the container image is available on the cluster
 8. **Sync engine** — `--apply` with `--kind`: copy engine directory into `kind-worker` container
-9. **Apply** — `--apply` only: `kubectl apply -f` on each generated manifest
+9. **Apply** — `--apply` only: `kubectl apply -f` on each generated manifest. A CronJob is updated in place, so a Job that runs continues
 10. **Create immediate jobs** — `--create-job-now`: for each scoped CronJob present on the cluster, run `kubectl create job <name>-now-<ts> --from=cronjob/<name>`; missing CronJobs are warned and skipped
 
 Steps 5–9 are the `--apply` block and always precede step 10, so `--apply --create-job-now`
@@ -431,7 +429,7 @@ generated, and nothing already in the cluster is deleted.
 engine-private/
 ├── deploy/
 │   ├── dd.cron              # Default cron deploy-id (e.g. dd-cron)
-│   └── dd.routes            # Deploy-id list for backup jobs
+│   └── dd.routes            # Deploy-id list; a backup job takes those with a database
 └── conf/
     └── dd-<conf-id>/
         ├── conf.cron.json   # Job definitions and DNS records

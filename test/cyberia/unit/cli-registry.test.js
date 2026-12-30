@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { program } from '../../../bin/cyberia.js';
+import { commandOperation } from '@underpostnet/runtime/catalog';
+import cyberiaCatalog from '../../../src/projects/cyberia/catalog-cyberia.js';
 
 // The command tree of the Cyberia CLI is its one registry: one name per command, and the overview of
 // the CLI reference lists exactly what it holds.
@@ -27,6 +29,36 @@ describe('the Cyberia command registry', () => {
           .map((name) => `${group} ${name}`)
           .sort(),
       );
+  });
+
+  it('declares the platform operation of each command with an action, and of no other command', () => {
+    const { commands } = cyberiaCatalog.capabilities;
+    // A command runs with each value of a mandatory option, and never without it.
+    const invocations = (path) => {
+      const mandatory = resolve(path).options.filter((option) => option.mandatory);
+      if (!mandatory.length) return [{ path, options: {} }];
+      return mandatory.flatMap((option) =>
+        (option.argChoices ?? ['value']).map((value) => ({ path, options: { [option.attributeName()]: value } })),
+      );
+    };
+    const unresolved = paths(program)
+      .filter((path) => resolve(path)._actionHandler)
+      .flatMap(invocations)
+      .filter(({ path, options }) => !commandOperation(commands, path, options))
+      .map(({ path, options }) => [...path, ...Object.values(options)].join(' '));
+    expect(unresolved).toEqual([]);
+    const stale = Object.keys(commands).filter((declaration) => {
+      const path = declaration.split(/ (?=--)/)[0].split(' ');
+      const command = resolve(path);
+      if (!command) return true;
+      const flags = declaration.match(/--[a-z0-9-]+/g) ?? [];
+      const known = paths(command, path)
+        .map(resolve)
+        .concat(command)
+        .flatMap((each) => each.options.map((option) => option.long));
+      return flags.some((flag) => !known.includes(flag));
+    });
+    expect(stale).toEqual([]);
   });
 
   it('gives each command one name: no alias and no rewritten command line', () => {

@@ -2,8 +2,8 @@
 
 /**
  * @module prepare-host.test
- * @description Covers the step order `prepare_host` in `deploy/lib/host.sh` emits. Drives the real
- * shell helper with `deploy_step` stubbed out, so nothing is executed — no host, no root.
+ * @description Covers the host preparation helpers of `deploy/lib/host.sh`. Drives the real shell helpers with
+ * `deploy_step` stubbed out, so nothing is executed — no host, no root.
  *
  * Uses 'chai' for assertions.
  */
@@ -15,7 +15,6 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { confIdFactory } from '@underpostnet/runtime/repository';
 import { callProblems, runnerCalls } from '../support/runner-calls.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -24,81 +23,22 @@ const hostLib = path.join(repoRoot, 'deploy/lib/host.sh');
 // would otherwise run the steps instead of printing them.
 const STUB = `deploy_step() { printf '%s :: %s\\n' "$1" "${'$'}{*:2}"; };`;
 
-const steps = () =>
-  execFileSync(
-    'bash',
-    [
-      '-c',
-      `deploy_step() { printf '%s :: %s\\n' "$1" "${'$'}{*:2}"; }; source "${hostLib}"; ` +
-        `prepare_host /home/dd/engine owner/engine owner/engine-private`,
-    ],
-    { encoding: 'utf8' },
-  )
-    .trim()
-    .split('\n');
-
 describe('a node installs the deploy own package manifest', () => {
   const run = (script) =>
     execFileSync('bash', ['-c', `${STUB} source "${hostLib}"; ${STUB} ${script}`], {
       encoding: 'utf8',
     });
 
-  it('resolves the deploy id from the source repository, without running the CLI', () => {
-    // The manifest this resolves is what makes the CLI runnable, so it cannot be resolved by
-    // asking the CLI. The public source, private source and configuration of one deploy answer the same id.
-    const resolved = run(
-      'for r in owner/engine-cyberia-private owner/engine-cyberia owner/engine-cyberia-config-private owner/engine; ' +
-        'do printf "[%s]" "$(deploy_id_from_repo "$r")"; done',
-    );
-    expect(resolved.trim()).to.equal('[dd-cyberia][dd-cyberia][dd-cyberia][]');
-  });
-
-  it('answers the deploy id the JS resolver answers for every engine-family name', () => {
-    const names = [
-      'engine',
-      'engine-private',
-      'engine-test',
-      'engine-test-private',
-      'engine-test-config-private',
-      'engine-cyberia-config-private',
-      'engine-ghpkg-cyberia',
-      'engine-private-claude',
-      'engine-core.git',
-      'cyberia-server',
-    ];
-    const resolved = run(
-      `for r in ${names.map((name) => `owner/${name}`).join(' ')}; do printf '%s\\n' "$(deploy_id_from_repo "$r")"; done`,
-    )
-      .split('\n')
-      .slice(0, names.length);
-    const expected = names.map((name) =>
-      name.startsWith('engine') && confIdFactory(name) ? `dd-${confIdFactory(name)}` : '',
-    );
-    expect(resolved).to.deep.equal(expected);
-    expect(expected.slice(2, 5)).to.deep.equal(['dd-test', 'dd-test', 'dd-test']);
-  });
-
-  it('installs from engine-private/conf/<deploy-id>/package.json, on both sides of the pull', () => {
-    // Regression: a product checkout declares only what it publishes, so installing against its
-    // own manifest pruned packages the CLI imports — and the CLI is what pulls the checkout.
+  it('installs from engine-private/conf/<deploy-id>/package.json, then relinks the CLI', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-prepare-host-'));
     try {
       fs.outputFileSync(path.join(root, 'engine-private/conf/dd-x/package.json'), '{}');
-      const emitted = run(`prepare_host ${root} owner/engine-x owner/engine-private`).trim().split('\n');
-      const titles = emitted.map((line) => line.split(' :: ')[0]);
-
-      expect(titles).to.deep.equal([
+      const emitted = run(`install_deploy_dependencies ${root} dd-x`).trim().split('\n');
+      expect(emitted.map((line) => line.split(' :: ')[0])).to.deep.equal([
         'Install dependencies (dd-x)',
         'Link underpost CLI',
-        'Pull repository',
-        'Install dependencies (dd-x)',
-        'Link underpost CLI',
-        'Load host config',
       ]);
-      for (const index of [0, 3])
-        expect(emitted[index]).to.include(
-          'cp -a ./engine-private/conf/dd-x/package.json ./package.json && npm install',
-        );
+      expect(emitted[0]).to.include('cp -a ./engine-private/conf/dd-x/package.json ./package.json && npm install');
     } finally {
       fs.removeSync(root);
     }
@@ -108,11 +48,11 @@ describe('a node installs the deploy own package manifest', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-prepare-host-'));
     try {
       const emitted = run(`install_deploy_dependencies ${root} dd-absent`).trim().split('\n');
-      expect(emitted[0]).to.equal(`Install dependencies :: sudo -n -- /bin/bash -lc cd ${root} && npm install`);
+      expect(emitted[0]).to.equal(`Install dependencies :: as_root /bin/bash -lc cd ${root} && npm install`);
       // The link is a symlink onto the checkout's entrypoint, and a restored checkout can leave
       // that file without its executable mode, so the link step restores it before linking.
       expect(emitted[1]).to.include(
-        `Link underpost CLI :: sudo -n -- /bin/bash -lc cd ${root} && chmod +x ./bin/index.js && npm link --force`,
+        `Link underpost CLI :: as_root /bin/bash -lc cd ${root} && chmod +x ./bin/index.js && npm link --force`,
       );
       expect(emitted[1]).to.include('test -x ./bin/index.js');
     } finally {
@@ -121,72 +61,8 @@ describe('a node installs the deploy own package manifest', () => {
   });
 });
 
-describe('a node prepares itself from the source its host configuration names', () => {
-  // `npm root -g` is stubbed rather than the file read: the store's location is the one thing
-  // the helper resolves, and a test that writes into the real global tree is not a unit test.
-  const sources = (store) =>
-    execFileSync(
-      'bash',
-      [
-        '-c',
-        `npm() { printf '%s\\n' "${store}"; }; source "${hostLib}"; ` +
-          'printf "[%s][%s]" "$ENGINE_SRC_REPO" "$ENGINE_SRC_PRIVATE_REPO"',
-      ],
-      // No named store: the node reads the store of its global installation.
-      {
-        encoding: 'utf8',
-        env: { ...process.env, UNDERPOST_CONFIG_DIR: '', ENGINE_SRC_REPO: '', ENGINE_SRC_PRIVATE_REPO: '' },
-      },
-    );
-
-  it('reads the pair `wireguard --sync` recorded, over the built-in fallback', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-host-config-'));
-    try {
-      fs.outputFileSync(
-        path.join(root, 'underpost/.env'),
-        'GITHUB_TOKEN=secret\nENGINE_SRC_REPO="owner/engine-static-private"\nENGINE_SRC_PRIVATE_REPO=owner/engine-static-config-private\n',
-      );
-      expect(sources(root)).to.equal('[owner/engine-static-private][owner/engine-static-config-private]');
-    } finally {
-      fs.removeSync(root);
-    }
-  });
-
-  it('reads the store UNDERPOST_CONFIG_DIR names before the one of the global installation', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-host-config-'));
-    try {
-      fs.outputFileSync(path.join(root, 'underpost/.env'), 'ENGINE_SRC_REPO=owner/from-npm-root\n');
-      fs.outputFileSync(path.join(root, 'etc/.env'), 'ENGINE_SRC_REPO=owner/from-config-dir\n');
-      const value = execFileSync(
-        'bash',
-        ['-c', `npm() { printf '%s\\n' "${root}"; }; source "${hostLib}"; host_config ENGINE_SRC_REPO`],
-        { encoding: 'utf8', env: { ...process.env, UNDERPOST_CONFIG_DIR: path.join(root, 'etc') } },
-      );
-      expect(value).to.equal('owner/from-config-dir');
-    } finally {
-      fs.removeSync(root);
-    }
-  });
-
-  it('names no repository of its own, leaving the pairing to the pull that resolves it', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'underpost-host-config-'));
-    try {
-      expect(sources(root)).to.equal('[][]');
-    } finally {
-      fs.removeSync(root);
-    }
-  });
-
-  it('lets the environment override the store, which is how a deploy script retargets a node', () => {
-    const emitted = execFileSync('bash', ['-c', `source "${hostLib}"; printf '%s' "$(deploy_id_from_repo)"`], {
-      encoding: 'utf8',
-      env: { ...process.env, ENGINE_SRC_REPO: 'owner/engine-core-private' },
-    });
-    expect(emitted).to.equal('dd-core');
-  });
-});
-
 const deployRoot = path.join(repoRoot, 'deploy');
+const cyberiaDeployScript = path.join(deployRoot, 'dd-cyberia/sync-deploy.sh');
 // The base template restores `deploy/lib` and nothing that deploys, so a checkout carrying no
 // deploy id of its own has no manifest script to hold to this contract. Read as "ships deploy
 // ids", not as "the filter below found something" — that stays an assertion, not a skip.
@@ -382,48 +258,113 @@ describe('prepare_control_plane prepares the control plane without replacing it'
   });
 });
 
-describe('prepare_host brings a node up in an order it can recover from', () => {
-  const emitted = steps();
-  const titles = emitted.map((line) => line.split(' :: ')[0]);
-  const step = (title) => emitted[titles.indexOf(title)] || '';
+describe('prepare_release_host verifies a private release and changes no checkout', () => {
+  // A release runs as root: the stubs answer `id -u` with 0 and print each engine CLI call.
+  const root = `id() { echo 0; }; cd() { :; }; node() { echo "node $*"; };`;
+  const run = (script) =>
+    execFileSync('bash', ['-c', `${STUB} source "${hostLib}"; ${STUB} ${root} ${script}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
-  it('installs dependencies before running anything from the checkout', () => {
-    // Regression: the pull runs through this checkout's own CLI, so a tree whose node_modules
-    // no longer match its package.json failed to import — and the step that would have replaced
-    // the source never ran. Only the first install is load-bearing; a node reinstalled after the
-    // pull as well is fine.
-    expect(titles[0]).to.equal('Install dependencies');
-    expect(emitted[0]).to.include('npm install');
-    expect(titles.indexOf('Pull repository')).to.be.greaterThan(0);
+  it('verifies the release, then loads the host config: no install, no pull, no sync', () => {
+    const output = run('prepare_release_host /engine rel-20261207T120000000Z-abcdef');
+    const titles = output
+      .trim()
+      .split('\n')
+      .map((line) => line.split(' :: ')[0]);
+    expect(titles).to.deep.equal(['Verify private release rel-20261207T120000000Z-abcdef', 'Load host config']);
+    expect(output).to.include('release_cli /engine private-release verify rel-20261207T120000000Z-abcdef');
+    expect(output).to.not.match(/npm install|run pull|node bin sync|discard/);
   });
 
-  it('relinks the checkout CLI after every dependency install', () => {
-    const installs = titles.reduce((indexes, title, index) => {
-      if (title.startsWith('Install dependencies')) indexes.push(index);
-      return indexes;
-    }, []);
+  it('runs the engine CLI as root with an argument vector, and refuses another user', () => {
+    expect(run(`release_cli /engine private-release show 'rel-1; id' --field checkouts`)).to.equal(
+      'node bin private-release show rel-1; id --field checkouts\n',
+    );
+    let error;
+    try {
+      execFileSync('bash', ['-c', `source "${hostLib}"; id() { echo 1000; }; release_cli /engine host load`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error?.stderr).to.include('A private release runs as root on the control host');
+    const body = fs.readFileSync(hostLib, 'utf8').match(/\nprepare_release_host\(\) \{\n[\s\S]*?\n\}\n/)[0];
+    expect(body).to.not.match(/bash -lc|sudo|as_root/);
+  });
 
-    expect(installs).to.have.lengthOf(2);
-    for (const index of installs) {
-      expect(titles[index + 1]).to.equal('Link underpost CLI');
-      expect(emitted[index + 1]).to.include('npm link --force');
-      expect(emitted[index + 1]).to.include('command -v underpost');
-      expect(emitted[index + 1]).to.include('readlink -f ./bin/index.js');
+  it('names the product checkouts of the release for every later root shell', () => {
+    const stub =
+      `id() { echo 0; }; cd() { :; }; sudo() { shift 2; echo "$*"; }; ` +
+      `node() { case "$*" in *'--field checkouts'*) echo /state/rel/checkouts ;; *) echo "node $*" ;; esac; };`;
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        `${STUB} source "${hostLib}"; ${STUB} ${stub} prepare_release_host /engine rel-20261207T120000000Z-abcdef >/dev/null; ` +
+          'echo "sources=$UNDERPOST_RELEASE_SOURCES"; id() { echo 1000; }; ' +
+          'engine_shell "node bin/cyberia release verify" extra',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(output).to.include('sources=/state/rel/checkouts');
+    expect(output).to.include(
+      '/bin/bash -lc export UNDERPOST_RELEASE_SOURCES=/state/rel/checkouts; node bin/cyberia release verify extra',
+    );
+  });
+
+  it('refuses a missing or malformed release id before any step', () => {
+    for (const id of ['""', 'latest', 'rel-1']) {
+      let error;
+      try {
+        run(`prepare_release_host /engine ${id}`);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.stderr, id).to.include('is no private release id');
+      expect(error?.stdout ?? '', id).to.equal('');
     }
   });
 
-  it('replaces the checkout through the engine CLI, with both repositories named', () => {
-    expect(step('Pull repository')).to.include('node bin run pull owner/engine');
-    expect(step('Pull repository')).to.include('--repo-engine-private owner/engine-private');
+  it('runs the generic release group as root through the release CLI only: no sudo, login shell or sync', () => {
+    const group = fs.readFileSync(path.join(deployRoot, 'lib/generic/release-group.sh'), 'utf8');
+    expect(group).to.include('prepare_release_host "$ENGINE_ROOT" "$RELEASE_ID"');
+    expect(group).to.include('release_cli "$ENGINE_ROOT" "$@"');
+    expect(group.indexOf('require_deploy_state "--$DEPLOY_START"')).to.be.lessThan(group.indexOf('group-plan'));
+    expect(group).to.include('--operation "$RELEASE_OPERATION"');
+    expect(group).to.not.match(/bash -lc|sudo|as_root|engine_shell|sync_checkout|--install|bin discard/);
   });
 
-  it('loads the host config last, through the one entry point for that store', () => {
-    expect(titles.at(-1)).to.equal('Load host config');
-    expect(emitted.at(-1)).to.include('node bin host load');
-  });
+  it.skipIf(!fs.existsSync(cyberiaDeployScript))(
+    'is the only preparation of a production deploy: no sync, install or discard runs in production',
+    () => {
+      const group = fs.readFileSync(path.join(deployRoot, 'dd-cyberia/release-group.sh'), 'utf8');
+      expect(group).to.include('RELEASE_ID="${RELEASE_ID:?');
+      expect(group).to.include('group-plan "$DEPLOY_ID" --env "$DEPLOY_ENV" --release "$RELEASE_ID"');
+      // The group names the supervised operation of the deploy.
+      expect(group).to.include('--operation "$RELEASE_OPERATION"');
+      expect(group).to.include('RELEASE_OPERATION="${RELEASE_OPERATION:?');
+      expect(group).to.include('release_cli "$ENGINE_ROOT" deployment "$@"');
+      // The start of the target is checked before the group exists.
+      expect(group.indexOf('require_deploy_state "--$DEPLOY_START"')).to.be.lessThan(group.indexOf('group group-plan'));
+      expect(group).to.include('export RELEASE_GROUP RELEASE_ID DEPLOY_START REPLICAS ENGINE_FIRST');
+      expect(group).to.not.match(/bash -lc|sudo|as_root/);
+      expect(group).to.not.include('CONTROL_PLANE_COMMIT');
+      for (const script of ['dd-cyberia/sync-deploy.sh', 'cyberia-server/deploy.sh', 'cyberia-client/deploy.sh']) {
+        const text = fs.readFileSync(path.join(deployRoot, script), 'utf8');
+        expect(text, script).to.match(
+          /if \[ "\$DEPLOY_ENV" = production \]; then\n\s+prepare_release_host "\$ENGINE_ROOT" "\$RELEASE_ID"\n/,
+        );
+      }
+      const sync = fs.readFileSync(path.join(deployRoot, 'dd-cyberia/sync-deploy.sh'), 'utf8');
+      expect(sync).to.include('[ "$DEPLOY_ENV" = production ] || stage_install');
+      expect(sync).to.include('${RELEASE_ID:+--release $RELEASE_ID}');
+    },
+  );
 });
-
-const cyberiaDeployScript = path.join(deployRoot, 'dd-cyberia/sync-deploy.sh');
 
 describe.skipIf(!fs.existsSync(cyberiaDeployScript))(
   'a dd-cyberia pod reads the configuration of its descriptor',
@@ -442,7 +383,7 @@ describe.skipIf(!fs.existsSync(cyberiaDeployScript))(
       expect(source).to.include('--deployment $DEPLOYMENT_ID');
     });
 
-    it('plans the descriptor before the build, and verifies the pods after the rollout', () => {
+    it('plans the descriptor before the build, and leaves the rollout states to run sync', () => {
       const order = [
         'stage_plan\n',
         'stage_build\n',
@@ -452,7 +393,8 @@ describe.skipIf(!fs.existsSync(cyberiaDeployScript))(
       ].map((step) => source.lastIndexOf(`    ${step}`));
       expect(order.every((index) => index > -1)).to.equal(true);
       expect([...order].sort((a, b) => a - b)).to.deep.equal(order);
-      expect(source).to.include('deployment verify --colour "$CANDIDATE_COLOUR"');
+      expect(source).to.not.match(/record --state (applied|ready|promoted)|deployment verify/);
+      expect(source).to.include('deployment record --state verified');
     });
 
     it('records the end of every failed run, and verifies the previous pods after a rollback', () => {
@@ -462,7 +404,7 @@ describe.skipIf(!fs.existsSync(cyberiaDeployScript))(
       expect(source.indexOf('HOST_CHANGED=1')).to.be.lessThan(source.indexOf('deployment build ${DEPLOY_SSH_KEY_PATH'));
       expect(source).to.include('group_step "$GROUP_STEP_OPEN" failed');
       expect(source).to.include('--state failed-before-promotion');
-      expect(source).to.include('--state rollback-started');
+      expect(source).to.include('record_rollback rollback-started');
       // The promotion of a rollback verifies the pods of the previous deployment before it routes to them.
       expect(source).to.include('node bin run promote --deployment $DEPLOYMENT_ID --rollback --recover $ROUTING_FLAGS');
     });
@@ -471,7 +413,6 @@ describe.skipIf(!fs.existsSync(cyberiaDeployScript))(
       for (const script of ['dd-cyberia/sync-deploy.sh', 'cyberia-server/deploy.sh', 'cyberia-client/deploy.sh']) {
         const text = fs.readFileSync(path.join(deployRoot, script), 'utf8');
         expect(text, script).to.include('prepare_control_plane "$ENGINE_ROOT" "$CONTROL_PLANE_COMMIT" "$DEPLOY_ID"');
-        expect(text, script).to.not.match(/^\s*prepare_host\b/m);
       }
       expect(source).to.include('WORKLOAD_REVISION="$(deployment show --field sources.workload.commit | tail -n 1)"');
       expect(source).to.include('deployment build ${DEPLOY_SSH_KEY_PATH:+--ssh-key-path "$DEPLOY_SSH_KEY_PATH"}');
@@ -558,7 +499,7 @@ describe.skipIf(!shipsDeployIds)('every deploy script is written to one shape', 
 
 // One entry point runs each lifecycle operation of each deployment: no deployment needs a script of its own.
 describe('deploy/target.sh runs the script of the product, else the generic script', () => {
-  const OPERATIONS = ['deploy', 'init', 'package', 'state', 'sync-deploy'];
+  const OPERATIONS = ['deploy', 'init', 'package', 'release-group', 'state', 'sync-deploy'];
   let root;
 
   beforeEach(() => {
@@ -612,7 +553,7 @@ describe('deploy/target.sh runs the script of the product, else the generic scri
       const result = target('dd-shop', operation);
       expect(result.code, operation).to.equal(2);
       expect(result.stdout, operation).to.equal('');
-      expect(result.stderr, operation).to.include('is not deploy, init, package, state or sync-deploy');
+      expect(result.stderr, operation).to.include('is not deploy, init, package, release-group, state or sync-deploy');
     }
   });
 

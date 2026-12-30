@@ -38,7 +38,7 @@ describe('deployment node placement', () => {
       );
       const placements =
         source.match(
-          /scheduling: Underpost\.namespace\.podScheduling\(\{\s*resource: 'workloads',\s*environment: env,\s*node: options\.nodeName,?\s*\}\)/g,
+          /scheduling: Underpost\.namespace\.podScheduling\(\{\s*resource: 'workloads',\s*environment: env,\s*node: options\.nodeName,?\s*(nodes: descriptor\?\.cluster\.nodes,\s*)?\}\)/g,
         ) || [];
       expect(placements, module).to.have.length(1);
     }

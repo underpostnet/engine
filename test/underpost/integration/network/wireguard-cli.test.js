@@ -4,12 +4,16 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import UnderpostWireguard, {
   EDGE_TOPOLOGY_PATH,
+  NODE_CAPABILITY_STEPS,
+  NODE_ROLE_STEPS,
   hubLivePeersFactory,
   peerPoliciesFactory,
   peerPolicyRulesFactory,
   readEdgeContext,
+  readNodeConfig,
   readNodeConfigs,
   readTopology,
   startOnlyConfFactory,
@@ -23,11 +27,19 @@ vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   defaultBranch: () => 'master',
 }));
+// The deployment policy is the fixture one, not a private conf.baremetal.json of the checkout.
+vi.mock('../../../../packages/underpost-cli/src/server/provisioning/baremetal-config.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  readDeploymentConfig: () => ({ profiles: ['rocky9-amd64-iso-ram', 'rocky9-arm64-chroot-nfs'] }),
+}));
+// A fleet request names the policy of the workstation: a test sets a verified one, the others read the host.
+const workstationPolicy = vi.hoisted(() => ({ verified: null }));
+vi.mock('../../../../packages/underpost-cli/src/server/auth/auth-store.js', async (importOriginal) => {
+  const original = await importOriginal();
+  return { ...original, readAuthPolicy: (...args) => workstationPolicy.verified ?? original.readAuthPolicy(...args) };
+});
 import { FORWARD_PROXY } from '../../../../packages/underpost-cli/src/server/network/forward-proxy.js';
 import { shellHarness } from '../../../support/shell-harness.js';
-
-// The package operation of a deploy runs through the deploy entry point of the checkout.
-const shipsDeployEntryPoint = fs.existsSync('./deploy/target.sh');
 
 const NODES_PATH = './engine-private/deploy/nodes';
 const ROUTES_PATH = './engine-private/deploy/dd.routes';
@@ -218,6 +230,42 @@ describe('hub peer table on a running interface', () => {
   const hubConf = ({ address = '10.0.0.1/24', peers = TOPOLOGY[HUB_HOST].peers, policies = [] } = {}) =>
     wireguardServerConfFactory({ address, keyPath: '/etc/wireguard/wg0.key', peers, policies });
 
+  it('installs the peer filter jumps after a stop removed them', () => {
+    const stubs = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-hooks-'));
+    const log = path.join(stubs, 'iptables.log');
+    try {
+      // The stubbed `iptables` finds no rule to delete, as after a stop.
+      fs.writeFileSync(path.join(stubs, 'iptables'), '#!/bin/sh\necho "$*" >> "$LOG"\n[ "$1" != -D ]\n', {
+        mode: 0o755,
+      });
+      const restricted = [{ id: 'worker-b', address: '10.0.0.3', role: '', policy: 'restricted' }];
+      const hooks = hubConf({ policies: restricted })
+        .split('\n')
+        .filter((line) => line.startsWith('PostUp = ') && line.includes(UNDERPOST_EDGE.peerChain))
+        .map((line) => line.slice('PostUp = '.length));
+      // wg-quick runs each hook as `(eval "$hook")` under `set -e -o pipefail`.
+      const run = spawnSync(
+        'bash',
+        [
+          '-c',
+          'set -e -o pipefail; export PATH="$STUBS:$PATH"; for hook in "$@"; do (eval "$hook"); done',
+          'hooks',
+          ...hooks,
+        ],
+        {
+          env: { PATH: process.env.PATH, STUBS: stubs, LOG: log },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          encoding: 'utf8',
+        },
+      );
+      expect(run.status, run.stderr).to.equal(0);
+      for (const hook of ['INPUT', 'FORWARD'])
+        expect(fs.readFileSync(log, 'utf8')).to.include(`-I ${hook} -i wg0 -j ${UNDERPOST_EDGE.peerChain}`);
+    } finally {
+      fs.rmSync(stubs, { recursive: true, force: true });
+    }
+  });
+
   it('needs a restart only for the lines that wg-quick applies at start', () => {
     const restricted = [{ id: 'worker-b', address: '10.0.0.3', role: '', policy: 'restricted' }];
     const base = startOnlyConfFactory(hubConf());
@@ -281,7 +329,7 @@ describe('edge host provisioning', () => {
 
   describe('key pair', () => {
     it('generates the private half under a restrictive umask and never reads it back', () => {
-      harness.route({ match: 'sudo test -s', code: 1 });
+      harness.route({ match: 'test -s', code: 0 });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'generatedPublicKey=\n' });
       const result = UnderpostWireguard.API.ensureKeyPair('wg0');
       expect(result).to.include({ publicKey: 'generatedPublicKey=', generated: true });
@@ -291,7 +339,7 @@ describe('edge host provisioning', () => {
     });
 
     it('reuses an existing key pair', () => {
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'existingPublicKey=\n' });
       expect(UnderpostWireguard.API.ensureKeyPair('wg0')).to.include({
         publicKey: 'existingPublicKey=',
@@ -300,15 +348,23 @@ describe('edge host provisioning', () => {
       expect(harness.ran('wg genkey')).to.equal(false);
     });
 
+    it('generates no key pair when sudo refuses to read the present one', () => {
+      harness.route({ match: 'test -s', code: 1, stderr: 'sudo: a password is required\n' });
+      expect(() => UnderpostWireguard.API.ensureKeyPair('wg0')).to.throw(
+        'reads the WireGuard key pair of wg0: this needs root',
+      );
+      expect(harness.ran('wg genkey')).to.equal(false);
+    });
+
     it('generates nothing under a dry run', () => {
-      harness.route({ match: 'sudo test -s', code: 1 });
+      harness.route({ match: 'test -s', code: 0 });
       expect(UnderpostWireguard.API.ensureKeyPair('wg0', true)).to.include({ publicKey: '', generated: true });
       expect(harness.ran('wg genkey')).to.equal(false);
     });
 
     it('prints only the public key of a machine that has no node document', () => {
       edgeFixture({ hostname: 'new-machine' });
-      harness.route({ match: 'sudo test -s', code: 1 });
+      harness.route({ match: 'test -s', code: 0 });
       harness.route({ match: 'sudo cat /etc/wireguard/wg0.pub', code: 0, stdout: 'newMachinePublicKey=\n' });
       const print = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       expect(UnderpostWireguard.API.key()).to.equal('newMachinePublicKey=');
@@ -318,13 +374,13 @@ describe('edge host provisioning', () => {
     });
 
     it('refuses an empty public key', () => {
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: '' });
       expect(() => UnderpostWireguard.API.key({ interface: 'wg1' })).to.throw('/etc/wireguard/wg1.pub is empty');
     });
 
     it('prints nothing under a dry run that would create the pair', () => {
-      harness.route({ match: 'sudo test -s', code: 1 });
+      harness.route({ match: 'test -s', code: 0 });
       const print = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       expect(UnderpostWireguard.API.key({ dryRun: true })).to.equal('');
       expect(print.mock.calls.length).to.equal(0);
@@ -347,6 +403,55 @@ describe('edge host provisioning', () => {
       const { written } = edgeFixture({ files: { [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY) } });
       UnderpostWireguard.API.nodeConfig({ nodeRole: 'worker', hubHost: HUB_HOST, peerId: 'worker-b' });
       expect(JSON.parse(written.get(`${NODES_PATH}/hub-node.json`)).peerId).to.equal('worker-b');
+    });
+
+    it('assigns the provisioning capability on request, and keeps the fields it does not set', () => {
+      const document = {
+        role: 'worker',
+        hubHost: HUB_HOST,
+        peerId: 'worker-b',
+        capabilities: ['baremetal-provisioning'],
+        provisioning: {
+          workflow: 'rocky9-amd64-iso-ram',
+          workflowStatus: 'verified',
+          machine: { macAddresses: ['00:00:5e:00:53:01'], maasSystemId: 'abcd12' },
+          disk: { action: 'wipe-and-install' },
+          network: { managementAddress: '192.168.1.192' },
+        },
+      };
+      const files = {
+        [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY),
+        [`${NODES_PATH}/hub-node.json`]: JSON.stringify(document),
+      };
+      const kept = edgeFixture({ files });
+      UnderpostWireguard.API.nodeConfig({});
+      const saved = JSON.parse(kept.written.get(`${NODES_PATH}/hub-node.json`));
+      expect(saved.capabilities).to.deep.equal(['baremetal-provisioning']);
+      expect(saved.provisioning).to.deep.equal(document.provisioning);
+      expect(readNodeConfig('hub-node').provisioning).to.deep.equal(document.provisioning);
+      const cleared = edgeFixture({ files });
+      UnderpostWireguard.API.nodeConfig({ nodeCapabilities: 'none' });
+      expect(JSON.parse(cleared.written.get(`${NODES_PATH}/hub-node.json`))).to.not.have.property('capabilities');
+      edgeFixture({ files });
+      expect(() => UnderpostWireguard.API.nodeConfig({ nodeCapabilities: 'kubernetes-administration' })).to.throw(
+        '--node-capabilities takes baremetal-provisioning, private-release-build or none',
+      );
+      edgeFixture({ files: { [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY) } });
+      expect(() =>
+        UnderpostWireguard.API.nodeConfig({
+          nodeRole: 'hub',
+          hubHost: HUB_HOST,
+          nodeCapabilities: 'baremetal-provisioning',
+        }),
+      ).to.throw('a hub node cannot hold baremetal-provisioning');
+      edgeFixture({ files: { [EDGE_TOPOLOGY_PATH]: JSON.stringify(TOPOLOGY) } });
+      expect(() =>
+        UnderpostWireguard.API.nodeConfig({
+          nodeRole: 'workstation',
+          hubHost: HUB_HOST,
+          nodeCapabilities: 'private-release-build',
+        }),
+      ).to.throw('a workstation node cannot hold private-release-build');
     });
 
     it('writes nothing under a dry run', () => {
@@ -406,13 +511,13 @@ describe('edge host provisioning', () => {
 
   describe('setup', () => {
     const stubKeyPair = () => {
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'hubPublicKeyFixture=\n' });
     };
 
     it('installs the hub interface config, forwarding and firewall rules', () => {
       const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'hubRotatedKeyFixture=\n' });
       const next = UnderpostWireguard.API.setup({});
       expect(next.role).to.equal('hub');
@@ -426,7 +531,7 @@ describe('edge host provisioning', () => {
       const staged = [];
       edgeFixture({ files: SPOKE_IDENTITY_FILES, hostname: 'control-node', addresses: ['198.51.100.2'] });
       vi.spyOn(fs, 'writeFileSync').mockImplementation((filePath, value) => staged.push(`${value}`));
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'peerAPublicKeyFixture=\n' });
 
       UnderpostWireguard.API.setup({});
@@ -448,7 +553,7 @@ describe('edge host provisioning', () => {
         hostname: 'control-node',
         addresses: ['198.51.100.2'],
       });
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'peerAPublicKeyFixture=\n' });
       UnderpostWireguard.API.setup({});
       expect(written.has(EDGE_TOPOLOGY_PATH)).to.equal(false);
@@ -486,7 +591,7 @@ describe('edge host provisioning', () => {
 
     it('refuses to record a node with no public key', () => {
       edgeFixture({ files: HUB_IDENTITY_FILES });
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: '' });
       expect(() => UnderpostWireguard.API.setup({})).to.throw('has no WireGuard public key');
     });
@@ -531,7 +636,7 @@ describe('edge host provisioning', () => {
 
     it('changes no live peer on a spoke', () => {
       edgeFixture({ files: SPOKE_IDENTITY_FILES, hostname: 'control-node', addresses: ['198.51.100.2'] });
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'peerAPublicKeyFixture=\n' });
       harness.route({ match: 'is-active --quiet wg-quick@wg0', code: 0 });
       UnderpostWireguard.API.setup({});
@@ -584,13 +689,13 @@ describe('edge host provisioning', () => {
       expect(hub.peers.find((peer) => peer.id === 'worker-b').instances).to.deep.equal(['mmo-server']);
     });
 
-    it('refuses a registration missing an id, an address or a key', () => {
+    it('refuses a registration with no peer id, a live one with no key, and an address another peer holds', () => {
       edgeFixture({ files: HUB_IDENTITY_FILES });
       expect(() => UnderpostWireguard.API.peerAdd({})).to.throw('requires a peer id');
-      expect(() => UnderpostWireguard.API.peerAdd({ peerAdd: 'x' })).to.throw('requires --peer-ip');
-      expect(() => UnderpostWireguard.API.peerAdd({ peerAdd: 'x', peerIp: '10.0.0.9' })).to.throw(
-        'requires --public-key',
-      );
+      expect(() => UnderpostWireguard.API.peerAdd({ peerAdd: 'x' })).to.throw('requires --public-key');
+      expect(() =>
+        UnderpostWireguard.API.peerAdd({ buildConf: true, peerAdd: 'x', peerIp: '10.0.0.3', publicKey: 'k=' }),
+      ).to.throw('holds address 10.0.0.3');
     });
 
     it('refuses a live peer change from anywhere but the hub', () => {
@@ -661,6 +766,152 @@ describe('edge host provisioning', () => {
     });
   });
 
+  describe('the node document of a provisioned peer', () => {
+    const provisioned = (overrides = {}) => ({
+      buildConf: true,
+      hubHost: HUB_HOST,
+      peerAdd: 'homelab-node-c',
+      managementHost: '192.0.2.20',
+      nodeName: 'node-c',
+      nodeRole: 'worker',
+      provisioningWorkflow: 'rocky9-amd64-iso-ram',
+      provisioningMac: 'AA:BB:CC:00:00:01',
+      provisioningDiskAction: 'wipe-and-install',
+      ...overrides,
+    });
+
+    it('records the peer and the node document its commissioning plan reads, in commissioning', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      UnderpostWireguard.API.peerAdd(provisioned());
+      expect(harness.calls.length).to.equal(0);
+      const peer = JSON.parse(written.get(EDGE_TOPOLOGY_PATH))[HUB_HOST].peers.find(
+        ({ id }) => id === 'homelab-node-c',
+      );
+      expect(peer).to.include({ managementHost: '192.0.2.20', publicKey: '' });
+      expect(JSON.parse(written.get(`${NODES_PATH}/node-c.json`))).to.deep.equal({
+        role: 'worker',
+        lifecycle: 'commissioning',
+        hubHost: HUB_HOST,
+        peerId: 'homelab-node-c',
+        kubernetesNodeName: 'node-c',
+        provisioning: {
+          workflow: 'rocky9-amd64-iso-ram',
+          workflowStatus: 'verified',
+          machine: { macAddresses: ['aa:bb:cc:00:00:01'] },
+          disk: { action: 'wipe-and-install' },
+          network: {},
+        },
+      });
+    });
+
+    it('records no MAC and no address when none is given, and no Kubernetes node for a workstation', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      UnderpostWireguard.API.peerAdd(
+        provisioned({ managementHost: undefined, nodeRole: 'workstation', provisioningMac: undefined }),
+      );
+      const document = JSON.parse(written.get(`${NODES_PATH}/node-c.json`));
+      expect(document.provisioning).to.deep.include({ machine: { macAddresses: [] }, network: {} });
+      expect(document).to.not.have.property('kubernetesNodeName');
+    });
+
+    it('keeps the host keys, the MAAS identity, the disk and the address of an existing document', () => {
+      const { written } = edgeFixture({
+        files: {
+          ...HUB_IDENTITY_FILES,
+          [`${NODES_PATH}/node-c.json`]: nodeDocument({
+            role: 'worker',
+            hubHost: HUB_HOST,
+            peerId: 'homelab-node-c',
+            kubernetesNodeName: 'node-c-k8s',
+            sshPort: 2201,
+            provisioning: {
+              workflow: 'rocky9-amd64-iso-ram',
+              workflowStatus: 'incomplete',
+              machine: { macAddresses: ['aa:bb:cc:00:00:01'], maasSystemId: 'abcd12' },
+              disk: { byId: '/dev/disk/by-id/nvme-fixture' },
+              network: { managementAddress: '192.0.2.20' },
+            },
+          }),
+        },
+      });
+      UnderpostWireguard.API.peerAdd(provisioned({ provisioningMac: undefined }));
+      const document = JSON.parse(written.get(`${NODES_PATH}/node-c.json`));
+      expect(document).to.include({ kubernetesNodeName: 'node-c-k8s', sshPort: 2201 });
+      // A node in service stays in service.
+      expect(document).to.not.have.property('lifecycle');
+      expect(document.provisioning).to.deep.equal({
+        workflow: 'rocky9-amd64-iso-ram',
+        workflowStatus: 'verified',
+        machine: { macAddresses: ['aa:bb:cc:00:00:01'], maasSystemId: 'abcd12' },
+        disk: { byId: '/dev/disk/by-id/nvme-fixture', action: 'wipe-and-install' },
+        network: { managementAddress: '192.0.2.20' },
+      });
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned({ provisioningMac: 'aa:bb:cc:00:00:02' }))).to.throw(
+        'a MAC change is a new node',
+      );
+    });
+
+    it('refuses an incomplete provisioning, and writes nothing', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      const refusals = [
+        [{ buildConf: undefined, publicKey: 'k=' }, 'add --build-conf'],
+        [{ provisioningWorkflow: 'missing' }, "'missing' is no profile conf.baremetal.json enables"],
+        [{ nodeName: '' }, 'needs --node-name'],
+        [{ nodeRole: 'hub' }, 'needs --node-role control, worker, workstation'],
+        [{ provisioningMac: 'not-a-mac' }, '--provisioning-mac takes the MAC addresses'],
+        [{ provisioningDiskAction: 'wipe' }, 'provisioning.disk.action'],
+      ];
+      for (const [overrides, message] of refusals)
+        expect(() => UnderpostWireguard.API.peerAdd(provisioned(overrides))).to.throw(message);
+      expect(written.size).to.equal(0);
+    });
+
+    it('refuses a lifecycle that is not commissioning', () => {
+      edgeFixture({
+        files: {
+          ...HUB_IDENTITY_FILES,
+          [`${NODES_PATH}/node-c.json`]: nodeDocument({
+            role: 'worker',
+            lifecycle: 'paused',
+            hubHost: HUB_HOST,
+            peerId: 'homelab-node-c',
+          }),
+        },
+      });
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned())).to.throw(
+        "'paused' is no lifecycle of a worker: give commissioning or none",
+      );
+    });
+
+    it('refuses a document that is another peer', () => {
+      edgeFixture({
+        files: {
+          ...HUB_IDENTITY_FILES,
+          [`${NODES_PATH}/node-c.json`]: nodeDocument({ role: 'worker', hubHost: HUB_HOST, peerId: 'worker-b' }),
+        },
+      });
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned())).to.throw("node 'node-c' is peer 'worker-b'");
+    });
+
+    it('refuses a peer another document holds', () => {
+      edgeFixture({
+        files: {
+          ...HUB_IDENTITY_FILES,
+          [`${NODES_PATH}/other.json`]: nodeDocument({ role: 'worker', hubHost: HUB_HOST, peerId: 'homelab-node-c' }),
+        },
+      });
+      expect(() => UnderpostWireguard.API.peerAdd(provisioned())).to.throw(
+        "peer 'homelab-node-c' is already assigned to node 'other'",
+      );
+    });
+
+    it('writes nothing in a dry run', () => {
+      const { written } = edgeFixture({ files: HUB_IDENTITY_FILES });
+      UnderpostWireguard.API.peerAdd(provisioned({ dryRun: true }));
+      expect(written.size).to.equal(0);
+    });
+  });
+
   describe('route table', () => {
     const CONF_SERVER = {
       'app.fixture.test': { '/': { client: 'App', proxy: [80, 443] } },
@@ -691,7 +942,7 @@ describe('edge host provisioning', () => {
 
     it('skips a routed deploy whose configuration is not checked out', () => {
       routeFixture({ [ROUTES_PATH]: 'dd-core,dd-absent' });
-      expect(UnderpostWireguard.API.routeTable('dd').missing).to.deep.equal(['dd-absent']);
+      expect(UnderpostWireguard.API.routeTable().missing).to.deep.equal(['dd-absent']);
     });
 
     it('binds an instance host through the spoke that declares the instance', () => {
@@ -710,7 +961,7 @@ describe('edge host provisioning', () => {
     });
 
     it('refuses when no requested deploy has a readable configuration', () => {
-      routeFixture();
+      routeFixture({ [ROUTES_PATH]: 'dd-core,dd-absent' });
       expect(() => UnderpostWireguard.API.routeTable('dd-absent')).to.throw('No readable deploy configuration');
     });
   });
@@ -857,7 +1108,7 @@ describe('edge host provisioning', () => {
 
     it('drops the key pair and re-keys on a reinstall', () => {
       edgeFixture({ files: HUB_IDENTITY_FILES });
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       harness.route({ match: 'sudo cat', code: 0, stdout: 'reKeyedHubKey=\n' });
       UnderpostWireguard.API.reinstall({});
       expect(harness.ran('rm -f /etc/wireguard/wg0.key')).to.equal(true);
@@ -987,6 +1238,33 @@ describe('edge host provisioning', () => {
       expect(harness.ran('systemctl')).to.equal(false);
     });
 
+    // `systemctl restart` returns at once: only a unit that stays active for one restart interval passes.
+    const reconcile = (state) => {
+      let now = 0;
+      edgeFixture({ files: HUB_IDENTITY_FILES });
+      vi.spyOn(Date, 'now').mockImplementation(() => (now += 6000));
+      harness.route({ match: 'sudo test -x', code: 0 });
+      harness.route({ match: '--version', code: 0, stdout: `v${`${process.versions.node}`.split('.')[0]}.0.0\n` });
+      harness.route({ match: `is-active ${FORWARD_PROXY.serviceName}`, code: 0, stdout: `${state}\n` });
+      return withApiKey(() => UnderpostWireguard.API.forwardProxyServer({}));
+    };
+
+    it('fails the reconcile while the listener restarts in a loop', () => {
+      const previousExitCode = process.exitCode;
+      try {
+        expect(reconcile('activating')).to.include({ state: 'activating' });
+        expect(process.exitCode).to.equal(1);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    });
+
+    it('passes the reconcile once the listener stays active', () => {
+      const previousExitCode = process.exitCode;
+      expect(reconcile('active')).to.include({ state: 'active' });
+      expect(process.exitCode).to.equal(previousExitCode);
+    });
+
     it('withdraws a broken unit and fails when no Node binary can run the service', () => {
       edgeFixture({ files: { ...HUB_IDENTITY_FILES, [FORWARD_PROXY.unitPath]: 'stale unit\n' } });
       harness.route({ match: 'sudo test -x', code: 1 });
@@ -998,104 +1276,16 @@ describe('edge host provisioning', () => {
   });
 
   describe('fleet sync', () => {
-    it('composes the sync sequence against the resolved repositories and branch', () => {
-      const previous = process.env.GITHUB_USERNAME;
-      process.env.GITHUB_USERNAME = 'fixture-org';
-      try {
-        const commands = UnderpostWireguard.API.syncCommands({});
-        expect(commands.every(({ command }) => !command.includes('<engine'))).to.equal(true);
-        expect(commands.some(({ command }) => command.includes('fixture-org/engine-private'))).to.equal(true);
-        expect(commands.some(({ command }) => command.includes('master'))).to.equal(true);
-      } finally {
-        if (previous === undefined) delete process.env.GITHUB_USERNAME;
-        else process.env.GITHUB_USERNAME = previous;
-      }
-    });
-
-    it.skipIf(!shipsDeployEntryPoint)(
-      'installs the deploy manifest on what the switches landed, before the CLI is used',
-      () => {
-        // Regression: the node's CLI ran before the switches and refused the configuration the conf
-        // switch landed, so a rerun could never get past it. The switches are git alone, and the
-        // deploy manifest is installed once both have landed.
-        const previousUser = process.env.GITHUB_USERNAME;
-        const previousToken = process.env.GITHUB_TOKEN;
-        process.env.GITHUB_USERNAME = 'fixture-org';
-        process.env.GITHUB_TOKEN = 'fixture-token';
-        try {
-          const steps = UnderpostWireguard.API.syncCommands({
-            repoEngine: 'fixture-org/engine-cyberia-private',
-            nodeRole: 'control',
-          });
-          const commands = steps.map(({ command }) => command);
-          const packageStep = 'bash ./deploy/target.sh dd-cyberia package';
-
-          expect(steps[0].label).to.equal(
-            'switch ./engine-private to fixture-org/engine-cyberia-config-private master',
-          );
-          expect(commands.slice(0, 3).some((command) => command.startsWith('node bin'))).to.equal(false);
-          expect(commands).to.not.include('npm link --force');
-          const last = commands.lastIndexOf(packageStep);
-          expect(last).to.equal(commands.indexOf(packageStep));
-          expect(last).to.be.greaterThan(commands.findIndex((command) => command.includes('./engine-private')));
-          expect(last).to.be.lessThan(commands.findIndex((command) => command.includes('underpost-event')));
-          expect(steps[last].halt).to.equal(true);
-
-          // The monorepo belongs to no deploy, so its post-switch install falls back to the
-          // checkout's own manifest rather than being dropped.
-          const monorepo = UnderpostWireguard.API.syncCommands({
-            repoEngine: 'fixture-org/engine',
-            nodeRole: 'control',
-          }).map(({ command }) => command);
-          expect(monorepo.every((command) => !command.includes('target.sh') && !/<[a-z-]+>/.test(command))).to.equal(
-            true,
-          );
-          expect(monorepo).to.include('npm install');
-        } finally {
-          if (previousUser === undefined) delete process.env.GITHUB_USERNAME;
-          else process.env.GITHUB_USERNAME = previousUser;
-          if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
-          else process.env.GITHUB_TOKEN = previousToken;
+    it('reconciles each role through the CLI only, with no shell, no global link and no package install', () => {
+      for (const steps of [...Object.values(NODE_ROLE_STEPS), ...Object.values(NODE_CAPABILITY_STEPS)])
+        for (const { argv } of steps) {
+          expect(argv[0]).to.not.be.oneOf(['underpost', 'package']);
+          expect(argv.every((word) => !/[;&|$`]/.test(word))).to.equal(true);
         }
-      },
-    );
-
-    it('enters the CLI through Node, never through the link its own steps invalidate', () => {
-      // Regression: the global `underpost` is a symlink onto `bin/index.js` in the checkout the
-      // sync restores, so `run clean` rewrote that file's mode and every later step died on
-      // `Permission denied`.
-      const previous = process.env.GITHUB_USERNAME;
-      process.env.GITHUB_USERNAME = 'fixture-org';
-      try {
-        for (const nodeRole of ['control', 'worker', 'hub'])
-          expect(UnderpostWireguard.API.syncCommands({ nodeRole })).to.satisfy((steps) =>
-            steps.every(({ command }) => !/(^|[\s;&|])underpost\s/.test(command)),
-          );
-      } finally {
-        if (previous === undefined) delete process.env.GITHUB_USERNAME;
-        else process.env.GITHUB_USERNAME = previous;
-      }
-    });
-
-    it('never writes a blank token onto a node', () => {
-      const previous = process.env.GITHUB_TOKEN;
-      delete process.env.GITHUB_TOKEN;
-      try {
-        expect(UnderpostWireguard.API.syncCommands({})).to.satisfy((steps) =>
-          steps.every(({ command }) => !command.includes('GITHUB_TOKEN')),
-        );
-      } finally {
-        if (previous !== undefined) process.env.GITHUB_TOKEN = previous;
-      }
-    });
-
-    // A node is reached once, not once per step: each SSH session re-reads the
-    // credential store and re-enters the checkout.
-    it('composes the whole sequence into one remote command, halting only where it must', () => {
-      const script = UnderpostWireguard.API.syncScript({ nodeRole: 'control' });
-      expect(script.split(' && echo ').length).to.be.above(1);
-      expect(script).to.include('[sync]');
-      expect(script).to.include('|| true; }');
+      expect(NODE_ROLE_STEPS.control.map(({ argv }) => argv.join(' '))).to.deep.equal([
+        'cron --setup-start --apply',
+        'event --service',
+      ]);
     });
 
     it('joins both registries into one target list, hubs first', () => {
@@ -1111,6 +1301,17 @@ describe('edge host provisioning', () => {
       expect(UnderpostWireguard.API.syncTargets({ nodes: 'control-a' }).map(({ nodeName }) => nodeName)).to.deep.equal([
         'control-node',
       ]);
+    });
+
+    it('resolves each node as the root binding of the fleet-sync key, whatever other key this host links', () => {
+      vi.spyOn(UnderpostEvent.API, 'hubs').mockReturnValue([{ nodeName: 'hub-node', hubHost: HUB_HOST }]);
+      vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([{ nodeName: 'control-node', id: 'control-a' }]);
+      const hub = vi.spyOn(UnderpostEvent.API, 'hubTarget').mockReturnValue({ role: 'hub', host: HUB_HOST });
+      const spoke = vi.spyOn(UnderpostEvent.API, 'spokeTarget').mockReturnValue({ role: 'spoke', host: '10.0.0.2' });
+
+      UnderpostWireguard.API.syncTargets({});
+      expect(hub).toHaveBeenCalledWith(HUB_HOST, { user: 'root' });
+      expect(spoke).toHaveBeenCalledWith('control-a', { user: 'root' });
     });
 
     it('refuses a selector that matches no registered node', () => {
@@ -1131,7 +1332,7 @@ describe('edge host provisioning', () => {
         user: 'root',
         host: HUB_HOST,
         port: 22,
-        keyPath: './engine-private/deploy/id_rsa',
+        keyPath: './keys/hub-root',
       });
       vi.spyOn(UnderpostEvent.API, 'spokeTarget').mockReturnValue({
         role: 'spoke',
@@ -1139,19 +1340,19 @@ describe('edge host provisioning', () => {
         user: 'admin',
         host: '198.51.100.2',
         port: 2222,
-        keyPath: './engine-private/deploy/users/admin/id_rsa',
+        keyPath: './keys/control-admin',
       });
 
       expect(UnderpostWireguard.API.connectUri({ nodes: 'control-node' })).to.deep.equal([
         {
           nodeName: 'control-node',
           via: 'admin@198.51.100.2:2222',
-          uri: `ssh admin@198.51.100.2 -i ${path.resolve('engine-private/deploy/users/admin/id_rsa')} -p 2222`,
+          uri: `ssh admin@198.51.100.2 -i ${path.resolve('keys/control-admin')} -p 2222`,
         },
       ]);
       expect(UnderpostWireguard.API.connectUri({}).map(({ uri }) => uri)).to.deep.equal([
-        `ssh root@203.0.113.10 -i ${path.resolve('engine-private/deploy/id_rsa')} -p 22`,
-        `ssh admin@198.51.100.2 -i ${path.resolve('engine-private/deploy/users/admin/id_rsa')} -p 2222`,
+        `ssh root@203.0.113.10 -i ${path.resolve('keys/hub-root')} -p 22`,
+        `ssh admin@198.51.100.2 -i ${path.resolve('keys/control-admin')} -p 2222`,
       ]);
     });
 
@@ -1165,7 +1366,7 @@ describe('edge host provisioning', () => {
       ]);
     });
 
-    it('reports every node it synced, and does not stop at the first failure', async () => {
+    it('stops the fleet at the first node that fails and reports the rest as not run', async () => {
       edgeFixture({ files: HUB_IDENTITY_FILES });
       vi.spyOn(UnderpostEvent.API, 'hubs').mockReturnValue([{ nodeName: 'hub-node', hubHost: HUB_HOST }]);
       vi.spyOn(UnderpostEvent.API, 'spokes').mockReturnValue([{ nodeName: 'control-node', id: 'control-a' }]);
@@ -1186,14 +1387,20 @@ describe('edge host provisioning', () => {
         host: '198.51.100.2',
       });
       const run = vi
-        .spyOn(UnderpostEvent.API, 'runCommand')
-        .mockImplementation(async (_command, options) => ({ ok: options.host === HUB_HOST, error: 'refused' }));
+        .spyOn(UnderpostWireguard.API, 'syncNode')
+        .mockImplementation(async ({ target }) => ({ nodeName: target.nodeName, via: target.via, ok: false }));
 
-      const result = await UnderpostWireguard.API.sync({});
+      workstationPolicy.verified = { state: 'verified', policy: { revision: 7 }, digest: 'd'.repeat(64), problems: [] };
+      const result = await UnderpostWireguard.API.sync({ cmd: 'auth status' }).finally(() => {
+        workstationPolicy.verified = null;
+      });
 
-      expect(run.mock.calls.length).to.equal(2);
+      expect(run.mock.calls.length).to.equal(1);
       expect(result.ok).to.equal(false);
-      expect(result.nodes.map(({ ok }) => ok)).to.deep.equal([true, false]);
+      expect(result.nodes.map(({ ok, step }) => [ok, step])).to.deep.equal([
+        [false, undefined],
+        [false, 'not run'],
+      ]);
     });
 
     // Cluster nodes already run the collector as a DaemonSet pod; a second copy
@@ -1239,7 +1446,7 @@ describe('edge host provisioning', () => {
     const stagedFiles = () => {
       const staged = [];
       vi.spyOn(fs, 'writeFileSync').mockImplementation((filePath, value) => staged.push(`${value}`));
-      harness.route({ match: 'sudo test -s', code: 0 });
+      harness.route({ match: 'test -s', code: 0, stdout: 'present\n' });
       return staged;
     };
 
@@ -1444,6 +1651,20 @@ describe('edge host provisioning', () => {
       expect(install.mock.calls.length).to.equal(0);
     });
 
+    it('leaves stdout to the output of the node command', async () => {
+      vi.spyOn(UnderpostWireguard.API, 'sync').mockResolvedValue({
+        ok: true,
+        nodes: [{ ok: true, nodeName: 'control', via: 'root@203.0.113.10:22' }],
+      });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await UnderpostWireguard.API.callback({ cmd: 'image --ls --field id' });
+
+      expect(log.mock.calls).to.deep.equal([]);
+      expect(error.mock.calls.flat().join()).to.include('control');
+    });
+
     it('runs a single fleet dispatch when --cmd replaces the sync sequence', async () => {
       const sync = vi.spyOn(UnderpostWireguard.API, 'sync').mockResolvedValue({ ok: true, nodes: [] });
 
@@ -1453,8 +1674,10 @@ describe('edge host provisioning', () => {
       expect(sync.mock.calls[0][0]).to.include({ cmd: 'uptime, hostname' });
     });
 
-    it('exposes the same API through the CLI namespace', () => {
-      expect(Underpost.wireguard).to.equal(UnderpostWireguard.API);
+    it('exposes the same API through the CLI namespace, its use case behind the authorization boundary', () => {
+      for (const member of ['sync', 'syncTargets', 'status', 'nodeExporter'])
+        expect(Underpost.wireguard[member], member).to.equal(UnderpostWireguard.API[member]);
+      expect(Object.keys(Underpost.wireguard)).to.deep.equal(Object.keys(UnderpostWireguard.API));
     });
   });
 });

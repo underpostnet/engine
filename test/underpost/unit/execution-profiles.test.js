@@ -69,7 +69,7 @@ describe('command capability classification', () => {
   });
 
   it('lets nested engine invocations through so a profile can reach its own stages', () => {
-    expect(classifyCommand('node bin deploy --build-manifest dd development')).to.equal('fs');
+    expect(classifyCommand('node bin deploy --build-manifest --all development')).to.equal('fs');
     expect(classifyCommand('cd /x && underpost pull . underpostnet/cyberia-deployment')).to.equal('fs');
   });
 
@@ -266,9 +266,9 @@ describe('cluster target decisions', () => {
 
 describe('legacy bypass flag aliases', () => {
   it('prefers an explicit --profile over every alias', () => {
-    expect(profileFromOptionsFactory({ profile: 'OFFLINE_DRY_RUN', disableUpdateUnderpostConfig: true })).to.equal(
-      'OFFLINE_DRY_RUN',
-    );
+    expect(
+      profileFromOptionsFactory({ executionProfile: 'OFFLINE_DRY_RUN', disableUpdateUnderpostConfig: true }),
+    ).to.equal('OFFLINE_DRY_RUN');
   });
 
   it('aliases the legacy flag only in the mode where it means the same thing', () => {

@@ -1,8 +1,8 @@
 /**
  * The Release Job: the Kubernetes execution boundary of a release that runs in the cluster. A
- * serving workload runs no release. A Release Job runs one command once, never retries on its own,
- * reads the release store read only, receives one explicit Secret, and runs as a service account with
- * no role and no mounted token.
+ * serving workload runs no release. A Release Job runs one product command once, as an argument vector that no shell
+ * parses, never retries on its own, reads the release store read only, receives one explicit Secret, and runs as the
+ * workload identity of its deployment: a ServiceAccount with no role and no API token.
  *
  * @module packages/underpost-cli/src/server/release/release-job.js
  * @namespace ReleaseJob
@@ -10,9 +10,23 @@
 import { shellExec } from '../runtime/process.js';
 import { RELEASE_STORE_ROOT } from '@underpostnet/runtime/release';
 import { podSchedulingYaml } from '../runtime/pod-scheduling.js';
+import { workloadMountsYaml, workloadVolumesYaml } from '../auth/workload-pod.js';
 
-/** The service account of a Release Job: it holds no role and mounts no token. */
-export const RELEASE_SERVICE_ACCOUNT = 'underpost-release';
+/** The engine root inside a Release Job pod: the workdir of the engine images. */
+const POD_ENGINE_ROOT = '/home/dd/engine';
+
+/** Outside production the Job runs the engine this host deploys: the release store stages it over the image. */
+const ENGINE_OVERLAY =
+  `cp -r --no-preserve=mode "$UNDERPOST_RELEASE_STORE/.engine/." ${POD_ENGINE_ROOT}/ && ` +
+  `cd ${POD_ENGINE_ROOT} && npm install --no-audit --no-fund`;
+
+/**
+ * The ServiceAccount of the Release Jobs of one deployment: its registered workload identity.
+ * @param {string} deployId
+ * @returns {string}
+ * @memberof ReleaseJob
+ */
+export const releaseServiceAccountOf = (deployId) => `${deployId}-release`;
 
 /** Finished Jobs stay this long for their logs, then Kubernetes removes them. */
 const JOB_TTL_SECONDS = 24 * 60 * 60;
@@ -44,7 +58,8 @@ export function releaseJobName({ deployId, releaseId, now = Date.now() }) {
  * @param {string} params.name
  * @param {string} [params.namespace='default']
  * @param {string} params.image
- * @param {string} params.command - One shell command line, run by `sh -c`.
+ * @param {string[]} params.argv - The arguments of `node`: the product CLI, then its command line.
+ * @param {boolean} [params.stage] - Runs the engine the release store stages, not that of the image.
  * @param {string} params.secretName - The one Secret the Job reads its credentials from.
  * @param {Object<string,string>} [params.variables] - Plain, non-secret environment values.
  * @param {string} params.deployId
@@ -60,7 +75,8 @@ export function releaseJobManifestFactory({
   name,
   namespace = 'default',
   image,
-  command,
+  argv = [],
+  stage = false,
   secretName,
   variables = {},
   deployId,
@@ -70,8 +86,10 @@ export function releaseJobManifestFactory({
   timeoutSeconds = 3600,
   imagePullPolicy = 'IfNotPresent',
 }) {
-  for (const [key, value] of Object.entries({ image, command, secretName }))
+  for (const [key, value] of Object.entries({ image, argv: argv.length, secretName }))
     if (!value) throw new Error(`A Release Job needs ${key}`);
+  // The shell runs fixed text; the command line reaches `node` as its positional parameters.
+  const script = `${stage ? `${ENGINE_OVERLAY} && ` : ''}rm -f .env && exec node "$@"`;
   const labels = (indent) =>
     [`app: underpost-release`, `deploy-id: ${deployId}`, `release-id: ${releaseId}`]
       .map((line) => `${' '.repeat(indent)}${line}`)
@@ -97,7 +115,7 @@ spec:
 ${labels(8)}
     spec:
       restartPolicy: Never
-      serviceAccountName: ${RELEASE_SERVICE_ACCOUNT}
+      serviceAccountName: ${releaseServiceAccountOf(deployId)}
       automountServiceAccountToken: false
 ${podSchedulingYaml(scheduling, 6)}      containers:
         - name: release
@@ -108,16 +126,17 @@ ${podSchedulingYaml(scheduling, 6)}      containers:
                 name: ${secretName}
           env:
 ${env}
-          command: ${JSON.stringify(['/bin/sh', '-c', command])}
+          command: ${JSON.stringify(['/bin/sh', '-c', script, 'release-job', ...argv])}
           volumeMounts:
             - name: release-store
               mountPath: ${JSON.stringify(storePath)}
               readOnly: true
-      volumes:
+${workloadMountsYaml(12, POD_ENGINE_ROOT)}      volumes:
         - name: release-store
           hostPath:
             path: ${JSON.stringify(storePath)}
-            type: Directory`;
+            type: Directory
+${workloadVolumesYaml(8).trimEnd()}`;
 }
 
 const kubectl = (args) =>
@@ -144,14 +163,16 @@ export function releaseJobState(name, namespace) {
  * @param {Object} params
  * @param {string} params.manifest
  * @param {string} params.name
+ * @param {string} params.deployId - The deployment whose ServiceAccount the Job runs as.
  * @param {string} [params.namespace='default']
  * @param {number} [params.timeoutSeconds=3600]
  * @returns {Promise<boolean>} Whether the Job succeeded.
  * @memberof ReleaseJob
  */
-export async function runReleaseJob({ manifest, name, namespace = 'default', timeoutSeconds = 3600 }) {
+export async function runReleaseJob({ manifest, name, deployId, namespace = 'default', timeoutSeconds = 3600 }) {
   shellExec(
-    `kubectl create serviceaccount ${RELEASE_SERVICE_ACCOUNT} -n ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
+    `kubectl create serviceaccount ${releaseServiceAccountOf(deployId)} -n ${namespace} --dry-run=client -o yaml | ` +
+      'kubectl apply -f -',
   );
   shellExec(`kubectl apply -f - <<'EOF'\n${manifest}\nEOF`);
   const deadline = Date.now() + timeoutSeconds * 1000;

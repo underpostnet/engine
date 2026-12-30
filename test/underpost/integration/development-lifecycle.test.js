@@ -777,14 +777,6 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
       expect(github.writes()).to.deep.equal([]);
     });
 
-    it('dispatches the CD workflow of the engine monorepo with --engine-workflow', async () => {
-      const result = await sshDeploy({ deployId: 'dd-core', sync: true, engineWorkflow: true });
-      expect(result).to.deep.include({ repository: REPOSITORY, ref: 'master' });
-      expect(dispatches().map(({ url }) => url)).to.deep.equal([
-        `/repos/${REPOSITORY}/actions/workflows/engine-core.cd.yml/dispatches`,
-      ]);
-    });
-
     it('prints a dry run of the dispatch and sends nothing', async () => {
       const result = await sshDeploy({ deployId: 'dd-core', init: true, dryRun: true });
       expect(result).to.deep.include({ dryRun: true, repository: CD_REPOSITORY, ref: 'main' });
@@ -804,7 +796,6 @@ describe.skipIf(!unslicedTree)('the pull request mode of the development lifecyc
         [{}, '', 'ssh-deploy takes --deploy-id <id>'],
         [{}, 'sync-engine-core', 'ssh-deploy takes no positional path ("sync-engine-core")'],
         [{ deployId: 'dd-core', cd: true }, '', 'ssh-deploy dispatches the CD only: it takes no --cd'],
-        [{ deployId: 'dd-core', test: true }, '', '--engine-workflow'],
         [{ deployId: 'dd-core', sync: true, init: true }, '', '--sync and --init'],
         [{ deployId: 'engine-core', sync: true }, '', 'Unknown deployment "engine-core"'],
         [{ deployId: 'dd-core' }, '', 'ssh-deploy of a deploy reconciles one verified deployment'],

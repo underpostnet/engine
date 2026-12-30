@@ -3,9 +3,11 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  RELEASE_SOURCES_VARIABLE,
   SOURCE_LOCK_FILE,
   SOURCE_LOCK_VERSION,
   lockedSource,
+  productCheckoutPath,
   readSourceLock,
   readSourceLockFile,
   verifyLockedSource,
@@ -75,5 +77,24 @@ describe('the source lock', () => {
       `content is not the locked one: revision ${revision('d')} (lock: ${revision('a')}), ` +
         `artifact digest undefined (lock: sha256:${'c'.repeat(64)})`,
     );
+  });
+});
+
+describe('the product checkout of a private release', () => {
+  it('is the nested checkout, unless the host deploys a release that names its checkouts', () => {
+    const previous = process.env[RELEASE_SOURCES_VARIABLE];
+    try {
+      delete process.env[RELEASE_SOURCES_VARIABLE];
+      expect(productCheckoutPath('cyberia-server')).toBe('./cyberia-server');
+      expect(productCheckoutPath('cyberia-content', '/home/dd/engine/')).toBe('/home/dd/engine/cyberia-content');
+      process.env[RELEASE_SOURCES_VARIABLE] = '/state/releases/rel-1/checkouts';
+      expect(productCheckoutPath('cyberia-server')).toBe('/state/releases/rel-1/checkouts/cyberia-server');
+      expect(productCheckoutPath('cyberia-content', '/home/dd/engine')).toBe(
+        '/state/releases/rel-1/checkouts/cyberia-content',
+      );
+    } finally {
+      if (previous === undefined) delete process.env[RELEASE_SOURCES_VARIABLE];
+      else process.env[RELEASE_SOURCES_VARIABLE] = previous;
+    }
   });
 });

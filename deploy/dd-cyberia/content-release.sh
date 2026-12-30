@@ -21,8 +21,31 @@ main() {
     local image
     image="$(live_image)"
     deploy_step "Project data-release credentials" apply_release_secret
-    # The output of the release command is the answer: it streams, never redrawn or folded.
-    RUN_QUIET_DEBUG=1 deploy_step "cyberia content release $*" content_release_job "content-release-$1" "$image" "$@"
+    local verb="$1"
+    shift
+    # Each verb is a literal word, so the deployment inventory resolves every command this script runs.
+    case "$verb" in
+        status) release_verb status content_release_job content-release-status "$image" status "$@" ;;
+        validate) release_verb validate content_release_job content-release-validate "$image" validate "$@" ;;
+        live-changes) release_verb live-changes content_release_job content-release-live-changes "$image" live-changes "$@" ;;
+        promote) release_verb promote content_release_job content-release-promote "$image" promote "$@" ;;
+        rollback) release_verb rollback content_release_job content-release-rollback "$image" rollback "$@" ;;
+        retire) release_verb retire content_release_job content-release-retire "$image" retire "$@" ;;
+        prune) release_verb prune content_release_job content-release-prune "$image" prune "$@" ;;
+        *)
+            echo "unknown content release command: $verb" >&2
+            exit 2
+            ;;
+    esac
+}
+
+# The output of the release command is the answer: it streams, never redrawn or folded.
+#
+# Usage: release_verb <verb> <command...>
+release_verb() {
+    local verb="$1"
+    shift
+    RUN_QUIET_DEBUG=1 deploy_step "cyberia content release $verb" "$@"
 }
 
 main "$@"

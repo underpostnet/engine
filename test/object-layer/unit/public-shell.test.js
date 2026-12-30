@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataBaseProviderService } from '../../../src/db/database-provider.js';
-import {
-  buildObjectLayerMetadata,
-  objectLayerShellRendererFactory,
-} from '../../../src/runtime/express/network/object-layer-metadata.js';
+import { buildObjectLayerMetadata, shellRendererFactory } from '../../../src/api/object-layer/object-layer.shell.js';
 import { shellContext } from '../../../src/runtime/express/network/shell-metadata.js';
 
 const CID = 'bafkreiffm7bhq4erjqglbx7fh5todzdt4adjdq7fjbhhz7lojzgyrf54q4';
@@ -91,7 +88,7 @@ describe('object layer shell renderer', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const render = objectLayerShellRendererFactory({
+  const render = shellRendererFactory({
     host: 'services.cyberiaonline.com',
     path: '/',
     metadata: site,

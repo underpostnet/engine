@@ -1,5 +1,5 @@
 import fs from 'fs-extra';
-import { resolveConfSecrets } from '@underpostnet/runtime/config';
+import { missingConfSecrets, resolveConfSecrets } from '@underpostnet/runtime/config';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { loadWorkspaceModule } from '../runtime/workspace-contract.js';
 
@@ -185,6 +185,30 @@ const assertNotificationRoutes = (routes = []) => {
 };
 
 /**
+ * @method assertNotificationSecrets
+ * @description Refuses routes whose provider needs a secret this process does not hold. It names the variables, never
+ * a value. Run it as the account that delivers.
+ * @param {Array<object>} routes - Resolved routes.
+ * @returns {Array<object>} The same routes, when this process holds every secret they need.
+ * @throws {Error} Naming each provider and the variables it lacks.
+ * @memberof UnderpostEventNotification
+ */
+const assertNotificationSecrets = (routes = []) => {
+  const missing = new Map();
+  for (const route of routes.filter((entry) => entry.payload)) {
+    const keys = missingConfSecrets(route.payload);
+    if (keys.length > 0) missing.set(route.providerId, keys);
+  }
+  if (missing.size > 0)
+    throw new Error(
+      `[event] notification secrets are not readable here:\n${[...missing]
+        .map(([providerId, keys]) => `- ${providerId}: ${keys.join(', ')}`)
+        .join('\n')}`,
+    );
+  return routes;
+};
+
+/**
  * @method deliverEventNotification
  * @description Sends one rendered notification over every route the event declares.
  *
@@ -241,7 +265,8 @@ const deliverEventNotification = async ({ eventId, subject, text }) => {
  * place is what stops a probe period and its alert window from drifting apart.
  * @param {string} eventId - Registered event id.
  * @param {object} [conf] - Parsed contract; read from disk when omitted.
- * @returns {{probeInterval: string, alertFor: string, threshold: string}} Declared schedule; empty when undeclared.
+ * @returns {{probeInterval: string, alertFor: string, threshold: string, repeatInterval: string}} Declared schedule;
+ *   empty when undeclared. Without a `repeatInterval`, the Alertmanager default applies.
  * @memberof UnderpostEventNotification
  */
 const eventSchedule = (eventId, conf = readEventConf()) => {
@@ -252,6 +277,7 @@ const eventSchedule = (eventId, conf = readEventConf()) => {
     // A number the rule compares against: it belongs beside the cadence, not in
     // an expression, because tuning it is a deployment decision.
     threshold: `${event.threshold ?? ''}`.trim(),
+    repeatInterval: `${event.repeatInterval || ''}`.trim(),
   };
 };
 
@@ -284,6 +310,7 @@ export {
   eventSchedule,
   NOTIFICATION_PROVIDER_TYPES,
   assertNotificationRoutes,
+  assertNotificationSecrets,
   deliverEventNotification,
   eventNotificationDeclared,
   eventNotificationRoutes,

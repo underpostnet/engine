@@ -1,39 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Script to install a recommended base package set on Rocky Linux.
-# Usage examples:
-#   sudo ./scripts/rocky-setup.sh                # install base packages
-#   sudo ./scripts/rocky-setup.sh --install-dev  # install base packages + Development Tools
-#   INSTALL_DEV=1 sudo ./scripts/rocky-setup.sh  # same as --install-dev
+# Installs the base packages of a Rocky Linux host. The package list comes from the one Rocky package manifest,
+# packages/underpost-cli/src/server/provisioning/rocky-baseline.js: `node bin cluster --init-host` gives it.
+#   sudo ./scripts/rocky-setup.sh [--install-dev] -- <package>...
 
-PACKAGES=(
-  dnf-plugins-core
-  epel-release
-  vim
-  nano
-  bash-completion
-  curl
-  wget
-  unzip
-  zip
-  tar
-  gzip
-  bzip2
-  rsync
-  git
-  python3
-  python3-pip
-  openssh-server
-  openssh-clients
-  firewalld
-  chrony
-  NetworkManager
-  which
-  net-tools
-  bind-utils
-  tcpdump
-)
+PACKAGES=()
 
 # Defaults
 INSTALL_DEV=0
@@ -51,22 +23,32 @@ while [[ $# -gt 0 ]]; do
       ;;
     --help|-h)
       cat <<EOF
-Usage: sudo ./scripts/rocky-setup.sh [options]
+Usage: sudo ./scripts/rocky-setup.sh [options] -- <package>...
 
 Options:
   --install-dev, --yes-dev    Install Development Tools group (gcc, make, etc.)
   --no-install-dev            Explicitly skip Development Tools
   --help, -h                  Show this help and exit
 
-You can also set the environment variable INSTALL_DEV=1 to enable development tools.
+The packages come from the Rocky package manifest (rocky-baseline.js). INSTALL_DEV=1 enables development tools.
 EOF
       exit 0
+      ;;
+    --)
+      shift
+      PACKAGES=("$@")
+      break
       ;;
     *)
       echo "Unknown argument: $1" >&2
       exit 1
       ;;
   esac
+done
+
+[ "${#PACKAGES[@]}" -gt 0 ] || { echo "No packages: give the list of the Rocky package manifest after --" >&2; exit 1; }
+for package in "${PACKAGES[@]}"; do
+  [[ "$package" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "Invalid package name: $package" >&2; exit 1; }
 done
 
 # Environment variable overrides (if set)
@@ -76,12 +58,6 @@ fi
 
 # Refresh cache and install basic packages
 echo "[+] Refreshing DNF cache..."
-dnf makecache --refresh -y
-
-echo "[+] Installing dnf-plugins-core and epel-release (if not present)..."
-dnf install dnf-plugins-core epel-release -y
-
-echo "[+] Refreshing DNF cache after enabling repositories..."
 dnf makecache --refresh -y
 
 echo "[+] Installing base packages: ${#PACKAGES[@]} packages"

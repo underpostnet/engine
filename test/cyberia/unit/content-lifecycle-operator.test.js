@@ -13,8 +13,9 @@ const libraries = {
 deploy_start() { echo "start: $1"; }
 deploy_step() { echo "step: $1"; shift; "$@"; }
 `,
-  // A real sudo that slips through cannot reach a checkout.
-  'host.sh': 'ENGINE_ROOT=/nonexistent-engine\n',
+  // A real sudo that slips through cannot reach a checkout. `as_root` comes from the real library; a non-root
+  // `id` makes it call the fake sudo for root too.
+  'host.sh': `ENGINE_ROOT=/nonexistent-engine\nid() { echo 1000; }\nsource ${new URL('../../../deploy/lib/config.sh', import.meta.url).pathname}\n`,
 };
 
 // Records each command line and answers with the first response whose pattern it contains.

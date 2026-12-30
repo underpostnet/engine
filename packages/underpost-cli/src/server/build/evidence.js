@@ -37,13 +37,29 @@ const nodeModulesState = (root) => {
     : `reused: ${extra} top-level packages not in the lockfile, ${missing} missing`;
 };
 
-const npmVersion = () => {
+/**
+ * The Node and npm versions of this process.
+ * @param {{env?: object}} [params] - The environment that resolves `npm`.
+ * @returns {{node: string, npm: string}} `npm` is empty when it does not run.
+ * @memberof Evidence
+ */
+const toolchainOf = ({ env } = {}) => {
+  let npm = '';
   try {
-    return `${runCommandSync('npm', ['--version'], { disableLog: true, silentOnError: true }).stdout}`.trim();
+    npm = `${runCommandSync('npm', ['--version'], { env, disableLog: true, silentOnError: true }).stdout}`.trim();
   } catch {
-    return '';
+    npm = '';
   }
+  return { node: process.version, npm };
 };
+
+/**
+ * The toolchain a dependency tree depends on: {@link toolchainOf} and the platform.
+ * @param {{env?: object}} [params]
+ * @returns {{node: string, npm: string, platform: string}}
+ * @memberof Evidence
+ */
+const installToolchainOf = (params) => ({ ...toolchainOf(params), platform: `${process.platform}-${process.arch}` });
 
 /**
  * The provenance stamp of a report made in a checkout.
@@ -60,8 +76,7 @@ const evidenceStampFactory = ({ root = '.' } = {}) => {
     repository: githubSlug(remoteUrl(root)) || '',
     commit,
     dirtyPaths: commit ? workingTreeChanges(root).length : 0,
-    node: process.version,
-    npm: npmVersion(),
+    ...toolchainOf(),
     os: `${os.type()} ${os.release()}`,
     arch: process.arch,
     command: ['underpost', ...process.argv.slice(2)].join(' '),
@@ -70,4 +85,4 @@ const evidenceStampFactory = ({ root = '.' } = {}) => {
   };
 };
 
-export { evidenceStampFactory };
+export { evidenceStampFactory, installToolchainOf, toolchainOf };

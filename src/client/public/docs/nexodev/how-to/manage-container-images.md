@@ -37,8 +37,8 @@ node bin image --ls --kind
 # List images in K3s cluster
 node bin image --ls --k3s
 
-# List images with detailed specifications
-node bin image --ls --kind --spec
+# List the images the pod specifications name
+node bin image --ls --spec
 ```
 
 ### Pull and Load Docker Hub Image
@@ -225,33 +225,92 @@ node bin image --pull-dockerhub myorg/myimage:v1.0 --k3s
 
 ### List Images
 
-List all images in the cluster:
+`--ls` prints one line for each image tag a node runtime holds: `NODE`, `IMAGE`, `TAG`, `ID`, `SIZE`, `STATE` and the
+`PODS` that use it. The cluster flag selects the runtime, and the output is the same for each one:
 
 ```bash
-# Kind cluster
 node bin image --ls --kind
-
-# Kubeadm cluster
 node bin image --ls --kubeadm
-
-# K3s cluster
 node bin image --ls --k3s
 ```
 
-### List with Specifications
+| State      | Meaning                                      |
+| ---------- | -------------------------------------------- |
+| `active`   | A container uses the image, running or not   |
+| `pinned`   | The runtime itself needs it, such as `pause` |
+| `inactive` | Nothing on the node uses it                  |
 
-Show detailed image information:
+`--active` selects the images in use, pinned ones included. `--inactive` selects the other ones. Without them, the
+list holds every image.
+
+### Read the List from a Script
+
+The default output is plain text, and no column is ever empty. Log lines go to stderr. `--field` prints only the named
+fields: raw values, separated by tabs, each distinct line once and with no head. `size` is then in bytes, and `digest`
+is available too.
 
 ```bash
-node bin image --ls --kind --spec
+# The ids of the images nothing uses
+node bin image --ls --kubeadm --inactive --field id
+
+# The largest images first
+node bin image --ls --kubeadm --field size,image,tag | sort -rn | head
+
+# One command for each image
+node bin image --ls --kubeadm --inactive --field node,id | while read -r node id; do echo "$node $id"; done
+```
+
+`--json` prints one JSON document, and `--table` a bordered table for a person.
+
+### Remove Unused Images
+
+`--prune` removes the images nothing uses, one at a time, and prints a `RESULT` for each: `removed`, `kept` or
+`failed`, with the `REASON`. `--dry-run` changes nothing and prints `removable`. A failed removal does not stop the
+other ones, and the command then exits 1.
+
+```bash
+node bin image --prune --kubeadm --dry-run
+node bin image --prune --kubeadm
+```
+
+It always keeps:
+
+- an image a container uses, also one that starts during the prune, and a pinned image;
+- the default image of the workloads and the CronJobs: a CronJob has no container between two runs;
+- each `localhost/` image, because no registry gives it back.
+
+`--include-local` removes the unused `localhost/` images too, except the ones a private release can still need. Those
+carry a release id as tag, and for each repository the prune keeps:
+
+| `REASON`           | Kept images                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `incoming release` | Each release after the newest one in use; the newest release when the node uses none |
+| `rollback release` | The release before it                                                                |
+
+So a prune between the transfer and the cutover, or before a rollback, removes none of the images that step needs. To
+remove one of them, name it: `image --rm <id>`.
+
+A workload with no pod, such as one scaled to zero, does not protect its image: the node pulls it again at the next
+start.
+
+### List the Images of the Pod Specifications
+
+`--spec` reads the cluster and not the nodes: one line for each image a pod names, init containers included.
+
+```bash
+node bin image --ls --spec --field image
 ```
 
 ### Act on Specific Nodes
 
-`--nodes` names the Kubernetes nodes that `--ls`, `--rm`, `--pull-dockerhub`, `--digest`, `--release` and
+`--nodes` names the Kubernetes nodes that `--ls`, `--prune`, `--rm`, `--pull-dockerhub`, `--digest`, `--release` and
 `--import-tar` act on. Each node is reached through its node identity in `engine-private/deploy/nodes`:
 its WireGuard peer over SSH, or this host when the peer is this machine. Without `--nodes`, the command
 acts on this host, or on `kind-worker` with `--kind`.
+
+A service key, such as the fleet-sync key of the root workstation, opens no shell. `--ls`, `--prune` and `--rm` then
+run as signed requests, and the node must hold the same CLI version. The other operations need a shell: they refuse
+such a node and name the way that works.
 
 ```bash
 # The images of a worker, as its own runtime reports them
@@ -259,6 +318,9 @@ node bin image --ls --kubeadm --nodes hp-envy-iso-ram-rocky9
 
 # Several nodes at once; each row carries its NODE
 node bin image --ls --kubeadm --nodes localhost.localdomain,hp-envy-iso-ram-rocky9
+
+# What a prune of one worker removes
+node bin image --prune --dry-run --kubeadm --nodes hp-envy-iso-ram-rocky9
 
 # Remove an image from one worker
 node bin image --rm my-app:1.0 --kubeadm --nodes hp-envy-iso-ram-rocky9
@@ -277,7 +339,7 @@ A node that no record names as its `kubernetesNodeName` is refused with the comm
 ### List in Custom Namespace
 
 ```bash
-node bin image --ls --kind --namespace production
+node bin image --ls --spec --namespace production
 ```
 
 ### Remove Image

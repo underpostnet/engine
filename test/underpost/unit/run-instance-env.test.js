@@ -14,6 +14,9 @@ import {
 } from '../../../packages/underpost-cli/src/server/release/deployment-descriptor.js';
 import { shellHarness } from '../../support/shell-harness.js';
 import { deploymentStore } from '../support/deployment-store.js';
+import { authorizeTestProcess } from '../support/authorized-process.js';
+
+authorizeTestProcess();
 
 const DEPLOY_ID = 'dd-fixture';
 const ROLLOUT = 'first instance Deployment reached';

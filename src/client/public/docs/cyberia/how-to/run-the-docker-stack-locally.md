@@ -111,7 +111,7 @@ more.
 The order of `engine-private/deploy/dd.routes` sets the base port of each deploy. After you change
 that order:
 
-1. Run `node bin/cyberia release build`. It syncs `PORT` in the `.env.<env>` of every deploy first.
+1. Run `node bin/cyberia release build --dev`. It syncs `PORT` in the `.env.<env>` of every deploy first.
    Then it writes the instance envs, the stack, its copy in `src/runtime/engine-cyberia/`, and the
    `.env.<env>` of the deployment, which is `compose.env` with the `PORT` of that environment.
 2. Run `node bin/cyberia run-workflow dev-env`. The engine image keeps the `PORT` of the deployment
@@ -142,4 +142,4 @@ The same module checks the release content and applies it:
 - A content release and `content workspace import` import the release sagas, then these
   instances, and no other saga or instance of the artifact.
 
-To change the worlds, change `release-content.js`, then run `cyberia release build`.
+To change the worlds, change `release-content.js`, then run `cyberia release build --dev`.

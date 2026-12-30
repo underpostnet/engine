@@ -15,13 +15,13 @@
  * @namespace UnderpostContract
  */
 
-import fs from 'node:fs';
 import nodePath from 'node:path';
 import { redactSensitiveText, routeLogsToStderr } from '@underpostnet/runtime/logging';
 import { exitWithParent } from '@underpostnet/runtime/process';
 import { NAMESPACE_RESOURCES } from './namespace.js';
 import { readEdgeContext, readEdgeHealth, readNodeConfigs, readNodeIdentity } from './wireguard.js';
 import Underpost from '../index.js';
+import { readSchema, schemaProblems } from '../server/runtime/json-schema.js';
 
 /** The format of every document the contract prints. */
 const CONTRACT_SCHEMA_VERSION = 1;
@@ -35,67 +35,8 @@ const CLI_CONTRACT = Object.freeze({ name: 'underpost-cli', major: 1 });
 
 const SCHEMA_ROOT = nodePath.join(import.meta.dirname, 'contract');
 
-/** A schema file of the contract, with each `$ref` of the form `<file>#/<key>` replaced by what it names. */
-const schemaFile = (file) => {
-  const resolve = (node) => {
-    if (Array.isArray(node)) return node.map(resolve);
-    if (!node || typeof node !== 'object') return node;
-    if (typeof node.$ref === 'string') {
-      const [target, pointer = ''] = node.$ref.split('#/');
-      return pointer.split('/').reduce((value, key) => (key ? value[key] : value), schemaFile(target));
-    }
-    return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, resolve(value)]));
-  };
-  return resolve(JSON.parse(fs.readFileSync(nodePath.join(SCHEMA_ROOT, file), 'utf8')));
-};
-
-/**
- * The problems of a value against a JSON Schema: the keywords the contract schemas use (`type`, `const`, `enum`,
- * `required`, `properties`, `additionalProperties`, `propertyNames`, `items`, `minItems`, `maxItems`, `minLength`,
- * `maxLength`, `minimum`, `pattern`).
- * @param {object} schema
- * @param {*} value
- * @param {string} [path]
- * @returns {string[]}
- * @memberof UnderpostContract
- */
-const schemaProblems = (schema, value, path = 'input') => {
-  const typeOf = (item) =>
-    Array.isArray(item) ? 'array' : item === null ? 'null' : Number.isInteger(item) ? 'integer' : typeof item;
-  const types = [schema.type ?? []].flat();
-  const actual = typeOf(value);
-  if (types.length && !types.some((type) => type === actual || (type === 'number' && actual === 'integer')))
-    return [`${path} is not ${types.join(' or ')}`];
-  if (Object.hasOwn(schema, 'const') && value !== schema.const) return [`${path} is not ${schema.const}`];
-  if (schema.enum && !schema.enum.includes(value)) return [`${path} is not one of ${schema.enum.join(', ')}`];
-  const problems = [];
-  if (actual === 'string') {
-    if (value.length < (schema.minLength ?? 0)) problems.push(`${path} is shorter than ${schema.minLength}`);
-    if (value.length > (schema.maxLength ?? Infinity)) problems.push(`${path} is longer than ${schema.maxLength}`);
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) problems.push(`${path} does not match its pattern`);
-  }
-  if (actual === 'integer' && value < (schema.minimum ?? -Infinity))
-    problems.push(`${path} is below ${schema.minimum}`);
-  if (actual === 'array') {
-    if (value.length < (schema.minItems ?? 0)) problems.push(`${path} has fewer than ${schema.minItems} items`);
-    if (value.length > (schema.maxItems ?? Infinity)) problems.push(`${path} has more than ${schema.maxItems} items`);
-    if (schema.items)
-      value.forEach((item, index) => problems.push(...schemaProblems(schema.items, item, `${path}[${index}]`)));
-  }
-  if (actual === 'object') {
-    for (const key of schema.required ?? []) if (value[key] === undefined) problems.push(`${path}.${key} is required`);
-    for (const [key, item] of Object.entries(value)) {
-      if (schema.propertyNames && schemaProblems(schema.propertyNames, key).length)
-        problems.push(`${path}.${key} is not an accepted name`);
-      else if (schema.properties?.[key])
-        problems.push(...schemaProblems(schema.properties[key], item, `${path}.${key}`));
-      else if (schema.additionalProperties === false) problems.push(`${path}.${key} is not accepted`);
-      else if (typeof schema.additionalProperties === 'object')
-        problems.push(...schemaProblems(schema.additionalProperties, item, `${path}.${key}`));
-    }
-  }
-  return problems;
-};
+/** A schema file of the contract. */
+const schemaFile = (file) => readSchema(SCHEMA_ROOT, file);
 
 /** An error of the request, refused before any capability runs. */
 const inputError = (message) =>

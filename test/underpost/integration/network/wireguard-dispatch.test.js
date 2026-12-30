@@ -24,6 +24,7 @@ const ACTIONS = [
   'start',
   'restart',
   'forwardProxyServer',
+  'forwardProxyListen',
   'check',
 ];
 
@@ -98,6 +99,16 @@ describe('wireguard command dispatch', () => {
     ran = actionsFactory();
     await UnderpostWireguard.API.callback({ nodeConfig: true, check: true });
     expect(ran).to.deep.equal(['nodeConfig', 'check']);
+  });
+
+  it('runs only the listener when the proxy unit starts it', async () => {
+    const ran = actionsFactory();
+    await UnderpostWireguard.API.callback({
+      forwardProxyListen: true,
+      forwardProxyServerHost: '10.0.0.1',
+      status: true,
+    });
+    expect(ran).to.deep.equal(['forwardProxyListen']);
   });
 
   it('runs a reinstall or a reset on its own', async () => {

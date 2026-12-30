@@ -12,7 +12,7 @@
 
 import fs from 'fs-extra';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
-import { readDeployRoutes } from '../server/network/router.js';
+import { selectDeployIds } from '../server/network/router.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
 import { clientRoutesPlan, cloneClientPlan } from '../server/site/site-clients.js';
 import {
@@ -243,11 +243,11 @@ class UnderpostSite {
 
     /**
      * Registers a client component in the component lists of a deployment, or of every routed
-     * deployment when `allDeploys` says so, and of their replicas.
+     * deployment with `all`, and of their replicas.
      * @param {string} componentId - Component id.
      * @param {object} options
-     * @param {string} [options.deployId] - Deployment; required unless `allDeploys`.
-     * @param {boolean} [options.allDeploys] - Every deployment in the route table.
+     * @param {string} [options.deployId] - Deployment; required unless `all`.
+     * @param {boolean} [options.all] - Every deployment in the route table.
      * @param {string} [options.client] - Limits the clients to one.
      * @param {string} [options.submodule] - Limits the component lists to one submodule.
      * @param {boolean} [options.dryRun] - Prints the plan only.
@@ -255,9 +255,7 @@ class UnderpostSite {
      * @memberof UnderpostSite
      */
     addComponent(componentId, options = {}) {
-      if (Boolean(options.deployId) === Boolean(options.allDeploys))
-        throw new Error('Name exactly one scope: --deploy-id <deploy-id> or --all-deploys');
-      const deployIds = options.allDeploys ? readDeployRoutes() : [siteDeployIdFactory(options.deployId)];
+      const deployIds = selectDeployIds({ deployList: options.deployId, all: options.all }).map(siteDeployIdFactory);
       const draft = confDraftFactory();
       componentRegistrationPlan({
         draft,

@@ -28,9 +28,11 @@ const PRODUCT_TABLES = [
 const CORE_SOURCES = 'packages/{underpost-cli,underpost-runtime,pwa-builder}/{bin,src}/**/*.js';
 
 describe('the boundary between Cyberia and Core', () => {
+  let catalogs;
   let inventory;
   beforeAll(async () => {
-    inventory = await importEdgeInventoryFactory({ root: ROOT, catalogs: await loadProductCatalogs(ROOT) });
+    catalogs = await loadProductCatalogs(ROOT);
+    inventory = await importEdgeInventoryFactory({ root: ROOT, catalogs });
   }, 120000);
 
   it('finds no forbidden edge: no product imports a private Core module or another product, and no workspace imports a product, the application or the engine', () => {
@@ -47,8 +49,11 @@ describe('the boundary between Cyberia and Core', () => {
     expect(offenders).to.deep.equal([]);
   });
 
-  it('the Cyberia package exposes the cyberia command only', async () => {
-    const { default: catalog } = await import('../../../src/projects/cyberia/catalog-cyberia.js');
-    expect(catalog.packageBin).to.deep.equal({ cyberia: 'bin/index.js' });
-  });
+  it.skipIf(!fs.existsSync(nodePath.join(ROOT, 'src/projects/cyberia')))(
+    'the Cyberia package exposes the cyberia command only',
+    async () => {
+      const catalog = catalogs.find(({ deployId }) => deployId === 'dd-cyberia');
+      expect(catalog.packageBin).to.deep.equal({ cyberia: 'bin/index.js' });
+    },
+  );
 });

@@ -8,17 +8,24 @@
 #   cyberia-deployment/   the deployment repository at the commit of the deployment
 #   cyberia-content/      the content source at the commit the deployment lock pins
 # The context holds no .git, no .env* and no credential. This file clones nothing and mounts no build secret.
+#
+# Connected profile: every download goes through the egress proxy of the dependency policy (the HTTP(S)_PROXY build
+# arguments). The base image is the one the dependency step pinned; the OS packages come from dl.rockylinux.org; Node
+# is the pinned archive, checked against NODE_SHA256; npm installs only from lockfiles (`npm ci`).
 
 # ---------------------------------------------------------------------------
 # Stage 1 — builder: install, build the content artifact and the client bundle.
 # ---------------------------------------------------------------------------
 FROM rockylinux/rockylinux:9 AS builder
 ARG UNDERPOST_VERSION
-# Pin Node to an exact patch: dnf's nodejs:24 module lags behind the engine's minimum.
-ARG NODE_VERSION=24.15.0
+# The pinned Node archive of the dependency policy, for the platform of the build.
+ARG NODE_VERSION
+ARG NODE_SHA256
 ENV NODE_ENV=production
 
 RUN set -eux; \
+    sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+      /etc/yum.repos.d/rocky*.repo; \
     # `sudo`: underpost's build steps shell out to `sudo cp`/`sudo rm`; the build runs as root.
     dnf install -y openssl tar xz sudo; \
     arch="$(uname -m)"; \
@@ -27,8 +34,11 @@ RUN set -eux; \
       aarch64) node_arch=arm64 ;; \
       *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
-      | tar -xJ -C /usr/local --strip-components=1; \
+    curl -fsSL -o /tmp/node.tar.xz \
+      "https://nodejs.org/dist/v${NODE_VERSION:?}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    echo "${NODE_SHA256:?}  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+    rm -f /tmp/node.tar.xz; \
     node --version; npm --version; \
     dnf clean all; rm -rf /var/cache/dnf; \
     npm cache clean --force
@@ -55,13 +65,21 @@ RUN set -eu; \
     mkdir -p /home/dd/engine/engine-private/conf/dd-cyberia; \
     cp -a /home/dd/cyberia-deployment/conf/dd-cyberia/. /home/dd/engine/engine-private/conf/dd-cyberia/; \
     cp -a /home/dd/engine/engine-private/conf/dd-cyberia/package.json /home/dd/engine/package.json; \
-    npm install; \
-    # The content artifact, built by cyberia-content itself, beside its sources and runtime dependencies.
-    ( cd /home/dd/cyberia-content && npm ci --include=dev && node bin/cyberia-content.js build && npm prune --omit=dev ); \
+    test -f /home/dd/engine/engine-private/conf/dd-cyberia/package-lock.json || \
+      { echo 'cyberia-deployment holds no conf/dd-cyberia/package-lock.json: commit the lockfile of the deploy manifest' >&2; exit 1; }; \
+    cp -a /home/dd/engine/engine-private/conf/dd-cyberia/package-lock.json /home/dd/engine/package-lock.json; \
+    npm ci; \
+    # The content artifact, built by cyberia-content itself, beside its sources and runtime dependencies. The context
+    # holds no Git: the deployment lock names the commit.
+    content_revision="$(node -p 'require("/home/dd/cyberia-deployment/underpost.lock.json").sources["cyberia-content"].revision')"; \
+    ( cd /home/dd/cyberia-content && npm ci --include=dev && \
+      node bin/cyberia-content.js build --revision "$content_revision" && npm prune --omit=dev ); \
     mkdir -p /home/dd/engine/cyberia-content; \
     cp -a /home/dd/cyberia-content/. /home/dd/engine/cyberia-content/; \
     CYBERIA_DEPLOYMENT_ROOT=/home/dd/cyberia-deployment node bin/cyberia release verify; \
-    node bin client dd-cyberia; \
+    # The one build of the client, TypeDoc included (`client: 'image'` in the catalog): a pod only runs it. The CLI of
+    # the tree: its workspaces hold the PWA Builder. TypeDoc takes its share of the memory limit of this build.
+    node packages/underpost-cli/bin/index.js client dd-cyberia --env production --docs build --docs-profile container; \
     npm cache clean --force; \
     rm -rf /home/dd/cyberia-deployment /home/dd/cyberia-content /home/dd/engine/.npm \
            /root/.npm /root/.cache /root/.node-gyp /tmp/* /var/tmp/*
@@ -73,7 +91,9 @@ FROM rockylinux/rockylinux:9 AS runtime
 ENV NODE_ENV=production
 
 COPY --from=builder /usr/local/ /usr/local/
-RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
+RUN sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+      /etc/yum.repos.d/rocky*.repo && \
+    dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf && \
     useradd --create-home --home-dir /home/dd --shell /usr/sbin/nologin dd && \
     # `underpost start --build` shells out to `sudo cp`/`sudo rm` as `dd`, without a TTY.
     printf 'dd ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/dd && chmod 0440 /etc/sudoers.d/dd && \
@@ -82,8 +102,8 @@ RUN dnf install -y libstdc++ git sudo && dnf clean all && rm -rf /var/cache/dnf 
 
 COPY --from=builder --chown=dd:dd /home/dd/engine /home/dd/engine
 
-RUN chmod +x /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh && \
-    /home/dd/engine/scripts/rpmfusion-ffmpeg-setup.sh
+RUN chmod +x /home/dd/engine/packages/underpost-cli/scripts/rpmfusion-ffmpeg-setup.sh && \
+    /home/dd/engine/packages/underpost-cli/scripts/rpmfusion-ffmpeg-setup.sh
 
 # PVC-backed mounts under src/client/public may land as root at pod start.
 RUN chown -R dd:dd /home/dd/engine/src/client/public

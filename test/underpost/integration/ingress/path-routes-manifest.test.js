@@ -16,9 +16,9 @@ let fixture;
 
 const confServer = (siteRoutes, site = {}) => ({
   [SITE]: {
-    '/': { client: 'site', runtime: 'nodejs', apis: [], proxy: [80, 443], pathRoutes: siteRoutes, ...site },
+    '/': { client: 'site', runtime: 'express', apis: [], proxy: [80, 443], pathRoutes: siteRoutes, ...site },
   },
-  [APP]: { '/': { client: 'app', runtime: 'nodejs', apis: ['user'], ws: 'core', proxy: [80, 443] } },
+  [APP]: { '/': { client: 'app', runtime: 'express', apis: ['user'], ws: 'core', proxy: [80, 443] } },
 });
 
 const ROUTES = [

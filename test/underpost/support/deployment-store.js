@@ -92,7 +92,7 @@ export const deploymentStore = ({ image = 'localhost/example/workload', observed
     });
   });
   vi.spyOn(Underpost.deployment, 'verify').mockImplementation(
-    (deploymentId, { state = 'ready', dryRun = false } = {}) =>
+    async (deploymentId, { state = 'ready', dryRun = false } = {}) =>
       dryRun ? { ok: true } : moveDeployment(deploymentId, state),
   );
   vi.spyOn(Underpost.deployment, 'recover').mockImplementation(async (deploymentId) => {

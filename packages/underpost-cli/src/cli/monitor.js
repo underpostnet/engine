@@ -9,10 +9,9 @@ import { clusterTypeFactory, generateSecurePassword } from '../server/runtime/co
 import { loadReplicas, loadConfServerJson } from '@underpostnet/runtime/config';
 import {
   deployRangePortFactory,
-  deployRoutesExists,
   pathPortAssignmentFactory,
-  readDeployRoutes,
-  resolveDeployList,
+  routedDeployIds,
+  selectDeployIds,
 } from '../server/network/router.js';
 import { cronDeployIdResolve, loadCronDeployEnv, processDeployEnvResolve } from '../server/ops/cron.js';
 import { loggerFactory } from '@underpostnet/runtime/logging';
@@ -27,7 +26,6 @@ import {
   UNDERPOST_MONITORING,
   alertRulesFactory,
   alertmanagerConfFactory,
-  appScrapeEntriesFactory,
   blackboxConfFactory,
   deployedEventIdsFactory,
   dispatcherReportFactory,
@@ -42,6 +40,7 @@ import {
   observabilitySyncNoticeFactory,
   prometheusConfFactory,
   scrapeDeployListFactory,
+  servedRuntimesFactory,
   staleSeriesMatchersFactory,
   webhookSecretFactory,
 } from '../server/ops/monitoring.js';
@@ -62,15 +61,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const logger = loggerFactory(import.meta);
 
-// Phase-2 status read, executed by whatever underpost the pod's image ships. Container status
-// belongs to the state domain and to nothing else: it is per-container and resets with the
-// container, so it is never read from the host configuration store, which is node-scoped and
-// survives. An image too old to carry `state` answers nothing here, which the caller reports as
-// an unreadable pod rather than as a status — a wrong status is worse than a missing one.
-const CONTAINER_STATUS_READ = `'underpost state get container-status --plain 2>/dev/null || true'`;
+// Phase-2 status read, executed by the underpost of the image. Its errors reach the caller: a pod that cannot answer is
+// reported with its reason, never as a status.
+const CONTAINER_STATUS_READ = `'underpost state get container-status --plain'`;
 
 // Kubelet retries a pod sandbox about every 10 to 15 seconds; six failures outlast a CNI restart.
 const SANDBOX_FAILURE_LIMIT = 6;
+
+// metrics-server 0.8 supports Kubernetes 1.31 or newer, and 0.9 only 1.34 or newer.
+const METRICS_SERVER_VERSION = 'v0.8.1';
 
 const grafanaAdminSyncState = new WeakMap();
 
@@ -89,9 +88,10 @@ class UnderpostMonitor {
      * @description Initiates a deployment monitoring workflow based on the provided options.
      * This method orchestrates the monitoring process for a specific deployment, handling
      * traffic switching, error accumulation, and optional Git integration for version control.
-     * @param {string} deployId - The identifier for the deployment to monitor.
+     * @param {string} [deployId] - Deploy id or comma-separated list. The observability operations need none.
      * @param {string} [env='development'] - The environment for the deployment (e.g., 'development', 'production').
      * @param {object} [options] - An object containing boolean flags for various operations.
+     * @param {boolean} [options.all=false] - Every deploy id of `dd.routes` instead of `deployId`.
      * @param {boolean} [options.now=false] - Perform a single health check immediately.
      * @param {boolean} [options.single=false] - Perform a single health check and exit.
      * @param {string} [options.msInterval=''] - Interval in milliseconds for periodic health checks.
@@ -180,17 +180,19 @@ class UnderpostMonitor {
         return context;
       }
       if (options.pruneSeries) return await Underpost.monitor.pruneStaleSeries(options);
-      if (deployId === 'dd' && deployRoutesExists()) {
-        for (const _deployId of readDeployRoutes())
+      const deployIds = selectDeployIds({ deployList: deployId, all: options.all });
+      if (deployIds.length > 1) {
+        for (const id of deployIds)
           Underpost.monitor.callback(
-            _deployId,
+            id,
             env,
-            options,
+            { ...options, all: false },
             commanderOptions,
-            await Underpost.deploy.routerFactory(_deployId, env),
+            await Underpost.deploy.routerFactory(id, env),
           );
         return;
       }
+      [deployId] = deployIds;
 
       if (options.readyDeployment) {
         await Promise.all(
@@ -380,59 +382,54 @@ class UnderpostMonitor {
      * {@link UnderpostMonitoring.scrapeDeployListFactory}, which owns the rule:
      * the default set is `dd.cron` plus `dd.routes`, exactly what
      * `loadCronDeployEnv()` loads.
-     * @param {string} [deployId] - Deploy id, comma-separated list, or `dd`/empty for the default set.
+     * @param {string} [deployId] - Deploy id or comma-separated list; empty is the default set.
      * @returns {string[]} Distinct deploy ids.
      * @memberof UnderpostMonitor
      */
     observabilityDeployListFactory(deployId = '') {
       return scrapeDeployListFactory({
-        deployId,
+        deployId: deployId ? selectDeployIds({ deployList: deployId }).join(',') : '',
         cronDeployId: cronDeployIdResolve(),
-        routerDeployIds: resolveDeployList('dd'),
+        routerDeployIds: routedDeployIds(),
       });
     },
 
     /**
      * @method observabilityContextFactory
      * @description Resolves everything the observability stack is rendered from:
-     * the Express runtimes to scrape, the events to alert on, and the address
+     * the workloads to scrape, the events to alert on, and the address
      * Alertmanager delivers to.
      *
-     * Scrape targets come from the same `conf.server.json` the runtime binds and
+     * The workloads come from the same `conf.server.json` the runtime binds and
      * probe targets from the event registry, so a host or an event is either
      * deployed and observed or neither. Nothing here is stored — a re-run
      * reflects the configuration as it is now.
      * @param {object} [options]
-     * @param {string} [options.deployId='dd'] - Deploy id, comma-separated list, or `dd` for the whole router.
+     * @param {string} [options.deployId] - Deploy id or comma-separated list; empty is the default set.
      * @param {string} [options.events=''] - Comma-separated event ids; empty selects every registered event.
      * @param {string} [options.namespace] - The legacy namespace override; conf.cluster.json places each resource without it.
      * @param {string} [options.webhookUrl=''] - Explicit dispatcher URL; resolved from the node otherwise.
      * @param {string} [options.extraTargets=''] - Comma-separated additional `host:port` scrape targets.
-     * @param {string} [options.hosts=''] - Comma-separated hostnames scraped at `/metrics` alongside the configured ones.
-     * @param {boolean} [options.dev=false] - Development environment (scrapes over HTTP).
+     * @param {boolean} [options.dev=false] - Scrapes the development workloads.
      * @returns {object} Render context.
      * @memberof UnderpostMonitor
      */
     observabilityContextFactory(options = {}) {
       const namespace = Underpost.namespace.of('observability', { options });
       const deployIds = Underpost.monitor.observabilityDeployListFactory(options.deployId);
-      const scheme = options.dev ? 'http' : 'https';
+      const env = options.dev ? 'development' : 'production';
 
-      const appTargets = [];
+      const workloads = [];
       for (const deployId of deployIds) {
         const confServerPath = `./engine-private/conf/${deployId}/conf.server.json`;
         if (!fs.existsSync(confServerPath)) {
-          logger.warn('Deploy has no server configuration; skipping its scrape targets', { deployId });
+          logger.warn('Deploy has no server configuration; it is not scraped', { deployId });
           continue;
         }
-        appTargets.push(...appScrapeEntriesFactory(loadConfServerJson(confServerPath), { scheme }));
+        const workloadNamespace = Underpost.namespace.of('workloads', { options: { ...options, env, deployId } });
+        for (const runtime of servedRuntimesFactory(loadConfServerJson(confServerPath)))
+          workloads.push({ runtime, deployId, namespace: workloadNamespace });
       }
-
-      for (const host of `${options.hosts || ''}`
-        .split(',')
-        .map((entry) => entry.trim())
-        .filter(Boolean))
-        appTargets.push({ host, metricsPath: '/metrics', scheme });
 
       const events = Underpost.event.assertDispatchReady(Underpost.event.definitions(options.events || ''));
       const probes = events.flatMap((event) => event.probes);
@@ -443,8 +440,9 @@ class UnderpostMonitor {
 
       return {
         namespace,
+        env,
         deployIds,
-        appTargets,
+        workloads,
         extraTargets,
         events,
         probes,
@@ -787,7 +785,7 @@ EOF
      */
     async syncObservability(options = {}) {
       const context = Underpost.monitor.observabilityContextFactory(options);
-      const { namespace, appTargets, extraTargets, probes, events, webhookUrl, token } = context;
+      const { namespace, env, workloads, extraTargets, probes, events, webhookUrl, token } = context;
       const grafanaAdmin = Underpost.monitor.syncGrafanaAdminSecret({ ...options, namespace });
 
       const stamp = (conf) =>
@@ -800,7 +798,8 @@ EOF
         .filter(Boolean);
       const prometheusConf = stamp(
         prometheusConfFactory({
-          appTargets,
+          workloads,
+          env,
           extraTargets,
           probes,
           hostTargets,
@@ -826,6 +825,7 @@ EOF
 ${monitoringConfigFactory({
   namespace,
   clusterDomain: Underpost.namespace.cluster({ options }).clusterDomain,
+  events,
   prometheusConf,
   alertRules: alertRulesFactory(events),
   alertmanagerConf,
@@ -882,7 +882,7 @@ EOF
       logger.info('Observability configuration synced', {
         namespace,
         deployIds: context.deployIds,
-        scrapeTargets: appTargets.length + extraTargets.length,
+        scrapeTargets: workloads.length + extraTargets.length,
         events: events.map((event) => event.id),
         webhookUrl,
         dispatcher: context.dispatcher,
@@ -921,7 +921,7 @@ EOF
         namespace: context.namespace,
         host: os.hostname(),
         deployIds: context.deployIds,
-        scrapeTargets: context.appTargets.length + context.extraTargets.length,
+        scrapeTargets: context.workloads.length + context.extraTargets.length,
         events: context.events.map((event) => event.id),
         revision: headRevision(process.cwd()),
         dispatcher: context.dispatcher,
@@ -1223,7 +1223,7 @@ EOF
       // re-resolves the volume.
       const context = await Underpost.monitor.syncObservability({
         ...options,
-        namespace,
+        namespaceObservability: namespace,
         deferGrafanaAdmin: true,
         deferSyncNotice: true,
       });
@@ -1525,7 +1525,8 @@ EOF
 
     /**
      * @method deployMetricsServer
-     * @description Installs the Kubernetes metrics-server.
+     * @description Installs the Kubernetes metrics-server with one replica and no disruption budget, so that a
+     * drain can move it.
      *
      * A different concern from the observability stack: metrics-server backs the
      * resource API that `kubectl top` and the HorizontalPodAutoscaler read, and
@@ -1552,8 +1553,10 @@ EOF
       }
 
       shellExec(
-        `kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/high-availability-1.21+.yaml`,
+        `kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/${METRICS_SERVER_VERSION}/components.yaml`,
       );
+      // The budget of the high-availability manifest allows no eviction of one replica.
+      shellExec(`kubectl delete poddisruptionbudget metrics-server -n ${namespace} --ignore-not-found`);
       await delay(2000);
 
       // Idempotent: the JSON patch appends the flag, so re-running would add a
@@ -1568,7 +1571,6 @@ EOF
             `-p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'`,
         );
 
-      shellExec(`kubectl scale deployment metrics-server -n ${namespace} --replicas=1`);
       Underpost.monitor.placeWorkloads({
         names: ['metrics-server'],
         namespace,
@@ -1855,10 +1857,18 @@ EOF
       const deadline = startedAt + Math.max(0, timeoutMs);
 
       const read = async (probe) => {
-        const path =
-          `/api/v1/namespaces/${namespace}/services/${blackbox.name}:${blackbox.port}/proxy/probe` +
-          `?module=${encodeURIComponent(probe.module)}&target=${encodeURIComponent(probe.target)}`;
-        const result = await Underpost.event.runCommand(`kubectl get --raw '${path}'`, { ...target, silent: true });
+        const result = await Underpost.event.runCommand(
+          {
+            probe: {
+              namespace,
+              service: blackbox.name,
+              port: blackbox.port,
+              module: probe.module,
+              target: probe.target,
+            },
+          },
+          { ...target, silent: true },
+        );
         const match = `${result.output || ''}`.match(/^probe_success (\d)$/m);
         return {
           ...probe,
@@ -1974,21 +1984,40 @@ EOF
         return { ok: false, transportError: error?.code || error?.message || 'exec_failed' };
       }
     },
+    /**
+     * The last lines the containers of a pod wrote, for the error of a pod that failed. Empty when they wrote none.
+     * @param {string} podName
+     * @param {string} namespace
+     * @param {number} [lines=20]
+     * @returns {string}
+     * @memberof UnderpostMonitor
+     */
+    podLogTail(podName, namespace, lines = 20) {
+      const output = shellExec(`kubectl logs ${podName} -n ${namespace} --all-containers --tail=${lines}`, {
+        silent: true,
+        disableLog: true,
+        stdout: true,
+        silentOnError: true,
+      });
+      const text = `${output ?? ''}`.trim();
+      return text ? `\nThe last ${lines} log lines of ${podName}:\n${text}` : '';
+    },
     readRuntimeStatusViaExec(podName, namespace) {
       try {
         const result = shellExec(`kubectl exec ${podName} -n ${namespace} -- sh -c ${CONTAINER_STATUS_READ}`, {
           silent: true,
           disableLog: true,
-          stdout: true,
           silentOnError: true,
         });
-        const status = normalizeContainerStatus(`${result ?? ''}`.trim());
+        const status = result?.code ? undefined : normalizeContainerStatus(`${result ?? ''}`.trim());
         if (status !== undefined) return { ok: true, status };
-        // Report what the pod actually said. Collapsing every unreadable answer to `empty_status`
-        // hid an `unknown command` from a pod whose CLI predates the one the read was written
-        // for, and the monitor polled that unchanged message until it timed out.
-        const stderr = `${result?.stderr ?? ''}`.trim().split('\n').filter(Boolean).pop();
-        return { ok: false, transportError: stderr ? `${stderr} (exit ${result?.code ?? '?'})` : 'empty_status' };
+        // kubectl ends the errors of the pod with a line of its own that names only the exit code.
+        const reason = `${result?.stderr ?? ''}`
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith('command terminated with exit code'))
+          .pop();
+        return { ok: false, transportError: reason ? `${reason} (exit ${result.code})` : 'empty_status' };
       } catch (error) {
         return { ok: false, transportError: error?.code || error?.message || 'exec_failed' };
       }
@@ -2153,7 +2182,9 @@ EOF
         for (const pod of allPods) {
           const podStatus = (pod.STATUS || '').toLowerCase().trim();
           if (podErrorStates.find((s) => podStatus.includes(s)))
-            throw new Error(`Pod ${pod.NAME} has error pod status: ${pod.STATUS}`);
+            throw new Error(
+              `Pod ${pod.NAME} has error pod status: ${pod.STATUS}${Underpost.monitor.podLogTail(pod.NAME, namespace)}`,
+            );
           if (!pod.sandboxPending) continue;
           const sandbox = Underpost.monitor.sandboxFailure(pod.NAME, namespace);
           if (sandbox.count >= SANDBOX_FAILURE_LIMIT)

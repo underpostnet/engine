@@ -32,8 +32,8 @@ WireGuard uses three independent sources. None duplicates another.
 | Source                                         | Scope      | Content                                                                                                |
 | ---------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
 | `engine-private/deploy/conf.wireguard.json`    | deployment | Hubs keyed by static public IPv4, public keys, tunnel addresses, peer routing and management addresses |
-| `engine-private/deploy/nodes/<node-name>.json` | deployment | Node role and its hub/peer association                                                                 |
-| `engine-private/deploy/conf.users.json`        | deployment | SSH users, ports and key paths matched by management host                                              |
+| `engine-private/deploy/nodes/<node-name>.json` | deployment | Node role, its hub/peer association and, when it is not 22, its `sshPort`                              |
+| `engine-private/deploy/conf.identity.json`     | deployment | The authority and the account bindings: one login key, roles and scope per account on each node        |
 
 The topology never contains a current-machine role. Pulling `engine-private` onto another machine therefore cannot turn a control node into a hub.
 
@@ -197,6 +197,9 @@ node bin wireguard --build-conf --hub-host 64.176.25.136 \
 node bin wireguard --build-conf
 ```
 
+`--peer-ip` is optional. A new peer without it takes the lowest free address of the tunnel network, and a peer that
+exists keeps its address. An address that another peer holds stops the command.
+
 Each machine creates its own key pair. Run `node bin wireguard --wireguard-key` on the machine: it prints the public key, and the private key stays in `/etc/wireguard` on that machine. The topology holds public keys only. Never copy a private key to `engine-private` or to another machine.
 
 `allowedIPs` defaults to the peer tunnel `/32`. Add a LAN subnet only when the hub must route through that peer to additional machines. Never assign overlapping CIDRs to different peers.
@@ -357,7 +360,7 @@ With only one peer, that peer is the implicit default. With multiple peers, sele
 
 Routing is derived, never hand-written. `--haproxy-sync` reads the deploy's own configuration and resolves every published hostname to a spoke.
 
-0. **Deploy expansion** — the default `dd` reads `engine-private/deploy/dd.routes` through the same helper every other runner uses, so the edge routes exactly the set the cluster deploys. A listed deploy whose private conf is not checked out locally is skipped with a warning rather than failing the run.
+0. **Deploy expansion** — without `--deploy-id`, the command reads `engine-private/deploy/dd.routes` through the same helper every other runner uses, so the edge routes exactly the set the cluster deploys. A listed deploy whose private conf is not checked out locally is skipped with a warning rather than failing the run.
 1. **Domain extraction** — top-level keys of each deploy's `conf.server.json`, plus every `conf.instances.json` host (all variants of a family included).
 2. **Proxy filter** — a hostname is published only when one of its sub-paths declares a `proxy` array. Ports are unioned across sub-paths, because the edge routes a hostname, not a path.
 3. **Peer resolution**, most specific first. Three bindings, and one derived hop:
@@ -437,13 +440,17 @@ node bin wireguard --haproxy-sync
 # On the VPS
 sudo sshd -T | awk '$1 == "port" {print $2}'
 
-# On the control plane
-node bin ssh --user root --host 64.176.25.136 --port '<vps-sshd-port>' --user-add
-node bin ssh --user admin --host 192.168.1.85 --port 22 --user-add
-node bin ssh --user admin --host 192.168.1.191 --port 22 --user-add
+# On the VPS, when its sshd port is not 22
+node bin wireguard --node-config --ssh-port '<vps-sshd-port>'
+
+# As root on the root workstation: root on the VPS is bound to the fleet service, whose key stays here
+node bin auth users add service:fleet-sync --node vultr --user root --ssh-key /root/.ssh/underpost-fleet-sync.pub \
+  --grant network-operator --scope nodeIds=vultr
+node bin auth link <fleet-sync credential> --key /root/.ssh/underpost-fleet-sync
+node bin wireguard --sync --nodes vultr
 ```
 
-Event remediation joins the topology management address to `conf.users.json` exactly: the matched host is what supplies the account, port and key path. A named host with no registered connection is refused rather than falling back to whatever `DEFAULT_SSH_*` was last set to — an ambient credential would repair a different machine than the one that failed. Credentials and key paths never enter WireGuard topology, node records, monitoring ConfigMaps, or logs.
+Event remediation resolves the topology management address to its node document, and the policy gives the account binding and the linked key for that node ([Manage SSH access](manage-ssh-access.md)). A named host with no connection is refused rather than falling back to whatever `DEFAULT_SSH_*` was last set to — an ambient credential would repair a different machine than the one that failed. Credentials and key paths never enter WireGuard topology, node records, monitoring ConfigMaps, or logs.
 
 Whether a peer is _this_ machine is settled the same way: its `managementHost` has to be one of this host's own interface addresses. A node document is named after a hostname, and a default one like `localhost.localdomain` names every machine that kept it, so concluding locality from the document would run a repair — or a checkout switch — on whichever host loaded the config rather than on the peer. An address that cannot be matched is treated as remote, so the check only ever fails towards SSH.
 
@@ -472,14 +479,14 @@ node bin wireguard --connect-uri
 ```
 
 ```
-ssh admin@192.168.1.191 -i ./engine-private/deploy/users/admin/id_rsa -p 22
+ssh admin@192.168.1.191 -i /home/operator/.ssh/underpost-login -p 22
 ```
 
 A node is named by its document, so `hp-envy-iso-ram-rocky9` is
 `./engine-private/deploy/nodes/hp-envy-iso-ram-rocky9.json`. That document names the topology peer, the peer
-carries the `managementHost` the machine is reached at, and that address is the key
-`./engine-private/deploy/conf.users.json` registers an account, port and key path under — so the URI printed is
-the connection the cluster already holds rather than one composed by hand. Hubs resolve through their static
+carries the `managementHost` the machine is reached at, and the policy gives the account binding on that node
+whose `ssh-login` key is linked on this host — so the URI printed is the connection of the policy rather than one
+composed by hand. Hubs resolve through their static
 public address instead, which no failed tunnel is part of.
 
 The join is the one `--sync`, `--cmd` and event remediation use, so a node you can be given a URI for is a node
@@ -487,11 +494,11 @@ the fleet commands can reach. Empty `--nodes` lists the whole fleet, one line pe
 on the clipboard instead of printing it. A node that is the current machine has no hop to make and is reported as
 such rather than given a URI.
 
-An address with no entry in the registry is an error naming the command that fixes it:
+A node with no connection is an error naming the commands that fix it:
 
 ```
-[event] no SSH connection is registered for spoke 'homelab-a-hp-envy-iso-ram-rocky9' at 192.168.1.191;
-run: node bin ssh --user <user> --host 192.168.1.191 --user-add
+[event] no SSH connection reaches spoke 'homelab-a-hp-envy-iso-ram-rocky9' at 192.168.1.191: give an account on
+node hp-envy-iso-ram-rocky9 an account binding with node bin auth users add, then link its key here with node bin auth link
 ```
 
 ## Syncing the fleet
@@ -501,6 +508,7 @@ node bin wireguard --sync
 node bin wireguard --sync --nodes vultr,hp-envy-iso-ram-rocky9
 node bin wireguard --sync --repo-engine underpostnet/engine
 node bin wireguard --sync --repo-engine https://github.com/underpostnet/engine.git
+node bin wireguard --sync --repo-engine underpostnet/engine-control-private --repo-engine-private underpostnet/engine-private --branch release/x
 node bin wireguard --sync --dry-run
 ```
 
@@ -508,34 +516,40 @@ node bin wireguard --sync --dry-run
 
 The nodes a fault can be repaired on are exactly the nodes the engine runs on, so `--sync` reaches them through the same registries and SSH identities event remediation resolves — hubs through their external endpoint, the selected control node locally, workers over LAN SSH. A second host list would be free to disagree with the one that gets repaired. Only roles that hold `fleet-member` are targets: a workstation is never synced, probed or repaired, because its operator owns its checkout.
 
-Per node, in the checkout at `/home/dd/engine`, as **one** SSH session:
+Per node, the controller sends signed requests to the executor of the node, as the `service:fleet-sync` binding
+of root there:
+
+1. `status`: the commits the node holds.
+2. `deployment-set`: the pinned pair, with two Git bundles in the body of the request. A bundle is thin against
+   the commit the node holds. Without such a commit it holds the pinned commit alone, with no history.
+3. `confirm`, then the steps of the node role.
+
+The node reads no GitHub repository and receives no GitHub credential. The controller reads both repositories
+with its own credential and keeps a bare mirror of each. It refuses a pair whose `engine-private` commit holds a
+GitHub credential, because every node would receive it. It scans every object of each bundle, and refuses a private key
+or a GitHub token that GitHub accepts.
+
+The executor checks the size and the SHA-256 of each bundle, keeps 1 GiB of disk free beside them and stops a
+receive after 30 minutes. Then, in the checkout at `/home/dd/engine`:
 
 ```bash
-# switch ./engine-private to <repo-engine-private> <default-branch>
-# switch . to <repo-engine> <default-branch>
-bash ./deploy/<deploy-id>/package.sh        # npm install for a source of no deploy
-node bin host set GITHUB_TOKEN <github-token>
-node bin host set ENGINE_SRC_REPO <repo-engine>
-node bin host set ENGINE_SRC_PRIVATE_REPO <repo-engine-private>
-<cron-reconcile-command>
-test -f /etc/systemd/system/underpost-event.service && <event-service-command>
-test -f /etc/systemd/system/underpost-forward-proxy.service && <forward-proxy-command>
+git -C <path> remote set-url origin <repository>         # no credential in the URL
+git -C <path> bundle verify <bundle>                     # the node holds its basis, or the bundle needs none
+git -C <path> fetch --force <bundle> +refs/heads/<branch>:refs/remotes/origin/<branch>
 ```
 
-Each switch is plain git, with the credential of the controller in a subshell:
+It fetches both checkouts before it switches either, then removes the bundles. Then it makes the Core CLI
+environment of the pair ([ADR 0051](../../underpost/adr/0051-a-release-plan-owns-the-host-dependencies-of-its-product.md)):
 
-```bash
-git -C <path> clean -f -d
-git -C <path> remote set-url origin <repository>   # or remote add
-git -C <path> fetch --force <repository> <default-branch>
-git -C <path> reset --hard FETCH_HEAD
-git -C <path> checkout -B <default-branch> FETCH_HEAD
-```
+1. It stages both commits beside the active checkout and runs `npm ci` there. When the lockfile, the manifests and the
+   toolchain are the ones of the active environment, it links the active packages and reads no registry.
+2. It checks in the stage that the CLI starts and that the catalog and the verified policy are the ones of the request.
+3. It activates the stage by rename, then runs `node bin auth reconcile`.
 
-The node runs no command of its own CLI before both checkouts and their packages have landed. The CLI
-of an older checkout can refuse the configuration of a newer one, so a CLI between the two switches would
-stop the sync where a rerun stops again. Each step can run again, so a rerun completes an interrupted sync
-from whatever state it left.
+A failure before the activation changes nothing: the node keeps its previous checkout pair and packages. A sync installs
+the dependencies of the Core CLI only. It never reads a product catalog: the plan of a private release names the host
+dependencies of its product, and the release installs them in its own directory
+([Private release contract](../reference/private-release-contract.md#execution-contexts)).
 
 Every step that needs the CLI enters it as `node bin`, never as the globally linked `underpost`.
 That link is a symlink onto `bin/index.js` inside the checkout, and the package script relinks it.
@@ -544,22 +558,22 @@ The switch moves the node between package scopes, and the steps after it are wha
 everything running off that scope follow. The last two are scoped to the node's role, read from
 its `deploy/nodes/<node-name>.json` document:
 
-| Step                                                   | Why it is part of a sync                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `host set ENGINE_SRC_REPO` / `ENGINE_SRC_PRIVATE_REPO` | `deploy/lib/host.sh` reads the pair back out of the host configuration store to decide which source a later `prepare_host` pulls from. It is the only place the pair is named, so without this step the next host preparation resolves the default pairing and undoes the switch.                                                                                                                                        |
-| `<cron-reconcile-command>`                             | The CronJob pod bodies run the checkout that just changed, so the manifests are regenerated and republished against the new scope. A **control** node gets `node bin cron --setup-start --apply`; every other role gets nothing, because only the control plane can publish them — a worker carrying `kubectl` without cluster access rewrote the cron deploy's manifests and relabeled host directories before failing. |
-| `<event-service-command>`                              | The dispatcher is long-running and holds the code it started with. A **control** node gets `node bin event --service`; a **worker** or **hub** gets `node bin event --service-stop`, because only a control node can answer Alertmanager and repair the tunnel.                                                                                                                                                          |
-| `<forward-proxy-command>`                              | The hub's forward proxy runs the same checkout, so a **hub** gets `node bin wireguard --forward-proxy-server`; no other role owns one, and it refuses to configure itself off the hub.                                                                                                                                                                                                                                   |
+| Step                       | Why it is part of a sync                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `<cron-reconcile-command>` | The CronJob pod bodies run the checkout that just changed, so the manifests are regenerated and republished against the new scope. A **control** node gets `node bin cron --setup-start --apply`; every other role gets nothing, because only the control plane can publish them — a worker carrying `kubectl` without cluster access rewrote the cron deploy's manifests and relabeled host directories before failing. |
+| `<event-service-command>`  | The dispatcher is long-running and holds the code it started with. A **control** node gets `node bin event --service`; a **worker** or **hub** gets `node bin event --service-stop`, because only a control node can answer Alertmanager and repair the tunnel.                                                                                                                                                          |
+| `<forward-proxy-command>`  | The hub's forward proxy runs the same checkout, so a **hub** gets `node bin wireguard --forward-proxy-server`; no other role owns one, and it refuses to configure itself off the hub.                                                                                                                                                                                                                                   |
+| `<builder-tools-command>`  | The build stage of a private release scans each context with `gitleaks`. A **control** node gets `node bin private-release builder-setup`, which installs the pinned version after a SHA-256 check; a node that runs it changes nothing.                                                                                                                                                                                 |
 
 Each supervised service is reconciled through its own generator rather than `systemctl restart`: the units are generated, their `ExecStart` names a Node binary probed under systemd's own constraints, and a checkout switch can leave that path unexecutable — restarting then reruns a broken unit until systemd rate-limits it. Both act on the unit file's existence rather than on the unit being active, so a node that deliberately runs neither is left alone.
 
-A node is reached once, not once per step: each session re-reads the credential store, re-authenticates and re-enters the checkout, and a step could otherwise land on a different session than the one before it. The steps are chained with `&&`, and each echoes a `[sync]` line first, so the last one printed names the step a failed run stopped at.
-
-The engine's default branch is resolved **on the controller** and named explicitly. The node is about to replace its own checkout, so asking it to work that out would depend on the very tooling and credentials the step exists to renew — and a wrong guess fetches a ref that does not exist after `origin` has already been repointed. Resolution reads the cron deploy environment, because the engine repositories are private.
+`<branch>` is the default branch of each repository, resolved **on the controller** and named explicitly. `--branch` names one branch channel for both checkouts instead, and the controller refuses it before it reaches a node when either repository does not hold it. The node is about to replace its own checkout, so the controller resolves the branch and the commits, and the bundles carry them.
 
 `--repo-engine` takes `owner/repo` or a clone URL and defaults to the configured account's `engine`; `engine-private` follows `GITHUB_USERNAME`, because the two are one checkout on the node. The engine step switches the remote rather than pulling into whatever it already tracked, so pointing a fleet at a fork is the same command as keeping it on the current one.
 
-The sequence halts at the first failing step the later ones depend on — installing over a checkout whose pull failed would deploy stale sources under a fresh version. The advisory steps are the exceptions, neutralized in place so they cannot stop the sequence: the token, and the reconciles at the end, which belong to subsystems a given node may not run at all. One node failing never stops the others; each is reported with the identity it ran as, and the command exits non-zero if any failed.
+A failed deployment set or confirmation stops the node. A failed step of the node role fails the node too, but the steps after it still run. The sync stops at the first node that fails, reports every selected node and exits non-zero.
+
+The report of the last sync is `fleet/last-report.json` in the state root of the workstation. For each node it holds the previous and target commits, the policy revisions, the operation catalog, the digest of the Core environment, and each step with its request id, its UTC times and its reason when it failed. After a failed deployment set it names the pair the node runs.
 
 ---
 
@@ -571,8 +585,8 @@ Every node's state comes from four files, and each one has exactly one command t
 | ------------------------------ | ---------------------------------------------------------- | ----------------- |
 | `deploy/nodes/<hostname>.json` | `node bin wireguard --node-config`                         | the node itself   |
 | `conf.wireguard.json`          | `node bin wireguard --wireguard-setup --wireguard-restart` | the node itself   |
-| `conf.users.json`              | `node bin ssh --user <u> --host <h> --user-add`            | the control plane |
-| `conf.event.json`              | `node bin monitor --sync-prom`                             | the control plane |
+| `conf.identity.json`           | `node bin wireguard --sync`, which runs `auth reconcile`   | the workstation   |
+| `conf.event.json`              | `node bin monitor --all production --sync-prom`            | the control plane |
 
 [Roll out a network change](roll-out-a-network-change.md) gives the order for the whole fleet: sync, hub, spokes, then the control plane.
 
@@ -600,6 +614,10 @@ journalctl -u underpost-forward-proxy -n 50 --no-pager
 ```
 
 Its firewalld rule admits only the configured tunnel subnet. `--wireguard-reset` removes the unit and firewall rule.
+
+The unit runs `node bin wireguard --forward-proxy-listen`. That listener changes nothing on the host, so it needs no
+grant: `--forward-proxy-server`, which writes the root-owned unit, is the guarded step. The reconcile waits until the
+unit stays active for one restart interval, so a listener that exits at each start fails the run.
 
 ---
 

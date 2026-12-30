@@ -40,11 +40,19 @@ import fs from 'fs-extra';
 import os from 'node:os';
 import dotenv from 'dotenv';
 import Underpost from '../../index.js';
-import { DEPLOY_ROUTES_PATH, readDeployRoutes } from '../network/router.js';
+import { DEPLOY_ROUTES_PATH, readDeployRoutes, selectDeployIds } from '../network/router.js';
 import { UNDERPOST_MONITORING } from './monitoring.js';
 import ContainerStorageService, { ensureContainerStorage } from '../security/container-storage.js';
 import { assertRoleCapability } from '@underpostnet/runtime/edge';
 import { podSchedulingYaml } from '../runtime/pod-scheduling.js';
+import { SSH_CRON_JOBS, cronEnvSecretName, cronSshSecretNameFactory } from './cron-secrets.js';
+import {
+  WORKLOAD_TRUST_PATH,
+  engineTrustMountPoints,
+  syncWorkloadTrust,
+  workloadMountsYaml,
+  workloadVolumesYaml,
+} from '../auth/workload-pod.js';
 
 const logger = loggerFactory(import.meta);
 
@@ -56,14 +64,6 @@ const enginePath = '/home/dd/engine';
 const ENGINE_MIRROR_PATH = '/opt/engine';
 const cronVolumeName = 'underpost-cron-container-volume';
 const textfileVolumeName = 'underpost-node-exporter-textfile';
-// The credentials the job bodies read out of the environment (`GITHUB_TOKEN`, `GITHUB_USERNAME`).
-// They used to arrive by bind-mounting the operator's global underpost directory out of root's
-// home over the image's own copy of the CLI; a Secret delivers exactly those values, is labeled
-// for container consumption by kubelet, and exposes nothing else of that tree.
-const cronEnvSecretName = 'underpost-cron-env';
-// The connection key, projected as a volume: ssh authenticates with a file, and the mirror the
-// pods mount deliberately carries no key material. `UnderpostSSH.keyPathFactory` reads it here.
-const cronSshSecretName = 'underpost-ssh-key';
 const sshSecretMountPath = '/etc/underpost/secrets/ssh';
 const sshVolumeName = 'underpost-ssh-key';
 const DEFAULT_CRON_ID = 'dd-cron';
@@ -185,6 +185,7 @@ const cronJobYamlFactory = ({
   const sanitizedName = cronJobLabel(name);
 
   const cronDeployId = cronDeployIdResolve();
+  const sshJob = SSH_CRON_JOBS.find((job) => parseList(jobList).includes(job)) ?? '';
 
   const flags = `${dev ? '--dev ' : ''}${dryRun ? '--dry-run ' : ''}${k3s ? '--k3s ' : ''}${kind ? '--kind ' : ''}${kubeadm ? '--kubeadm ' : ''}`;
   // No `app load`: it materializes a deployment's environment from its env file, and the pod has
@@ -195,7 +196,17 @@ const cronJobYamlFactory = ({
   commands.push(`node bin cron ${deployList} ${jobList} ${flags}`);
   const fullCommand = commands.join(' &&\n                  ');
 
-  return `apiVersion: batch/v1
+  return `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${sanitizedName}
+  namespace: ${namespace}
+  labels:
+    app: ${sanitizedName}
+    managed-by: underpost
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: ${sanitizedName}
@@ -244,10 +255,14 @@ ${podSchedulingYaml(scheduling, 10)}          containers:
                   name: ${cronVolumeName}
                 - mountPath: ${UNDERPOST_MONITORING.nodeExporter.textfileDirectory}
                   name: ${textfileVolumeName}
-                - mountPath: ${sshSecretMountPath}
+${workloadMountsYaml(16, enginePath)}${
+    sshJob
+      ? `                - mountPath: ${sshSecretMountPath}
                   name: ${sshVolumeName}
                   readOnly: true
-          volumes:
+`
+      : ''
+  }          volumes:
             # The engine mirror: a copy of the checkout kept outside every home tree, because
             # \`container_t\` is denied every read under one. The job body runs this repository's CLI
             # (\`node bin ...\`), so it needs the source tree, its node_modules and engine-private's
@@ -263,13 +278,19 @@ ${podSchedulingYaml(scheduling, 10)}          containers:
                 path: ${UNDERPOST_MONITORING.nodeExporter.textfileDirectory}
                 type: DirectoryOrCreate
               name: ${textfileVolumeName}
-            # Optional for the same reason the credential Secret is: a cluster that has onboarded
-            # no key still schedules, and the job that needs one reports its own failure.
+${workloadVolumesYaml(12)}${
+    sshJob
+      ? `            # Optional: a cluster that has onboarded no key still schedules, and the job reports its own failure.
             - secret:
-                secretName: ${cronSshSecretName}
+                secretName: ${cronSshSecretNameFactory(sshJob)}
                 optional: true
                 defaultMode: 0400
               name: ${sshVolumeName}
+`
+      : ''
+  }          # The jobs reach the host through its executor, never the API server.
+          serviceAccountName: ${sanitizedName}
+          automountServiceAccountToken: false
           restartPolicy: OnFailure
 `;
 };
@@ -292,8 +313,9 @@ ${podSchedulingYaml(scheduling, 10)}          containers:
  */
 const prepareCronHostStorage = () => {
   syncEngineMirror();
+  syncWorkloadTrust();
 
-  const paths = [UNDERPOST_MONITORING.nodeExporter.textfileDirectory, ENGINE_MIRROR_PATH];
+  const paths = [UNDERPOST_MONITORING.nodeExporter.textfileDirectory, ENGINE_MIRROR_PATH, WORKLOAD_TRUST_PATH];
   ensureContainerStorage(paths, { execute: shellExec });
 
   const mirror = cronCheckoutContextFactory();
@@ -309,15 +331,16 @@ const prepareCronHostStorage = () => {
 };
 
 /**
- * Syncs the engine directory into the kind-worker container node.
- * Required for kind clusters where worker nodes don't share the host filesystem.
+ * Copies the host paths the CronJob pods mount into the kind-worker container node, which shares no host filesystem.
+ * The trust files keep the root owner the policy check requires.
  *
  * @memberof UnderpostCron
  */
-const syncEngineToKindWorker = () => {
-  logger.info('Syncing engine mirror to kind-worker node', { path: ENGINE_MIRROR_PATH });
-  shellExec(`docker exec -i kind-worker bash -c "rm -rf ${ENGINE_MIRROR_PATH}"`);
-  shellExec(`docker cp ${ENGINE_MIRROR_PATH} kind-worker:${ENGINE_MIRROR_PATH}`);
+const syncCronStorageToKindWorker = () => {
+  const paths = [ENGINE_MIRROR_PATH, WORKLOAD_TRUST_PATH];
+  logger.info('Syncing CronJob host paths to kind-worker node', { paths });
+  shellExec(`docker exec -i kind-worker bash -c "rm -rf ${paths.join(' ')}"`);
+  for (const path of paths) shellExec(`docker cp ${path} kind-worker:${path}`);
   shellExec(
     `docker exec -i kind-worker bash -c "chown -R 1000:1000 ${ENGINE_MIRROR_PATH}; chmod -R 755 ${ENGINE_MIRROR_PATH}"`,
   );
@@ -331,7 +354,7 @@ const syncEngineToKindWorker = () => {
  * @memberof UnderpostCron
  * @returns {string|null} Resolved deploy-id or null if not found
  */
-const resolveDeployId = (deployId) => (deployId && deployId !== 'dd' ? deployId : cronDeployIdResolve());
+const resolveDeployId = (deployId) => deployId || cronDeployIdResolve();
 
 /**
  * Parses a comma-separated CLI list into a trimmed, non-empty array.
@@ -362,7 +385,7 @@ const parseList = (value) => {
  * @returns {string} Comma-separated deploy IDs
  */
 const resolveJobDeployList = (jobId, deployList) =>
-  !deployList || deployList === 'dd' ? Underpost.cron.getRelatedDeployIdList(jobId) : parseList(deployList).join(',');
+  parseList(deployList).join(',') || Underpost.cron.getRelatedDeployIdList(jobId);
 
 /**
  * Checks whether a node is registered on the cluster.
@@ -412,9 +435,9 @@ const cronCheckoutContextFactory = () => {
  * leaks whatever the repository gains next, and the thing it gains may be a key. And the mirror is
  * copied on every apply, so a denylist grows without anyone deciding to grow it.
  *
- * `engine-private` is narrowed rather than dropped — the pod cannot run without it. `app load`
- * reads `conf/<deploy-id>/.env.<env>` and that deploy's `conf.*.json`; `cron` reads
- * `deploy/dd.cron`, `deploy/dd.routes` and the env of every routed deploy. That is the whole set.
+ * `engine-private` is narrowed rather than dropped — the pod cannot run without it. `cron` reads
+ * `deploy/dd.cron`, `deploy/dd.routes` and the `conf.*.json` of every routed deploy; a request to an
+ * executor pins its SSH host key from the node documents and the topology. That is the whole set.
  * No key material is mirrored: the connection key arrives as a projected Secret volume.
  *
  * `node_modules` is present and `.git` is not, which is why the repository's own ignore files
@@ -428,6 +451,8 @@ const cronCheckoutContextFactory = () => {
  * @memberof UnderpostCron
  */
 const engineMirrorContentsFactory = () => [
+  // The trust files a pod mounts inside the mirror: their mount points survive `--delete-excluded`.
+  ...engineTrustMountPoints(enginePath).map((path) => `--filter=P ${path}`),
   // rsync takes the first rule that matches, so the asset trees are subtracted before `/src/**`
   // adds their parents back. They are data the CLI never opens, and the bulk of the checkout.
   '--exclude=/src/client/public/**',
@@ -443,10 +468,12 @@ const engineMirrorContentsFactory = () => [
   '--include=/underpost.cluster.config.js',
   '--include=/node_modules/',
   '--include=/node_modules/**',
-  // The workspace packages: `node_modules` links to their sources.
+  // The workspace packages: `node_modules` links to their sources, and `/bin` runs the entrypoint of one.
   '--include=/packages/',
   '--include=/packages/*/',
   '--include=/packages/*/package.json',
+  '--include=/packages/*/bin/',
+  '--include=/packages/*/bin/**',
   '--include=/packages/*/src/',
   '--include=/packages/*/src/**',
   // The deploy configuration the job bodies resolve, named file-shape by file-shape rather than
@@ -460,14 +487,18 @@ const engineMirrorContentsFactory = () => [
   '--include=/engine-private/deploy/',
   '--include=/engine-private/deploy/dd.cron',
   '--include=/engine-private/deploy/dd.routes',
+  // The SSH host key pins of the fleet: public keys and addresses only.
+  '--include=/engine-private/deploy/conf.wireguard.json',
+  '--include=/engine-private/deploy/nodes/',
+  '--include=/engine-private/deploy/nodes/*.json',
   '--exclude=*',
 ];
 
 /**
  * Refreshes the engine mirror the CronJob pods mount from the checkout this command runs in.
  *
- * `--delete` because the mirror is an output, not a second working tree: a file the checkout no
- * longer has must not survive in the tree the pods execute.
+ * `--delete` and `--delete-excluded` because the mirror is an output, not a second working tree: it holds
+ * the allowlist only, so a file the checkout dropped or an older allowlist copied does not survive.
  *
  * @memberof UnderpostCron
  * @returns {{source: string, target: string}} What was mirrored, and where.
@@ -478,7 +509,7 @@ const syncEngineMirror = () => {
 
   logger.info('Refreshing the engine mirror the CronJob pods mount', { source, target: ENGINE_MIRROR_PATH });
   shellExec(
-    `rsync -a --delete ${filters} ${shellArgumentFactory(`${source}/`)} ${shellArgumentFactory(`${ENGINE_MIRROR_PATH}/`)}`,
+    `rsync -a --delete --delete-excluded ${filters} ${shellArgumentFactory(`${source}/`)} ${shellArgumentFactory(`${ENGINE_MIRROR_PATH}/`)}`,
     {
       privileged: 'refreshes the root-owned engine mirror the CronJob pods mount',
     },
@@ -590,6 +621,7 @@ class UnderpostCron {
     callback: async function (deployList, jobList, options = {}) {
       loadCronDeployEnv();
 
+      if (deployList) deployList = selectDeployIds({ deployList }).join(',');
       const jobFilter = parseList(jobList);
 
       if (options.setupStart) return await Underpost.cron.setupDeployStart(deployList, { ...options, jobFilter });
@@ -876,14 +908,14 @@ class UnderpostCron {
         // The node directory the pods write metrics into, labeled for container access.
         prepareCronHostStorage();
 
-        // The credentials the job bodies read from the environment. Optional by design: the
-        // `envFrom` reference is `optional: true`, so a cluster with neither seed files nor the
-        // values in its environment still schedules — the jobs that need a GitHub token simply
-        // report their own failure instead of the pod refusing to start.
+        // The configuration the job bodies read from the environment. Optional by design: the
+        // `envFrom` reference is `optional: true`, so a cluster with none of the values in its
+        // environment still schedules — a job that needs a key reports its own failure instead
+        // of the pod refusing to start.
         Underpost.secret.provide({ resource: 'operations', namespace, options });
 
-        // Delete existing CronJobs before applying new ones
-        for (const job of targetJobs) {
+        // An enabled CronJob is updated in place: to delete it stops the Job it runs.
+        for (const job of targetJobs.filter((id) => confCronConfig.jobs[id].enabled === false)) {
           const cronJobName = cronJobNameFactory(jobDeployId, job);
           shellExec(`kubectl delete cronjob ${cronJobName} --namespace=${namespace} --ignore-not-found`);
         }
@@ -894,10 +926,7 @@ class UnderpostCron {
           Underpost.image.pullDockerHubImage({ dockerhubImage: 'underpost', nodes: nodeName, ...cluster });
         }
 
-        // Sync engine volume to kind-worker node if using kind cluster
-        if (cluster.kind) {
-          syncEngineToKindWorker();
-        }
+        if (cluster.kind) syncCronStorageToKindWorker();
 
         for (const yamlFile of generatedFiles) {
           logger.info(`Applying: ${yamlFile}`);
@@ -935,7 +964,7 @@ class UnderpostCron {
 
     /**
      * Resolve the deploy-id list associated with a given job.
-     * Backup jobs read from dd.routes (multiple deploy-ids); others from dd.cron.
+     * A backup job takes each deploy of dd.routes that configures a database; the others take dd.cron.
      *
      * @param {string} jobId - Job identifier (e.g., 'dns', 'backup')
      * @returns {string} Comma-separated deploy IDs
@@ -944,8 +973,14 @@ class UnderpostCron {
     getRelatedDeployIdList(jobId) {
       if (jobId === 'backup') {
         const routes = readDeployRoutes();
-        if (routes.length > 0) return routes.join(',');
-        logger.warn(`Deploy route table not found: ${DEPLOY_ROUTES_PATH}, falling back to the cron deploy-id`);
+        // A deploy with no server configuration stays in the list, so its backup fails and is seen.
+        const backed = routes.filter(
+          (deployId) =>
+            !fs.existsSync(`./engine-private/conf/${deployId}/conf.server.json`) ||
+            Underpost.db.databasePlan(deployId, { resolve: false }).length,
+        );
+        if (backed.length > 0) return backed.join(',');
+        logger.warn(`No deploy of ${DEPLOY_ROUTES_PATH} has a database, falling back to the cron deploy-id`);
       }
 
       const cronDeployId = cronDeployIdResolve();
@@ -978,8 +1013,6 @@ class UnderpostCron {
 export default UnderpostCron;
 
 export {
-  cronEnvSecretName,
-  cronSshSecretName,
   cronCheckoutContextFactory,
   cronDeployIdResolve,
   cronJobYamlFactory,

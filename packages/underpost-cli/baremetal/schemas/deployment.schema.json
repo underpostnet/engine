@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Underpost bare-metal deployment configuration",
+  "description": "The bare-metal policy of one deployment: its enabled profiles, its MAAS controller and its management network. It holds no secret and no machine identity.",
+  "type": "object",
+  "required": ["profiles", "maas", "network"],
+  "additionalProperties": false,
+  "properties": {
+    "profiles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/profileId" } },
+    "maas": {
+      "type": "object",
+      "required": ["controller", "bootstrapHttpServerPort"],
+      "additionalProperties": false,
+      "properties": {
+        "controller": { "$ref": "#/$defs/nodeId" },
+        "bootstrapHttpServerPort": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+      }
+    },
+    "network": {
+      "type": "object",
+      "required": ["subnet", "gateway", "dnsServers", "reservations", "dhcpAuthority", "egress", "isolation"],
+      "additionalProperties": false,
+      "properties": {
+        "subnet": { "type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$" },
+        "gateway": { "$ref": "#/$defs/ipv4" },
+        "dnsServers": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "#/$defs/ipv4" } },
+        "reservations": { "$ref": "#/$defs/range" },
+        "dynamicRange": { "$ref": "#/$defs/range" },
+        "dhcpAuthority": { "enum": ["external", "maas"] },
+        "egress": { "enum": ["lan-gateway"] },
+        "isolation": { "enum": ["shared-lan", "isolated"] }
+      }
+    },
+    "system": { "$ref": "workflow-profile.schema.json#/$defs/system" }
+  },
+  "$defs": {
+    "ipv4": {
+      "type": "string",
+      "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$"
+    },
+    "range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "additionalProperties": false,
+      "properties": { "start": { "$ref": "#/$defs/ipv4" }, "end": { "$ref": "#/$defs/ipv4" } }
+    },
+    "nodeId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$" },
+    "profileId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$" },
+    "mac": { "type": "string", "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$" }
+  }
+}
