@@ -4,7 +4,9 @@ import { expect } from 'chai';
 import fs from 'fs-extra';
 import shell from 'shelljs';
 import { COVERAGE_BUNDLE_DIRECTORY } from '../../../src/server/build/coverage.js';
-import { buildCoverage, buildDocs, buildDocsReferences } from '../../../src/client-builder/client-build-docs.js';
+import { buildCoverage, buildDocs, buildDocsReferences } from '@underpost/pwa-builder/docs';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;

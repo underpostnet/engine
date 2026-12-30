@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ssrFactory } from '../../../src/client-builder/ssr.js';
+import { ssrFactory } from '@underpost/pwa-builder/ssr';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 const seo = async (props = {}) =>
   (await ssrFactory('./src/client/ssr/head/Seo.js'))({

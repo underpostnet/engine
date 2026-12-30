@@ -37,8 +37,8 @@ const PACKAGE_PROJECTIONS = Object.freeze([
     name: '@underpost/pwa-builder',
     path: 'packages/pwa-builder',
     repository: 'underpostnet/pwa-builder',
-    sources: Object.freeze(['src/client.build.js', 'src/client-builder/']),
-    entryPoints: Object.freeze(['src/client.build.js', 'src/client-builder/*.js']),
+    sources: Object.freeze(['packages/pwa-builder/src/']),
+    entryPoints: Object.freeze(['packages/pwa-builder/src/*.js']),
   }),
 ]);
 

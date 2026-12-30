@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { transformClientJs } from '../../../src/client-builder/client-formatted.js';
+import { transformClientJs } from '@underpost/pwa-builder/formatted';
 
 describe('Cyberia browser defaults', () => {
   it.each([

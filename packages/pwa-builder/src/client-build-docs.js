@@ -2,58 +2,14 @@
 
 /**
  * Module for building project documentation (TypeDoc, coverage, references).
- * @module src/client-builder/client-build-docs.js
+ * @module @underpost/pwa-builder/docs
  * @namespace clientBuildDocs
  */
 
 import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import * as dir from 'path';
-import { fetchPackageBin } from '../server/runtime/process.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import {
-  INTERRUPT_SIGNALS,
-  WARNING_EVENTS,
-  runManagedProcess,
-  runMetricsFactory,
-  taskAdmissionFactory,
-  terminationReason,
-} from '../server/runtime/managed-process.js';
-import {
-  MEMORY_RESERVE_ENV,
-  megabytes,
-  memoryRequirementFactory,
-  reserveOverrideNotice,
-  resourceHistoryFactory,
-  resourceProfileFactory,
-} from '../server/runtime/resource-governor.js';
-import { acquireHostLock, hostLockName } from '../server/runtime/host-lock.js';
-import {
-  publishDirectory,
-  recoverPublication,
-  recoverPublications,
-  stagingDirectoryFactory,
-} from '../server/build/publication.js';
-import {
-  coverageReportCandidates,
-  coverageReportsFactory,
-  coverageUnavailablePage,
-  resolveCoverageReportPath,
-} from '../server/build/coverage.js';
-import {
-  DEFAULT_TYPEDOC_CONFIG_PATH,
-  DOCS_DOMAINS,
-  DOCS_VIEWS,
-  TYPEDOC_DIRECTORY,
-  TYPEDOC_PREVIEW,
-  docsDocumentsFactory,
-  docsNavigationFactory,
-  docsReferencesFactory,
-  frontMatterOf,
-  typedocOptionsFactory,
-  typedocPackageFactory,
-} from '../server/build/docs.js';
-import { documentationHref } from '../client/components/core/CommonJs.js';
+import { appContract, builderLogger, hostServices } from './builder-host.js';
 
 /** Beside the sites: the resource history of the TypeDoc workload of a client, and its last publication. */
 const TYPEDOC_RUN_RECORD = '.typedoc-run.json';
@@ -111,22 +67,22 @@ const typedocSiteProblems = (directory) => {
  *   metrics?: object}>} `metrics` of a run that started, from `runMetricsFactory`.
  */
 const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buildId }) => {
-  const logger = loggerFactory(import.meta);
-  const typedocOptions = typedocOptionsFactory({ docs });
+  const logger = builderLogger(import.meta);
+  const typedocOptions = hostServices.typedocOptionsFactory({ docs });
   if (!typedocOptions) {
-    logger.warn('typedoc config not found, skipping', DEFAULT_TYPEDOC_CONFIG_PATH);
-    return { status: 'skipped', reason: `no ${DEFAULT_TYPEDOC_CONFIG_PATH}` };
+    logger.warn('typedoc config not found, skipping', hostServices.DEFAULT_TYPEDOC_CONFIG_PATH);
+    return { status: 'skipped', reason: `no ${hostServices.DEFAULT_TYPEDOC_CONFIG_PATH}` };
   }
   const pathPrefix = path === '/' ? '/' : `${path}/`;
-  const root = dir.resolve(`./public/${host}${pathPrefix}${TYPEDOC_DIRECTORY}`);
-  const target = `${root}/${mode === 'watch' ? TYPEDOC_PREVIEW : version}`;
+  const root = dir.resolve(`./public/${host}${pathPrefix}${hostServices.TYPEDOC_DIRECTORY}`);
+  const target = `${root}/${mode === 'watch' ? hostServices.TYPEDOC_PREVIEW : version}`;
   const taskId = `typedoc-${mode}-${host}${path}`.replace(/[^a-z0-9.-]+/gi, '-').replace(/-$/, '');
   const locks = [];
   const event = (name, fields = {}) => {
     if (name === 'TASK_START') for (const lock of locks) lock.attach(fields.pid);
-    logger[WARNING_EVENTS.has(name) ? 'warn' : 'info'](name, { buildId, taskId, ...fields });
+    logger[hostServices.WARNING_EVENTS.has(name) ? 'warn' : 'info'](name, { buildId, taskId, ...fields });
   };
-  const profile = resourceProfileFactory('heavy');
+  const profile = hostServices.resourceProfileFactory('heavy');
   const abort = new AbortController();
   const control = {};
   const onSignal = (signal) => {
@@ -137,13 +93,13 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
   const configPath = `.typedoc.${taskId}.json`;
   const logPath = `${root}/.${taskId}.log`;
   let out = '';
-  for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal);
+  for (const signal of hostServices.INTERRUPT_SIGNALS) process.on(signal, onSignal);
   try {
     for (const [name, slots] of [
-      [hostLockName('typedoc', target), 1],
+      [hostServices.hostLockName('typedoc', target), 1],
       [`resource-${profile.name}`, profile.concurrency],
     ]) {
-      const lock = await acquireHostLock({
+      const lock = await hostServices.acquireHostLock({
         name,
         slots,
         timeoutMs: profile.maxRuntimeMs,
@@ -171,10 +127,13 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
       locks.push(lock);
     }
 
-    const spec = typedocPackageFactory();
+    const spec = hostServices.typedocPackageFactory();
     let typedoc;
     try {
-      typedoc = await fetchPackageBin(spec, 'typedoc', { signal: abort.signal, timeoutMs: profile.maxRuntimeMs });
+      typedoc = await hostServices.fetchPackageBin(spec, 'typedoc', {
+        signal: abort.signal,
+        timeoutMs: profile.maxRuntimeMs,
+      });
     } catch (error) {
       if (abort.signal.aborted) return { status: 'cancelled', reason: `stopped by ${abort.signal.reason}` };
       const reason = `npm cannot fetch ${spec}: ${/npm error code (\S+)/.exec(error.stderr ?? '')?.[1] ?? error.message}`;
@@ -184,11 +143,11 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
 
     fs.mkdirSync(root, { recursive: true });
     if (mode === 'build') {
-      const recovered = recoverPublications(root);
+      const recovered = hostServices.recoverPublications(root);
       if (recovered.restored.length > 0 || recovered.removed.length > 0)
         event('ARTIFACT_RECOVERED', { root, ...recovered });
     }
-    const references = docsReferencesFactory(docs);
+    const references = hostServices.docsReferencesFactory(docs);
     const tsconfig = fs.realpathSync(typedocOptions.tsconfig || './tsconfig.docs.json');
     const options = {
       ...typedocOptions,
@@ -205,16 +164,20 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
       .slice(0, 16);
     const recordPath = `${root}/${TYPEDOC_RUN_RECORD}`;
     const record = readJson(recordPath) ?? {};
-    const requiredBytes = memoryRequirementFactory({ history: record.history, workload, profile: profile.name });
-    const task = taskAdmissionFactory({
+    const requiredBytes = hostServices.memoryRequirementFactory({
+      history: record.history,
+      workload,
+      profile: profile.name,
+    });
+    const task = hostServices.taskAdmissionFactory({
       profile: profile.name,
       unit: `underpost-${taskId}-${process.pid}`,
       requiredBytes,
     });
-    const notice = reserveOverrideNotice(task.budget);
+    const notice = hostServices.reserveOverrideNotice(task.budget);
     if (notice) event('RESOURCE_RESERVE_OVERRIDE', { notice });
     const refusal = !task.admitted
-      ? `${task.reason}. Free memory, then rerun with --docs-only; lowering ${MEMORY_RESERVE_ENV} only takes memory from the rest of the host`
+      ? `${task.reason}. Free memory, then rerun with --docs-only; lowering ${hostServices.MEMORY_RESERVE_ENV} only takes memory from the rest of the host`
       : task.isolationRefusal;
     if (refusal) {
       event('TASK_REJECTED', { requiredBytes, capacity: task.capacity, reason: refusal });
@@ -235,9 +198,9 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
       enforcement: task.enforcement,
     });
 
-    out = mode === 'watch' ? target : stagingDirectoryFactory(target);
+    out = mode === 'watch' ? target : hostServices.stagingDirectoryFactory(target);
     fs.writeJsonSync(configPath, { ...options, out: dir.resolve(out) }, { spaces: 2 });
-    const outcome = await runManagedProcess({
+    const outcome = await hostServices.runManagedProcess({
       command: process.execPath,
       args: [typedoc.path, '--options', configPath, ...(mode === 'watch' ? ['--watch', '--preserveWatchOutput'] : [])],
       cwd: process.cwd(),
@@ -251,10 +214,10 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
     });
     const output = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
     const heapExhausted = HEAP_EXHAUSTED.test(output);
-    const reason = heapExhausted ? 'memory-limit' : terminationReason(outcome);
-    const metrics = { reason, ...runMetricsFactory({ outcome, budget }) };
+    const reason = heapExhausted ? 'memory-limit' : hostServices.terminationReason(outcome);
+    const metrics = { reason, ...hostServices.runMetricsFactory({ outcome, budget }) };
     if (mode === 'watch') return { status: reason === 'cancelled' ? 'stopped' : 'failed', reason, metrics };
-    const history = resourceHistoryFactory({
+    const history = hostServices.resourceHistoryFactory({
       history: record.history,
       workload,
       reason,
@@ -272,8 +235,8 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
           'memory-limit':
             outcome.overBudget ||
             (heapExhausted
-              ? `TypeDoc used up its ${megabytes(budget.heapBytes)} heap`
-              : `the kernel stopped TypeDoc at its ${megabytes(budget.memoryBytes)} memory limit`),
+              ? `TypeDoc used up its ${hostServices.megabytes(budget.heapBytes)} heap`
+              : `the kernel stopped TypeDoc at its ${hostServices.megabytes(budget.memoryBytes)} memory limit`),
           'host-pressure': outcome.overBudget,
           failed: `TypeDoc exited with ${outcome.exitCode ?? outcome.signal}: ${output.trim().split('\n').pop() ?? ''}`,
         }[reason],
@@ -285,17 +248,17 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
       return { status: 'failed', reason: `TypeDoc wrote an incomplete site: ${problems.join(', ')}`, metrics };
     }
     event('ARTIFACT_VALIDATED', { staging: out });
-    const { replaced } = publishDirectory({ staging: out, target });
+    const { replaced } = hostServices.publishDirectory({ staging: out, target });
     // Every other version is obsolete once this one is published.
     const removed = fs
       .readdirSync(root)
-      .filter((entry) => !entry.startsWith('.') && entry !== version && entry !== TYPEDOC_PREVIEW);
+      .filter((entry) => !entry.startsWith('.') && entry !== version && entry !== hostServices.TYPEDOC_PREVIEW);
     for (const entry of removed) fs.removeSync(`${root}/${entry}`);
     fs.writeJsonSync(recordPath, { history, published: { version, typedoc: typedoc.version, at: history.last.at } });
     event('ARTIFACT_PUBLISHED', { target, replaced, removed });
     return { status: 'published', metrics };
   } finally {
-    for (const signal of INTERRUPT_SIGNALS) process.off(signal, onSignal);
+    for (const signal of hostServices.INTERRUPT_SIGNALS) process.off(signal, onSignal);
     // An unpublished staging directory, or the preview of a watch that ended.
     if (out) fs.removeSync(out);
     fs.removeSync(configPath);
@@ -313,12 +276,12 @@ const runTypedoc = async ({ host, path, metadata = {}, docs, version, mode, buil
  * @returns {Promise<void>}
  */
 const publishBuilt = async (target, build) => {
-  recoverPublication(target);
-  const staging = stagingDirectoryFactory(target);
+  hostServices.recoverPublication(target);
+  const staging = hostServices.stagingDirectoryFactory(target);
   try {
     fs.mkdirSync(staging, { recursive: true });
     await build(staging);
-    publishDirectory({ staging, target });
+    hostServices.publishDirectory({ staging, target });
   } finally {
     fs.removeSync(staging);
   }
@@ -340,20 +303,20 @@ const publishBuilt = async (target, build) => {
  * @param {string} options.docsDestination - Resolved output path where docs were built
  */
 const buildCoverage = async ({ docs, docsDestination }) => {
-  const logger = loggerFactory(import.meta);
-  const reports = coverageReportsFactory(docs);
+  const logger = builderLogger(import.meta);
+  const reports = hostServices.coverageReportsFactory(docs);
   if (reports.length === 0) return;
   // The route holds exactly the declared reports: one dropped from the conf leaves with it.
   await publishBuilt(`${docsDestination}coverage`, (staging) => {
     for (const report of reports) {
       const coverageBuildPath = `${staging}/${report.id}`;
-      const reportPath = resolveCoverageReportPath(report);
+      const reportPath = hostServices.resolveCoverageReportPath(report);
 
       if (!reportPath) {
-        fs.outputFileSync(`${coverageBuildPath}/index.html`, coverageUnavailablePage(report), 'utf8');
+        fs.outputFileSync(`${coverageBuildPath}/index.html`, hostServices.coverageUnavailablePage(report), 'utf8');
         logger.warn('no coverage report bundled, publishing the unavailable page', {
           id: report.id,
-          searched: coverageReportCandidates(report),
+          searched: hostServices.coverageReportCandidates(report),
         });
         continue;
       }
@@ -371,7 +334,7 @@ const buildCoverage = async ({ docs, docsDestination }) => {
  * client does not publish opens in the documentation view of the application that publishes it.
  * @function documentLinkFactory
  * @memberof clientBuildDocs
- * @param {import('../server/build/docs.js').DocsDocument} document - The document holding the link
+ * @param {object} document - The document holding the link
  * @param {string} target - The link target, as authored
  * @param {string} proxyPath - The instance's proxy path
  * @param {Object<string,string>} [origins] - Application root of each domain the client does not publish
@@ -385,7 +348,7 @@ const documentLinkFactory = (document, target, proxyPath, origins = {}) => {
     .normalize(`${document.domain}/${document.category}/${path}`)
     .replace(/\.md$/i, '')
     .replace(/\\/g, '/');
-  return documentationHref(origins[resolved.split('/')[0]] ?? proxyPath, resolved, fragment);
+  return appContract.documentationHref(origins[resolved.split('/')[0]] ?? proxyPath, resolved, fragment);
 };
 
 /**
@@ -407,8 +370,8 @@ const documentLinkFactory = (document, target, proxyPath, origins = {}) => {
  * @returns {{documents: number, navigation: object}} What was published
  */
 const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', client = '' }) => {
-  const logger = loggerFactory(import.meta);
-  const documents = docsDocumentsFactory(docs);
+  const logger = builderLogger(import.meta);
+  const documents = hostServices.docsDocumentsFactory(docs);
   if (documents.length === 0) return { documents: 0, navigation: { domains: [], view: [] } };
   const published = new Set(documents.map((document) => document.domain));
   const origins = Object.fromEntries(
@@ -420,7 +383,7 @@ const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', cli
   // Every document is read before one is replaced: a document that cannot be read changes nothing.
   const folders = new Map();
   for (const document of documents) {
-    const { body } = frontMatterOf(fs.readFileSync(document.path, 'utf8'));
+    const { body } = hostServices.frontMatterOf(fs.readFileSync(document.path, 'utf8'));
     const rewritten = body.replace(/\]\(<?([^)>]+)>?\)/g, (match, target) => {
       const link = documentLinkFactory(document, target, proxyPath, origins);
       return link ? `](${link})` : match;
@@ -433,9 +396,13 @@ const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', cli
     await publishBuilt(`${docsDestination}${folder}`, (staging) => {
       for (const { path, body } of files) fs.outputFileSync(`${staging}/${path}`, body, 'utf8');
     });
-  for (const domain of DOCS_DOMAINS) if (!folders.has(domain)) fs.removeSync(`${docsDestination}${domain}`);
+  for (const domain of hostServices.DOCS_DOMAINS)
+    if (!folders.has(domain)) fs.removeSync(`${docsDestination}${domain}`);
 
-  const navigation = { ...docsNavigationFactory(documents), view: [...(DOCS_VIEWS[client] ?? [])] };
+  const navigation = {
+    ...hostServices.docsNavigationFactory(documents),
+    view: [...(hostServices.DOCS_VIEWS[client] ?? [])],
+  };
   fs.outputFileSync(`${docsDestination}manifest.json.tmp`, JSON.stringify(navigation, null, 2), 'utf8');
   fs.renameSync(`${docsDestination}manifest.json.tmp`, `${docsDestination}manifest.json`);
   logger.warn('build docs', {
@@ -464,7 +431,7 @@ const buildDocsReferences = async ({ docs, docsDestination, proxyPath = '/', cli
  * @returns {Promise<{status: string, reason?: string}>} The outcome of the TypeDoc site.
  */
 const buildDocs = async ({ host, path, metadata = {}, packageData, docs, client, references, typedoc, buildId }) => {
-  const logger = loggerFactory(import.meta);
+  const logger = builderLogger(import.meta);
   const pathPrefix = path === '/' ? '/' : `${path}/`;
   const version = (packageData?.version || '').replace(/^v/, '');
   if (references) {
@@ -474,7 +441,7 @@ const buildDocs = async ({ host, path, metadata = {}, packageData, docs, client,
     await buildDocsReferences({ docs, docsDestination, proxyPath: pathPrefix, client });
   }
   if (typedoc === 'build') return runTypedoc({ host, path, metadata, docs, version, mode: 'build', buildId });
-  const site = `./public/${host}${pathPrefix}${TYPEDOC_DIRECTORY}/${version}/index.html`;
+  const site = `./public/${host}${pathPrefix}${hostServices.TYPEDOC_DIRECTORY}/${version}/index.html`;
   if (!fs.existsSync(site))
     logger.warn('No TypeDoc site published', { site, build: 'node bin client <deploy-id> --docs-only' });
   return { status: 'skipped' };

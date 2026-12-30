@@ -1,18 +1,16 @@
 /**
  * Module for managing server side rendering
- * @module src/client-builder/ssr.js
+ * @module @underpost/pwa-builder/ssr
  * @namespace ServerSideRendering
  */
 
 import fs from 'fs-extra';
 import vm from 'node:vm';
 
-import Underpost from '../index.js';
-
 import { srcFormatted } from './client-formatted.js';
-import { loggerFactory } from '../server/ops/logger.js';
+import { builderLogger, hostServices } from './builder-host.js';
 
-const logger = loggerFactory(import.meta);
+const logger = builderLogger(import.meta);
 
 /**
  * Creates a server-side rendering component function from a given file path.
@@ -22,7 +20,7 @@ const logger = loggerFactory(import.meta);
  * @memberof ServerSideRendering
  */
 const ssrFactory = async (componentPath = `./src/client/ssr/RootDocument.js`) => {
-  const context = { SSRComponent: () => {}, npm_package_version: Underpost.version };
+  const context = { SSRComponent: () => {}, npm_package_version: hostServices.version };
   vm.createContext(context);
   vm.runInContext(await srcFormatted(fs.readFileSync(componentPath, 'utf8')), context);
   return (...args) => {

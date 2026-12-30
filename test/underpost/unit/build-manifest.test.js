@@ -12,7 +12,7 @@ import {
   retiringServiceWorker,
   serviceWorkerManifest,
   writeBuildManifest,
-} from '../../../src/client-builder/build-manifest.js';
+} from '@underpost/pwa-builder/manifest';
 import {
   BUILD_MANIFEST_ELEMENT_ID,
   BUILD_MANIFEST_FILE,
@@ -20,8 +20,10 @@ import {
   BUILD_MANIFEST_SCHEMA,
   assertBuildManifest,
 } from '../../../src/client/components/core/BuildManifest.js';
-import { ssrFactory } from '../../../src/client-builder/ssr.js';
+import { ssrFactory } from '@underpost/pwa-builder/ssr';
 import { instanceOriginsFactory } from '../../../src/server/network/router.js';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 const INLINE = new RegExp(`<script id="${BUILD_MANIFEST_ELEMENT_ID}" type="application/json">([\\s\\S]*?)</script>`);
 const inlineTextOf = (html) => html.match(INLINE)[1];

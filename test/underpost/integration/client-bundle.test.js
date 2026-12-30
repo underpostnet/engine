@@ -46,7 +46,7 @@ vi.mock('../../../src/server/runtime/managed-process.js', async (importOriginal)
 }));
 
 const { pruneClientBundles, pullClientBundle, pushClientBundle, verifyServedClientBundle } =
-  await import('../../../src/client-builder/client-bundle.js');
+  await import('../../../src/server/build/pwa-builder.js');
 const { objectStore } = await import('../../../src/server/storage/object-store.js');
 const { zipFromLocalFiles } = await import('../../../src/server/storage/zip.js');
 const { BUILD_MANIFEST_FILE } = await import('../../../src/client/components/core/BuildManifest.js');

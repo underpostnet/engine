@@ -2,7 +2,7 @@
 
 import dotenv from 'dotenv';
 import { loggerFactory } from './server/ops/logger.js';
-import { buildClient } from './client-builder/client-build.js';
+import { buildClient } from './server/build/pwa-builder.js';
 import { buildRuntime } from './server/runtime/runtime.js';
 import { ProcessController } from './server/runtime/process.js';
 import { Config } from './server/runtime/conf.js';

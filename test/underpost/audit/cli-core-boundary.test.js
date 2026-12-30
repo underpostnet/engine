@@ -66,9 +66,9 @@ describe('CLI core boundary', () => {
       write('src/cli/fs.js', "export const store = () => import('cloudinary');\n");
       write(
         'src/cli.js',
-        "import fs from 'fs-extra';\nexport const build = () => import('./client-builder/build.js');\n",
+        "import fs from 'fs-extra';\nexport const build = () => import('@underpost/pwa-builder/build');\n",
       );
-      write('src/client-builder/build.js', "import esbuild from 'esbuild';\n");
+      write('packages/pwa-builder/src/build.js', "import esbuild from 'esbuild';\n");
       write('src/server.js', "import mongoose from 'mongoose';\n");
       write('src/client/Default.index.js', "import Sortable from 'sortablejs';\n");
       write(
@@ -80,6 +80,7 @@ describe('CLI core boundary', () => {
         catalogs: [{ packageDependencies: { sharp: '^0.35.0' } }],
         packageJson: {
           dependencies: {
+            '@underpost/pwa-builder': '0.1.0',
             'fs-extra': '^11',
             esbuild: '^0.28',
             mongoose: '^9',
@@ -91,6 +92,7 @@ describe('CLI core boundary', () => {
       });
       const byName = Object.fromEntries(inventory.packages.map((entry) => [entry.name, entry]));
       expect(Object.keys(byName)).to.have.members([
+        '@underpost/pwa-builder',
         '@fullcalendar/rrule',
         'dexie',
         'esbuild',
@@ -108,7 +110,9 @@ describe('CLI core boundary', () => {
         importers: ['src/cli.js'],
         startupChain: ['bin/index.js', 'src/cli.js'],
       });
-      expect(byName.esbuild).to.deep.include({ groups: ['cli-command', 'client-build'], startupChain: [] });
+      // The CLI loads the Builder by its package name; the Builder entry points own esbuild.
+      expect(byName['@underpost/pwa-builder']).to.deep.include({ groups: ['cli-command'], startupChain: [] });
+      expect(byName.esbuild).to.deep.include({ groups: ['client-build'], startupChain: [] });
       expect(byName.mongoose).to.deep.include({
         groups: ['cli-startup', 'cli-command', 'app-runtime'],
         domains: ['db'],
@@ -119,7 +123,7 @@ describe('CLI core boundary', () => {
       expect(byName['@fullcalendar/rrule'].dists).to.deep.equal(['underpost.config.js']);
       expect(byName.dexie).to.deep.include({ groups: [], dists: ['underpost.config.js'] });
       expect(byName.sharp).to.deep.include({ declared: 'catalog', groups: [] });
-      expect(inventory.groups).to.include({ 'cli-startup': 5, 'cli-command': 6, 'client-build': 1 });
+      expect(inventory.groups).to.include({ 'cli-startup': 5, 'cli-command': 5, 'client-build': 1 });
     } finally {
       fs.removeSync(root);
     }
@@ -127,7 +131,7 @@ describe('CLI core boundary', () => {
 
   it('starts the CLI without the client build, its packages or the browser sources', async () => {
     const graph = await startupImportGraphFactory({ entryPoints: ['bin/index.js'] });
-    expect(graph.files.filter((file) => file.startsWith('src/client-builder/'))).to.deep.equal([]);
+    expect(graph.files.filter((file) => file.startsWith('packages/pwa-builder/'))).to.deep.equal([]);
     expect(
       graph.files.filter((file) => file.startsWith('src/client/') && !SHARED_CLIENT_MODULES.includes(file)),
     ).to.deep.equal([]);

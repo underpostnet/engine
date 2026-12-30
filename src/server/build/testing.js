@@ -105,6 +105,7 @@ const TEST_DOMAINS = Object.freeze({
   cyberia: 'Cyberia runtime, Game Studio, engine and CLI: content, instances, releases and atlases.',
   cryptokoyn: 'CKY finance hub: wallet surface, account record and signature identity.',
   lampp: 'LAMP and WordPress workload: the Apache, PHP and MariaDB runtime, site provisioning and its credentials.',
+  'pwa-builder': 'PWA Builder package (@underpost/pwa-builder): host services, application contract, client builds.',
   ecosystem: 'Cross-domain contracts and the integration boundaries between domains.',
 });
 
@@ -185,10 +186,10 @@ const TEST_PROJECTS = [
       'src/cli/maas-database.js',
       'src/cli/release.js',
       'src/cli/site.js',
-      'src/client-builder/build-manifest.js',
-      'src/client-builder/client-build-docs.js',
-      'src/client-builder/client-bundle.js',
-      'src/client-builder/ssr.js',
+      'packages/pwa-builder/src/build-manifest.js',
+      'packages/pwa-builder/src/client-build-docs.js',
+      'packages/pwa-builder/src/client-bundle.js',
+      'packages/pwa-builder/src/ssr.js',
       'src/client/components/core/BuildManifest.js',
       'src/client/components/core/Docs.js',
       'src/client/components/core/LogIn.js',
@@ -306,6 +307,14 @@ const TEST_PROJECTS = [
     description: 'Wallet identity: provider choice, the embedded vault, signatures and the account record.',
   },
   {
+    name: 'pwa-builder:unit',
+    directory: 'packages/pwa-builder/test',
+    groupOrder: 2,
+    parallel: true,
+    sources: ['packages/pwa-builder/src/builder-host.js'],
+    description: 'The Builder package standalone: its host services, their defaults and the application contract.',
+  },
+  {
     name: 'lampp:unit',
     directory: 'test/lampp/unit',
     groupOrder: 2,
@@ -395,7 +404,7 @@ const TEST_PROJECTS = [
       'src/api/user/*.js',
       'src/cli/graphify.js',
       'src/cli/sandbox.js',
-      'src/client-builder/client-bundle.js',
+      'packages/pwa-builder/src/client-bundle.js',
       'src/db/data-operations.js',
       'src/db/mongo/mongo-collection-operations.js',
       'src/server/git/git.js',
@@ -416,7 +425,7 @@ const TEST_PROJECTS = [
     name: 'ecosystem:integration',
     directory: 'test/ecosystem/integration',
     groupOrder: 9,
-    sources: ['src/client-builder/client-build-docs.js', 'src/server/build/docs.js'],
+    sources: ['packages/pwa-builder/src/client-build-docs.js', 'src/server/build/docs.js'],
     description: 'Composition across domains: what one domain publishes and another serves.',
   },
   {
@@ -1453,6 +1462,7 @@ const TEST_IMPACT = [
     domains: ['cyberia'],
   },
   { match: ['src/projects/lampp/', 'src/runtime/lampp/', 'src/runtime/wp/'], domains: ['lampp'] },
+  { match: ['packages/pwa-builder/'], domains: ['pwa-builder', 'underpost', 'cyberia', 'ecosystem'] },
   {
     match: [
       'src/api/wallet-account/',
@@ -1484,7 +1494,6 @@ const TEST_IMPACT = [
       'underpost.cluster.config.js',
       'src/api/',
       'src/cli/',
-      'src/client-builder/',
       'src/index.js',
       'src/mailer/',
       'src/server/',

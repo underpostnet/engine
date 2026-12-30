@@ -123,7 +123,7 @@ const logger = loggerFactory(import.meta);
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
 
 /** The client bundle module, loaded only by the runners that build or restore a bundle. */
-const clientBundle = () => import('../client-builder/client-bundle.js');
+const clientBundle = () => import('../server/build/pwa-builder.js');
 
 /** A whole-number option at or above its minimum; the fallback when absent. */
 const wholeNumberOption = (value, name, minimum, fallback = undefined) => {

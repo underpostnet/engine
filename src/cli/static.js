@@ -6,10 +6,14 @@
 import fs from 'fs-extra';
 import path from 'path';
 import express from 'express';
-import { ssrFactory } from '../client-builder/ssr.js';
 import { shellExec } from '../server/runtime/process.js';
-import { buildManifestFactory, buildManifestHead, writeBuildManifest } from '../client-builder/build-manifest.js';
-import { JSONweb } from '../client-builder/client-formatted.js';
+import {
+  JSONweb,
+  buildManifestFactory,
+  buildManifestHead,
+  ssrFactory,
+  writeBuildManifest,
+} from '../server/build/pwa-builder.js';
 import { loggerFactory, loggerMiddleware } from '../server/ops/logger.js';
 import { staticFileHeaders } from '../server/network/middlewares.js';
 const logger = loggerFactory(import.meta);

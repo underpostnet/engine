@@ -275,7 +275,7 @@ describe('conf file resolution', () => {
     // its caller had just run — and did, whenever the ambient environment was not development.
     const clientSource = fs.readFileSync(new URL('../../../src/cli/client.js', import.meta.url), 'utf8');
     const buildSource = fs.readFileSync(
-      new URL('../../../src/client-builder/client-build.js', import.meta.url),
+      new URL('../../../packages/pwa-builder/src/client-build.js', import.meta.url),
       'utf8',
     );
     expect(clientSource).to.include(

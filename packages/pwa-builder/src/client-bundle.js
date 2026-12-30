@@ -17,39 +17,19 @@
  * The host keeps the record and the log of each build under {@link CLIENT_BUNDLE_RECORDS_ROOT}, and
  * `engine-private/conf/<deploy-id>/client-bundle.json` names the bundle the deployment last published.
  * Route selection mirrors {@link buildClient}: a route the build skips carries no artifact.
- * @module src/client-builder/client-bundle.js
+ * @module @underpost/pwa-builder/bundle
  * @namespace clientBundle
  */
 
 import crypto from 'node:crypto';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
-import Underpost from '../index.js';
-import { BUILD_MANIFEST_FILE } from '../client/components/core/BuildManifest.js';
-import { orderArrayFromAttrInt } from '../client/components/core/CommonJs.js';
-import { TYPEDOC_DIRECTORY, TYPEDOC_PREVIEW, typedocOptionsFactory } from '../server/build/docs.js';
-import { publishDirectory, recoverPublication, stagingDirectoryFactory } from '../server/build/publication.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { git } from '../server/release/release-workspace.js';
-import { assertReleaseId } from '../server/release/source-release.js';
-import { loadConfServerJson, loadReplicas } from '../server/runtime/conf.js';
-import { acquireHostLock, hostLockName } from '../server/runtime/host-lock.js';
-import {
-  INTERRUPT_SIGNALS,
-  WARNING_EVENTS,
-  runManagedProcess,
-  runMetricsFactory,
-  taskAdmissionFactory,
-  terminationReason,
-} from '../server/runtime/managed-process.js';
-import { objectStore } from '../server/storage/object-store.js';
-import { extractZipTo } from '../server/storage/zip.js';
+import { appContract, builderLogger, hostServices } from './builder-host.js';
 import { clientBuildIdFactory, clientBundleIdFactory, getZipPartPaths } from './client-build.js';
 import { TYPEDOC_RUN_RECORD, typedocSiteProblems } from './client-build-docs.js';
 
-const logger = loggerFactory(import.meta);
+const logger = builderLogger(import.meta);
 
 /** @type {string} Directory `buildClient --build-zip` writes bundles to. */
 const CLIENT_BUNDLE_DIRECTORY = './build';
@@ -78,7 +58,6 @@ const CLIENT_BUILD_PROFILE = 'build';
 /** Objects in flight to or from the store at once. */
 const TRANSFER_CONCURRENCY = 3;
 
-const CLI_ENTRY = fileURLToPath(new URL('../../bin/index.js', import.meta.url));
 const BUILD_ID_PATTERN = /^client-\d{17}-\d+$/;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -187,12 +166,12 @@ const clientBundleReferenceOf = (reference) => {
   const [releaseId = '', buildId = '', ...rest] = path.split('/');
   if (rest.length > 0 || !BUILD_ID_PATTERN.test(buildId) || !DIGEST_PATTERN.test(digest))
     throw new Error(`Invalid client bundle reference "${reference}": expected <release-id>/<build-id>@sha256:<digest>`);
-  return { releaseId: assertReleaseId(releaseId), buildId, digest };
+  return { releaseId: hostServices.assertReleaseId(releaseId), buildId, digest };
 };
 
 const bundlePrefix = ({ deployId, releaseId, buildId }) => `${CLIENT_BUNDLE_ROOT}/${deployId}/${releaseId}/${buildId}/`;
 
-const docsEntry = (version) => `${TYPEDOC_DIRECTORY}/${version}/index.html`;
+const docsEntry = (version) => `${hostServices.TYPEDOC_DIRECTORY}/${version}/index.html`;
 
 /**
  * Enumerates the bundles a deployment's routes build to, parents before the routes nested in them.
@@ -215,7 +194,7 @@ const clientBundleEntriesFactory = ({ deployId, hosts = [] }) => {
     return [];
   }
 
-  const confServer = loadReplicas(deployId, loadConfServerJson(confServerPath));
+  const confServer = hostServices.loadReplicas(deployId, hostServices.loadConfServerJson(confServerPath));
   const confClient = readJson(`./engine-private/conf/${deployId}/conf.client.json`) ?? {};
   const selectedHosts = hosts.length > 0 ? hosts : Object.keys(confServer);
 
@@ -224,7 +203,8 @@ const clientBundleEntriesFactory = ({ deployId, hosts = [] }) => {
       logger.warn('host not present in conf.server', { deployId, host });
       return [];
     }
-    return orderArrayFromAttrInt(Object.keys(confServer[host]), 'length', 'asc')
+    return Object.keys(confServer[host])
+      .sort((a, b) => a.length - b.length)
       .filter((routePath) => {
         const { redirect, disabledRebuild, singleReplica } = confServer[host][routePath] ?? {};
         return !redirect && !disabledRebuild && !singleReplica;
@@ -238,7 +218,7 @@ const clientBundleEntriesFactory = ({ deployId, hosts = [] }) => {
           bundleId,
           zipPath: `${CLIENT_BUNDLE_DIRECTORY}/${bundleId}.zip`,
           publicPath: routePath === '/' ? `public/${host}` : `public/${host}${routePath}`,
-          documented: Boolean(docs && typedocOptionsFactory({ docs })),
+          documented: Boolean(docs && hostServices.typedocOptionsFactory({ docs })),
         };
       });
   });
@@ -267,30 +247,31 @@ const clientBundleArtifactPaths = (zipPath) => {
  * @memberof clientBundle
  */
 const clientBundleTreeProblems = (tree, { documented, version, since }) => {
-  const problems = [BUILD_MANIFEST_FILE, 'index.html']
+  const problems = [appContract.BUILD_MANIFEST_FILE, 'index.html']
     .filter((file) => !fs.existsSync(`${tree}/${file}`) || fs.statSync(`${tree}/${file}`).size === 0)
     .map((file) => `${file} is missing or empty`);
   if (!documented) return problems;
-  const sites = `${tree}/${TYPEDOC_DIRECTORY}`;
+  const sites = `${tree}/${hostServices.TYPEDOC_DIRECTORY}`;
   const versions = fs.existsSync(sites)
-    ? fs.readdirSync(sites).filter((entry) => !entry.startsWith('.') && entry !== TYPEDOC_PREVIEW)
+    ? fs.readdirSync(sites).filter((entry) => !entry.startsWith('.') && entry !== hostServices.TYPEDOC_PREVIEW)
     : [];
   const others = versions.filter((entry) => entry !== version);
-  if (others.length > 0) problems.push(`${TYPEDOC_DIRECTORY} holds other versions: ${others.join(', ')}`);
-  if (!versions.includes(version)) return [...problems, `${TYPEDOC_DIRECTORY}/${version} is missing`];
+  if (others.length > 0) problems.push(`${hostServices.TYPEDOC_DIRECTORY} holds other versions: ${others.join(', ')}`);
+  if (!versions.includes(version)) return [...problems, `${hostServices.TYPEDOC_DIRECTORY}/${version} is missing`];
   problems.push(
-    ...typedocSiteProblems(`${sites}/${version}`).map((problem) => `${TYPEDOC_DIRECTORY}/${version}: ${problem}`),
+    ...typedocSiteProblems(`${sites}/${version}`).map(
+      (problem) => `${hostServices.TYPEDOC_DIRECTORY}/${version}: ${problem}`,
+    ),
   );
   const { published } = readJson(`${sites}/${TYPEDOC_RUN_RECORD}`) ?? {};
   if (published?.version !== version || !(Date.parse(published.at) >= Date.parse(since)))
-    problems.push(`${TYPEDOC_DIRECTORY}/${version} was not published by this build`);
+    problems.push(`${hostServices.TYPEDOC_DIRECTORY}/${version} was not published by this build`);
   return problems;
 };
 
 /** Fills what the process environment lacks from the deployment environment: the object store credentials. */
 const fillDeployEnv = (deployId, env) => {
-  for (const [key, value] of Object.entries(Underpost.app.read({ env, args: { 'deploy-id': deployId } })))
-    process.env[key] ??= value;
+  for (const [key, value] of Object.entries(hostServices.readAppEnv({ env, deployId }))) process.env[key] ??= value;
 };
 
 /**
@@ -303,18 +284,18 @@ const sourcesFactory = (root = '.') =>
   ['.', ...fs.readdirSync(root).filter((name) => fs.existsSync(nodePath.join(root, name, '.git')))].map((path) => {
     const dir = nodePath.join(root, path);
     // Without an `origin` remote, git prints the name back.
-    const remote = git(dir, ['ls-remote', '--get-url', 'origin']);
+    const remote = hostServices.git(dir, ['ls-remote', '--get-url', 'origin']);
     return {
       path,
       remote: remote === 'origin' ? null : remote.replace(/\/\/[^@/]+@/, '//'),
-      revision: git(dir, ['rev-parse', 'HEAD']),
-      dirty: git(dir, ['status', '--porcelain']) !== '',
+      revision: hostServices.git(dir, ['rev-parse', 'HEAD']),
+      dirty: hostServices.git(dir, ['status', '--porcelain']) !== '',
     };
   });
 
 const clientBundleLock = (deployId) =>
-  acquireHostLock({
-    name: hostLockName('client-bundle', clientBundleConfServerPath(deployId)),
+  hostServices.acquireHostLock({
+    name: hostServices.hostLockName('client-bundle', clientBundleConfServerPath(deployId)),
     onWait: (holders) =>
       logger.warn('TASK_DEFERRED', {
         deployId,
@@ -345,12 +326,11 @@ const readClientBundlePointer = (deployId) => {
  * @memberof clientBundle
  */
 const clientBundleBuild = async ({ deployId, env, splitMb, buildId, logPath }) => {
-  const command = ['client', deployId, '--env', env, '--docs', 'build', '--build-zip'];
-  if (splitMb) command.push('--split', `${splitMb}`);
-  command.push('--build-id', buildId);
+  const build = hostServices.clientBuildCommand({ deployId, env, splitMb, buildId });
+  const command = build.args;
   const event = (name, fields = {}) =>
-    logger[WARNING_EVENTS.has(name) ? 'warn' : 'info'](name, { buildId, task: 'client-build', ...fields });
-  const task = taskAdmissionFactory({ profile: CLIENT_BUILD_PROFILE });
+    logger[hostServices.WARNING_EVENTS.has(name) ? 'warn' : 'info'](name, { buildId, task: 'client-build', ...fields });
+  const task = hostServices.taskAdmissionFactory({ profile: CLIENT_BUILD_PROFILE });
   if (!task.admitted) {
     event('TASK_REJECTED', { capacity: task.capacity, reason: task.reason });
     return { reason: 'rejected', detail: task.reason, command };
@@ -366,11 +346,11 @@ const clientBundleBuild = async ({ deployId, env, splitMb, buildId, logPath }) =
   });
   const control = {};
   const stop = (signal) => control.stop?.(signal);
-  for (const signal of INTERRUPT_SIGNALS) process.on(signal, stop);
+  for (const signal of hostServices.INTERRUPT_SIGNALS) process.on(signal, stop);
   try {
-    const outcome = await runManagedProcess({
-      command: process.execPath,
-      args: [CLI_ENTRY, ...command],
+    const outcome = await hostServices.runManagedProcess({
+      command: build.command,
+      args: build.args,
       cwd: process.cwd(),
       budget: task.budget,
       diagnose: true,
@@ -379,13 +359,13 @@ const clientBundleBuild = async ({ deployId, env, splitMb, buildId, logPath }) =
       onEvent: event,
     });
     return {
-      reason: terminationReason(outcome),
+      reason: hostServices.terminationReason(outcome),
       detail: outcome.overBudget || `exit ${outcome.exitCode ?? outcome.signal}`,
       command,
-      resources: { profile: CLIENT_BUILD_PROFILE, ...runMetricsFactory({ outcome, budget: task.budget }) },
+      resources: { profile: CLIENT_BUILD_PROFILE, ...hostServices.runMetricsFactory({ outcome, budget: task.budget }) },
     };
   } finally {
-    for (const signal of INTERRUPT_SIGNALS) process.off(signal, stop);
+    for (const signal of hostServices.INTERRUPT_SIGNALS) process.off(signal, stop);
   }
 };
 
@@ -445,7 +425,7 @@ const pushClientBundle = async ({
   if (entries.length === 0) throw new Error(`No route of ${deployId} builds a client bundle`);
   const version = fs.readJsonSync('./package.json').version.replace(/^v/, '');
   const sources = sourcesFactory();
-  const release = assertReleaseId(
+  const release = hostServices.assertReleaseId(
     releaseId || `v${version}-${sources[0].revision.slice(0, 7)}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
   );
   const buildId = clientBuildIdFactory();
@@ -465,7 +445,7 @@ const pushClientBundle = async ({
     writeJson(`${directory}/build.json`, record);
     logger.info('Client bundle build', { deployId, releaseId: release, buildId, record: directory });
     fillDeployEnv(deployId, env);
-    const target = store ?? objectStore();
+    const target = store ?? hostServices.objectStore();
     record.store = target.location;
     for (const { zipPath } of entries) for (const path of clientBundleArtifactPaths(zipPath)) fs.removeSync(path);
 
@@ -513,7 +493,9 @@ const pushClientBundle = async ({
               version,
               entry: docsEntry(version),
               sha256: sha256(fs.readFileSync(`${publicPath}/${docsEntry(version)}`)),
-              typedoc: readJson(`${publicPath}/${TYPEDOC_DIRECTORY}/${TYPEDOC_RUN_RECORD}`)?.published?.typedoc ?? null,
+              typedoc:
+                readJson(`${publicPath}/${hostServices.TYPEDOC_DIRECTORY}/${TYPEDOC_RUN_RECORD}`)?.published?.typedoc ??
+                null,
             }
           : null,
       };
@@ -524,7 +506,8 @@ const pushClientBundle = async ({
         .filter(({ documented }) => documented)
         .map(({ host, routePath, publicPath }) => ({
           route: `${host}${routePath}`,
-          peak: readJson(`${publicPath}/${TYPEDOC_DIRECTORY}/${TYPEDOC_RUN_RECORD}`)?.history?.peak ?? null,
+          peak:
+            readJson(`${publicPath}/${hostServices.TYPEDOC_DIRECTORY}/${TYPEDOC_RUN_RECORD}`)?.history?.peak ?? null,
         })),
     };
     const manifest = {
@@ -641,7 +624,7 @@ const pullClientBundle = async ({ deployId, hosts = [], dev = false, reference =
   const pinned = reference || readClientBundlePointer(deployId);
   const { releaseId, buildId, digest } = clientBundleReferenceOf(pinned);
   fillDeployEnv(deployId, dev ? 'development' : 'production');
-  const source = store ?? objectStore();
+  const source = store ?? hostServices.objectStore();
   const manifest = await readClientBundleManifest({ store: source, deployId, releaseId, buildId, digest });
   const entries = clientBundleEntriesFactory({ deployId, hosts });
   if (entries.length === 0) throw new Error(`No route of ${deployId} restores a client bundle`);
@@ -666,17 +649,17 @@ const pullClientBundle = async ({ deployId, hosts = [], dev = false, reference =
     for (const { entry, route } of routes) {
       const target = nodePath.resolve(entry.publicPath);
       fs.mkdirpSync(nodePath.dirname(target));
-      recoverPublication(target);
-      const staging = stagingDirectoryFactory(target);
+      hostServices.recoverPublication(target);
+      const staging = hostServices.stagingDirectoryFactory(target);
       try {
-        await extractZipTo(`${restore}/${route.bundle}.zip`, staging);
+        await hostServices.extractZipTo(`${restore}/${route.bundle}.zip`, staging);
         const problems = clientBundleTreeProblems(staging, {
           documented: entry.documented,
           version: manifest.engine.version,
           since: manifest.build.startedAt,
         });
         if (problems.length > 0) throw new Error(`Client bundle ${route.bundle} is incomplete: ${problems.join('; ')}`);
-        publishDirectory({ staging, target });
+        hostServices.publishDirectory({ staging, target });
       } finally {
         fs.removeSync(staging);
       }
@@ -707,7 +690,7 @@ const verifyServedClientBundle = async ({ deployId, reference = '', dev = false,
   const { releaseId, buildId, digest } = clientBundleReferenceOf(pinned);
   fillDeployEnv(deployId, dev ? 'development' : 'production');
   const manifest = await readClientBundleManifest({
-    store: store ?? objectStore(),
+    store: store ?? hostServices.objectStore(),
     deployId,
     releaseId,
     buildId,
@@ -767,7 +750,7 @@ const pruneClientBundles = async ({
     return `${releaseId}/${buildId}`;
   });
   fillDeployEnv(deployId, dev ? 'development' : 'production');
-  const source = store ?? objectStore();
+  const source = store ?? hostServices.objectStore();
   const newestFirst = (a, b) => b.buildId.localeCompare(a.buildId);
   const lock = await clientBundleLock(deployId);
   try {

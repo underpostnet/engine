@@ -4,6 +4,9 @@
   "bin": {
     "underpost": "bin/index.js"
   },
+  "workspaces": [
+    "packages/pwa-builder"
+  ],
   "name": "underpost-engine",
   "version": "4.5.0",
   "description": "End to end cloud applications toolchain",
@@ -67,6 +70,7 @@
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@neodrag/vanilla": "^2.3.1",
+    "@underpost/pwa-builder": "file:packages/pwa-builder",
     "ag-grid-community": "^36.3.0",
     "axios": "^1.21.1",
     "canonicalize": "^5.1.0",

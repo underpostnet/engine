@@ -43,7 +43,7 @@ Every SSR document inlines the manifest in `<head>`, before any module script, a
 </script>
 ```
 
-`JSONweb` of `src/client-builder/client-formatted.js` serializes every copy. It escapes `<`, `>`,
+`JSONweb` of `packages/pwa-builder/src/client-formatted.js` serializes every copy. It escapes `<`, `>`,
 `&`, U+2028 and U+2029, so no value can end the element. The file and the prelude hold the same
 serialized bytes as the inline snapshot.
 
@@ -135,7 +135,7 @@ client capabilities. It holds no credential, token, private key, secret environm
 source channel or private deployment data. It does not hold page metadata such as the title, Open
 Graph or structured data: each SSR document carries those itself.
 
-`src/client-builder/build-manifest.js` is the one producer of the object, its head tags, its file,
+`packages/pwa-builder/src/build-manifest.js` is the one producer of the object, its head tags, its file,
 its service worker prelude and this relation page. It sets each field on purpose and copies no input
 object as a whole. A new field goes there.
 

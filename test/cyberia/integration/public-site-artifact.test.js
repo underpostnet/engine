@@ -6,6 +6,8 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { DEFAULT_INSTANCE_CODE } from '../../../src/client/components/cyberia/SharedDefaultsCyberia.js';
 import { writeProceduralArtifact } from '../support/procedural-content.js';
+// The Builder runs with the services of the CLI.
+import '../../../src/server/build/pwa-builder.js';
 
 // The public website build against a real content artifact on disk: the published worlds of the
 // artifact reach the landing HTML, and a missing, altered or unlocked artifact stops the build.
@@ -16,7 +18,7 @@ vi.mock('../../../src/projects/cyberia/runtime/game-origins.js', () => ({
 
 const { ssrData } = await import('../../../src/projects/cyberia/instance/public-worlds.js');
 const { refreshWorkspaceArtifact } = await import('../../../src/projects/cyberia/content/content-artifact.js');
-const { ssrFactory } = await import('../../../src/client-builder/ssr.js');
+const { ssrFactory } = await import('@underpost/pwa-builder/ssr');
 const { RELEASE_CONTENT } = await import('../../../src/projects/cyberia/content/release-content.js');
 
 const [, WORLD] = RELEASE_CONTENT.instances.map(({ instanceCode }) => instanceCode);

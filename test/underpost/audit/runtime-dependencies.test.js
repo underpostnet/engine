@@ -137,7 +137,7 @@ describe('runtime dependency audit', () => {
       const elapsedMs = performance.now() - started;
 
       expect(audit.misplaced).to.deep.equal([]);
-      expect(audit.runtime).to.include.members(['commander', 'esbuild', 'express', 'mongoose']);
+      expect(audit.runtime).to.include.members(['@underpost/pwa-builder', 'commander', 'express', 'mongoose']);
       expect(audit.runtime).to.not.include.members(['vitest', 'chai', 'nodemon', 'bumpp']);
 
       const verdict = auditTimeVerdict({ elapsedMs });

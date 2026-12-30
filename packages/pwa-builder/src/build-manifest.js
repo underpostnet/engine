@@ -2,23 +2,14 @@
  * The Underpost Build Manifest producer: the one place that builds the manifest of a client build,
  * its head tags, its file and its service worker prelude.
  *
- * @module src/client-builder/build-manifest.js
+ * @module @underpost/pwa-builder/manifest
  * @namespace BuildManifest
  */
 
 import crypto from 'crypto';
 import fs from 'fs-extra';
-import Underpost from '../index.js';
 import { JSONweb } from './client-formatted.js';
-import { API_BASE_PATH } from '../server/domain/api-contract.js';
-import { uniqueArray } from '../client/components/core/CommonJs.js';
-import {
-  BUILD_MANIFEST_ELEMENT_ID,
-  BUILD_MANIFEST_FILE,
-  BUILD_MANIFEST_REL,
-  BUILD_MANIFEST_SCHEMA,
-  assertBuildManifest,
-} from '../client/components/core/BuildManifest.js';
+import { appContract, hostServices } from './builder-host.js';
 
 /**
  * The prefix of every cache the worker of an application opens.
@@ -45,7 +36,7 @@ const serviceWorkerManifest = ({ basePath, views, origin }) => {
   const maintenance = views.filter((view) => view.maintenanceDefault);
   return {
     cachePrefix: cachePrefixOf(basePath),
-    precache: uniqueArray([...offline, ...maintenance].map((view) => indexUrl(view.path))),
+    precache: [...new Set([...offline, ...maintenance].map((view) => indexUrl(view.path)))],
     offline: indexUrl(offline.at(-1)?.path ?? '/offline'),
     maintenance: indexUrl(maintenance.at(-1)?.path ?? '/maintenance'),
     ...(origin ? { origin } : undefined),
@@ -107,13 +98,13 @@ const buildManifestFactory = ({
   serviceWorker,
 }) => {
   const content = {
-    schema: BUILD_MANIFEST_SCHEMA,
+    schema: appContract.BUILD_MANIFEST_SCHEMA,
     application,
-    version: Underpost.version,
+    version: hostServices.version,
     build: { mode: development ? 'development' : 'production' },
     runtime: {
       basePath,
-      apiBasePath: API_BASE_PATH,
+      apiBasePath: hostServices.API_BASE_PATH,
       ...(apiBaseProxyPath ? { apiBaseProxyPath } : undefined),
       ...(apiBaseHost ? { apiBaseHost } : undefined),
       ...(apiHosts && Object.keys(apiHosts).length ? { apiHosts: { ...apiHosts } } : undefined),
@@ -149,7 +140,7 @@ const buildManifestFactory = ({
   }
   // The id digests the content: builds of the same inputs agree on it, on every replica.
   const id = crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16);
-  return assertBuildManifest({ ...content, build: { id, ...content.build } }, `of ${application}`);
+  return appContract.assertBuildManifest({ ...content, build: { id, ...content.build } }, `of ${application}`);
 };
 
 /**
@@ -158,7 +149,7 @@ const buildManifestFactory = ({
  * @returns {string}
  * @memberof BuildManifest
  */
-const buildManifestHref = (basePath) => `${basePath === '/' ? '' : basePath}/${BUILD_MANIFEST_FILE}`;
+const buildManifestHref = (basePath) => `${basePath === '/' ? '' : basePath}/${appContract.BUILD_MANIFEST_FILE}`;
 
 /**
  * The head tags of a document: the link to the manifest file at the manifest base path, then the
@@ -169,8 +160,8 @@ const buildManifestHref = (basePath) => `${basePath === '/' ? '' : basePath}/${B
  * @memberof BuildManifest
  */
 const buildManifestHead = ({ manifest }) =>
-  `<link rel="${BUILD_MANIFEST_REL}" href="${buildManifestHref(manifest.runtime.basePath)}" type="application/json" />` +
-  `<script id="${BUILD_MANIFEST_ELEMENT_ID}" type="application/json">${JSONweb(manifest)}</script>`;
+  `<link rel="${appContract.BUILD_MANIFEST_REL}" href="${buildManifestHref(manifest.runtime.basePath)}" type="application/json" />` +
+  `<script id="${appContract.BUILD_MANIFEST_ELEMENT_ID}" type="application/json">${JSONweb(manifest)}</script>`;
 
 /**
  * The service worker prelude: the manifest, as `self.buildManifest`, before the worker bundle.
@@ -188,7 +179,7 @@ const buildManifestPrelude = (manifest) => `self.buildManifest = ${JSONweb(manif
  * @memberof BuildManifest
  */
 const writeBuildManifest = (siteRoot, manifest) => {
-  const target = `${siteRoot}/${BUILD_MANIFEST_FILE}`;
+  const target = `${siteRoot}/${appContract.BUILD_MANIFEST_FILE}`;
   fs.outputFileSync(target, JSONweb(manifest), 'utf8');
   return target;
 };

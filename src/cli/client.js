@@ -1,5 +1,5 @@
 /**
- * Client CLI module: the entry point for every `src/client-builder/*.js` build surface.
+ * Client CLI module: the entry point for every build surface of `@underpost/pwa-builder`.
  * Owns environment resolution for a build, replica materialization, port synchronization,
  * and the bundle zip/unzip/merge operations.
  * @module src/cli/client.js
@@ -9,7 +9,7 @@
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
 
-import { buildClient, mergeClientBuildZip, unzipClientBuild } from '../client-builder/client-build.js';
+import { buildClient, mergeClientBuildZip, unzipClientBuild } from '../server/build/pwa-builder.js';
 import {
   Config,
   buildReplicaId,

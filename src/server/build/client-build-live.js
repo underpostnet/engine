@@ -1,13 +1,14 @@
 /**
  * Module for live building client-side code
- * @module src/client-builder/client-build-live.js
+ * @module src/server/build/client-build-live.js
  * @namespace clientLiveBuild
  */
 
 import fs from 'fs-extra';
-import { Config, loadConf, readConfJson } from '../server/runtime/conf.js';
-import { loggerFactory } from '../server/ops/logger.js';
-import { buildClient } from './client-build.js';
+import { Config, loadConf } from '../runtime/conf.js';
+import { readConfJson } from '../runtime/conf-reader.js';
+import { loggerFactory } from '../ops/logger.js';
+import { buildClient } from './pwa-builder.js';
 
 const logger = loggerFactory(import.meta);
 
