@@ -251,7 +251,7 @@ describe('site provisioning', () => {
     });
   });
 
-  // A sliced repository carries its own deploy conf as the default template; a LAMPP conf serves no client.
+  // A sliced repository carries its own deploy conf as the default template; a STATIC conf serves no client.
   const templateClient = Object.values(underpostConfig.server)
     .flatMap((routes) => Object.values(routes))
     .find((route) => route.client)?.client;

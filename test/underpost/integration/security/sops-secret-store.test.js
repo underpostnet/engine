@@ -235,7 +235,7 @@ describe('sops encrypted secret store', () => {
       it('takes the user owner from ENGINE_SRC_REPO, then GITHUB_USERNAME', () => {
         process.env.GITHUB_USERNAME = 'someone';
         expect(sops().githubTargetFactory({}).owner).to.equal('someone');
-        process.env.ENGINE_SRC_REPO = 'acme/engine-lampp';
+        process.env.ENGINE_SRC_REPO = 'acme/engine-static';
         expect(sops().githubTargetFactory({}).owner).to.equal('acme');
         expect(sops().githubTargetFactory({ owner: 'explicit' }).owner).to.equal('explicit');
       });
@@ -348,12 +348,12 @@ describe('sops encrypted secret store', () => {
 
     it('resolves the same targets from every reference that names the deploy', () => {
       const expected = [
-        'acme/engine-lampp-config-private',
-        'acme/engine-lampp',
-        'acme/engine-lampp-private',
-        'acme/engine-ghpkg-lampp',
+        'acme/engine-static-config-private',
+        'acme/engine-static',
+        'acme/engine-static-private',
+        'acme/engine-ghpkg-static',
       ];
-      for (const reference of ['dd-lampp', 'engine-lampp', 'engine-lampp-private', 'engine-lampp-config-private'])
+      for (const reference of ['dd-static', 'engine-static', 'engine-static-private', 'engine-static-config-private'])
         expect(sops().actionsSecretTargets({ deployId: reference, owner: 'acme' }), reference).to.deep.equal(expected);
     });
 
@@ -392,22 +392,22 @@ describe('sops encrypted secret store', () => {
     });
 
     it('accepts an explicit multi-deploy list, in route-table order', () => {
-      expect(sops().actionsSecretTargets({ deployId: `${FIXTURE_DEPLOY}|dd-lampp`, owner: 'acme' })).to.deep.equal([
+      expect(sops().actionsSecretTargets({ deployId: `${FIXTURE_DEPLOY}|dd-static`, owner: 'acme' })).to.deep.equal([
         'acme/engine-fixture-sops-config-private',
         'acme/engine-fixture-sops',
         'acme/engine-fixture-sops-private',
         'acme/engine-ghpkg-fixture-sops',
         ...FIXTURE_INSTANCE_REPOS,
-        'acme/engine-lampp-config-private',
-        'acme/engine-lampp',
-        'acme/engine-lampp-private',
-        'acme/engine-ghpkg-lampp',
+        'acme/engine-static-config-private',
+        'acme/engine-static',
+        'acme/engine-static-private',
+        'acme/engine-ghpkg-static',
       ]);
     });
 
     it('unions repositories two deploys share instead of rotating them twice', () => {
       process.env.ENGINE_SRC_PRIVATE_REPO = 'acme/engine-private';
-      const targets = sops().actionsSecretTargets({ deployId: `${FIXTURE_DEPLOY}|dd-lampp`, owner: 'acme' });
+      const targets = sops().actionsSecretTargets({ deployId: `${FIXTURE_DEPLOY}|dd-static`, owner: 'acme' });
       expect(targets.filter((slug) => slug === 'acme/engine-private')).to.have.lengthOf(1);
     });
 

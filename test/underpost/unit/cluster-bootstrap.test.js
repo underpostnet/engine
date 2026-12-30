@@ -41,8 +41,8 @@ const PARAMS = {
   cli: 'node bin',
   env: 'production',
   clusterType: 'kubeadm',
-  deployList: ['dd-test', 'dd-lampp'],
-  instancesByDeployId: { 'dd-test': { ids: [] }, 'dd-lampp': { ids: [] } },
+  deployList: ['dd-test', 'dd-static'],
+  instancesByDeployId: { 'dd-test': { ids: [] }, 'dd-static': { ids: [] } },
   datastores: ['mariadb'],
   gatewayApi: true,
   platformNamespace: 'platform',
@@ -85,7 +85,7 @@ describe('cluster bootstrap plan', () => {
       'ingress',
       'cert-manager',
       'first-deployment:dd-test',
-      'first-deployment:dd-lampp',
+      'first-deployment:dd-static',
       'gateway-report',
       'verify',
     ]);
@@ -101,7 +101,7 @@ describe('cluster bootstrap plan', () => {
       'valkey',
       'ingress',
       'first-deployment:dd-test',
-      'first-deployment:dd-lampp',
+      'first-deployment:dd-static',
       'gateway-report',
       'verify',
     ]);
@@ -111,7 +111,7 @@ describe('cluster bootstrap plan', () => {
     const plan = clusterBootstrapPlanFactory({
       ...PARAMS,
       env: 'development',
-      instancesByDeployId: { 'dd-test': { ids: ['api'] }, 'dd-lampp': { ids: [] } },
+      instancesByDeployId: { 'dd-test': { ids: ['api'] }, 'dd-static': { ids: [] } },
     });
     expect(plan.find(({ id }) => id === 'instances:dd-test')).toMatchObject({
       step: 'instances',
@@ -175,13 +175,13 @@ describe('cluster bootstrap plan', () => {
   it('records the instances of a production deployment as skipped, with the reason', () => {
     const plan = clusterBootstrapPlanFactory({
       ...PARAMS,
-      instancesByDeployId: { 'dd-test': { ids: ['api'] }, 'dd-lampp': { ids: [] } },
+      instancesByDeployId: { 'dd-test': { ids: ['api'] }, 'dd-static': { ids: [] } },
     });
     expect(plan.find(({ id }) => id === 'instances:dd-test')).toMatchObject({
       commands: [],
       skip: 'a production instance deploys from the deployment of its release',
     });
-    expect(ids(plan)).not.toContain('instances:dd-lampp');
+    expect(ids(plan)).not.toContain('instances:dd-static');
   });
 
   it('starts the datastores the catalogs declare, and IPFS only when a catalog asks for it', () => {

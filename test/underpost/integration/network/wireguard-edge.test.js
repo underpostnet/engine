@@ -395,12 +395,12 @@ describe('edge hub routing', () => {
       const { unresolved } = mergeRouteTablesFactory({
         tables: [
           { deployId: 'dd-core', routes: [], unresolved: ['orphan.test'] },
-          { deployId: 'dd-lampp', routes: [], unresolved: ['other.test'] },
+          { deployId: 'dd-static', routes: [], unresolved: ['other.test'] },
         ],
       });
       expect(unresolved).to.deep.equal([
         { host: 'orphan.test', deployId: 'dd-core' },
-        { host: 'other.test', deployId: 'dd-lampp' },
+        { host: 'other.test', deployId: 'dd-static' },
       ]);
     });
 
@@ -1430,10 +1430,10 @@ describe('engine sync', () => {
       engine: 'someone/engine',
       enginePrivate: 'someone/engine-private',
     });
-    for (const engine of ['underpostnet/engine-lampp-private', 'underpostnet/engine-lampp'])
+    for (const engine of ['underpostnet/engine-static-private', 'underpostnet/engine-static'])
       expect(Underpost.repo.enginePairFactory({ engine }), engine).to.deep.equal({
         engine,
-        enginePrivate: 'underpostnet/engine-lampp-config-private',
+        enginePrivate: 'underpostnet/engine-static-config-private',
       });
   });
 
@@ -1449,11 +1449,11 @@ describe('engine sync', () => {
     process.env.GITHUB_USERNAME = 'someone';
     expect(
       Underpost.repo.enginePairFactory({
-        engine: 'underpostnet/engine-lampp-private',
+        engine: 'underpostnet/engine-static-private',
         enginePrivate: 'https://github.com/underpostnet/engine-core-config-private.git',
       }),
     ).to.deep.equal({
-      engine: 'underpostnet/engine-lampp-private',
+      engine: 'underpostnet/engine-static-private',
       enginePrivate: 'underpostnet/engine-core-config-private',
     });
   });

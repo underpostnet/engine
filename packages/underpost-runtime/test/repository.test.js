@@ -11,7 +11,7 @@ import {
   repositoryName,
 } from '@underpostnet/runtime/repository';
 
-const IDS = ['core', 'cyberia', 'lampp', 'prototype', 'test'];
+const IDS = ['core', 'cyberia', 'static', 'prototype', 'test'];
 
 /** The engine-family repositories of the five PWA workloads, by role. */
 const NAMES = {
@@ -104,8 +104,8 @@ describe('repository factories', () => {
       expect(confIdFactory(reference), reference).toBe('cyberia');
     expect(confIdFactory('engine')).toBe('');
     expect(confIdFactory('engine-private')).toBe('');
-    expect(confIdFactory('lampp')).toBe('lampp');
-    expect(confIdFactory('lampp-private')).toBe('lampp');
+    expect(confIdFactory('static')).toBe('static');
+    expect(confIdFactory('static-private')).toBe('static');
   });
 
   it('name the engine source of each channel and the configuration repository', () => {

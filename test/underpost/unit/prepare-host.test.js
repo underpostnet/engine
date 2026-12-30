@@ -144,9 +144,9 @@ describe('a node prepares itself from the source its host configuration names', 
     try {
       fs.outputFileSync(
         path.join(root, 'underpost/.env'),
-        'GITHUB_TOKEN=secret\nENGINE_SRC_REPO="owner/engine-lampp-private"\nENGINE_SRC_PRIVATE_REPO=owner/engine-lampp-config-private\n',
+        'GITHUB_TOKEN=secret\nENGINE_SRC_REPO="owner/engine-static-private"\nENGINE_SRC_PRIVATE_REPO=owner/engine-static-config-private\n',
       );
-      expect(sources(root)).to.equal('[owner/engine-lampp-private][owner/engine-lampp-config-private]');
+      expect(sources(root)).to.equal('[owner/engine-static-private][owner/engine-static-config-private]');
     } finally {
       fs.removeSync(root);
     }

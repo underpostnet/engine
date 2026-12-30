@@ -382,9 +382,9 @@ describe('the checks of a recursive host file operation', () => {
   });
 
   it('moves a tree, and refuses a target that exists', () => {
-    fs.outputFileSync(nodePath.join(scratch, 'wordpress', 'index.php'), 'wp');
-    moveHostPath(nodePath.join(scratch, 'wordpress'), nodePath.join(scratch, 'site'), { reason: 'x' });
-    expect(fs.readFileSync(nodePath.join(scratch, 'site', 'index.php'), 'utf8')).toBe('wp');
+    fs.outputFileSync(nodePath.join(scratch, 'archive', 'index.html'), 'site');
+    moveHostPath(nodePath.join(scratch, 'archive'), nodePath.join(scratch, 'site'), { reason: 'x' });
+    expect(fs.readFileSync(nodePath.join(scratch, 'site', 'index.html'), 'utf8')).toBe('site');
     fs.ensureDirSync(nodePath.join(scratch, 'other'));
     expect(() =>
       moveHostPath(nodePath.join(scratch, 'other'), nodePath.join(scratch, 'site'), { reason: 'x' }),
