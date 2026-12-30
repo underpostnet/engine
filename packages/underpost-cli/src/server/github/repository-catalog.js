@@ -128,7 +128,8 @@ const catalogProblems = (catalog) => {
       if (!source) problem(`mirrors ${record.mirrorOf}, which the catalog does not list`);
       else if (source.name !== record.name || source.owner === record.owner)
         problem('a mirror keeps the name of its source under another owner');
-      if (record.packagePublicationPolicy !== 'none') problem('a mirror never publishes packages');
+      if ((record.publishes ?? []).some((name) => !name.startsWith(`@${record.owner}/`)))
+        problem(`a mirror publishes the scope @${record.owner} only`);
       if (record.pushPolicy !== 'mirror-sync') problem('a mirror is written by the mirror sync only');
     } else {
       if (record.mirrorOf !== null) problem('only an organization-mirror names mirrorOf');
@@ -160,7 +161,8 @@ const catalogProblems = (catalog) => {
     if (record.status === 'rename-pending' && record.creationPolicy !== 'rename')
       problem('a rename-pending repository has creationPolicy rename');
     if (record.packagePublicationPolicy === 'canonical-publisher') {
-      if (record.owner !== owners[0]) problem(`only a repository of ${owners[0]} publishes packages`);
+      if (record.owner !== owners[0] && record.role !== 'organization-mirror')
+        problem(`only a repository of ${owners[0]} or a mirror publishes packages`);
       if (!record.publishes?.length) problem('a publisher names the packages it publishes');
     } else if (record.publishes?.length) problem('publishes needs packagePublicationPolicy canonical-publisher');
   }
@@ -405,8 +407,8 @@ const readOrReason = async (route, token) => {
 };
 
 /**
- * The settings the reconciliation reads per repository, names only: the publishing secrets of each mirror, the
- * environments each record requires, and the default-branch head of each mirror and its source.
+ * The settings the reconciliation reads per repository, names only: the publishing secrets of each mirror that
+ * publishes no package, the environments each record requires, and the default-branch head of each mirror and its source.
  * @param {{catalog: object, observed: object[], token?: string}} params
  * @returns {Promise<{mirrorSecrets: object[], environments: object[], mirrorDrift: object[], problems: number}>}
  * @memberof RepositoryCatalog
@@ -426,9 +428,11 @@ const observedSettings = async ({ catalog, observed, token }) => {
     const slug = slugOf(record);
     if (!present.has(slug)) continue;
     if (record.role === 'organization-mirror') {
-      const { data, reason } = await readOrReason(`/repos/${slug}/actions/secrets`, token);
-      const names = (data?.secrets ?? []).map(({ name }) => name).filter((name) => PUBLISHING_SECRET.test(name));
-      mirrorSecrets.push({ repository: slug, publishing: names, ...(reason ? { unreadable: reason } : {}) });
+      if (record.packagePublicationPolicy === 'none') {
+        const { data, reason } = await readOrReason(`/repos/${slug}/actions/secrets`, token);
+        const names = (data?.secrets ?? []).map(({ name }) => name).filter((name) => PUBLISHING_SECRET.test(name));
+        mirrorSecrets.push({ repository: slug, publishing: names, ...(reason ? { unreadable: reason } : {}) });
+      }
       const [mirror, source] = await Promise.all([head(slug), head(record.mirrorOf)]);
       mirrorDrift.push({
         mirror: slug,
