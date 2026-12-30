@@ -47,7 +47,7 @@
     "esbuild": "^0.28.2",
     "favicons": "^7.3.1",
     "fs-extra": "^11.4.1",
-    "html-minifier-terser": "^7.2.0",
+    "html-minifier-terser": "^8.0.0",
     "sitemap": "^10.0.0"
   },
   "peerDependencies": {
