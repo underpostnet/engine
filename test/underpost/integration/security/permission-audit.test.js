@@ -20,6 +20,8 @@ const MODULE = new URL('../../../../src/server/security/permission-audit.js', im
 const KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key-material\n-----END OPENSSH PRIVATE KEY-----\n';
 const CERTIFICATE = '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n';
 const USER = os.userInfo().username;
+/** A user that is not root: a repair by this uid changes only the paths it owns. */
+const OPERATOR_UID = 1000;
 
 /** Whether this file system takes POSIX ACLs. */
 const aclSupported = (dir) => {
@@ -66,7 +68,22 @@ describe('permission audit', () => {
     fs.mkdirpSync(root);
   });
 
-  afterEach(() => fs.removeSync(scratch));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.removeSync(scratch);
+  });
+
+  /** The audit as a repair by OPERATOR_UID sees it: that user owns every path but the ones named. */
+  const asOperator = (audit, foreign) => {
+    vi.spyOn(process, 'getuid').mockReturnValue(OPERATOR_UID);
+    return {
+      ...audit,
+      entries: audit.entries.map((entry) => ({
+        ...entry,
+        owner: foreign[entry.path] ?? `${OPERATOR_UID}:${OPERATOR_UID}`,
+      })),
+    };
+  };
 
   it('classifies a file by its content first, then by its name', () => {
     expect(classifyFile(file('notes.txt', KEY, 0o644))).to.equal('private-key');
@@ -224,19 +241,15 @@ describe('permission audit', () => {
   it('stops when a path is no longer the audited file', async () => {
     const conf = file('conf/conf.json', '{}', 0o664);
     const audit = auditPermissions({ roots: [root] });
-    fs.removeSync(conf);
+    // The audited file stays on disk: the new file cannot take its inode number on any file system.
+    fs.renameSync(conf, nodePath.join(scratch, 'audited-conf.json'));
     fs.writeFileSync(conf, '{}', { mode: 0o664 });
     expect(await rejection(repair(audit))).to.include('changed since the audit');
   });
 
   it('ends incomplete while a secret stays reachable by another user', async () => {
     const key = file('deploy/id_rsa', KEY, 0o644);
-    const audit = auditPermissions({ roots: [root] });
-    const foreign = {
-      ...audit,
-      entries: audit.entries.map((entry) => (entry.path === key ? { ...entry, owner: '65534:65534' } : entry)),
-    };
-    const result = await repair(foreign);
+    const result = await repair(asOperator(auditPermissions({ roots: [root] }), { [key]: '65534:65534' }));
     expect(result.state).to.equal('incomplete');
     expect(result.refused.map(({ path }) => path)).to.deep.equal([key]);
     expect(result.exposedSecrets).to.deep.equal([key]);
@@ -374,15 +387,19 @@ describe('permission audit', () => {
     const lstat = fs.lstatSync;
     vi.spyOn(fs, 'lstatSync').mockImplementation((path, ...rest) => {
       const stat = lstat(path, ...rest);
-      return path === index ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: 0 }) : stat;
+      return path === index ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: 65534 }) : stat;
     });
     const audit = auditPermissions({ roots: [root] });
     vi.restoreAllMocks();
     const entry = audit.entries.find(({ path }) => path === index);
-    expect(entry).to.include({ owner: `0:${process.getgid()}`, chown: `${process.getuid()}:${process.getgid()}` });
-    expect(entry.finding).to.match(/^owned by uid 0, not by the owner of its tree \(uid \d+\)/);
-    const result = await repair(audit);
-    expect(result.refused).to.deep.equal([{ path: index, reason: 'owned by uid 0: run as root' }]);
+    expect(entry).to.include({ owner: `65534:${process.getgid()}`, chown: `${process.getuid()}:${process.getgid()}` });
+    expect(entry.finding).to.match(/^owned by uid 65534, not by the owner of its tree \(uid \d+\)/);
+    const operator = await repair(asOperator(audit, { [index]: entry.owner }));
+    expect(operator.refused).to.deep.equal([{ path: index, reason: 'owned by uid 65534: run as root' }]);
     expect(modeOf(index)).to.equal('0664');
+    process.getuid.mockReturnValue(0);
+    const rootRepair = await repair(audit, { backupDirectory: nodePath.join(backups, 'root') });
+    expect(rootRepair.refused).to.deep.equal([]);
+    expect(modeOf(index)).to.equal('0600');
   });
 });

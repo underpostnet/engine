@@ -40,8 +40,12 @@ describe('get-traffic from the CLI', () => {
     fs.outputJsonSync(nodePath.join(workspace, 'engine-private/conf/dd-x/conf.server.json'), {
       [`127.0.0.1:${port}`]: { '/': {}, '/a': {} },
     });
-    // The cluster is out of reach: the report must still print its inventory.
-    fs.outputFileSync(nodePath.join(scratch, 'bin/kubectl'), '#!/bin/sh\necho "{\\"items\\":[]}"\n', { mode: 0o755 });
+    // The cluster is out of reach on a host and in a container: the report must still print its inventory.
+    fs.outputFileSync(
+      nodePath.join(scratch, 'bin/kubectl'),
+      '#!/bin/sh\necho "error: context was not found for specified context: qa" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
   });
 
   afterEach(() => {

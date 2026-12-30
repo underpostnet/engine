@@ -236,7 +236,8 @@ describe('container state store', () => {
 
   it('resolves to its own file, never the host configuration store', () => {
     expect(Underpost.state.path()).to.not.equal(Underpost.host.store.path());
-    expect(Underpost.state.path()).to.match(/\.state$/);
+    // `.state` beside a host store, else the file of the state root.
+    expect(Underpost.state.path()).to.match(/\/(\.state|container-state\.env)$/);
     expect(Underpost.host.store.path()).to.match(/\.env$/);
   });
 

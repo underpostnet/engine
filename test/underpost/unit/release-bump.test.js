@@ -27,6 +27,7 @@ vi.mock('../../../src/server/git/git.js', async (importOriginal) => {
     commitChanges: record('commit'),
     commitHistory: vi.fn(() => gitState.history),
     discardChanges: record('discard'),
+    firstParentRevision: vi.fn(() => ''),
     headRevision: vi.fn(() => 'f'.repeat(40)),
     isReachable: vi.fn(() => gitState.reachable),
     pullRepository: record('pull'),
