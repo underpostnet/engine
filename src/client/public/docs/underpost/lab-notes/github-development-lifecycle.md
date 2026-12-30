@@ -232,10 +232,10 @@ The merge pushes `master`, and the push starts `npmpkg.ci.yml`:
 1. The job `merged-pull-request` asks GitHub which merged pull request introduced the pushed commit.
 2. When one did, `pwa-microservices-template` runs: it summarizes the commits of the push (`--since`
    the commit before the push), builds the template, commits it with the summary, and pushes it.
-3. Then it dispatches each `engine-*.ci.yml` with the same summary.
+3. Then the same run builds each engine with the same summary.
 
-The commit message never decides the run. A push to `master` that no merged pull request brought,
-such as `release --deploy`, starts no publication: its sender dispatches `npmpkg.ci.yml` itself.
+The commit message never decides the run. A push to `master` that no merged pull request brought starts no
+publication: the publish mode of `template-deploy` dispatches `npmpkg.ci.yml` itself.
 
 | Merge type   | Commits of the push             | Entries of the summary                                       |
 | ------------ | ------------------------------- | ------------------------------------------------------------ |
@@ -249,11 +249,10 @@ Follow the run on **Actions** → **CI | Publish npm repository package**.
 
 ## 15. The downstream builds
 
-Each `engine-<conf-id>.ci.yml` builds `dd-<conf-id>` from the engine, commits the result to
-`engine-<conf-id>` with the summary, and pushes it. `engine-cyberia` also dispatches `ghpkg.ci.yml`.
-The push of `pwa-microservices-template` starts its own `ghpkg.ci.yml`, which publishes
-`pwa-microservices-template-ghpkg` and dispatches its organization mirror. Follow them on **Actions**
-of `underpostnet/engine` and of `underpostnet/pwa-microservices-template`.
+The job of each engine calls `engine.ci.yml`: it builds `dd-<conf-id>` from the engine, commits the result to
+`engine-<conf-id>` with the summary, and pushes it. After each push, `ghpkg.ci.yml` publishes the package repository
+and its organization mirror, when they exist. Follow every step in the one run on **Actions** of
+`underpostnet/engine`.
 
 ## 16. When CD runs
 
@@ -263,27 +262,23 @@ CD runs only on request. A merge builds and packages; it deploys nothing. Reques
 ```bash
 git switch master && underpost pull .
 node bin run template-deploy                                      # build chain only, no CD
-node bin run template-deploy --cd --deploy-id dd-cyberia --sync   # build chain, then CD sync-and-deploy
-node bin run template-deploy --cd --deploy-id dd-core --init      # build chain, then CD init
-node bin run ssh-deploy --deploy-id dd-core --sync                # CD only, on the published build
-node bin run ssh-deploy --deploy-id dd-core --deployment <id>     # CD only: reconcile one verified deployment
+node bin run template-deploy --cd --deploy-id dd-cyberia          # build chain, then the CD request
+node bin run ssh-deploy --deploy-id dd-core                       # CD request only, on the published build
 ```
 
-`--deploy-id` names a runtime deployment, never a repository or a configuration id. Without `--sync` and
-`--init` the operation is `deploy`: the published state, deployed again. `--sync` is `sync-and-deploy`. `--init`
-is the first deployment of a target that has none. The targets and the effect of each operation are in
-[the cluster lifecycle reference](../../nexodev/reference/cluster-lifecycle.md#deployment-targets-and-operations).
+The CD asks the control node for the plan of a private release. The operator approves the plan and continues with the
+private release. `--deploy-id` names a runtime deployment, never a repository or a configuration id. `--branch` names
+the release channel of the private sources (default `main`).
 
 Publish mode publishes `master` only. On any other branch it stops before the secrets scan, the push
 and the dispatch. It pushes `engine-private` only to a private repository. `--force` replaces a remote
 branch only while it holds what the checkout fetched. The dispatch carries `change_summary` and, with `--cd`,
-`deploy_id`, `deploy_conf_id` and `deploy_operation`. Only the engine CI of `deploy_conf_id` receives the
-`deploy_id`, and it dispatches `engine-<conf-id>.cd.yml` after its build. `ssh-deploy` dispatches that CD
-workflow alone, and only in the workload source repository: the engine repository runs no production CD.
+`deploy_id` and `release_branch`. The build of that engine dispatches `engine-<conf-id>.cd.yml` in the workload source
+repository after its push. `ssh-deploy` dispatches that CD workflow alone: the engine repository runs no CD.
 Before it dispatches, also with `--dry-run`, it reads the workflow file on the default branch and refuses a dispatch
 the file does not take. A changed CD workflow therefore needs one `template-deploy` before `ssh-deploy` can use it.
 `--plan`, `--execute` and `--deploy-plan` are stages of a stored release plan, not deployment
-operations. A `release.cd.yml` run starts only from an explicit dispatch. It starts the image build of the engine and
+operations. A `release.cd.yml` run starts only from an explicit dispatch. It starts the image builds of the engine and
 reaches no host: a node takes a release only through its fleet sync.
 
 ## 17. Close the lifecycle

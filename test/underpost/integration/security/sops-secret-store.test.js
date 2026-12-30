@@ -348,12 +348,14 @@ describe('sops encrypted secret store', () => {
       expect(sops().actionsSecretTargets({ deployId: 'template', owner: 'acme' })).to.deep.equal([
         'acme/pwa-microservices-template',
         'acme/pwa-microservices-template-ghpkg',
+        'acme/underpost',
         'acme/engine',
       ]);
       // In a list too, so one rotation covers a product and the template it was built from.
       expect(sops().actionsSecretTargets({ deployId: 'template|dd-core', owner: 'acme' })).to.deep.equal([
         'acme/pwa-microservices-template',
         'acme/pwa-microservices-template-ghpkg',
+        'acme/underpost',
         'acme/engine',
         'acme/engine-core-config-private',
         'acme/engine-core',
@@ -434,6 +436,30 @@ describe('sops encrypted secret store', () => {
       process.env.ENGINE_SRC_PRIVATE_REPO = 'acme/engine-private';
       const targets = sops().actionsSecretTargets({ deployId: `${FIXTURE_DEPLOY}|dd-static`, owner: 'acme' });
       expect(targets.filter((slug) => slug === 'acme/engine-private')).to.have.lengthOf(1);
+    });
+
+    it('targets only the repositories `repos` names when no deploy is named', () => {
+      process.env.ENGINE_SRC_REPO = 'acme/engine-fixture-sops';
+      process.env.ENGINE_SRC_PRIVATE_REPO = 'acme/engine-private';
+      for (const target of ['user', 'org'])
+        expect(
+          sops().actionsSecretTargets({ target, owner: 'acme', repos: 'other/one|acme/two|other/one' }),
+        ).to.deep.equal(['other/one', 'acme/two']);
+    });
+
+    it('adds the repositories `repos` names to the ones of a named deploy', () => {
+      expect(sops().actionsSecretTargets({ deployId: 'dd-core', owner: 'acme', repos: 'other/one' })).to.deep.equal([
+        'acme/engine-core-config-private',
+        'acme/engine-core',
+        'acme/engine-core-private',
+        'acme/engine-ghpkg-core',
+        'other/one',
+      ]);
+      const all = sops().actionsSecretTargets({ all: true, owner: 'acme' });
+      expect(sops().actionsSecretTargets({ all: true, owner: 'acme', repos: 'other/one' })).to.deep.equal([
+        ...all,
+        'other/one',
+      ]);
     });
 
     it('separates extra targets on characters --args does not split on', () => {

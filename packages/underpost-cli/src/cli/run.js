@@ -280,8 +280,8 @@ class UnderpostRun {
 
     /**
      * @method ssh-deploy
-     * @description Dispatches the CD workflow of one deployment with one operation. It pushes, publishes and builds
-     * nothing. `--dry-run` prints the dispatch and sends nothing.
+     * @description Dispatches the CD workflow of one deployment, which asks the control node for the plan of a private
+     * release. It pushes, publishes and builds nothing. `--dry-run` prints the dispatch and sends nothing.
      * @memberof UnderpostRun
      */
     'ssh-deploy': async (path = '', options = {}) => {

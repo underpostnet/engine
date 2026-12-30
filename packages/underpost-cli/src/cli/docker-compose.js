@@ -145,8 +145,8 @@ class UnderpostDockerCompose {
 
   /**
    * Resolves the app container start command for a deployment, mirroring
-   * packages/underpost-cli/src/cli/deploy.js. The `dd-default` deploy self-bootstraps a fresh engine
-   * (matching manifests/deployment/dd-default-development); any other deploy-id
+   * packages/underpost-cli/src/cli/deploy.js. The platform image holds `dd-default` built, so its container only
+   * serves it (matching manifests/deployment/dd-default-development); any other deploy-id
    * follows the standard deploy command (matching
    * manifests/deployment/dd-test-development and
    * UnderpostDeploy.deploymentYamlPartsFactory's default cmd).
@@ -157,22 +157,7 @@ class UnderpostDockerCompose {
    */
   static appCommand(deployId = DEFAULT_DEPLOY_ID, env = 'development') {
     if (deployId === DEFAULT_DEPLOY_ID)
-      return [
-        // `$$` escapes to a literal `$` so /bin/sh (not Compose) performs the
-        // command/variable substitution at container runtime.
-        'cd $$(underpost root)/underpost',
-        'node bin new --default-conf --conf-workflow-id template',
-        // Point the template .env.example at the Docker service-discovery hosts
-        // before `new engine` copies it. The generated dd-engine/.env.development
-        // is seeded from this file and is applied over the process env by
-        // loadConf (packages/underpost-cli/src/server/runtime/conf.js), so without this the engine would fall
-        // back to the .env.example localhost defaults for DB_HOST/VALKEY_HOST.
-        'sed -i "s#^DB_HOST=.*#DB_HOST=$${DB_HOST}#" .env.example',
-        'sed -i "s#^VALKEY_HOST=.*#VALKEY_HOST=$${VALKEY_HOST}#" .env.example',
-        'mkdir -p /home/dd',
-        'cd /home/dd',
-        'underpost new engine',
-      ];
+      return ['cd /opt/underpost/dd-default', 'DEPLOY_ID=dd-default PORT=4000 npm start'];
     return [`underpost start --build --run ${deployId} ${env}`];
   }
 

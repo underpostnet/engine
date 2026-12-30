@@ -38,27 +38,21 @@ const product = (name, capabilities) =>
 describe('cdWorkflowFactory', () => {
   it('fills the name, the deploy id and the conf id, and leaves no placeholder', () => {
     const text = cdWorkflowFactory({ deployId: 'dd-shop', deployConfId: 'engine-shop', template: TEMPLATE });
-    expect(text).toContain('name: CD | Engine shop | remote ssh');
-    expect(text).toContain('          - engine-shop');
+    expect(text).toContain('name: CD | Engine shop | private release request');
+    expect(text).toContain('          - dd-shop');
     expect(text).not.toMatch(/__[A-Z_]+__/);
   });
 
-  it('sends each operation as one deploy-target request: a generic target has no script of its own', () => {
+  it('asks for the plan of its deployment only', () => {
     const text = cdWorkflowFactory({ deployId: 'dd-shop', deployConfId: 'engine-shop', template: TEMPLATE });
-    expect(text).toContain('--action deploy-target --args "$args"');
-    expect(text).toContain(
-      '{deployId: "dd-shop", operation: $operation, deploymentId: $deployment, environment: "production"}',
-    );
-    expect(text).toContain('[ "$operation" != sync-and-deploy ] || operation=sync-deploy');
-    expect(text).not.toContain('appleboy/ssh-action');
-    expect(text).not.toContain('deploy/dd-shop/');
+    expect(text).toContain('--deploy-id dd-shop --branch "$RELEASE_BRANCH"');
+    expect(text).toContain("github.repository == 'underpostnet/engine-shop'");
   });
 
   it('keeps the contract of its target: typed inputs, no token permission, SSH secrets and pinned actions', () => {
     const target = {
       deployId: 'dd-shop',
       deployConfId: 'engine-shop',
-      operations: ['deploy', 'sync-and-deploy', 'init'],
     };
     const source = cdWorkflowFactory({ ...target, template: TEMPLATE });
     expect(workflowContractDefects({ target, source })).toEqual([]);
@@ -99,7 +93,7 @@ describe('scaffoldGenericTarget', () => {
   it('writes a workflow with other text again: the generator owns the file', async () => {
     await scaffoldGenericTarget({ deployId: 'dd-shop', root });
     const made = read(WORKFLOW);
-    write(WORKFLOW, made.replace('--action deploy-target', '--action cli'));
+    write(WORKFLOW, made.replace('bin/request.js', 'bin/other.js'));
     expect(await scaffoldGenericTarget({ deployId: 'dd-shop', root, dryRun: true })).toEqual([
       { path: WORKFLOW, action: 'update' },
     ]);

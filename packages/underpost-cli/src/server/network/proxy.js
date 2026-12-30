@@ -92,7 +92,12 @@ class ProxyService {
    * @returns {Promise<void>} Resolves when the server is successfully started.
    */
   static async build() {
-    const { default: express } = await importProvider({ feature: 'the development proxy', name: 'express' });
+    const { default: express } = await importProvider({
+      feature: 'the development proxy',
+      name: 'express',
+      needs: ['express', 'httpxy'],
+      load: () => import('express'),
+    });
     if (process.env.NODE_ENV === 'production') process.env.DEV_PROXY_PORT_OFFSET = 0;
 
     // Start a default Express listener on process.env.PORT (potentially unused, but ensures Express is initialized)

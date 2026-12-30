@@ -31,20 +31,16 @@ import {
 /** The schema of the inventory document. */
 const INVENTORY_SCHEMA = 1;
 
-/** The deploy-target operations a CD workflow dispatches, as the executor names them: each is the script it runs. */
-const TARGET_REQUESTS = Object.freeze({ deploy: 'deploy', 'sync-and-deploy': 'sync-deploy', init: 'init' });
-
 /** The roles a grant set prefers, in order: the deploy role, then the read role. */
 const ROLE_PREFERENCE = Object.freeze(['workload-operator', 'cluster-viewer']);
 
-/** What each executor action verifies after it deploys, and how it goes back. */
+/** What verifies the result of each executor action, and how it goes back. */
 const ACTION_EVIDENCE = Object.freeze({
-  'deploy-target': {
+  'private-release': {
     healthChecks: [
-      'run deploy-state: the state of the target before a sync or an init changes it',
-      'the rollout monitor: each pod of the candidate colour is Ready before the route moves',
+      'the plan refuses a runtime that cannot start; the release group checks each pod before its promotion',
     ],
-    rollback: 'blue-green: the live colour serves until the promotion; deploy the previous verified deployment',
+    rollback: 'not needed for a plan: it changes no host. The release group rolls back to the live colour',
   },
   'deploy-instance': {
     healthChecks: [
@@ -240,16 +236,11 @@ const scriptOperations = (root, script, catalog = {}) => {
   return { operationIds: [...operationIds].sort(), productCommands: [...productCommands.values()] };
 };
 
-/** The product CLI calls of several scripts, each once. */
-const uniqueCommands = (calls) => [
-  ...new Map(calls.map((call) => [`${call.command} ${call.operation}`, call])).values(),
-];
-
 /** The operations the resolved product CLI calls run. */
 const operationsOfCommands = (calls) => calls.map(({ operation }) => operation).filter(Boolean);
 
 /**
- * The grants a CD binding needs for its request and for the CLI calls of its scripts: the fewest roles that grant
+ * The grants a set of operations needs: the fewest roles that grant
  * every protected or read operation, each with the scope of the target in the dimensions its operations check.
  * @param {string[]} operationIds
  * @param {{deployIds: string[], environments: string[], instanceIds?: string[], nodeIds: string[]}} target
@@ -281,38 +272,25 @@ const grantsOf = (operationIds, target) => {
 };
 
 /**
- * One workflow file, classified by what it does: it takes a deployment, sends a deploy-instance request, reaches no
- * host (`workflow-only`) or validates (`ci`).
+ * One workflow file, classified by what it does: it takes a deployment, reaches no host (`workflow-only`) or validates
+ * (`ci`).
  */
 const workflowOf = (root, file) => {
   const source = fs.readFileSync(nodePath.join(root, WORKFLOW_DIRECTORY, file), 'utf8');
   const document = yamlLoad(source) ?? {};
   const deployIds = workflowDeployIds(source);
-  const instance = /--action deploy-instance/.test(source)
-    ? {
-        deployId: /deployId: "([^"]+)"/.exec(source)?.[1] ?? '',
-        instanceId: /instanceId: "([^"]+)"/.exec(source)?.[1] ?? '',
-      }
-    : null;
   const steps = Object.values(document.jobs ?? {}).flatMap((job) => job?.steps ?? []);
   const jobPermissions = Object.values(document.jobs ?? {}).map((job) => job?.permissions);
   const readsHostSecrets = CD_SECRETS.some((name) => source.includes(`secrets.${name}`));
   // A runner may use sudo for itself; a step that holds host secrets reaches the host only through the executor.
   const remoteShell = steps.some(({ run = '' }) => /(^|[\s;&|(])(sudo|ssh|scp)\s/m.test(run));
-  const kind = deployIds.length
-    ? 'deployment-target'
-    : instance
-      ? 'instance-target'
-      : file.endsWith('.cd.yml')
-        ? 'workflow-only'
-        : 'ci';
+  const kind = deployIds.length ? 'deployment-target' : file.endsWith('.cd.yml') ? 'workflow-only' : 'ci';
   return {
     workflowFile: `${WORKFLOW_DIRECTORY}/${file}`,
     kind,
     triggers: Object.keys(document.on ?? {}).sort(),
     guardRepositories: [...new Set([...source.matchAll(/github\.repository == '([^']+)'/g)].map(([, slug]) => slug))],
     deployIds,
-    instance,
     readsHostSecrets,
     sendsRequest: source.includes('packages/underpost-cli/bin/request.js'),
     tokenPermissions: { workflow: document.permissions ?? null, jobs: jobPermissions.filter(Boolean) },
@@ -347,24 +325,8 @@ const deploymentInventory = async ({ root = '.', owner = process.env.GITHUB_USER
     const target = await deploymentTargetOf(deployId, { root });
     const workflow = workflows.find(({ workflowFile }) => workflowFile === target.cdWorkflowPath) ?? null;
     const githubRepository = workflow?.guardRepositories[0] ?? `${owner}/${target.deployConfId}`;
-    const requests = Object.values(TARGET_REQUESTS).map((operation) => ({
-      deployId,
-      operation,
-      environment: 'production',
-    }));
-    const contract = requestContract('deploy-target', requests);
+    const contract = requestContract('private-release', [{ stage: 'plan', deployId }]);
     const cdWorkflow = routed && workflow;
-    const scripts = Object.values(TARGET_REQUESTS).map((operation) =>
-      fs.existsSync(nodePath.join(root, 'deploy', deployId, `${operation}.sh`))
-        ? `deploy/${deployId}/${operation}.sh`
-        : `deploy/lib/generic/${operation}.sh`,
-    );
-    const closure = scripts.map((script) => scriptOperations(root, script, catalog));
-    const productCommands = uniqueCommands(closure.flatMap(({ productCommands }) => productCommands));
-    const scriptOperationIds = [
-      ...new Set([...closure.flatMap(({ operationIds }) => operationIds), ...operationsOfCommands(productCommands)]),
-    ].sort();
-    const scope = { deployIds: [deployId], environments: ['production'], nodeIds: [executorNode] };
     entries.push({
       routeId: routed ? deployId : notApplicable(`${deployId} is a cron deployment: it serves no route`),
       deployId,
@@ -385,18 +347,15 @@ const deploymentInventory = async ({ root = '.', owner = process.env.GITHUB_USER
         : notApplicable('the fleet sync converges it: cron --setup-start --apply, as service:fleet-sync'),
       workflowTriggers: cdWorkflow ? workflow.triggers : [],
       workflowIdentity: cdWorkflow ? cdIdentityOf(githubRepository) : notApplicable('no CD workflow'),
-      executorAction: cdWorkflow ? 'deploy-target' : 'cli',
+      executorAction: cdWorkflow ? 'private-release' : 'cli',
       executorNode,
-      executorScripts: cdWorkflow ? scripts : [],
       operationIds: cdWorkflow ? contract.operationIds : ['cron.apply'],
       grantScopes: cdWorkflow ? contract.grantScopes : { deployIds: [deployId] },
-      scriptOperationIds: cdWorkflow ? scriptOperationIds : [],
-      productCommands: cdWorkflow ? productCommands : [],
       grants: cdWorkflow
-        ? grantsOf([...contract.operationIds, ...scriptOperationIds], scope)
+        ? grantsOf(contract.operationIds, contract.grantScopes)
         : notApplicable('service:fleet-sync holds cron.apply through its fleet-sync-operator grant'),
       ...(cdWorkflow
-        ? ACTION_EVIDENCE['deploy-target']
+        ? ACTION_EVIDENCE['private-release']
         : {
             healthChecks: ['cron --setup-start --apply'],
             rollback: 'the fleet sync of the previous deployment set',
@@ -404,11 +363,6 @@ const deploymentInventory = async ({ root = '.', owner = process.env.GITHUB_USER
     });
 
     for (const instance of instanceTargetsOf(deployId, { root })) {
-      const sender = workflows.find(
-        (candidate) =>
-          candidate.instance?.deployId === deployId && candidate.instance?.instanceId === instance.instanceId,
-      );
-      const repository = sender?.guardRepositories[0] ?? notApplicable('no workflow sends its request');
       const instanceContract = requestContract('deploy-instance', [
         { deployId, instanceId: instance.instanceId, environment: 'production' },
       ]);
@@ -433,10 +387,10 @@ const deploymentInventory = async ({ root = '.', owner = process.env.GITHUB_USER
         configurationRepository: `${configurationRepository}:conf/${deployId}/conf.instances.json`,
         runtimeRepository,
         environment: 'production',
-        githubRepository: repository,
-        workflowFile: sender?.workflowFile ?? notApplicable('no workflow sends its request'),
-        workflowTriggers: sender?.triggers ?? [],
-        workflowIdentity: sender ? cdIdentityOf(repository) : notApplicable('no CD workflow'),
+        githubRepository: notApplicable('no CD workflow deploys it'),
+        workflowFile: notApplicable(`the release group of ${deployId} deploys it`),
+        workflowTriggers: [],
+        workflowIdentity: notApplicable('no CD workflow'),
         executorAction: 'deploy-instance',
         executorNode,
         executorScript: instance.script || notApplicable('no deploy script declares this instance'),
@@ -503,8 +457,6 @@ const inventoryDefects = ({ entries, workflows }) => {
   for (const entry of instances) {
     if (`${entry.executorScript}`.startsWith('not-applicable'))
       defects.push(`${entry.deployId}/${entry.instanceId}: no deploy script declares the instance`);
-    if (`${entry.workflowFile}`.startsWith('not-applicable'))
-      defects.push(`${entry.deployId}/${entry.instanceId}: no CD workflow sends its deploy-instance request`);
   }
   for (const entry of entries) {
     const target = instances.includes(entry) ? `${entry.deployId}/${entry.instanceId}` : entry.deployId;

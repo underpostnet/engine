@@ -14,6 +14,8 @@ import { importMetafileFactory } from '../../../packages/underpost-cli/src/serve
 
 const ROOT = fs.realpathSync(nodePath.resolve(import.meta.dirname, '../../..'));
 const CLI = nodePath.join(ROOT, 'packages/underpost-cli/bin/index.js');
+/** The range of each platform package in the release set of this checkout. */
+const RELEASE_RANGE = `^${fs.readJsonSync(nodePath.join(ROOT, 'package.json')).version}`;
 const FORBIDDEN = /(^|\/)(\.env|engine-private|\.underpost|node_modules)|^(packages|bin)\/|^src\/(projects|grpc)\//;
 
 // The application template of this workspace: a real pack, then unpacks of it in scratch directories.
@@ -38,7 +40,12 @@ describe('application template', () => {
     expect(first.manifest.digest).to.equal(
       `sha256:${crypto.createHash('sha256').update(fs.readFileSync(first.archive)).digest('hex')}`,
     );
-    expect(first.manifest).to.include({ version: '1.0.0', projectSchema: 1, runtime: '^4.5.0', builder: '^4.5.0' });
+    expect(first.manifest).to.include({
+      version: '1.0.0',
+      projectSchema: 1,
+      runtime: RELEASE_RANGE,
+      builder: RELEASE_RANGE,
+    });
     // With no package channel the template has no lockfile: it is no release.
     expect(first.manifest.lockfile).to.equal(null);
     const paths = first.manifest.files.map(({ path }) => path);
@@ -52,8 +59,8 @@ describe('application template', () => {
     expect(record).to.deep.equal({
       projectSchema: 1,
       template: { name: 'underpost-application', version: '1.0.0', digest: first.manifest.digest },
-      builder: '^4.5.0',
-      runtime: '^4.5.0',
+      builder: RELEASE_RANGE,
+      runtime: RELEASE_RANGE,
     });
     expect(fs.readJsonSync(nodePath.join(destination, TEMPLATE_RECORD))).to.deep.equal(record);
     expect(fs.existsSync(nodePath.join(destination, 'src/runtime/express/server.js'))).to.equal(true);
@@ -70,6 +77,17 @@ describe('application template', () => {
       );
     expect(coreImports).to.deep.equal([]);
   });
+
+  it('declares each package its default client copies into a build', async () => {
+    const { default: conf } = await import('../../../underpost.config.js');
+    const copied = Object.values(conf.client).flatMap(({ dists = [] }) =>
+      dists.map(({ folder }) => folder.match(/node_modules\/((?:@[^/]+\/)?[^/]+)/)[1]),
+    );
+    await unpackApplicationTemplate({ archive: first.archive, destination: nodePath.join(scratch, 'dists') });
+    const { dependencies, devDependencies } = fs.readJsonSync(nodePath.join(scratch, 'dists/package.json'));
+    expect(copied).to.not.have.lengthOf(0);
+    expect({ ...dependencies, ...devDependencies }).to.include.keys(copied);
+  }, 60000);
 
   it('holds each module its runtime imports', async () => {
     const root = nodePath.join(scratch, 'closed');

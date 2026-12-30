@@ -31,6 +31,7 @@
     "./object-store": "./src/object-store.js",
     "./path-routes": "./src/path-routes.js",
     "./process": "./src/process.js",
+    "./provider": "./src/provider.js",
     "./release": "./src/release.js",
     "./repository": "./src/repository.js",
     "./retry": "./src/retry.js",

@@ -26,9 +26,10 @@ let cwd;
 let scratch;
 const deployFile = (name) => `./engine-private/deploy/${name}`;
 /** The workflows of dd-test and dd-core the generator reads and writes. */
-const WORKFLOWS = ['engine-test.cd.yml', 'engine-test.ci.yml', 'engine-core.cd.yml', 'engine-core.ci.yml'];
+const CD_WORKFLOW = '.github/workflows/engine-core.cd.yml';
+const CD_TEMPLATE = 'deploy/lib/generic/cd-workflow.yml';
 /** A sliced tree carries no engine workflows. */
-const itWithWorkflows = it.skipIf(!WORKFLOWS.every((name) => fs.existsSync(`.github/workflows/${name}`)));
+const itWithWorkflows = it.skipIf(![CD_WORKFLOW, CD_TEMPLATE].every((path) => fs.existsSync(path)));
 
 beforeEach(() => {
   cwd = process.cwd();
@@ -161,31 +162,24 @@ describe('the base of a cluster deploy folder', () => {
     expect(fs.readdirSync('./engine-private/deploy').sort()).toEqual(['conf.cluster.json']);
   });
 
-  itWithWorkflows(
-    'writes the workflows of a deploy id from those of dd-test, and keeps the workflows that exist',
-    () => {
-      for (const name of WORKFLOWS)
-        fs.copySync(nodePath.join(cwd, '.github/workflows', name), `./.github/workflows/${name}`);
-      fs.removeSync('./.github/workflows/engine-core.ci.yml');
-      const manifest = vi.spyOn(Underpost.repo, 'writeConfManifest').mockReturnValue();
-      try {
-        const { created, kept } = Underpost.repo.clusterDeployFactory('dd-core');
-        // The committed dd-core workflows came from the same generator.
-        expect(created).toContain('./.github/workflows/engine-core.ci.yml');
-        expect(fs.readFileSync('./.github/workflows/engine-core.ci.yml', 'utf8')).toBe(
-          fs.readFileSync(nodePath.join(cwd, '.github/workflows/engine-core.ci.yml'), 'utf8'),
-        );
-        expect(kept).toContain('./.github/workflows/engine-core.cd.yml');
-        expect(manifest).toHaveBeenCalledWith({ deployId: 'dd-core' });
+  itWithWorkflows('writes the CD workflow of a deploy id from its one template, and keeps the one that exists', () => {
+    fs.copySync(nodePath.join(cwd, CD_TEMPLATE), CD_TEMPLATE);
+    const manifest = vi.spyOn(Underpost.repo, 'writeConfManifest').mockReturnValue();
+    try {
+      expect(Underpost.repo.clusterDeployFactory('dd-core').created).toContain(`./${CD_WORKFLOW}`);
+      // The committed dd-core workflow came from the same generator.
+      expect(fs.readFileSync(CD_WORKFLOW, 'utf8')).toBe(fs.readFileSync(nodePath.join(cwd, CD_WORKFLOW), 'utf8'));
+      expect(manifest).toHaveBeenCalledWith({ deployId: 'dd-core' });
 
-        fs.writeFileSync('./.github/workflows/engine-core.cd.yml', 'name: operator workflow\n');
-        expect(Underpost.repo.clusterDeployFactory('dd-core').created).toEqual([]);
-        expect(fs.readFileSync('./.github/workflows/engine-core.cd.yml', 'utf8')).toBe('name: operator workflow\n');
-      } finally {
-        manifest.mockRestore();
-      }
-    },
-  );
+      fs.writeFileSync(CD_WORKFLOW, 'name: operator workflow\n');
+      const { created, kept } = Underpost.repo.clusterDeployFactory('dd-core');
+      expect(created).toEqual([]);
+      expect(kept).toContain(`./${CD_WORKFLOW}`);
+      expect(fs.readFileSync(CD_WORKFLOW, 'utf8')).toBe('name: operator workflow\n');
+    } finally {
+      manifest.mockRestore();
+    }
+  });
 
   it('refuses a placement of another shape and registers no route', () => {
     const older = { version: 1, environments: { production: {} } };
@@ -201,7 +195,6 @@ describe('the purge of a deploy id', () => {
     `./engine-private/conf/dd-${id}/conf.server.json`,
     `./underpost.config.dd-${id}.js`,
     `./.github/workflows/engine-${id}.cd.yml`,
-    `./.github/workflows/engine-${id}.ci.yml`,
     `../engine-${id}/package.json`,
     `../engine-${id}-config-private/package.json`,
   ];
@@ -212,8 +205,8 @@ describe('the purge of a deploy id', () => {
     for (const path of [...OWNED('app'), ...OWNED('core')]) fs.outputFileSync(path, '');
   });
 
-  it('removes its route, conf, manifest, workflows and repositories, and a rerun changes nothing', () => {
-    expect(Underpost.repo.purgeDeploy('dd-app')).toHaveLength(6);
+  it('removes its route, conf, manifest, workflow and repositories, and a rerun changes nothing', () => {
+    expect(Underpost.repo.purgeDeploy('dd-app')).toHaveLength(5);
     expect(present('app')).toEqual([]);
     expect(present('core')).toEqual(OWNED('core'));
     expect(fs.readFileSync(deployFile('dd.routes'), 'utf8')).toBe('dd-core,dd-test');

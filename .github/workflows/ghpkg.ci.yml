@@ -1,62 +1,97 @@
 name: CI | Publish github repository package
+# The package repository of one published source: the same tree under the scoped package name. A source with no package
+# repository is skipped, so its creation is the opt-in. The organization mirror runs after the push.
 on:
-  push:
-    branches: ['master']
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
+      change_summary:
+        type: string
+        default: ''
+    secrets:
+      GIT_AUTH_TOKEN:
+        required: true
+      GIT_EMAIL:
+        required: true
+      MIRROR_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
-      conf_id:
-        description: 'Conf id of the canonical engine github package repo (engine-ghpkg-<conf_id>)'
-        required: false
-        default: 'cyberia'
+      source:
+        description: 'Published source: pwa-microservices-template or engine-<id>'
+        type: string
+        required: true
       change_summary:
         description: 'Change summary to commit: its JSON, or a plain message'
         required: false
         default: ''
 permissions: {}
 jobs:
-  # The template repository is generated: only the publication pipeline writes its master, so each push is a publication.
-  pwa-microservices-template-ghpk:
-    if: github.repository == 'underpostnet/pwa-microservices-template'
-    name: Update github repo package Jobs
+  configuration:
+    if: github.repository == 'underpostnet/engine'
+    name: Resolve the package repository
     runs-on: ubuntu-latest
-    container:
-      image: quay.io/rockylinux/rockylinux:9
-    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
+    outputs:
+      repository: ${{ steps.package.outputs.repository }}
+      name: ${{ steps.package.outputs.name }}
+      configured: ${{ steps.package.outputs.configured }}
+    steps:
+      - name: Name the package repository of the source and check that it exists
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -euo pipefail
+          if [ "$SOURCE" = pwa-microservices-template ]; then
+            repository=pwa-microservices-template-ghpkg
+            name=pwa-microservices-template
+          elif [[ "$SOURCE" =~ ^engine-([a-z0-9]+(-[a-z0-9]+)*)$ ]]; then
+            repository="engine-ghpkg-${BASH_REMATCH[1]}"
+            name="${BASH_REMATCH[1]}"
+          else
+            echo "::error::'$SOURCE' is not pwa-microservices-template or engine-<id>."
+            exit 1
+          fi
+          configured=true
+          if ! gh api "repos/$GITHUB_REPOSITORY_OWNER/$repository" --silent 2>/dev/null; then
+            configured=false
+            echo "::notice::$GITHUB_REPOSITORY_OWNER/$repository does not exist: $SOURCE publishes no package repository."
+          fi
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "name=@$GITHUB_REPOSITORY_OWNER/$name" >> "$GITHUB_OUTPUT"
+          echo "configured=$configured" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: configuration
+    if: needs.configuration.outputs.configured == 'true'
+    name: Push ${{ needs.configuration.outputs.repository }}
+    runs-on: ubuntu-latest
+    # Pushes run with GIT_AUTH_TOKEN; the job token only reads this repository.
     permissions:
       contents: read
     steps:
-      # Install git first. Checkout without git downloads an archive that has no .git.
-      - name: Install required packages
-        run: |
-          dnf install -y sudo tar gzip bzip2 git
-          dnf install -y curl --allowerasing
-
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The checkout belongs to another user than the container root. Git trusts that path only.
-      - name: Trust the checkout in git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        with:
+          persist-credentials: false
 
       - name: Install Node.js
-        run: |
-          curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
-          dnf install nodejs -y
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
 
-      - name: Install dependencies and set repo configuration
-        run: |
-          npm ci
-          node ./bin package --rename @underpostnet/underpost
-          node ./bin package --set-repo underpostnet/pwa-microservices-template-ghpkg
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
 
-      # Placed after the install because it resolves the payload through the CLI, which needs the
-      # dependencies. The push that triggers this job carries the payload the engine propagated.
       - name: Resolve the change summary
         env:
           # Never interpolated into the script: a change summary is free text, which a shell
           # expansion would corrupt or execute.
-          CHANGE_SUMMARY: ${{ github.event.head_commit.message }}
-        run: node ./bin release --change-summary --fallback "update package" --github-env
+          CHANGE_SUMMARY: ${{ inputs.change_summary }}
+        run: node bin release --change-summary --fallback "Update package repository" --github-env
 
       - name: Set git global credentials
         env:
@@ -68,110 +103,45 @@ jobs:
           git config --global user.name "$GITHUB_USERNAME"
           git config --global user.email "$GITHUB_EMAIL"
 
-      - name: Clone and Push to github package repository
+      - name: Copy the source, rename its package and push it
         env:
           GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
+          SOURCE: ${{ inputs.source }}
+          PACKAGE_REPOSITORY: ${{ needs.configuration.outputs.repository }}
+          PACKAGE_NAME: ${{ needs.configuration.outputs.name }}
         run: |
-          node bin clone --bare underpostnet/pwa-microservices-template-ghpkg
+          set -euo pipefail
+          cd ..
+          node engine/bin clone "underpostnet/$SOURCE"
+          node engine/bin clone --bare "underpostnet/$PACKAGE_REPOSITORY"
+          cd "$SOURCE"
           rm -rf ./.git
-          mv ./pwa-microservices-template-ghpkg.git ./.git
-          pwd
-          git remote set-url origin git@github.com:underpostnet/pwa-microservices-template-ghpkg.git
+          mv "../$PACKAGE_REPOSITORY.git" ./.git
+          node ../engine/bin package --rename "$PACKAGE_NAME"
+          node ../engine/bin package --set-repo "underpostnet/$PACKAGE_REPOSITORY"
           git init
           git add .
           # Installed modules never enter the package repository; a deletion is the cleanup and passes.
           if git diff --cached --name-only --diff-filter=AM | grep -q '^node_modules/'; then
-            echo "::error::node_modules is staged for commit; the template .gitignore must ignore it."
+            echo "::error::node_modules is staged for commit; the .gitignore of $SOURCE must ignore it."
             exit 1
           fi
-          git status
-          git commit -m "$CHANGE_MESSAGE"
-          node bin push . underpostnet/pwa-microservices-template-ghpkg
-          node bin github dispatch underpostnet/engine mirror-to-org.yml --ref master --input repos=pwa-microservices-template-ghpkg
-
-  engine-ghpkg:
-    if: >-
-      github.repository_owner == 'underpostnet' && (github.repository == 'underpostnet/engine' && github.event_name == 'workflow_dispatch')
-    name: Build engine ${{ github.event.inputs.conf_id || 'cyberia' }} ghpkg repository
-    runs-on: ubuntu-latest
-    container:
-      image: quay.io/rockylinux/rockylinux:9
-    # Pushes and dispatches run with GIT_AUTH_TOKEN; the job token only reads this repository.
-    permissions:
-      contents: read
-    steps:
-      # Install git first. Checkout without git downloads an archive that has no .git.
-      - name: Install required packages
-        run: |
-          dnf install -y sudo tar gzip bzip2 git
-          dnf install -y curl --allowerasing
-
-      - name: Clone repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The checkout belongs to another user than the container root. Git trusts that path only.
-      - name: Trust the checkout in git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Install Node.js
-        run: |
-          curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -
-          dnf install nodejs -y
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Resolve canonical github package repo
-        env:
-          # Never interpolated into the script, and checked before it reaches GITHUB_ENV.
-          CONF_ID: ${{ github.event.inputs.conf_id }}
-        run: |
-          CONF_ID="${CONF_ID:-cyberia}"
-          if ! [[ "$CONF_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-            echo "::error::'$CONF_ID' is not a conf id."
-            exit 1
-          fi
-          echo "CONF_ID=$CONF_ID" >> $GITHUB_ENV
-          echo "GHPKG_REPO=engine-ghpkg-$CONF_ID" >> $GITHUB_ENV
-          echo "PACKAGE_NAME=@underpostnet/$CONF_ID" >> $GITHUB_ENV
-          echo "[INFO] Canonical github package repo: underpostnet/engine-ghpkg-$CONF_ID"
-
-      - name: Resolve the change summary
-        env:
-          # Never interpolated into the script: a change summary is free text, which a shell
-          # expansion would corrupt or execute.
-          CHANGE_SUMMARY: ${{ github.event.inputs.change_summary }}
-        run: node bin release --change-summary --fallback "Update canonical github package repo" --github-env
-
-      - name: Set git global credentials
-        env:
-          GITHUB_USERNAME: ${{ github.repository_owner }}
-          GITHUB_EMAIL: ${{ secrets.GIT_EMAIL }}
-        run: |
-          : "${GITHUB_EMAIL:?the GIT_EMAIL Actions secret is not set}"
-          git config --global credential.helper ""
-          git config --global user.name "$GITHUB_USERNAME"
-          git config --global user.email "$GITHUB_EMAIL"
-
-      - name: Mirror engine-$CONF_ID and Push to canonical github package repository
-        env:
-          GITHUB_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
-          GITHUB_USERNAME: ${{ github.repository_owner }}
-        run: |
-          cd .. && node engine/bin clone underpostnet/engine-$CONF_ID
-          node engine/bin clone --bare underpostnet/$GHPKG_REPO
-          cd engine-$CONF_ID
-          rm -rf ./.git
-          mv ../$GHPKG_REPO.git ./.git
-          node ../engine/bin package --rename "$PACKAGE_NAME"
-          node ../engine/bin package --set-repo underpostnet/$GHPKG_REPO
-          git init
-          git add .
           if git diff --cached --quiet; then
             echo "[INFO] No changes to publish; skipping commit and push."
           else
             git commit -m "$CHANGE_MESSAGE"
-            node ../engine/bin push . underpostnet/$GHPKG_REPO
-            node ../engine/bin github dispatch underpostnet/engine mirror-to-org.yml --ref master --input repos="$GHPKG_REPO"
+            node ../engine/bin push . "underpostnet/$PACKAGE_REPOSITORY"
           fi
+
+  mirror:
+    needs: [configuration, publish]
+    name: Organization mirror
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mirror-to-org.yml
+    with:
+      repos: ${{ needs.configuration.outputs.repository }}
+    secrets:
+      GIT_AUTH_TOKEN: ${{ secrets.GIT_AUTH_TOKEN }}
+      MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}

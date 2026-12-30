@@ -14,22 +14,16 @@
  */
 import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
+import { runtimeProvider } from './provider.js';
 
 /** The first four bytes of every archive. */
 export const MONGO_ARCHIVE_MAGIC = 0x8199e26d;
 
 /** The BSON codec of the data services provider: an optional dependency, loaded with the first archive read. */
-const bsonOf = async () => {
-  try {
-    return (await import('bson')).BSON;
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    throw Object.assign(new Error('A MongoDB archive needs the data services provider: npm install mongoose bson'), {
-      code: 'ERR_UNDERPOST_PROVIDER',
-      expected: true,
-    });
-  }
-};
+const bsonOf = async () =>
+  (await runtimeProvider.importProvider({ feature: 'a MongoDB archive', name: 'bson', load: () => import('bson') }))
+    .BSON;
+
 const TERMINATOR = -1;
 const GZIP_MAGIC = Buffer.from([0x1f, 0x8b]);
 

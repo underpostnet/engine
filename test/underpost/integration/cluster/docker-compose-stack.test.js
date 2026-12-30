@@ -107,8 +107,12 @@ describe('docker compose stack', () => {
       expect(override).to.include('production');
     });
 
-    it('self-bootstraps a fresh engine for the default deploy', () => {
-      expect(UnderpostDockerCompose.appCommand().join(' ')).to.include('underpost new engine');
+    it('serves the application of the image for the default deploy, as its Kubernetes manifest does', () => {
+      const command = UnderpostDockerCompose.appCommand().join(' && ');
+      const manifest = fs.readFileSync('./manifests/deployment/dd-default-development/deployment.yaml', 'utf8');
+      expect(command).to.equal('cd /opt/underpost/dd-default && DEPLOY_ID=dd-default PORT=4000 npm start');
+      expect(manifest.replace(/\s+/g, ' ').split(command)).to.have.lengthOf(3);
+      expect(fs.readFileSync('./Dockerfile', 'utf8')).to.include('underpost new dd-default --template');
       expect(UnderpostDockerCompose.appCommand('dd-core', 'production').join(' ')).to.include(
         'underpost start --build --run dd-core production',
       );

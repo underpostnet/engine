@@ -507,6 +507,24 @@ const runCommandSync = (command, args = [], options = {}) => {
   });
 };
 
+let globalRoot;
+
+/**
+ * The global npm module directory of the user, read once per process.
+ * @returns {string} The directory, or an empty string when npm does not answer.
+ */
+const npmGlobalRoot = () => {
+  if (globalRoot !== undefined) return globalRoot;
+  try {
+    globalRoot = childProcess
+      .execFileSync('npm', ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .trim();
+  } catch {
+    globalRoot = '';
+  }
+  return globalRoot;
+};
+
 export {
   MAX_OUTPUT_BYTES,
   exitWithParent,
@@ -514,6 +532,7 @@ export {
   ProcessController,
   ShellExecError,
   loadEnvFile,
+  npmGlobalRoot,
   runCommand,
   processGroupRuns,
   runCommandSync,

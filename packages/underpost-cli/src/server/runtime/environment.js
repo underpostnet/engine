@@ -7,11 +7,10 @@
 
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
-import { execFileSync } from 'node:child_process';
 import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loggerFactory } from '@underpostnet/runtime/logging';
-import { loadEnvFile, shellEnvFactory } from '@underpostnet/runtime/process';
+import { loadEnvFile, npmGlobalRoot, shellEnvFactory } from '@underpostnet/runtime/process';
 import { identityFactory, storageRootsFactory } from '@underpostnet/runtime/storage';
 
 const logger = loggerFactory(import.meta);
@@ -55,25 +54,6 @@ const CONFIG_DIR_ENV_KEY = 'UNDERPOST_CONFIG_DIR';
 
 const envFileCache = new Map();
 let rootEnvPath;
-let npmRootPath;
-
-/**
- * Resolves the global npm module directory, once per process.
- * @returns {string}
- * @memberof ServerEnvironment
- */
-const getNpmRootPath = () => {
-  if (npmRootPath !== undefined) return npmRootPath;
-  try {
-    npmRootPath = execFileSync('npm', ['root', '-g'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    npmRootPath = '';
-  }
-  return npmRootPath;
-};
 
 /**
  * Resolves the global Underpost installation directory.
@@ -81,7 +61,7 @@ const getNpmRootPath = () => {
  * @memberof ServerEnvironment
  */
 const getUnderpostRootPath = () => {
-  const npmRoot = getNpmRootPath();
+  const npmRoot = npmGlobalRoot();
   return npmRoot && fs.existsSync(`${npmRoot}/underpost`) ? `${npmRoot}/underpost` : '';
 };
 
@@ -327,7 +307,6 @@ export {
   enterWorkspace,
   environmentValueFactory,
   executionContextFactory,
-  getNpmRootPath,
   getUnderpostRootPath,
   HOST_VOLUME_ROOT,
   NODE_ENGINE_ROOT,

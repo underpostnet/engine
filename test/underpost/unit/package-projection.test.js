@@ -8,6 +8,8 @@ import nodePath from 'node:path';
 import os from 'node:os';
 import {
   PACKAGE_PROJECTIONS,
+  alignReleaseSet,
+  REPOSITORY_FILES,
   exportPackageProjection,
   projectionRepository,
   releaseSetProblems,
@@ -60,7 +62,55 @@ describe('package projections', () => {
     }
   });
 
-  describe('preview export', () => {
+  it('aligns each version, range and workspace lock entry with the root version, and nothing else', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'underpost-release-set-')));
+    const file = (path) => nodePath.join(root, path);
+    const write = (path, document) => fs.outputFileSync(file(path), `${JSON.stringify(document, null, 2)}\n`);
+    // The registry package `entities` has the version of the release set: no edit reaches it.
+    const entities = { version: '4.5.0', resolved: 'https://registry.npmjs.org/entities/-/entities-4.5.0.tgz' };
+    const ranged = (range) => ({ dependencies: { '@underpostnet/runtime': range, entities: '^4.5.0' } });
+    const tree = (root, version) => {
+      const range = `^${version}`;
+      const cli = { version, ...ranged(range), peerDependencies: { '@underpostnet/pwa-builder': range } };
+      return {
+        'package.json': { name: 'engine', version: root, ...ranged(range) },
+        'package-lock.json': {
+          version: root,
+          packages: {
+            '': { version: root, ...ranged(range) },
+            'node_modules/entities': entities,
+            'packages/pwa-builder': { version },
+            'packages/underpost-cli': cli,
+            'packages/underpost-runtime': { version },
+          },
+        },
+        'packages/pwa-builder/package.json': { name: '@underpostnet/pwa-builder', version },
+        'packages/pwa-builder/package-lock.json': {
+          version,
+          packages: { '': { version }, 'node_modules/entities': entities },
+        },
+        'packages/underpost-cli/package.json': { name: 'underpost', ...cli },
+        'packages/underpost-runtime/package.json': { name: '@underpostnet/runtime', version },
+      };
+    };
+    const read = () => Object.fromEntries(Object.keys(tree('', '')).map((path) => [path, fs.readJsonSync(file(path))]));
+    try {
+      for (const [path, document] of Object.entries(tree('4.5.0', '4.5.0'))) write(path, document);
+      const changed = alignReleaseSet({ root, version: '5.0.0', dryRun: true });
+      expect(changed).to.have.members(Object.keys(tree('', '')));
+      expect(read()).to.deep.equal(tree('4.5.0', '4.5.0'));
+      expect(() => alignReleaseSet({ root, version: '5.0.0' })).to.throw('[release] the release set is not 5.0.0: ');
+
+      for (const [path, document] of Object.entries(tree('5.0.0', '4.5.0'))) write(path, document);
+      expect(alignReleaseSet({ root, version: '5.0.0' })).to.deep.equal(changed);
+      expect(read()).to.deep.equal(tree('5.0.0', '5.0.0'));
+      expect(alignReleaseSet({ root, version: '5.0.0' })).to.deep.equal([]);
+    } finally {
+      fs.removeSync(root);
+    }
+  });
+
+  describe('repository export', () => {
     let scratch, checkout, out;
     const projection = { id: 'demo', path: 'packages/demo', repository: 'underpostnet/demo' };
 
@@ -88,13 +138,24 @@ describe('package projections', () => {
 
     it('copies the workspaces of the repository at their directories, records the source and each tarball', () => {
       const result = exportPackageProjection({ root: checkout, out, projections: [projection], toolVersion: 'v0' });
-      expect(fs.readdirSync(out).sort()).to.deep.equal(['.git', 'export.json', 'package.json', 'packages']);
+      expect(fs.readdirSync(out).sort()).to.deep.equal([
+        '.git',
+        '.gitignore',
+        'README.md',
+        'export.json',
+        'package-lock.json',
+        'package.json',
+        'packages',
+      ]);
       expect(fs.readJsonSync(nodePath.join(out, 'package.json'))).to.deep.equal({
         name: 'underpostnet-demo',
         private: true,
         workspaces: ['packages/demo'],
         repository: { type: 'git', url: 'git+https://github.com/underpostnet/demo.git' },
+        scripts: { test: 'npm test --workspaces --if-present' },
       });
+      expect(fs.readJsonSync(nodePath.join(out, 'package-lock.json')).packages).to.include.keys('', 'packages/demo');
+      expect(fs.readFileSync(nodePath.join(out, 'README.md'), 'utf8')).to.include('| `demo` |');
       expect(result.export).to.deep.include({ schemaVersion: 2, preview: true });
       expect(result.export.source).to.deep.equal({
         repository: '',
@@ -113,6 +174,9 @@ describe('package projections', () => {
       expect(demo.tarball.files).to.deep.equal(['index.js', 'package.json']);
       expect(demo.lockfile.sha256).to.match(/^[0-9a-f]{64}$/);
       expect(result.export.files.map(({ path }) => path)).to.deep.equal([
+        '.gitignore',
+        'README.md',
+        'package-lock.json',
         'package.json',
         'packages/demo/index.js',
         'packages/demo/package-lock.json',
@@ -122,7 +186,21 @@ describe('package projections', () => {
       expect(git(out, 'remote')).to.equal('');
       expect(git(out, 'branch', '--show-current')).to.equal('main');
       expect(spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: out }).status).to.not.equal(0);
-      expect(git(out, 'config', 'underpost.projection')).to.match(/^preview of underpostnet\/demo at [0-9a-f]{40}$/);
+      expect(git(out, 'config', 'underpost.projection')).to.match(/^underpostnet\/demo at [0-9a-f]{40}$/);
+    });
+
+    it('names the run that publishes the tree, and is a preview without one', () => {
+      const run = { id: '7', url: 'https://github.com/underpostnet/engine/actions/runs/7' };
+      const published = exportPackageProjection({ root: checkout, out, projections: [projection], run });
+      expect(published.export).to.deep.include({ preview: false, run });
+    });
+
+    it('carries the files its repository declares, each one from the checkout', () => {
+      for (const files of Object.values(REPOSITORY_FILES))
+        for (const file of files) fs.outputFileSync(nodePath.join(checkout, file), `${file}\n`);
+      const [repository, files] = Object.entries(REPOSITORY_FILES)[0];
+      exportPackageProjection({ root: checkout, out, projections: [{ ...projection, repository }] });
+      for (const file of files) expect(fs.readFileSync(nodePath.join(out, file), 'utf8')).to.equal(`${file}\n`);
     });
 
     it('places every package of one repository at its own directory, and refuses packages of two repositories', () => {

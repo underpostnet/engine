@@ -1,8 +1,8 @@
 /**
- * Deployment targets: the runtime deployments a CD workflow delivers, and the operation it runs. The configuration
- * names the deployments, and the catalog of each deployment names its CD workflow. A CD workflow file is a generated
- * projection of that declaration: it is checked against the contract, and no target is read from it. Static and
- * read-only: it reads local files, never GitHub.
+ * Deployment targets: the runtime deployments a CD workflow releases. A CD workflow sends one request: the plan of a
+ * private release. The configuration names the deployments, and the catalog of each deployment names its CD workflow.
+ * A CD workflow file is a generated projection of that declaration: it is checked against the contract, and no target
+ * is read from it. Static and read-only: it reads local files, never GitHub.
  * @module packages/underpost-cli/src/server/release/deployment-target.js
  * @namespace DeploymentTarget
  */
@@ -14,27 +14,12 @@ import { loadDeployCatalog } from '@underpostnet/runtime/catalog';
 import { engineSourceRepoFactory, parseRepositoryName } from '@underpostnet/runtime/repository';
 import { DEPLOY_ID_PATTERN } from '../network/router.js';
 
-/**
- * The deployment operations, with what each one does to a target.
- * @constant {Object<string, string>}
- * @memberof DeploymentTarget
- */
-const DEPLOY_OPERATIONS = Object.freeze({
-  deploy:
-    'Reconciles one verified deployment of an initialized target with its descriptor. It builds nothing, pulls no ' +
-    'source and changes no route.',
-  'sync-and-deploy': 'Pins the approved source and configuration, reconciles them on the target, then deploys.',
-  init: 'Initializes a target that has no deployment. It refuses a target that has one.',
-});
-
 /** The directory of the workflows, and the dispatch inputs that carry a target. */
 const WORKFLOW_DIRECTORY = '.github/workflows';
-const TARGET_INPUTS = Object.freeze({
-  deployId: 'deploy_id',
-  deployConfId: 'deploy_conf_id',
-  operation: 'deploy_operation',
-  deployment: 'deployment_id',
-});
+const TARGET_INPUTS = Object.freeze({ deployId: 'deploy_id', branch: 'release_branch' });
+
+/** The branch channel of the private sources that a release plan pins, when a caller names none. */
+const DEFAULT_RELEASE_BRANCH = 'main';
 
 /** The secrets a CD workflow reads: the SSH access of its host. */
 const CD_SECRETS = Object.freeze(['SSH_HOST', 'SSH_USERNAME', 'SSH_PRIV_KEY', 'SSH_PORT', 'SSH_KNOWN_HOSTS']);
@@ -43,18 +28,6 @@ const CD_SECRETS = Object.freeze(['SSH_HOST', 'SSH_USERNAME', 'SSH_PRIV_KEY', 'S
 const CD_TOKEN_SCOPES = Object.freeze(['{}', '{"contents":"read"}']);
 
 const refusal = (message) => Object.assign(new Error(message), { expected: true });
-
-/**
- * The deployment operation the operation flags select: `deploy` without a flag.
- * @param {{sync?: boolean, init?: boolean}} [flags]
- * @returns {string} A key of {@link DEPLOY_OPERATIONS}.
- * @throws {Error} When both flags are set.
- * @memberof DeploymentTarget
- */
-const deployOperationFactory = ({ sync = false, init = false } = {}) => {
-  if (sync && init) throw refusal('--sync and --init each select one operation: give one of them');
-  return sync ? 'sync-and-deploy' : init ? 'init' : 'deploy';
-};
 
 /**
  * The deployments the configuration of a checkout holds: each one has a `conf.server.json`.
@@ -77,7 +50,7 @@ const configuredDeployIds = (root = '.') => {
  * @param {string} deployId
  * @param {{root?: string}} [options]
  * @returns {Promise<{deployId: string, deployConfId: string, cdWorkflow: string, cdWorkflowPath: string,
- *   generic: boolean, operations: string[]}>}
+ *   generic: boolean}>}
  * @throws {Error} When the id is not `dd-<id>`.
  * @memberof DeploymentTarget
  */
@@ -92,7 +65,6 @@ const deploymentTargetOf = async (deployId, { root = '.' } = {}) => {
     cdWorkflow,
     cdWorkflowPath,
     generic: !owned,
-    operations: Object.keys(DEPLOY_OPERATIONS),
   };
 };
 
@@ -123,21 +95,17 @@ const workflowContractDefects = ({ target, source }) => {
   const workflow = yamlLoad(source);
   const inputs = workflow?.on?.workflow_dispatch?.inputs;
   if (!inputs) return ['it takes no manual dispatch'];
-  const expected = {
-    [TARGET_INPUTS.deployId]: [target.deployId],
-    [TARGET_INPUTS.deployConfId]: [target.deployConfId],
-    [TARGET_INPUTS.operation]: target.operations,
-  };
-  const defects = Object.entries(expected).flatMap(([name, options]) => {
-    if (!Object.hasOwn(inputs, name)) return [`it has no input ${name}`];
-    const declared = choiceOptions(inputs[name]);
-    if (inputs[name].required !== true) return [`${name} is not a required choice`];
-    return declared.join() === options.join() ? [] : [`${name} takes ${declared.join(', ') || 'no choice'}`];
-  });
-  const deployment = inputs[TARGET_INPUTS.deployment];
-  if (!deployment) defects.push(`it has no input ${TARGET_INPUTS.deployment}`);
-  else if (deployment.type !== 'string' || deployment.required === true)
-    defects.push(`${TARGET_INPUTS.deployment} is not an optional string: only a deploy names one`);
+  const deployId = inputs[TARGET_INPUTS.deployId];
+  const branch = inputs[TARGET_INPUTS.branch];
+  const taken = choiceOptions(deployId);
+  const defects = [];
+  if (!deployId) defects.push(`it has no input ${TARGET_INPUTS.deployId}`);
+  else if (deployId.required !== true) defects.push(`${TARGET_INPUTS.deployId} is not a required choice`);
+  else if (taken.join() !== target.deployId)
+    defects.push(`${TARGET_INPUTS.deployId} takes ${taken.join(', ') || 'no choice'}`);
+  if (!branch) defects.push(`it has no input ${TARGET_INPUTS.branch}`);
+  else if (branch.type !== 'string' || branch.required === true)
+    defects.push(`${TARGET_INPUTS.branch} is not an optional string`);
   const scopes = Object.values(workflow.jobs ?? {}).map((job) => job?.permissions);
   if (workflow.permissions === undefined) defects.push('it declares no permissions: the default token can write');
   if (
@@ -161,24 +129,21 @@ const workflowContractDefects = ({ target, source }) => {
 };
 
 /**
- * The target of one deploy id for one operation, from the configuration and the catalog. No name follows from another
- * name here: the catalog declares the workflow, and the repository naming module checks its configuration.
+ * The target of one deploy id, from the configuration and the catalog. No name follows from another name here: the
+ * catalog declares the workflow, and the repository naming module checks its configuration.
  * @param {object} params
  * @param {string} params.deployId - The runtime deployment.
- * @param {string} [params.operation='deploy'] - A key of {@link DEPLOY_OPERATIONS}.
- * @param {string} [params.deployment] - The verified deployment a `deploy` reconciles.
+ * @param {string} [params.branch='main'] - The branch channel of the private sources the plan pins.
  * @param {string} params.owner - The GitHub owner of the repositories.
  * @param {string} [params.root='.'] - The checkout.
- * @returns {Promise<Readonly<{deployId: string, deployConfId: string, operation: string, supportedOperations: string[],
- *   sourceRepository: string, cdRepository: string, cdWorkflow: string, cdWorkflowPath: string, generic: boolean,
+ * @returns {Promise<Readonly<{deployId: string, deployConfId: string, branch: string, sourceRepository: string,
+ *   cdRepository: string, cdWorkflow: string, cdWorkflowPath: string, generic: boolean,
  *   inputs: Object<string, string>}>>} `cdRepository` is the workload source repository, which carries the generated
  *   copy of the CD workflow: the only repository a CD dispatch reaches.
  * @throws {Error} When the configuration holds no such deployment, or its workflow is absent or breaks the contract.
  * @memberof DeploymentTarget
  */
-const deploymentTargetFactory = async ({ deployId, operation = 'deploy', deployment = '', owner, root = '.' }) => {
-  if (!Object.hasOwn(DEPLOY_OPERATIONS, operation))
-    throw refusal(`Unknown deployment operation "${operation}": one of ${Object.keys(DEPLOY_OPERATIONS).join(', ')}`);
+const deploymentTargetFactory = async ({ deployId, branch = DEFAULT_RELEASE_BRANCH, owner, root = '.' }) => {
   if (!owner) throw refusal('The GitHub owner of the deployment repositories is not set (GITHUB_USERNAME)');
   const configured = configuredDeployIds(root);
   if (!configured.includes(deployId))
@@ -187,7 +152,7 @@ const deploymentTargetFactory = async ({ deployId, operation = 'deploy', deploym
         `${configured.join(', ') || 'no deployment'}`,
     );
   const target = await deploymentTargetOf(deployId, { root });
-  const { deployConfId, cdWorkflow, cdWorkflowPath, generic, operations } = target;
+  const { deployConfId, cdWorkflow, cdWorkflowPath, generic } = target;
   const source = parseRepositoryName(deployConfId);
   if (source.role !== 'workload-source')
     throw refusal(`${deployId} declares ${cdWorkflowPath}: ${deployConfId} is not a workload source repository`);
@@ -205,19 +170,13 @@ const deploymentTargetFactory = async ({ deployId, operation = 'deploy', deploym
   return Object.freeze({
     deployId,
     deployConfId,
-    operation,
-    supportedOperations: Object.freeze([...operations]),
+    branch,
     sourceRepository,
     cdRepository: sourceRepository,
     cdWorkflow,
     cdWorkflowPath,
     generic,
-    inputs: Object.freeze({
-      [TARGET_INPUTS.deployId]: deployId,
-      [TARGET_INPUTS.deployConfId]: deployConfId,
-      [TARGET_INPUTS.operation]: operation,
-      [TARGET_INPUTS.deployment]: deployment,
-    }),
+    inputs: Object.freeze({ [TARGET_INPUTS.deployId]: deployId, [TARGET_INPUTS.branch]: branch }),
   });
 };
 
@@ -284,12 +243,11 @@ const assertWorkflowTakes = ({ target, repository, ref, source }) => {
 
 export {
   CD_SECRETS,
-  DEPLOY_OPERATIONS,
+  DEFAULT_RELEASE_BRANCH,
   TARGET_INPUTS,
   WORKFLOW_DIRECTORY,
   assertWorkflowTakes,
   configuredDeployIds,
-  deployOperationFactory,
   deploymentTargetFactory,
   deploymentTargetOf,
   instanceTargetsOf,

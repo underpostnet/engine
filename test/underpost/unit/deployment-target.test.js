@@ -9,10 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   CD_SECRETS,
-  DEPLOY_OPERATIONS,
   assertWorkflowTakes,
   configuredDeployIds,
-  deployOperationFactory,
   deploymentTargetFactory,
   deploymentTargetOf,
   workflowContractDefects,
@@ -41,19 +39,6 @@ describe('deployment targets', () => {
   });
   afterEach(() => fs.removeSync(root));
 
-  describe('the operation flags', () => {
-    it('select deploy without a flag, and one operation for each flag', () => {
-      expect(Object.keys(DEPLOY_OPERATIONS)).to.deep.equal(['deploy', 'sync-and-deploy', 'init']);
-      expect(deployOperationFactory()).to.equal('deploy');
-      expect(deployOperationFactory({ sync: true })).to.equal('sync-and-deploy');
-      expect(deployOperationFactory({ init: true })).to.equal('init');
-    });
-
-    it('refuse --sync with --init', () => {
-      expect(() => deployOperationFactory({ sync: true, init: true })).to.throw('--sync and --init');
-    });
-  });
-
   describe('the declaration of a target', () => {
     it('names the configured deployments, and none for a checkout with no configuration', () => {
       expect(configuredDeployIds(root)).to.deep.equal([]);
@@ -64,14 +49,13 @@ describe('deployment targets', () => {
       expect(configuredDeployIds(root)).to.deep.equal(['dd-core', 'dd-shop']);
     });
 
-    it('gives a deployment with no catalog the generic workflow of its source repository, with each operation', async () => {
+    it('gives a deployment with no catalog the generic workflow of its source repository', async () => {
       expect(await deploymentTargetOf('dd-new', { root })).to.deep.equal({
         deployId: 'dd-new',
         deployConfId: 'engine-new',
         cdWorkflow: 'engine-new.cd.yml',
         cdWorkflowPath: '.github/workflows/engine-new.cd.yml',
         generic: true,
-        operations: ['deploy', 'sync-and-deploy', 'init'],
       });
     });
 
@@ -102,34 +86,26 @@ describe('deployment targets', () => {
     it('resolves the repositories, the workflow and the inputs of a target', async () => {
       configure('dd-core');
       declare('engine-core.cd.yml', cdWorkflow());
-      const target = await resolve({ deployId: 'dd-core', operation: 'sync-and-deploy' });
+      const target = await resolve({ deployId: 'dd-core', branch: 'release/next' });
       expect(target).to.deep.equal({
         deployId: 'dd-core',
         deployConfId: 'engine-core',
-        operation: 'sync-and-deploy',
-        supportedOperations: ['deploy', 'sync-and-deploy', 'init'],
+        branch: 'release/next',
         sourceRepository: 'acme/engine-core',
         cdRepository: 'acme/engine-core',
         cdWorkflow: 'engine-core.cd.yml',
         cdWorkflowPath: '.github/workflows/engine-core.cd.yml',
         generic: true,
-        inputs: {
-          deploy_id: 'dd-core',
-          deploy_conf_id: 'engine-core',
-          deploy_operation: 'sync-and-deploy',
-          deployment_id: '',
-        },
+        inputs: { deploy_id: 'dd-core', release_branch: 'release/next' },
       });
       expect(Object.isFrozen(target) && Object.isFrozen(target.inputs)).to.equal(true);
-      expect((await resolve({ deployId: 'dd-core' })).operation).to.equal('deploy');
-      const deployment = 'dep-20261207T000000000Z-abcdef';
-      expect((await resolve({ deployId: 'dd-core', deployment })).inputs.deployment_id).to.equal(deployment);
+      expect((await resolve({ deployId: 'dd-core' })).inputs.release_branch).to.equal('main');
     });
 
     it('resolves a configured deployment that the route table does not name', async () => {
       configure('dd-cron');
       write('engine-private/deploy/dd.routes', 'dd-core');
-      declare('engine-cron.cd.yml', cdWorkflow({ deployIds: ['dd-cron'], confIds: ['engine-cron'] }));
+      declare('engine-cron.cd.yml', cdWorkflow({ deployIds: ['dd-cron'] }));
       expect((await resolve({ deployId: 'dd-cron' })).cdWorkflow).to.equal('engine-cron.cd.yml');
     });
 
@@ -143,16 +119,13 @@ describe('deployment targets', () => {
 
     it('refuses a workflow that breaks the contract of its target', async () => {
       configure('dd-core');
-      declare('engine-core.cd.yml', cdWorkflow({ operations: ['deploy'] }));
+      declare('engine-core.cd.yml', cdWorkflow({ deployIds: ['dd-test'] }));
       await expect(resolve({ deployId: 'dd-core' })).rejects.toThrow(
-        '.github/workflows/engine-core.cd.yml breaks the contract of dd-core: deploy_operation takes deploy',
+        '.github/workflows/engine-core.cd.yml breaks the contract of dd-core: deploy_id takes dd-test',
       );
     });
 
-    it('refuses an unknown operation and a missing owner before it reads a file', async () => {
-      await expect(resolve({ deployId: 'dd-core', operation: 'reset' })).rejects.toThrow(
-        'Unknown deployment operation "reset"',
-      );
+    it('refuses a missing owner before it reads a file', async () => {
       await expect(resolve({ deployId: 'dd-core', owner: '' })).rejects.toThrow('GITHUB_USERNAME');
     });
 
@@ -166,7 +139,7 @@ describe('deployment targets', () => {
 
     // The private configuration and the engine CD workflows are in the engine repository only.
     it.skipIf(!unslicedTree || configuredDeployIds('.').length === 0)(
-      'resolves each routed deployment of this repository for each operation',
+      'resolves each routed deployment of this repository',
       async () => {
         const mapping = {
           'dd-core': 'engine-core',
@@ -175,27 +148,22 @@ describe('deployment targets', () => {
           'dd-prototype': 'engine-prototype',
           'dd-test': 'engine-test',
         };
-        for (const [deployId, deployConfId] of Object.entries(mapping))
-          for (const operation of Object.keys(DEPLOY_OPERATIONS)) {
-            const target = await deploymentTargetFactory({ deployId, operation, owner: 'acme', root: '.' });
-            expect(target.cdWorkflow).to.equal(`${deployConfId}.cd.yml`);
-            expect(target.cdRepository).to.equal(`acme/${deployConfId}`);
-            expect(target.generic, deployId).to.equal(deployId !== 'dd-cyberia');
-          }
+        for (const [deployId, deployConfId] of Object.entries(mapping)) {
+          const target = await deploymentTargetFactory({ deployId, owner: 'acme', root: '.' });
+          expect(target.cdWorkflow).to.equal(`${deployConfId}.cd.yml`);
+          expect(target.cdRepository).to.equal(`acme/${deployConfId}`);
+          expect(target.generic, deployId).to.equal(deployId !== 'dd-cyberia');
+        }
       },
     );
   });
 
   describe('the contract of a CD workflow', () => {
-    const target = {
-      deployId: 'dd-core',
-      deployConfId: 'engine-core',
-      operations: ['deploy', 'sync-and-deploy', 'init'],
-    };
+    const target = { deployId: 'dd-core', deployConfId: 'engine-core' };
     const defects = (source) => workflowContractDefects({ target, source });
     const GUARD = "github.repository == 'acme/engine-core'";
 
-    it('accepts a manual dispatch with the three typed inputs and no token permission', () => {
+    it('accepts a manual dispatch with the two typed inputs and no token permission', () => {
       expect(defects(cdWorkflow())).to.deep.equal([]);
       expect(workflowDeployIds(cdWorkflow())).to.deep.equal(['dd-core']);
       expect(workflowDeployIds('on:\n  push:\n    branches: [master]\n')).to.deep.equal([]);
@@ -209,26 +177,21 @@ describe('deployment targets', () => {
 
     it('names each input that is absent, not required or with other options', () => {
       expect(defects(cdWorkflow({ deployIds: ['dd-test'] }))).to.deep.equal(['deploy_id takes dd-test']);
-      expect(defects(cdWorkflow({ confIds: ['engine-core', 'engine-test'] }))).to.deep.equal([
-        'deploy_conf_id takes engine-core, engine-test',
+      expect(defects(cdWorkflow({ deployIds: ['dd-core', 'dd-test'] }))).to.deep.equal([
+        'deploy_id takes dd-core, dd-test',
       ]);
-      expect(defects(cdWorkflow({ operations: ['deploy', 'reset'] }))).to.deep.equal([
-        'deploy_operation takes deploy, reset',
-      ]);
-      expect(defects(cdWorkflow().replace('deploy_operation', 'operation'))).to.deep.equal([
-        'it has no input deploy_operation',
-      ]);
+      expect(defects(cdWorkflow().replace('deploy_id', 'target'))).to.deep.equal(['it has no input deploy_id']);
       expect(defects(cdWorkflow().replace('required: true', 'required: false'))).to.deep.equal([
         'deploy_id is not a required choice',
       ]);
     });
 
-    it('names a workflow whose deploy takes no deployment, or must take one on every operation', () => {
-      expect(defects(cdWorkflow().replace('deployment_id', 'release_id'))).to.deep.equal([
-        'it has no input deployment_id',
+    it('names a workflow that takes no release branch, or must take one', () => {
+      expect(defects(cdWorkflow().replace('release_branch', 'branch'))).to.deep.equal([
+        'it has no input release_branch',
       ]);
-      expect(defects(cdWorkflow().replace(/required: false/, 'required: true'))).to.deep.equal([
-        'deployment_id is not an optional string: only a deploy names one',
+      expect(defects(cdWorkflow().replace('required: false', 'required: true'))).to.deep.equal([
+        'release_branch is not an optional string',
       ]);
     });
 
@@ -271,11 +234,11 @@ describe('deployment targets', () => {
   });
 
   describe('the workflow of the repository a dispatch goes to', () => {
-    const takes = async (source, operation = 'sync-and-deploy') => {
+    const takes = async (source) => {
       configure('dd-core');
       declare('engine-core.cd.yml', cdWorkflow());
       return assertWorkflowTakes({
-        target: await resolve({ deployId: 'dd-core', operation }),
+        target: await resolve({ deployId: 'dd-core' }),
         repository: 'acme/engine-core',
         ref: 'master',
         source,
@@ -302,23 +265,11 @@ describe('deployment targets', () => {
       const earlier =
         'on:\n  workflow_dispatch:\n    inputs:\n      job:\n        type: choice\n        options: [deploy]\n';
       await expect(takes(earlier)).rejects.toThrow(
-        'it has no input deploy_id; it has no input deploy_conf_id; it has no input deploy_operation; it has no input ' +
-          'deployment_id. Publish engine-core',
-      );
-    });
-
-    it('refuses a published workflow that predates the deployment input', async () => {
-      const earlier = cdWorkflow().replace(/\n\s+deployment_id:[\s\S]*?type: string/, '');
-      expect(earlier).not.toContain('deployment_id');
-      await expect(takes(earlier, 'deploy')).rejects.toThrow(
-        'does not take this dispatch: it has no input deployment_id. Publish engine-core',
+        'it has no input deploy_id; it has no input release_branch. Publish engine-core',
       );
     });
 
     it('refuses a value that a choice input does not take', async () => {
-      await expect(takes(cdWorkflow({ operations: ['deploy'] }))).rejects.toThrow(
-        'deploy_operation takes deploy, not sync-and-deploy',
-      );
       await expect(takes(cdWorkflow({ deployIds: ['dd-test'] }))).rejects.toThrow(
         'deploy_id takes dd-test, not dd-core',
       );

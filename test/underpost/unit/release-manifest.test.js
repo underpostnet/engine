@@ -6,7 +6,6 @@ import {
   compatibilityChecks,
   releaseManifestFactory,
   releaseManifestProblems,
-  satisfiesRange,
 } from '../../../packages/underpost-cli/src/server/release/release-manifest.js';
 
 const DIGEST = `sha256:${'f'.repeat(64)}`;
@@ -58,21 +57,6 @@ const manifestOf = (overrides = {}) =>
   });
 
 describe('release manifest', () => {
-  it('satisfies exact, caret, tilde and lower-bound ranges, and fails closed on any other range', () => {
-    expect(satisfiesRange('0.1.3', '^0.1.0')).to.equal(true);
-    expect(satisfiesRange('0.2.0', '^0.1.0')).to.equal(false);
-    expect(satisfiesRange('4.9.0', '^4.5.0')).to.equal(true);
-    expect(satisfiesRange('5.0.0', '^4.5.0')).to.equal(false);
-    expect(satisfiesRange('0.0.4', '^0.0.3')).to.equal(false);
-    expect(satisfiesRange('1.2.9', '~1.2.0')).to.equal(true);
-    expect(satisfiesRange('1.3.0', '~1.2.0')).to.equal(false);
-    expect(satisfiesRange('9.0.0', '>=1.0.0')).to.equal(true);
-    expect(satisfiesRange('1.0.0', '1.0.0')).to.equal(true);
-    expect(satisfiesRange('1.0.1', '=1.0.0')).to.equal(false);
-    for (const range of ['*', 'latest', '1.x', '^1.0.0 || ^2.0.0', 'file:../x', ''])
-      expect(satisfiesRange('1.0.0', range), range).to.equal(false);
-  });
-
   it('checks each dependency of a set member on another member, and the template ranges', () => {
     const checks = compatibilityChecks({
       packages: packagesFactory('0.2.0'),

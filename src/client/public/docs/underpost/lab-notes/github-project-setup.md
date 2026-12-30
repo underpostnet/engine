@@ -136,9 +136,7 @@ The development type is the Issue label (step 10). The repository is the built-i
 
 1. **Ruleset name**: `master`. **Enforcement status**: **Active**.
 2. **Target branches**: **Add target** → **Include default branch**.
-3. **Bypass list**: **Add bypass** → add **Repository admin**. `release --deploy` commits and pushes the
-   release to `master` directly; the bypass lets it. Leave the list empty when releases go through a
-   pull request.
+3. **Bypass list**: leave it empty. A release reaches `master` through a pull request, as every other change.
 4. Check these rules:
    - **Restrict deletions**.
    - **Block force pushes**.
@@ -209,21 +207,22 @@ rewrites only that block on a repeated run.
 Secrets: **Settings** → **Secrets and variables** → **Actions**. Distribute them with
 `underpost secret rotate` ([Rotating GitHub Actions secrets](../../nexodev/how-to/manage-secrets-with-sops.md#rotating-github-actions-secrets)).
 
-| Secret                                                                    | Used by                                   | Needs                                                                                         |
-| ------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `GIT_AUTH_TOKEN`                                                          | `npmpkg`, `ghpkg`, `engine-*` CI, publish | Contents write on the template, `engine-*` and ghpkg repositories; Actions write on `engine`. |
-| `GIT_EMAIL`                                                               | CI commits                                | The commit email.                                                                             |
-| `NPM_TOKEN`                                                               | `publish.ci.yml`                          | Publish rights on the packages.                                                               |
-| `SSH_HOST`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_PORT`, `SSH_KNOWN_HOSTS` | `engine-*.cd.yml`, `cyberia-*.cd.yml`     | The executor of the deploy host: the CD account of the repository, its key and the host key.  |
-| `DOCKER_HUB_USERNAME`, `DOCKER_HUB_ACCESS_TOKEN`                          | `docker-image*.ci.yml`                    | Push rights on the images.                                                                    |
+| Secret                                                                    | Used by                                          | Needs                                                                                                                                       |
+| ------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GIT_AUTH_TOKEN`                                                          | `npmpkg`, `packages`, `engine`, `ghpkg`, publish | Contents write on the template, `underpost`, `engine-*` and ghpkg repositories; Actions write on `engine` and `engine-*`; `write:packages`. |
+| `GIT_EMAIL`                                                               | CI commits                                       | The commit email.                                                                                                                           |
+| `NPM_TOKEN`                                                               | `publish.ci.yml`, `publish.cyberia.ci.yml`       | Publish rights on the packages without a trusted publisher.                                                                                 |
+| `SSH_HOST`, `SSH_USERNAME`, `SSH_PRIV_KEY`, `SSH_PORT`, `SSH_KNOWN_HOSTS` | `engine-*.cd.yml`                                | The executor of the deploy host: the CD account of the repository, its key and the host key.                                                |
+| `DOCKER_HUB_USERNAME`, `DOCKER_HUB_ACCESS_TOKEN`                          | `docker-image*.ci.yml`                           | Push rights on the images.                                                                                                                  |
 
 The pull request workflows (`pull-request.ci.yml`, `coverall.ci.yml`) read no secret. They run with
 a read-only job token, so the code of a pull request reaches no credential.
 
 The local credential of the pull request mode (**new**) is `GITHUB_TOKEN` (or `GH_TOKEN`, or the
 Underpost env store), as for every GitHub operation of the CLI. Use a fine-grained token for the
-repository owner with **Contents**, **Issues** and **Pull requests**: read and write. **Metadata**:
-read comes with them. To read the Project Status as well, the token needs read access to Projects:
+repository owner with **Contents**, **Issues**, **Pull requests** and **Workflows**: read and write. GitHub
+refuses the push of a branch that changes `.github/workflows` without **Workflows**. **Metadata**: read
+comes with them. To read the Project Status as well, the token needs read access to Projects:
 `read:project` on a classic token. Without it, the CLI warns and goes on.
 
 ## 12. Connect Issues and pull requests to the Project

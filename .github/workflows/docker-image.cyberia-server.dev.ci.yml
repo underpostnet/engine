@@ -12,7 +12,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,8 +54,6 @@ jobs:
           tags: |
             type=raw,value=v${{ env.UNDERPOST_VERSION }}
             type=raw,value=latest
-      # type=ref,event=branch
-      # type=sha,prefix=sha-
 
       - name: Build and push image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

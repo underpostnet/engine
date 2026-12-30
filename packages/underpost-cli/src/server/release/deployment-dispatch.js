@@ -14,17 +14,16 @@ import { assertWorkflowTakes, deploymentTargetFactory } from './deployment-targe
  * changes nothing.
  * @param {object} params
  * @param {string} params.deployId - The runtime deployment.
- * @param {string} params.operation - A key of `DEPLOY_OPERATIONS`.
- * @param {string} [params.deployment] - The verified deployment a `deploy` reconciles.
+ * @param {string} [params.branch] - The branch channel of the private sources the plan pins.
  * @param {string} [params.owner] - The GitHub owner of the repositories.
  * @param {string} [params.root='.'] - The checkout.
  * @returns {Promise<{target: object, repository: string, ref: string}>}
  * @throws {Error} When the target is not configured, or the workflow of the repository does not take the dispatch.
  * @memberof DeploymentDispatch
  */
-const dispatchPlan = async ({ deployId, operation, deployment = '', owner, root = '.' }) => {
+const dispatchPlan = async ({ deployId, branch, owner, root = '.' }) => {
   // The target resolves from local files before any read of GitHub.
-  const target = await deploymentTargetFactory({ deployId, operation, deployment, owner, root });
+  const target = await deploymentTargetFactory({ deployId, branch, owner, root });
   const repository = target.cdRepository;
   const { defaultBranch: ref } = await repositoryMetadata(repository);
   assertWorkflowTakes({
@@ -37,7 +36,7 @@ const dispatchPlan = async ({ deployId, operation, deployment = '', owner, root 
 };
 
 /**
- * Dispatches the CD workflow of one deployment with one operation.
+ * Dispatches the CD workflow of one deployment.
  * @param {object} input - The parameters of {@link dispatchPlan}.
  * @param {boolean} [input.dryRun=false] - Make the plan and send nothing.
  * @returns {Promise<{dryRun: boolean, repository: string, ref: string, target: object, run?: object}>}
@@ -57,15 +56,14 @@ const dispatchDeployment = async ({ dryRun = false, ...input }) => {
  * @memberof DeploymentDispatch
  */
 const dispatchReport = ({ dryRun, repository, ref, target, run }) => [
-  `CD            ${target.deployId} ${target.operation}`,
+  `CD            the private release plan of ${target.deployId} from ${target.branch}`,
   `Dispatch      ${target.cdWorkflow} of ${repository} on ${ref}${run ? `  ${run.url}` : ''}`,
   `Inputs        ${Object.entries(target.inputs)
-    .filter(([, value]) => value)
     .map(([name, value]) => `${name}=${value}`)
     .join(' ')}`,
   dryRun
     ? 'Dry run: nothing was dispatched.'
-    : 'The request starts a new run. It pushes no source and no configuration.',
+    : 'The plan waits for the approval of the operator. Nothing builds or deploys before it.',
 ];
 
 export { dispatchDeployment, dispatchPlan, dispatchReport };

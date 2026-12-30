@@ -72,7 +72,7 @@ describe('change summary workflow steps', () => {
 
   it('passes the dispatch input and the push base to the CLI as data, never as shell code', () => {
     expect(resolve.env).to.deep.equal({
-      CHANGE_SUMMARY: '${{ github.event.inputs.change_summary }}',
+      CHANGE_SUMMARY: '${{ inputs.change_summary }}',
       PUSH_BEFORE: '${{ github.event.before }}',
     });
     expect(resolve.run).to.include('--since "$PUSH_BEFORE"').and.include('--github-env');
@@ -126,7 +126,7 @@ describe('change summary workflow steps', () => {
   });
 
   it('carries on the summary that a propagated commit message holds in its trailer', () => {
-    const ghpkg = stepOf('ghpkg.ci.yml', 'pwa-microservices-template-ghpk', 'Resolve the change summary');
+    const ghpkg = stepOf('ghpkg.ci.yml', 'publish', 'Resolve the change summary');
     const { summary } = runStep(resolve.run, { CHANGE_SUMMARY: 'fix(db): close the pool', PUSH_BEFORE: '' });
     const propagated = runStep(ghpkg.run, {
       CHANGE_SUMMARY: `ci(package): update\n\nChange-Summary: ${JSON.stringify(summary)}`,

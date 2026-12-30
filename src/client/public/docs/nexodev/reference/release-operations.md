@@ -32,10 +32,10 @@ so, and every such command has a dry run.
 
 ## Channel selector
 
-| Command                            | Selector                                   | Default        |
-| ---------------------------------- | ------------------------------------------ | -------------- |
-| `node bin/build`                   | `--channel`                                | `private`      |
-| `node bin/cyberia release publish` | `--channel`                                | none: required |
-| `underpost start`                  | `--channel`                                | `public`       |
-| `test-monitor.sh`                  | `--channel`                                | `public`       |
-| `deploy/*/…sh`, CD workflows       | `CYBERIA_SOURCE_CHANNEL`, `source-channel` | `private`      |
+| Command                            | Selector                 | Default        |
+| ---------------------------------- | ------------------------ | -------------- |
+| `node bin/build`                   | `--channel`              | `private`      |
+| `node bin/cyberia release publish` | `--channel`              | none: required |
+| `underpost start`                  | `--channel`              | `public`       |
+| `test-monitor.sh`                  | `--channel`              | `public`       |
+| `deploy/*/…sh`                     | `CYBERIA_SOURCE_CHANNEL` | `private`      |

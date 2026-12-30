@@ -50,7 +50,8 @@ npm install -g underpost
 ```
 
 The global `underpost` is the operator CLI: it creates projects and runs hosts, clusters and deployments. It does
-not build an application. Each application declares its own PWA Builder (`@underpostnet/pwa-builder`) and runtime
+not build an application. A command that needs an optional package stops and names it with its `npm install -g` command;
+run that command, then the first one again. Each application declares its own PWA Builder (`@underpostnet/pwa-builder`) and runtime
 (`@underpostnet/runtime`) in its manifest, at the versions of its lockfile.
 
 ### 5. Create a new project

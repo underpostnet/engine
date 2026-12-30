@@ -1116,9 +1116,15 @@ a user target an instance keeps the owner its `metadata.repository` declares, wh
 
 Derived names that do not exist on GitHub are dropped by the reachability probe, so there is no
 separate existence check: a deploy with no ghpkg mirror or no private source simply contributes
-fewer targets. `owner=` overrides the GitHub owner for the derived names, and
-`repos=owner/one|owner/two` adds targets, taken as written — with `|`, `;` or whitespace, because
-`--args` splits on commas.
+fewer targets. `owner=` overrides the GitHub owner for the derived names.
+
+`repos=owner/one|owner/two` names repositories as written — with `|`, `;` or whitespace, because
+`--args` splits on commas. Alone, it names the exact targets: use it for a secret that few workflows
+read. With `deploy-id=` or `all=true`, it adds to their targets.
+
+```bash
+node bin secret rotate --args "secret=NPM_TOKEN,source=host,repos=underpostnet/underpost|underpostnet/engine-cyberia" --dry-run
+```
 
 The template lineage carries no conf id, so `deploy-id=template`
 resolves to its own repositories rather than through `engine-<conf-id>` naming:
@@ -1127,6 +1133,7 @@ resolves to its own repositories rather than through `engine-<conf-id>` naming:
 node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template" --dry-run
 #   pwa-microservices-template
 #   pwa-microservices-template-ghpkg
+#   underpost
 #   engine
 ```
 
@@ -1140,9 +1147,8 @@ node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template" --dry-r
 | `target=`     | `user` or `org`. Falls back to `$GITHUB_TARGET_TYPE`, then `user`.                                            |
 | `owner=`      | GitHub owner. Falls back to `$GITHUB_ORG_NAME` (org) or `$ENGINE_SRC_REPO`'s, then `$GITHUB_USERNAME` (user). |
 | `level=`      | `repo` (default) or `org`.                                                                                    |
-| `repos=`      | Extra `owner/repo` targets, separated by `\|`, `;` or whitespace.                                             |
+| `repos=`      | `owner/repo` targets, separated by `\|`, `;` or whitespace: the exact targets, or more for a named deploy.    |
 | `store=true`  | `GIT_AUTH_TOKEN`: mirror into the encrypted store even when no manifest exists yet.                           |
-| `apply=true`  | `GIT_AUTH_TOKEN`: project the updated manifest into the cluster.                                              |
 
 Requires the GitHub CLI, authenticated as an account holding **admin** on the targets — writing
 an Actions secret needs it:

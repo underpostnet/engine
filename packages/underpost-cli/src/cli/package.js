@@ -26,9 +26,10 @@ import {
   buildDeployPackageJson,
   dependencyInventoryFactory,
   deployPackagePathFactory,
+  imageTargetFactory,
   installCatalogDependencies,
   lockDeployManifest,
-  lockProductImage,
+  lockProductImages,
   productDependencyPlanFactory,
   productImageContextFactory,
   renamePackage,
@@ -49,6 +50,7 @@ import {
 import { routeImageContext } from '../server/release/route-repositories.js';
 import { storageRootsFactory } from '@underpostnet/runtime/storage';
 import Underpost from '../index.js';
+import { textTable } from '../server/runtime/list-output.js';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
 
 const logger = loggerFactory(import.meta);
@@ -154,8 +156,8 @@ class UnderpostPackage {
         );
         return result;
       }
-      if (options.plan || options.lock || options.imageContext)
-        return UnderpostPackage.API.dependencyPlan(deployId, options);
+      if (options.lock) return UnderpostPackage.API.lockImages(deployId, options);
+      if (options.plan || options.imageContext) return UnderpostPackage.API.dependencyPlan(deployId, options);
       if (options.runtimeMap) return UnderpostPackage.API.runtimeMap(deployId, options);
       if (options.switchPlan) return UnderpostPackage.API.switchPlan(deployId, options);
       const deployIds = `${deployId ?? ''}`
@@ -256,7 +258,8 @@ class UnderpostPackage {
     },
 
     /**
-     * Writes the preview of the repository of a package projection outside the checkout: no remote, no commit.
+     * Writes the tree of the repository of a package projection outside the checkout: no remote, no commit. In a
+     * workflow run, its record names the run; anywhere else it is a preview.
      * @param {string} id - `underpost`, `underpost-runtime` or `pwa-builder`.
      * @param {{out?: string, json?: boolean}} [options]
      * @returns {object}
@@ -266,7 +269,11 @@ class UnderpostPackage {
       const out = options.out
         ? nodePath.resolve(options.out)
         : nodePath.join(storageRootsFactory().stateRoot, 'projections', `${id}-${Date.now()}`);
-      const result = exportPackageProjection({ root: process.cwd(), id, out, toolVersion: Underpost.version });
+      const { GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
+      const run = GITHUB_RUN_ID
+        ? { id: GITHUB_RUN_ID, url: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` }
+        : undefined;
+      const result = exportPackageProjection({ root: process.cwd(), id, out, toolVersion: Underpost.version, run });
       console.log(
         options.json
           ? JSON.stringify(result.export, null, 2)
@@ -288,16 +295,6 @@ class UnderpostPackage {
       if (!/^dd-[a-z0-9-]+$/.test(`${deployId ?? ''}`))
         throw new Error(`[package] --plan takes one deploy id: '${deployId ?? ''}'`);
       const plan = await productDependencyPlanFactory({ deployId, catalog: await loadDeployCatalog(deployId) });
-      if (options.lock) {
-        const lock = lockProductImage({ plan });
-        console.log(
-          options.json
-            ? JSON.stringify({ evidence: evidenceStampFactory(), ...lock }, null, 2)
-            : `${deployId}: ${lock.manifest} and ${lock.lockfile} (${lock.resolved} packages, sha256 ${lock.sha256})` +
-                `${lock.overrides.length ? `; overrides ${lock.overrides.join(', ')}` : ''}`,
-        );
-        return lock;
-      }
       if (options.imageContext) {
         const target = { out: nodePath.resolve(options.imageContext), source: evidenceStampFactory() };
         const context =
@@ -345,6 +342,38 @@ class UnderpostPackage {
         ].join('\n'),
       );
       return { ...plan, diff };
+    },
+
+    /**
+     * Writes the manifest and the lockfile of product images from their plans.
+     * @param {string} [deployId] - A deploy id or a comma-separated list; every configured deploy id whose image has a
+     *   lockfile otherwise.
+     * @param {{json?: boolean}} [options]
+     * @returns {Promise<object[]>} One entry per image.
+     * @memberof UnderpostPackage
+     */
+    async lockImages(deployId = '', options = {}) {
+      const root = process.cwd();
+      const plans = [];
+      for (const id of deployIdsOf(deployId, root)) {
+        const catalog = await loadDeployCatalog(id);
+        const { directory } = imageTargetFactory(id, catalog, root);
+        if (deployId || (directory && fs.existsSync(nodePath.join(root, directory, 'package-lock.json'))))
+          plans.push(await productDependencyPlanFactory({ deployId: id, catalog, root }));
+      }
+      const images = lockProductImages({ plans, root });
+      console.log(
+        options.json
+          ? JSON.stringify({ evidence: evidenceStampFactory(), images }, null, 2)
+          : images
+              .map(
+                ({ deployId: id, manifest, lockfile, resolved, sha256, overrides }) =>
+                  `${id}: ${manifest} and ${lockfile} (${resolved} packages, sha256 ${sha256})` +
+                  `${overrides.length ? `; overrides ${overrides.join(', ')}` : ''}`,
+              )
+              .join('\n'),
+      );
+      return images;
     },
 
     /**

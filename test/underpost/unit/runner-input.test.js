@@ -403,23 +403,14 @@ describe('runner input: instance', () => {
 });
 
 describe('runner input: ssh-deploy', () => {
-  it('names one deployment and one operation', () => {
-    const deployment = 'dep-20261207T000000000Z-abcdef';
-    expect(sshDeployInputFactory({ options: { deployId: 'dd-core', deployment } })).toEqual({
+  it('names one deployment and the release channel of its plan', () => {
+    expect(sshDeployInputFactory({ options: { deployId: 'dd-core' } })).toEqual({ deployId: 'dd-core', dryRun: false });
+    expect(sshDeployInputFactory({ options: { deployId: 'dd-core', branch: 'release/next', dryRun: true } })).toEqual({
       deployId: 'dd-core',
-      deployment,
-      operation: 'deploy',
-      dryRun: false,
+      branch: 'release/next',
+      dryRun: true,
     });
-    expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core' } })).toThrow(
-      'ssh-deploy of a deploy reconciles one verified deployment: give --deployment <id>',
-    );
-    expect(() => sshDeployInputFactory({ options: { deployId: 'dd-core', sync: true, deployment } })).toThrow(
-      '--deployment names the deployment a deploy reconciles: sync-and-deploy makes its own',
-    );
-    expect(sshDeployInputFactory({ options: { deployId: 'dd-core', sync: true } })).toMatchObject({
-      operation: 'sync-and-deploy',
-    });
+    expect(() => sshDeployInputFactory({ options: {} })).toThrow('ssh-deploy takes --deploy-id <id>');
   });
 
   it('refuses --cd: ssh-deploy dispatches the CD only', () => {
@@ -430,15 +421,13 @@ describe('runner input: ssh-deploy', () => {
 describe('runner input: template-deploy', () => {
   it('publishes by default, with a CD of one deployment only with --cd', () => {
     expect(templateDeployInputFactory({ options: {} }).mode).toBe('publish');
-    expect(templateDeployInputFactory({ options: { cd: true, deployId: 'dd-core', sync: true } })).toMatchObject({
+    expect(templateDeployInputFactory({ options: { cd: true, deployId: 'dd-core' } })).toEqual({
       mode: 'publish',
-      operation: 'sync-and-deploy',
+      cd: true,
+      deployId: 'dd-core',
     });
     expect(() => templateDeployInputFactory({ options: { cd: true } })).toThrow('--cd takes --deploy-id <id>');
-    // A CD after a publication releases the source: a deploy of a verified deployment publishes nothing.
-    expect(() => templateDeployInputFactory({ options: { cd: true, deployId: 'dd-core' } })).toThrow(
-      'give --sync or --init. A deploy of a verified deployment publishes nothing',
-    );
+    expect(() => templateDeployInputFactory({ options: { branch: 'main' } })).toThrow('it takes --cd');
   });
 
   it('names the environment of a stored plan with --env', () => {

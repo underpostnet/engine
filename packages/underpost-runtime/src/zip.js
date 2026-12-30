@@ -7,6 +7,7 @@
 
 import * as dir from 'path';
 import fs from 'fs-extra';
+import { runtimeProvider } from './provider.js';
 
 const ZIP_LOCAL_FILE_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
@@ -14,15 +15,9 @@ let jszip;
 
 /** JSZip of the object storage provider: an optional dependency, loaded with the first archive operation. */
 const JSZipOf = async () => {
-  if (!jszip)
-    try {
-      jszip = (await import('jszip')).default;
-    } catch (error) {
-      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-      throw Object.assign(new Error('A zip archive needs the object storage provider: npm install jszip'), {
-        expected: true,
-      });
-    }
+  jszip ??= (
+    await runtimeProvider.importProvider({ feature: 'a zip archive', name: 'jszip', load: () => import('jszip') })
+  ).default;
   return jszip;
 };
 

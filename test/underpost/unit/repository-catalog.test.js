@@ -85,6 +85,8 @@ const catalogFactory = () => ({
       mirrorOf: 'acme/underpost',
       creationPolicy: 'automation',
       pushPolicy: 'mirror-sync',
+      packagePublicationPolicy: 'canonical-publisher',
+      publishes: ['@acme-org/underpost'],
       status: 'planned',
     }),
     record({ name: 'underpost-private', role: 'private-source-channel', channel: 'private', creationPolicy: 'manual' }),
@@ -118,24 +120,24 @@ describe('desired repository catalog', () => {
     expect(catalogProblems(catalogFactory())).to.deep.equal([]);
   });
 
-  it('refuses a name of another role, a private automation, a publishing mirror and a second publisher', () => {
+  it('refuses a name of another role, a private automation, a mirror off its scope and a second publisher', () => {
     const catalog = catalogFactory();
     const [, shared, source, , config, projection, mirror, privateSource] = catalog.repositories;
     shared.extra = true;
     source.workloadId = 'dd-other';
     config.role = 'private-source-channel';
     privateSource.creationPolicy = 'automation';
-    mirror.packagePublicationPolicy = 'canonical-publisher';
     mirror.publishes = ['underpost'];
+    Object.assign(source, { owner: 'acme-org', packagePublicationPolicy: 'canonical-publisher', publishes: ['shop'] });
     projection.publishes = ['underpost'];
     catalog.unmanaged.push('acme/engine');
     expect(catalogProblems(catalog)).to.include.members([
       'acme/engine-private: has an unknown field extra',
-      'acme/engine-shop: workloadId is dd-other, its name gives dd-shop',
+      'acme-org/engine-shop: workloadId is dd-other, its name gives dd-shop',
       'acme/engine-shop-config-private: its name is a workload-config name, not private-source-channel',
       'acme/underpost-private: only a public repository may be created by automation',
-      'acme-org/underpost: a mirror never publishes packages',
-      'acme-org/underpost: only a repository of acme publishes packages',
+      'acme-org/underpost: a mirror publishes the scope @acme-org only',
+      'acme-org/engine-shop: only a repository of acme or a mirror publishes packages',
       'underpost: one canonical publisher, not acme/underpost and acme-org/underpost',
       'acme/engine: is both managed and historical or unmanaged',
     ]);

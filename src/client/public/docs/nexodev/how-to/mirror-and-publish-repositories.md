@@ -1,24 +1,41 @@
 # Organization Mirroring and Publishing
 
-The personal account `underpostnet` holds the source repositories. The organization `underpost`
-holds a force-synced mirror of each ghpkg repository, and publishes the organization-scoped
-packages from it. Three pieces make that work: the mirror workflow, owner-aware publish workflows,
-and the Actions secrets each side needs.
+The personal account `underpostnet` holds the source repositories. The organization `underpost` holds a
+force-synced mirror of each package repository. Both publish to npm: the account under the scope
+`@underpostnet` and without a scope, the organization under the scope `@underpost`. Three pieces make that
+work: the mirror workflow, the publish workflows, and the Actions secrets of the repositories.
 
 ---
 
 ## Repositories
 
-| Source (`underpostnet`)            | Mirror (`underpost`)               | Publishes                                                        |
-| ---------------------------------- | ---------------------------------- | ---------------------------------------------------------------- |
-| `pwa-microservices-template`       | Not mirrored.                      | `underpost` on npm, from the source only.                        |
-| `pwa-microservices-template-ghpkg` | `pwa-microservices-template-ghpkg` | `@<owner>/underpost` on npm and GitHub Packages, from each side. |
-| `engine-cyberia`                   | Not mirrored.                      | `cyberia` on npm, from the source only.                          |
-| `engine-ghpkg-cyberia`             | `engine-ghpkg-cyberia`             | `@<owner>/cyberia` on npm and GitHub Packages, from each side.   |
+| Source (`underpostnet`)            | Mirror (`underpost`)               | Holds                                           |
+| ---------------------------------- | ---------------------------------- | ----------------------------------------------- |
+| `underpost`                        | `underpost`                        | The CLI, the runtime and the Builder.           |
+| `engine-cyberia`                   | Not mirrored.                      | The Cyberia product.                            |
+| `engine-ghpkg-cyberia`             | `engine-ghpkg-cyberia`             | The Cyberia product, under the scoped name.     |
+| `pwa-microservices-template`       | Not mirrored.                      | The base application. It publishes no package.  |
+| `pwa-microservices-template-ghpkg` | `pwa-microservices-template-ghpkg` | Its GitHub Pages site. It publishes no package. |
 
-An unscoped package name has one publisher, because npm accepts a version once, so its repository
-is not mirrored. The scoped package takes the repository owner as its scope, so `@underpostnet/...`
-and `@underpost/...` are two packages with two provenance origins.
+### npm names
+
+One release of a version publishes ten names. Each name has one publisher, because npm accepts a version
+once.
+
+| Content     | `underpostnet`, without a scope | `underpostnet`, with its scope | `underpost`, from the mirror |
+| ----------- | ------------------------------- | ------------------------------ | ---------------------------- |
+| The CLI     | `underpost`                     | `@underpostnet/underpost`      | `@underpost/underpost`       |
+| The runtime | None.                           | `@underpostnet/runtime`        | `@underpost/runtime`         |
+| The Builder | None.                           | `@underpostnet/pwa-builder`    | `@underpost/pwa-builder`     |
+| Cyberia     | `cyberia`                       | `@underpostnet/cyberia`        | `@underpost/cyberia`         |
+
+- The names of one row hold the same files. Only the name and the repository in the manifest differ.
+- Each CLI and each Cyberia package depends on `@underpostnet/runtime`. A CLI finds the Builder under the name
+  `@underpostnet/pwa-builder` only: install that name for client builds.
+- GitHub Packages holds the scoped names too, each one under its owner.
+
+`packages.ci.yml` writes `underpost` from the engine, and `ghpkg.ci.yml` writes `engine-ghpkg-cyberia` from
+`engine-cyberia`.
 
 ---
 
@@ -28,31 +45,21 @@ and `@underpost/...` are two packages with two provenance origins.
 `vars.MIRROR_REPOS` it clones `underpostnet/<repo>` with `--mirror` and force-syncs
 `refs/heads/*` and `refs/tags/*` into `underpost/<repo>`, pruning refs the source no longer has.
 
-It runs only on `workflow_dispatch`: manually, from the UI, `gh workflow run` or the API. Input
-`repos` narrows the set; without it, `vars.MIRROR_REPOS`.
-
-Each ghpkg repository is pushed by a producer, which dispatches the mirror for the repository it
-just pushed, so a mirror never copies a state whose build has not finished:
-
-| Producer                      | Pushes                                          | Dispatches `repos=`                |
-| ----------------------------- | ----------------------------------------------- | ---------------------------------- |
-| `ghpkg.ci.yml` (template job) | `underpostnet/pwa-microservices-template-ghpkg` | `pwa-microservices-template-ghpkg` |
-| `ghpkg.ci.yml` (engine job)   | `underpostnet/engine-ghpkg-<conf-id>`           | `engine-ghpkg-<conf-id>`           |
-
-The template job runs in `underpostnet/pwa-microservices-template` once `npmpkg.ci.yml` has pushed
-it; the engine job runs once `engine-cyberia.ci.yml` has pushed `underpostnet/engine-cyberia`.
+`packages.ci.yml` and `ghpkg.ci.yml` call it after their push, so a mirror never copies a state whose
+build has not finished. A dispatch from the UI or from `gh workflow run` also starts it. Input `repos`
+narrows the set; without it, `vars.MIRROR_REPOS`.
 
 ```bash
 gh workflow run mirror-to-org.yml -R underpostnet/engine                         # every repository
 gh workflow run mirror-to-org.yml -R underpostnet/engine -f repos="engine-ghpkg-cyberia"
 ```
 
-| Input                    | Where            | Purpose                                                                                                                                        |
-| ------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vars.MIRROR_ORG`        | Actions variable | Target organization. Default `underpost`.                                                                                                      |
-| `vars.MIRROR_REPOS`      | Actions variable | Space-separated repository names. Default: the two ghpkg repositories above.                                                                   |
-| `secrets.MIRROR_TOKEN`   | Actions secret   | PAT: read on the sources; contents and `workflow` write on the organization repositories.                                                      |
-| `secrets.GIT_AUTH_TOKEN` | Actions secret   | Fallback credential when one PAT already covers both accounts. Producers dispatch with it: it needs `actions: write` on `underpostnet/engine`. |
+| Input                    | Where            | Purpose                                                                                   |
+| ------------------------ | ---------------- | ----------------------------------------------------------------------------------------- |
+| `vars.MIRROR_ORG`        | Actions variable | Target organization. Default `underpost`.                                                 |
+| `vars.MIRROR_REPOS`      | Actions variable | Space-separated repository names. Default: the three mirrored repositories above.         |
+| `secrets.MIRROR_TOKEN`   | Actions secret   | PAT: read on the sources; contents and `workflow` write on the organization repositories. |
+| `secrets.GIT_AUTH_TOKEN` | Actions secret   | Fallback credential when one PAT already covers both accounts.                            |
 
 Rules the job applies:
 
@@ -61,67 +68,74 @@ Rules the job applies:
 - The credential reaches git through `gh auth setup-git`, never through a URL or git config.
 - A mirror must accept force pushes on every branch: a branch protection rule on the mirror
   breaks the sync. Pushing `.github/workflows` changes needs the `workflow` scope.
-- The push uses a PAT, so the mirror's own workflows run on the synced tags. That is what lets
-  the organization publish.
-- A producer dispatches the mirror only after its push succeeds, and fails its job when the
-  dispatch fails.
-- Runs are serialized per requested repository set, so dispatches from several producers queue
-  instead of cancelling each other.
+- One repository syncs once at a time: a second run of the same repository waits.
 
 ---
 
 ## Publish workflows
 
-`publish.ci.yml` (template lineage) and `publish.cyberia.ci.yml` (cyberia lineage) each carry
-two jobs:
+A `v*` tag starts the publish workflow of its repository. Each one runs three jobs:
 
-| Job                       | Runs in                                                     | Package                                     |
-| ------------------------- | ----------------------------------------------------------- | ------------------------------------------- |
-| `build-and-publish`       | `underpostnet/<source>` only                                | Unscoped, with provenance.                  |
-| `build-and-publish-ghpkg` | `<owner>/<source>-ghpkg` for `underpostnet` and `underpost` | `@<owner>/<name>`, npm and GitHub Packages. |
+| Job               | Runs in                   | Does                                                                |
+| ----------------- | ------------------------- | ------------------------------------------------------------------- |
+| `npm`             | The source and the mirror | Publishes the names of its repository on npm, with provenance.      |
+| `github-packages` | The source and the mirror | Publishes the scoped names on GitHub Packages. Never for `cyberia`. |
+| `mirror`          | The source only           | Starts `mirror-to-org.yml` of the engine for its repository.        |
 
-The ghpkg job aligns the package with the repository it runs in before publishing:
+| Workflow                 | Source                              | Mirror                           |
+| ------------------------ | ----------------------------------- | -------------------------------- |
+| `publish.ci.yml`         | `underpostnet/underpost`            | `underpost/underpost`            |
+| `publish.cyberia.ci.yml` | `underpostnet/engine-ghpkg-cyberia` | `underpost/engine-ghpkg-cyberia` |
+| `publish.cyberia.ci.yml` | `underpostnet/engine-cyberia`       | None.                            |
 
-```bash
-node bin package --rename "@<owner>/<name>" --set-repo "<owner>/<repository>"
+So a release needs a tag in the three sources only. The mirror job copies the tag, and the tag starts the
+same workflow in the organization:
+
+```text
+tag v<version> of underpostnet/underpost
+  → npm: @underpostnet/runtime, @underpostnet/pwa-builder, @underpostnet/underpost, underpost
+  → mirror-to-org.yml → tag v<version> of underpost/underpost
+      → npm: @underpost/runtime, @underpost/pwa-builder, @underpost/underpost
 ```
 
-Provenance is refused when `repository.url` in the manifest differs from the repository the
-workflow runs in, and GitHub Packages accepts only the owner's scope; the committed manifest
-names the personal account, so the organization run rewrites both. On the source the command
-changes nothing. The cyberia jobs then restore the published dependency set
-(`publishedProductPackageJson`) as before, so the tarball declares the engine package and the
-catalog pins rather than the engine's runtime set: `underpost` on npm, `@underpost/underpost`
-for the GitHub Packages publish.
+GitHub starts no workflow when one push brings more than three tags. This can occur at the first sync of an
+old mirror: delete the tag of the release in the mirror, then run the mirror workflow again.
 
-Before every npm publish, each job asks the registry for `<name>@<version>` as the manifest now
-stands. npm accepts a version once, so when it is already there the npm publish is skipped and the
-job goes on: the ghpkg job straight to GitHub Packages, the template job to the release CD
-dispatch. A rerun after a partial failure therefore finishes instead of failing on npm.
+The mirror holds the exact commit of its source. The workflow writes the name and the repository into the
+manifest in the runner only: npm refuses a provenance whose `repository.url` is not the repository that
+runs, and GitHub Packages accepts only the scope of the owner.
 
-Prerequisites on the organization side:
+Before the first publication, each `npm` job asks the registry for every `<name>@<version>` of its
+repository. It skips a version of the same commit, so a run that stopped can start again. It fails on a
+version of another commit, and on a tag that names another version: set a new version and publish a new tag.
 
-- An npm organization `underpost`, and an `NPM_TOKEN` with publish rights on the `@underpost`
-  scope.
-- `GIT_AUTH_TOKEN` with `write:packages` for GitHub Packages.
-- Both secrets present in the mirror repositories (below).
+### Credentials of npm
+
+npm uses the trusted publisher of a package first. A new package has none, so its first version needs
+`NPM_TOKEN`. After the first publication:
+
+1. On npmjs.com, open **Settings** → **Trusted Publisher** of the package.
+2. Name the repository that publishes it and the workflow. For `@underpost/runtime`: `underpost/underpost` and
+   `publish.ci.yml`.
+3. Delete `NPM_TOKEN` from the repository when each of its packages has a trusted publisher.
+
+The `github-packages` job uses `GIT_AUTH_TOKEN` when the repository holds it, else the job token. The job
+token cannot write a package that another repository created. `GIT_AUTH_TOKEN` needs `write:packages`.
 
 ---
 
-## Secrets on both sides
+## Secrets
 
-`underpost secret rotate --args secret=` distributes any Actions secret to the repositories of a
-deploy, under either account; see
+`underpost secret rotate --args secret=` writes an Actions secret to the repositories `repos=` names, or to
+the ones of a deploy, under either account; see
 [SOPS Age Secret Management](manage-secrets-with-sops.md#rotating-github-actions-secrets).
 
-| Secret                 | Source repositories (`underpostnet`) | Mirrors (`underpost`)              |
-| ---------------------- | ------------------------------------ | ---------------------------------- |
-| `GIT_AUTH_TOKEN`       | CI checkouts, GitHub Packages        | Same.                              |
-| `GIT_EMAIL`            | Commit email of CI pushes            | Same.                              |
-| `NPM_TOKEN`            | npm publish                          | Same, with rights on `@underpost`. |
-| `MIRROR_TOKEN`         | `underpostnet/engine` only           | Not needed.                        |
-| `SOCKET_CLI_API_TOKEN` | `underpost socketsecurity --ci`      | Same.                              |
-| `SOCKET_CLI_ORG_SLUG`  | `underpost socketsecurity --ci`      | Same.                              |
+| Secret           | Repositories of `underpostnet`                        | Repositories of `underpost`         | Use                                                             |
+| ---------------- | ----------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------- |
+| `GIT_AUTH_TOKEN` | `engine`, `underpost`, `engine-ghpkg-cyberia`         | `underpost`, `engine-ghpkg-cyberia` | pushes of the chain, start of the mirror, GitHub Packages       |
+| `GIT_EMAIL`      | `engine`                                              | None                                | commit email of the chain                                       |
+| `NPM_TOKEN`      | `underpost`, `engine-cyberia`, `engine-ghpkg-cyberia` | `underpost`, `engine-ghpkg-cyberia` | npm publish, for a package with no trusted publisher            |
+| `MIRROR_TOKEN`   | `engine`                                              | None                                | pushes to the organization, when `GIT_AUTH_TOKEN` has no access |
 
 Declare the values once, in the host configuration, and sync them from there:
 
@@ -131,26 +145,19 @@ GITHUB_TARGET_TYPE=user            # or org
 GITHUB_USERNAME=underpostnet
 GITHUB_ORG_NAME=underpost
 GITHUB_SECRET_TOKEN=github_pat_... # repo (+ admin:org for level=org)
-SOCKET_CLI_API_TOKEN=sktsec_...
-SOCKET_CLI_ORG_SLUG=<socket-org-slug>
 # engine-private/deploy/scopes/publishing.env.production
 NPM_TOKEN=npm_...
 ```
 
 ```bash
-# Personal account: every repository of the template and cyberia lineages.
-node bin secret rotate --args "secret=NPM_TOKEN|SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG,source=host,deploy-id=template|dd-cyberia" --dry-run
+# The npm token goes to the five package publishers only.
+node bin secret rotate --args "secret=NPM_TOKEN,source=host,repos=underpostnet/underpost|underpostnet/engine-cyberia|underpostnet/engine-ghpkg-cyberia|underpost/underpost|underpost/engine-ghpkg-cyberia" --dry-run
 
-# Organization mirrors: the same keys, re-owned to the organization.
-node bin secret rotate --args "secret=NPM_TOKEN|SOCKET_CLI_API_TOKEN|SOCKET_CLI_ORG_SLUG,source=host,target=org,deploy-id=template|dd-cyberia" --dry-run
-
-# GIT_AUTH_TOKEN has no place in the host configuration: pipe it, to each side.
-printf %s "$GIT_AUTH_TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,deploy-id=template|dd-cyberia"
-printf %s "$GIT_AUTH_TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,target=org,deploy-id=template|dd-cyberia"
+# GIT_AUTH_TOKEN has no place in the host configuration: pipe it.
+printf %s "$GIT_AUTH_TOKEN" | node bin secret rotate --args "secret=GIT_AUTH_TOKEN,repos=underpostnet/engine|underpostnet/underpost|underpostnet/engine-ghpkg-cyberia|underpost/underpost|underpost/engine-ghpkg-cyberia"
 
 # GitHub reserves the GITHUB_ prefix, so CI reads GITHUB_EMAIL from the GIT_EMAIL secret.
-node bin host get GITHUB_EMAIL --plain | node bin secret rotate --args "secret=GIT_EMAIL,deploy-id=template|dd-cyberia"
-node bin host get GITHUB_EMAIL --plain | node bin secret rotate --args "secret=GIT_EMAIL,target=org,deploy-id=template|dd-cyberia"
+node bin host get GITHUB_EMAIL --plain | node bin secret rotate --args "secret=GIT_EMAIL,repos=underpostnet/engine"
 
 # The mirror credential lives where the mirror workflow runs.
 printf %s "$MIRROR_TOKEN" | node bin secret rotate --args "secret=MIRROR_TOKEN,repos=underpostnet/engine"

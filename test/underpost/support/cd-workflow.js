@@ -7,28 +7,18 @@
 
 import { dump } from 'js-yaml';
 
-const choice = (options) => ({ required: true, type: 'choice', options });
-
 /**
- * @param {{deployIds?: string[], confIds?: string[], operations?: string[], permissions?: object|null,
- *   jobs?: object}} [declaration] - `permissions: null` leaves the workflow with none.
+ * @param {{deployIds?: string[], permissions?: object|null, jobs?: object}} [declaration] - `permissions: null` leaves
+ *   the workflow with none.
  * @returns {string} The YAML of the workflow.
  */
-const cdWorkflow = ({
-  deployIds = ['dd-core'],
-  confIds = ['engine-core'],
-  operations = ['deploy', 'sync-and-deploy', 'init'],
-  permissions = {},
-  jobs = {},
-} = {}) =>
+const cdWorkflow = ({ deployIds = ['dd-core'], permissions = {}, jobs = {} } = {}) =>
   dump({
     on: {
       workflow_dispatch: {
         inputs: {
-          deploy_id: choice(deployIds),
-          deploy_conf_id: choice(confIds),
-          deploy_operation: choice(operations),
-          deployment_id: { required: false, default: '', type: 'string' },
+          deploy_id: { required: true, type: 'choice', options: deployIds },
+          release_branch: { required: false, default: 'main', type: 'string' },
         },
       },
     },

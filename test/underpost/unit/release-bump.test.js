@@ -25,12 +25,10 @@ const recordGit = vi.hoisted(
 vi.mock('@underpostnet/runtime/git', async (importOriginal) => ({
   ...(await importOriginal()),
   cloneRepository: recordGit('clone'),
-  commitChanges: recordGit('commit'),
   firstParentRevision: vi.fn(() => ''),
   headRevision: vi.fn(() => 'f'.repeat(40)),
   isReachable: vi.fn(() => gitState.reachable),
   pullRepository: recordGit('pull'),
-  pushRepository: recordGit('push'),
   remoteUrl: vi.fn(() => 'https://github.com/fixture-org/engine'),
 }));
 vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOriginal) => ({
@@ -40,17 +38,6 @@ vi.mock('../../../packages/underpost-cli/src/server/git/git.js', async (importOr
 }));
 const gitOperations = (operation) => gitState.calls.filter((call) => call.operation === operation);
 beforeEach(() => Object.assign(gitState, { calls: [], history: [], reachable: true }));
-
-// No dispatch reaches GitHub: each one is recorded.
-const dispatches = vi.hoisted(() => []);
-vi.mock('../../../packages/underpost-cli/src/server/github/github-client.js', async (importOriginal) => ({
-  ...(await importOriginal()),
-  dispatchWorkflow: vi.fn(async (params) => {
-    dispatches.push(params);
-    return { runId: null };
-  }),
-}));
-beforeEach(() => dispatches.splice(0));
 
 // The template share changes host accounts, owners and ACLs: each one is recorded.
 const shares = vi.hoisted(() => []);
@@ -62,6 +49,17 @@ vi.mock('../../../packages/underpost-cli/src/server/ops/shared-directory.js', as
   }),
 }));
 beforeEach(() => shares.splice(0));
+
+// The release set is the tree of this checkout: each alignment is recorded.
+const alignments = vi.hoisted(() => []);
+vi.mock('../../../packages/underpost-cli/src/server/release/package-projection.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  alignReleaseSet: vi.fn((params) => {
+    alignments.push(params);
+    return [];
+  }),
+}));
+beforeEach(() => alignments.splice(0));
 
 const DOC_ROOT = 'src/client/public';
 const VERSION_HEADER = /\*\*(?:Current )?[Vv]ersion:\*\* (\d+\.\d+\.\d+)/;
@@ -118,9 +116,12 @@ describe('release version bump targets', () => {
   it('rewrites only the occurrences carrying the pre-bump version', () => {
     // A doc naming several historical tags must keep them; only the version the
     // release is moving away from is a bump target.
-    const readme = ['[![v3.2.9](https://socket.dev/api/badge/npm/package/underpost/3.2.9)]', 'ci/cd cli v3.2.9'].join(
-      '\n',
-    );
+    const readme = [
+      '[![v3.2.9](https://socket.dev/api/badge/npm/package/underpost/3.2.9)]',
+      '[![Socket](https://badge.socket.dev/npm/package/underpost/v3.2.9)]',
+      '(https://socket.dev/npm/package/underpost/overview/3.2.9)',
+      'ci/cd cli v3.2.9',
+    ].join('\n');
     const files = new Map([['README.md', readme]]);
     vi.spyOn(fs, 'existsSync').mockImplementation((filePath) => files.has(`${filePath}`));
     vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
@@ -128,8 +129,10 @@ describe('release version bump targets', () => {
     const writes = new Map();
     vi.spyOn(fs, 'writeFileSync').mockImplementation((filePath, value) => writes.set(`${filePath}`, value));
     try {
-      expect(bumpAuxiliaryFiles('3.2.9', '3.3.0')).to.deep.equal([{ file: 'README.md', count: 2 }]);
-      expect(writes.get('README.md')).to.include('package/underpost/3.3.0');
+      expect(bumpAuxiliaryFiles('3.2.9', '3.3.0')).to.deep.equal([{ file: 'README.md', count: 4 }]);
+      expect(writes.get('README.md')).to.include('api/badge/npm/package/underpost/3.3.0');
+      expect(writes.get('README.md')).to.include('badge.socket.dev/npm/package/underpost/v3.3.0');
+      expect(writes.get('README.md')).to.include('underpost/overview/3.3.0');
       expect(writes.get('README.md')).to.include('ci/cd cli v3.3.0');
     } finally {
       vi.restoreAllMocks();
@@ -205,7 +208,7 @@ describe('release pipeline commands', () => {
     // File operations join the command log: no real path is touched.
     vi.spyOn(fs, 'removeSync').mockImplementation((target) => commands.push(`remove ${target}`));
     vi.spyOn(fs, 'moveSync').mockImplementation((from, to) => commands.push(`move ${from} ${to}`));
-    // `release build` and `release deploy` load dd-cron's production env with
+    // The release commands load dd-cron's production env with
     // `override: true`; on a checkout that carries it, that would replace this
     // process's own environment with live deploy credentials.
     vi.spyOn(dotenv, 'config').mockReturnValue({ parsed: {} });
@@ -259,6 +262,7 @@ describe('release pipeline commands', () => {
       const result = await UnderpostRelease.API.build('3.3.0', { dryRun: true });
 
       expect(result).to.deep.equal({ from: '3.2.9', to: '3.3.0', files: [], dryRun: true });
+      expect(alignments).to.deep.equal([{ root: '.', version: '3.3.0', dryRun: true }]);
       expect(bumpped.length).to.equal(0);
       expect(written.mock.calls.length).to.equal(0);
       expect(commands.length).to.equal(0);
@@ -304,6 +308,7 @@ describe('release pipeline commands', () => {
       // The template log is absent, so the runner result is empty and the build
       // must stop before bumpp and before any downstream regeneration.
       expect(bumpped.length).to.equal(0);
+      expect(alignments.length).to.equal(0);
       expect(commands).not.to.include('node bin --help');
     });
 
@@ -331,6 +336,7 @@ describe('release pipeline commands', () => {
       expect(result).to.include({ from: '3.2.9', to: '3.3.0', dryRun: false });
       expect(bumpped[0].files).to.deep.equal(['package.json', 'package-lock.json']);
       expect(bumpped[0]).to.include({ release: '3.3.0', commit: false, tag: false, push: false, confirm: false });
+      expect(alignments).to.deep.equal([{ root: '.', version: '3.3.0', dryRun: false }]);
 
       const templateEnv = writes.get('../pwa-microservices-template/.env.example');
       expect(templateEnv).to.include('DB_HOST=mongo.fixture.test');
@@ -346,6 +352,8 @@ describe('release pipeline commands', () => {
       expect(shares).to.deep.equal(['../pwa-microservices-template']);
       // A fresh process builds the cluster manifests from the bumped files.
       expect(commands).to.include('node bin release --cluster-manifests');
+      // The image lockfiles hold the digests of the packages: they come after every write to the tree.
+      expect(commands.slice(-2)).to.deep.equal(['npm run security', 'node bin package --plan --lock']);
       expect(writes.get('CHANGELOG.md')).to.equal('# Changelog\n\nNo changelog entries found.\n');
       // The template smoke test starts and ends on both engine checkouts without changes.
       expect(gitOperations('discard').map(({ path, force, root }) => [path, force, root])).to.deep.equal([
@@ -468,45 +476,6 @@ describe('release pipeline commands', () => {
     it('falls back to a generic message', async () => {
       const { triggerCmd } = await UnderpostRelease.API.pwa('');
       expect(triggerCmd).to.include('Update pwa-microservices-template repository');
-    });
-  });
-
-  describe('deploy', () => {
-    it('syncs the secrets, commits and pushes both repositories', async () => {
-      const previous = process.env.GITHUB_USERNAME;
-      process.env.GITHUB_USERNAME = 'fixture-org';
-      try {
-        await UnderpostRelease.API.deploy('3.3.0');
-        // Host configuration, loaded by domain rather than by a hardcoded env-file path.
-        expect(commands).to.include('node bin host load');
-        expect(gitOperations('commit').map(({ path, message }) => [path, message])).to.deep.equal([
-          [
-            '.',
-            'ci(package-pwa-microservices-template): ⚙️ New release v:3.3.0\n\n' +
-              'Change-Summary: {"schema":1,"source":{},"entries":[{"subject":"New release v:3.3.0"}]}',
-          ],
-          [
-            './engine-private',
-            'ci(package-pwa-microservices-template): ⚙️ CI pipeline changes (GitHub Actions, runners, caching)',
-          ],
-        ]);
-        // Each checkout is pushed to the remote its branch tracks.
-        expect(gitOperations('push')).to.deep.equal([
-          { operation: 'push', path: '.' },
-          { operation: 'push', path: './engine-private' },
-        ]);
-        // A direct push to master publishes nothing: the release dispatches the pipeline with its summary.
-        expect(dispatches).to.deep.equal([
-          {
-            repository: 'fixture-org/engine',
-            workflow: 'npmpkg.ci.yml',
-            inputs: { change_summary: '{"schema":1,"source":{},"entries":[{"subject":"New release v:3.3.0"}]}' },
-          },
-        ]);
-      } finally {
-        if (previous === undefined) delete process.env.GITHUB_USERNAME;
-        else process.env.GITHUB_USERNAME = previous;
-      }
     });
   });
 });

@@ -2254,10 +2254,10 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   for (const restorePath of TEMPLATE_RESTORE_PATHS)
     fs.copySync(restorePath, `${toPath}/${restorePath}`, { overwrite: true });
 
-  // ── package.json: take engine deps/scripts/version, keep template identity. ──
+  // ── package.json: take engine deps/scripts/version under the template identity. ──
   const originPackageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
   const templatePackageJson = JSON.parse(fs.readFileSync(`${toPath}/package.json`, 'utf8'));
-  const templateName = templatePackageJson.name;
+  const templateName = TEMPLATE_REPOSITORY_NAME;
 
   templatePackageJson.dependencies = originPackageJson.dependencies;
   templatePackageJson.devDependencies = originPackageJson.devDependencies;
@@ -2266,12 +2266,14 @@ const buildTemplate = async ({ srcPath = './', toPath = '../pwa-microservices-te
   templatePackageJson.overrides = originPackageJson.overrides;
   templatePackageJson.workspaces = originPackageJson.workspaces;
   templatePackageJson.name = templateName;
+  // The npm packages of the platform are the ones of underpostnet/underpost.
+  templatePackageJson.private = true;
   templatePackageJson.description = TEMPLATE_DESCRIPTION;
   templatePackageJson.keywords = TEMPLATE_KEYWORDS;
   delete templatePackageJson.scripts['build:template'];
   fs.writeFileSync(`${toPath}/package.json`, JSON.stringify(templatePackageJson, null, 4), 'utf8');
 
-  // ── package-lock.json: mirror engine packages, keep template name/version on the root entry. ──
+  // ── package-lock.json: mirror engine packages, with the template name/version on the root entry. ──
   const originPackageLockJson = JSON.parse(fs.readFileSync('./package-lock.json', 'utf8'));
   const templatePackageLockJson = JSON.parse(fs.readFileSync(`${toPath}/package-lock.json`, 'utf8'));
   const originBasePackageLock = structuredClone(templatePackageLockJson.packages['']);

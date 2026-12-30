@@ -1,95 +1,45 @@
-name: CD | Engine cyberia | remote ssh
+name: CD | Engine cyberia | private release request
+# Optional: only a dispatch starts it, and no merge needs it. It asks the control node to plan one private release of
+# dd-cyberia. The operator approves that plan on the root workstation; nothing builds or deploys before that.
 on:
   workflow_dispatch:
     inputs:
       deploy_id:
-        description: 'Runtime deployment this workflow deploys'
+        description: 'Runtime deployment this workflow releases'
         required: true
         type: choice
         options:
           - dd-cyberia
-      deploy_conf_id:
-        description: 'Engine configuration that builds the deployment'
-        required: true
-        type: choice
-        options:
-          - engine-cyberia
-      deploy_operation:
-        description: 'deploy: reconcile one verified deployment. sync-and-deploy: pin, reconcile, deploy. init: first deployment'
-        required: true
-        type: choice
-        options:
-          - deploy
-          - sync-and-deploy
-          - init
-      deployment_id:
-        description: 'deploy: the verified deployment it reconciles, dep-<time>-<hex>. Empty for sync-and-deploy and init'
+      release_branch:
+        description: 'Branch channel of the private sources the plan pins'
         required: false
-        default: ''
+        default: main
         type: string
-      source-channel:
-        description: 'Source channel: public, or private for the private mirrors. A private release is mirrored to public once it serves'
-        required: false
-        default: private
-        type: choice
-        options:
-          - private
-          - public
-      replicas:
-        description: 'Pods per colour of the sync-and-deploy rollout. live keeps the count of the colour that serves'
-        required: false
-        default: live
-        type: choice
-        options:
-          - live
-          - '1'
-          - '2'
-          - '3'
-# The jobs reach the executor of the host with their own secrets; the job token reads nothing more.
+# The job reaches the executor of the host with its own secrets; the job token reads nothing more.
 permissions: {}
 
 jobs:
-  target:
+  plan:
     # The CD runs only in its own repository: a fork or a sibling repository holds no host secret of it.
     if: github.repository == 'underpostnet/engine-cyberia'
-    name: Validate the deployment target
+    name: Release plan request
     runs-on: ubuntu-latest
-    steps:
-      # A dispatch input is free text: it is compared here, never expanded in a script.
-      - name: Validate the dispatch inputs
-        env:
-          DEPLOY_ID: ${{ github.event.inputs.deploy_id }}
-          DEPLOY_CONF_ID: ${{ github.event.inputs.deploy_conf_id }}
-          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
-          DEPLOYMENT_ID: ${{ github.event.inputs.deployment_id }}
-        run: |
-          if [ "$DEPLOY_ID" != "dd-cyberia" ] || [ "$DEPLOY_CONF_ID" != "engine-cyberia" ]; then
-            echo "::error::This workflow deploys dd-cyberia of engine-cyberia, not '$DEPLOY_ID' of '$DEPLOY_CONF_ID'."
-            exit 1
-          fi
-          case "$DEPLOY_OPERATION" in
-            deploy | sync-and-deploy | init) ;;
-            *) echo "::error::deploy_operation '$DEPLOY_OPERATION' is not deploy, sync-and-deploy or init."; exit 1 ;;
-          esac
-          if [ "$DEPLOY_OPERATION" = deploy ]; then
-            if [[ ! "$DEPLOYMENT_ID" =~ ^dep-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{6}$ ]]; then
-              echo "::error::deploy reconciles one verified deployment: deployment_id '$DEPLOYMENT_ID' is not dep-<time>-<hex>."
-              exit 1
-            fi
-          elif [ -n "$DEPLOYMENT_ID" ]; then
-            echo "::error::deployment_id names the deployment of a deploy: $DEPLOY_OPERATION makes its own."
-            exit 1
-          fi
-          echo "[INFO] target=$DEPLOY_ID conf=$DEPLOY_CONF_ID operation=$DEPLOY_OPERATION deployment=${DEPLOYMENT_ID:-none} repository=$GITHUB_REPOSITORY workflow=$GITHUB_WORKFLOW_REF ref=$GITHUB_REF_NAME run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-  deploy:
-    needs: target
-    if: github.repository == 'underpostnet/engine-cyberia'
-    name: Deployment request
-    runs-on: ubuntu-latest
+    concurrency:
+      group: release-plan-dd-cyberia
+      cancel-in-progress: false
     # The checkout carries the request client: the job token reads this repository and nothing else.
     permissions:
       contents: read
     steps:
+      # GitHub masks each secret as a whole; the words of known_hosts also name the host.
+      - name: Mask the connection of the host
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -f
+          printf '%s\n' "$SSH_HOST" "$SSH_USERNAME" $SSH_KNOWN_HOSTS | sed -E '/^.{0,3}$/d; s/%/%25/g; s/^/::add-mask::/'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -97,29 +47,22 @@ jobs:
             packages/underpost-cli/bin
             packages/underpost-cli/src/server/auth
             packages/underpost-cli/src/server/runtime
-      # The key of the CD binding reaches only the executor of the host. The request names one lifecycle operation of
-      # dd-cyberia; the inputs reach it as data, never as script text.
-      - name: Send the request to the executor of the host
+      # The key of the CD binding reaches only the executor of the host. The inputs reach the request as data, never as
+      # script text. The log holds the result and the release id; the output of the host stays on the host.
+      - name: Request the plan of a private release
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
           SSH_PRIV_KEY: ${{ secrets.SSH_PRIV_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          DEPLOY_OPERATION: ${{ github.event.inputs.deploy_operation }}
-          DEPLOYMENT_ID: ${{ github.event.inputs.deployment_id }}
-          SOURCE_CHANNEL: ${{ github.event.inputs.source-channel || 'private' }}
-          REPLICAS: ${{ github.event.inputs.replicas != 'live' && github.event.inputs.replicas || '' }}
+          RELEASE_BRANCH: ${{ inputs.release_branch }}
         run: |
           set -euo pipefail
           umask 077
+          trap 'rm -f "$RUNNER_TEMP/key" "$RUNNER_TEMP/known_hosts"' EXIT
           printf '%s\n' "$SSH_PRIV_KEY" > "$RUNNER_TEMP/key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
-          operation=$DEPLOY_OPERATION
-          [ "$operation" != sync-and-deploy ] || operation=sync-deploy
-          args=$(jq -nc --arg operation "$operation" --arg deployment "$DEPLOYMENT_ID" --arg channel "$SOURCE_CHANNEL" \
-            --arg replicas "$REPLICAS" '{deployId: "dd-cyberia", operation: $operation, deploymentId: $deployment,
-              environment: "production"} + if $operation == "sync-deploy" then {sourceChannel: $channel, replicas: $replicas}
-              else {} end')
-          node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --port "${SSH_PORT:-22}" --user "$SSH_USERNAME" \
-            --key "$RUNNER_TEMP/key" --known-hosts "$RUNNER_TEMP/known_hosts" --action deploy-target --args "$args"
+          node packages/underpost-cli/bin/request.js --host "$SSH_HOST" --port "${SSH_PORT:-22}" \
+            --user "$SSH_USERNAME" --key "$RUNNER_TEMP/key" --known-hosts "$RUNNER_TEMP/known_hosts" \
+            --deploy-id dd-cyberia --branch "$RELEASE_BRANCH"

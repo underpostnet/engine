@@ -204,13 +204,13 @@ Operations should be inspectable before they mutate infrastructure. Commands tha
 
 Underpost separates the operator CLI from application building and runtime responsibilities.
 
-| Package / product        | Responsibility                                          |
-| ------------------------ | ------------------------------------------------------- |
-| `underpost`              | Infrastructure Core and operator CLI                    |
-| `@underpost/runtime`     | Shared runtime foundation                               |
-| `@underpost/pwa-builder` | Optional application and PWA build tooling              |
-| Product runtimes         | Independently owned application runtime implementations |
-| Application template     | Versioned project starter archive                       |
+| Package / product           | Responsibility                                          |
+| --------------------------- | ------------------------------------------------------- |
+| `underpost`                 | Infrastructure Core and operator CLI                    |
+| `@underpostnet/runtime`     | Shared runtime foundation                               |
+| `@underpostnet/pwa-builder` | Optional application and PWA build tooling              |
+| Product runtimes            | Independently owned application runtime implementations |
+| Application template        | Versioned project starter archive                       |
 
 Core orchestrates infrastructure and workloads through explicit interfaces. It does not need to import every product runtime or application build dependency.
 
@@ -358,7 +358,7 @@ npm exec -- pwa-builder build dd-default
 | [`package`](CLI-HELP.md#underpost-package) | Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins. |
 | [`socketsecurity`](CLI-HELP.md#underpost-socketsecurity) | Security audit through the Socket.dev free plan: dependency security (advisories, supply chain alerts, free security patches in .socket/manifest.json) and source code risk (alerts on this project's own code). |
 | [`graphify`](CLI-HELP.md#underpost-graphify) | Builds the code graph of a checkout with the pinned Graphify release, code only, and stamps it. The graph directory is --out, else ENGINE_GRAPH of the workspace catalog. |
-| [`release`](CLI-HELP.md#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle. |
+| [`release`](CLI-HELP.md#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is the release and deployment lifecycle. |
 | [`source-release`](CLI-HELP.md#underpost-source-release) | Source channels, the Release Job and the release store. |
 | [`deployment`](CLI-HELP.md#underpost-deployment) | The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub. |
 | [`private-release`](CLI-HELP.md#underpost-private-release) | A private production release: signed plan, private source acquisition, pinned public dependency reads, local build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a workflow or publishes a package or image. |

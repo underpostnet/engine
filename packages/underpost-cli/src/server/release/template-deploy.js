@@ -214,7 +214,7 @@ const deployTemplate = async (input) => {
   const target = input.cd
     ? await deploymentTargetFactory({
         deployId: input.deployId,
-        operation: input.operation,
+        branch: input.branch,
         owner: process.env.GITHUB_USERNAME,
       })
     : null;
@@ -236,7 +236,7 @@ const deployTemplate = async (input) => {
   }
   const workflow = 'npmpkg.ci.yml';
   const cd = target
-    ? `${target.deployId} ${target.operation}: ${target.deployConfId}.ci.yml dispatches ${target.cdWorkflow} after its build`
+    ? `the private release plan of ${target.deployId}: the build of ${target.deployConfId} dispatches ${target.cdWorkflow}`
     : 'none: the pipeline builds and publishes only';
 
   if (input.dryRun) {
@@ -245,7 +245,6 @@ const deployTemplate = async (input) => {
       'Scan          npm run security:secrets',
       'Fast-forward  the engine and engine-private',
       `Push          ${[privateRepository, repository].filter(Boolean).join(', ')}${input.force ? ' (force with lease)' : ''}`,
-      ...(input.buildBundle ? [`Bundle        pwa bundle push --deploy-id ${target.deployId}`] : []),
       `Dispatch      ${workflow} of ${repository} on ${defaultBranch}`,
       ...(target
         ? [
@@ -274,9 +273,6 @@ const deployTemplate = async (input) => {
   // The engine goes too, so workflow YAML changes reach GitHub before the dispatch.
   pushRepository({ path: '.', forceWithLease: input.force === true });
 
-  // The remote container restores the client bundle this host builds and publishes.
-  if (input.buildBundle) shellExec(`${baseCommand} pwa bundle push --deploy-id ${target.deployId}`);
-
   // A direct push to the default branch starts no publication: this dispatch does.
   let run;
   try {
@@ -289,8 +285,7 @@ const deployTemplate = async (input) => {
   } catch (error) {
     throw refusal(
       `The publication is complete: engine-private and ${repository} are pushed. The dispatch of ${workflow} ` +
-        `failed: ${error.message}. Run the command again${input.buildBundle ? ' without --build-bundle' : ''}: ` +
-        'an unchanged checkout pushes nothing.',
+        `failed: ${error.message}. Run the command again: an unchanged checkout pushes nothing.`,
     );
   }
   console.log(`Dispatch      ${workflow} of ${repository} on ${run.ref}  ${run.url}`);

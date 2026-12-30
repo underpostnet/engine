@@ -10,10 +10,10 @@ import {
   deployEnvFactory,
   enterWorkspace,
   executionContextFactory,
-  getNpmRootPath,
   loadCliEnv,
 } from '../server/runtime/environment.js';
 import { routeLogsToStderr } from '@underpostnet/runtime/logging';
+import { npmGlobalRoot } from '@underpostnet/runtime/process';
 import { isOciRuntime } from '@underpostnet/runtime/status';
 import { COMMIT_TYPES } from '../server/release/commit-message.js';
 import { registerDomainCommand } from './domains.js';
@@ -861,7 +861,7 @@ program
   .description('Displays the root path of the npm installation.')
   .action((options, command) => {
     const context = executionContextFactory({ projectDir: command.optsWithGlobals().projectDir });
-    console.log(options.json ? JSON.stringify(context, null, 2) : getNpmRootPath());
+    console.log(options.json ? JSON.stringify(context, null, 2) : npmGlobalRoot());
   });
 
 program
@@ -2391,7 +2391,8 @@ Underpost.namespace
   )
   .option(
     '--branch <branch>',
-    'For pull: the branch both checkouts land on. Defaults to the default branch of each repository.',
+    'For pull: the branch both checkouts land on. Defaults to the default branch of each repository. For ssh-deploy ' +
+      'and template-deploy --cd: the release channel the plan pins (default: main).',
   )
   .option(
     '--deployment <deployment-id>',
@@ -2452,22 +2453,18 @@ Underpost.namespace
   )
   .option(
     '--cd',
-    'For template-deploy: after the build pipeline, the engine CI of --deploy-id dispatches its CD with --sync or ' +
-      '--init. Without it the pipeline requests no CD.',
+    'For template-deploy: after the build of its engine, the CD of --deploy-id asks the control node for the plan of ' +
+      'a private release. Without it the pipeline requests no CD.',
   )
   .option(
     '--sync',
-    'For template-deploy --cd, ssh-deploy and deploy-state: the sync-and-deploy operation. It pins the approved source and ' +
+    'For deploy-state: checks the target for the sync-and-deploy operation, which pins the approved source and ' +
       'configuration, reconciles them on the target, then deploys. Not with --init.',
   )
   .option(
     '--init',
-    'For template-deploy --cd, ssh-deploy and deploy-state: the init operation, the first deployment of a target that has none. ' +
-      'Not with --sync. Without --sync and --init the operation is deploy: the published state, deployed again.',
-  )
-  .option(
-    '--build-bundle',
-    'For template-deploy --cd: builds the client bundle of --deploy-id on this host and publishes it before the dispatch.',
+    'For sync and deploy-state: the init operation, the first deployment of a target that has none. ' +
+      'Not with --sync. Without --sync and --init, deploy-state checks the deploy operation.',
   )
   .option(
     '--pr',
@@ -3135,8 +3132,9 @@ program
   )
   .option(
     '--lock',
-    'With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its ' +
-      'complete plan. npm resolves the lockfile without install scripts; nothing else changes.',
+    'With --plan: writes the image manifest and lockfile of each named product (src/projects/<id>/image/) from its ' +
+      'complete plan; with no deploy id, of every product whose image has a lockfile. npm resolves the lockfiles ' +
+      'without install scripts; nothing else changes.',
   )
   .option(
     '--image-context <dir>',
@@ -3156,8 +3154,8 @@ program
   )
   .option(
     '--export <package>',
-    'Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git ' +
-      'repository with no remote and no commit.',
+    'Writes the tree of the repository of a package projection outside the checkout: its packages, a root manifest ' +
+      'with its lockfile, export.json and a Git repository with no remote and no commit.',
   )
   .option('--out <dir>', 'For --export: an absent or empty directory outside the checkout.')
   .option(
@@ -3271,17 +3269,13 @@ program
   .argument('[version]', 'The new version string to set (e.g., "3.1.4"). Defaults to current version.')
   .option(
     '--build',
-    'Deprecated legacy flow: tests the template, bumps versions, rebuilds manifests and configs. The release ' +
-      'authority is `underpost run template-deploy`.',
-  )
-  .option(
-    '--deploy',
-    'Deprecated legacy flow: syncs secrets, commits and pushes to remote repositories. It is not the release ' +
-      'authority: use `underpost run template-deploy`, whose publication and production stages are gated.',
+    'Sets the version: tests the template, raises the engine, its npm packages and the ranges between them, the ' +
+      'image lockfiles and every versioned file, then rebuilds manifests, configs and references. It discards ' +
+      'uncommitted changes first; it commits nothing.',
   )
   .option(
     '--ci-push <deploy-id>',
-    'Local equivalent of engine-*.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. ' +
+    'Local equivalent of engine.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. ' +
       'Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop".',
   )
   .option(
@@ -3361,18 +3355,11 @@ program
   )
   .description(
     'Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change ' +
-      'summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release ' +
-      'and deployment lifecycle.',
+      'summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is ' +
+      'the release and deployment lifecycle.',
   )
   .action(async (version, options) => {
-    if (options.build || options.deploy)
-      process.emitWarning(
-        'underpost release --build and --deploy are a legacy flow and are removed in the next major version: ' +
-          'use underpost run template-deploy (--plan, --execute, --deploy-plan).',
-        { type: 'DeprecationWarning', code: 'UNDERPOST_DEP_RELEASE_FLOW' },
-      );
     if (options.build) return Underpost.release.build(version, options);
-    if (options.deploy) return Underpost.release.deploy(version, options);
     if (options.ciPush) return Underpost.release.ci(options.ciPush, options.message, options);
     if (options.pwaBuild) return Underpost.release.pwa(options.message, options);
     if (options.cliDocs) return Underpost.release.cliDocs(version);
@@ -3383,7 +3370,7 @@ program
     if (options.checkWorkflows) return Underpost.release.checkWorkflows();
     if (options.deploymentInventory) return Underpost.release.deploymentInventory();
     throw new Error(
-      'Specify --build, --deploy, --ci-push, --pwa-build, --cli-docs, --changelog, --change-summary, ' +
+      'Specify --build, --ci-push, --pwa-build, --cli-docs, --changelog, --change-summary, ' +
         '--cluster-manifests, --generic-target, --check-workflows or --deployment-inventory ' +
         '(see underpost release --help)',
     );

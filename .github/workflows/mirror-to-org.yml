@@ -1,8 +1,17 @@
 name: CI | Mirror to organization
-# The organization publishes only the owner-scoped packages, so only their ghpkg repositories are
-# mirrored. Each producer dispatches this workflow after its own push succeeds, so a mirror never
-# copies a state whose build has not finished.
+# Force-syncs a package repository into the organization. packages.ci.yml and ghpkg.ci.yml call it after their push, so a
+# mirror never copies a state whose build has not finished. A repository the organization does not hold is skipped.
 on:
+  workflow_call:
+    inputs:
+      repos:
+        type: string
+        required: true
+    secrets:
+      GIT_AUTH_TOKEN:
+        required: false
+      MIRROR_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       repos:
@@ -11,14 +20,9 @@ on:
         default: ''
 permissions:
   contents: read
-# One run at a time per repository set: concurrent force-syncs of one repository could land out of
-# order, and a single group would cancel a dispatch queued behind another producer's.
-concurrency:
-  group: mirror-to-org-${{ github.event.inputs.repos || github.event_name }}
-  cancel-in-progress: false
 jobs:
   gate:
-    if: github.repository_owner == 'underpostnet' && (github.repository == 'underpostnet/engine')
+    if: github.repository == 'underpostnet/engine'
     runs-on: ubuntu-latest
     outputs:
       repos: ${{ steps.plan.outputs.repos }}
@@ -26,8 +30,8 @@ jobs:
       - name: Resolve the repositories to mirror
         id: plan
         env:
-          REQUESTED: ${{ github.event.inputs.repos }}
-          DEFAULT_REPOS: ${{ vars.MIRROR_REPOS || 'pwa-microservices-template-ghpkg engine-ghpkg-cyberia' }}
+          REQUESTED: ${{ inputs.repos }}
+          DEFAULT_REPOS: ${{ vars.MIRROR_REPOS || 'underpost pwa-microservices-template-ghpkg engine-ghpkg-cyberia' }}
         run: |
           set -euo pipefail -f
           repos=()
@@ -42,13 +46,16 @@ jobs:
 
   mirror:
     needs: gate
-    if: >-
-      github.repository_owner == 'underpostnet' && (needs.gate.outputs.repos != '' && needs.gate.outputs.repos != '[]')
+    if: needs.gate.outputs.repos != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         repo: ${{ fromJSON(needs.gate.outputs.repos) }}
+    # One force-sync of a repository at a time: two at once could land out of order.
+    concurrency:
+      group: mirror-to-org-${{ matrix.repo }}
+      cancel-in-progress: false
     env:
       SOURCE_OWNER: ${{ github.repository_owner }}
       MIRROR_ORG: ${{ vars.MIRROR_ORG || 'underpost' }}

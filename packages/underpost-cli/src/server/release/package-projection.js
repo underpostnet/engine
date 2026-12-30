@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'fs-extra';
 import nodePath from 'node:path';
 import { builtinModules } from 'node:module';
-import { NON_LITERAL_IMPORT, importMetafileFactory, importReachFactory } from '../build/package.js';
+import { NON_LITERAL_IMPORT, importMetafileFactory, importReachFactory, lockDeployManifest } from '../build/package.js';
 import { githubSlug, headRevision, remoteUrl, runGit } from '@underpostnet/runtime/git';
 import { runCommandSync } from '../runtime/process.js';
 import { channelRepository } from '@underpostnet/runtime/repository';
@@ -55,6 +55,26 @@ const PACKAGE_PROJECTIONS = Object.freeze([
     entryPoints: Object.freeze(['packages/pwa-builder/src/*.js']),
   }),
 ]);
+
+/** The names of the projected packages. */
+const PROJECTED_NAMES = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
+
+/** The range of each projected package in a manifest, or in the lockfile entry of one. */
+const internalRanges = (manifest) =>
+  ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap((field) =>
+    Object.entries(manifest[field] ?? {})
+      .filter(([name]) => PROJECTED_NAMES.has(name))
+      .map(([name, spec]) => ({ field, name, spec })),
+  );
+
+/**
+ * The files of the engine a repository of packages carries at its root, beside its workspaces.
+ * @constant {Record<string, ReadonlyArray<string>>}
+ * @memberof PackageProjection
+ */
+const REPOSITORY_FILES = Object.freeze({
+  'underpostnet/underpost': Object.freeze(['.github/workflows/publish.ci.yml', 'LICENSE']),
+});
 
 /**
  * One projection by id.
@@ -227,18 +247,70 @@ const releaseSetProblems = (root) => {
   const read = (path) => fs.readJsonSync(nodePath.join(root, path, 'package.json'));
   const { version } = read('.');
   const range = `^${version}`;
-  const names = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
   const problems = [];
   for (const path of ['.', ...PACKAGE_PROJECTIONS.map((projection) => projection.path)]) {
     const manifest = read(path);
     if (path !== '.' && manifest.version !== version)
       problems.push(`${manifest.name} is ${manifest.version}, not the release-set version ${version}`);
-    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'])
-      for (const [name, spec] of Object.entries(manifest[field] ?? {}))
-        if (names.has(name) && spec !== range)
-          problems.push(`${manifest.name} ${field} ${name} is ${spec}, not ${range}`);
+    for (const { field, name, spec } of internalRanges(manifest))
+      if (spec !== range) problems.push(`${manifest.name} ${field} ${name} is ${spec}, not ${range}`);
   }
   return problems;
+};
+
+/**
+ * Aligns the coordinated release set with the version of the root manifest: the version of each projected package,
+ * every range between them, and the same values in the lockfiles.
+ * @param {{root: string, version: string, dryRun?: boolean}} params - `version` is the one the root manifest holds,
+ *   or will hold in a dry run.
+ * @returns {string[]} The files that change, relative to the root.
+ * @throws {Error} When {@link releaseSetProblems} finds a problem after the write.
+ * @memberof PackageProjection
+ */
+const alignReleaseSet = ({ root, version, dryRun = false }) => {
+  const paths = PACKAGE_PROJECTIONS.map(({ path }) => path);
+  const alignRanges = (entry) => {
+    for (const { field, name } of internalRanges(entry)) entry[field][name] = `^${version}`;
+  };
+  const alignPackage = (entry) => {
+    entry.version = version;
+    alignRanges(entry);
+  };
+  const alignments = [
+    ['package.json', alignRanges],
+    [
+      'package-lock.json',
+      ({ packages }) => {
+        alignRanges(packages['']);
+        for (const path of paths) alignPackage(packages[path]);
+      },
+    ],
+    ...paths.flatMap((path) => [
+      [`${path}/package.json`, alignPackage],
+      [
+        `${path}/package-lock.json`,
+        (lock) => {
+          lock.version = version;
+          alignPackage(lock.packages['']);
+        },
+      ],
+    ]),
+  ];
+  const changed = [];
+  for (const [file, align] of alignments) {
+    const path = nodePath.join(root, file);
+    if (!fs.existsSync(path)) continue;
+    const current = fs.readFileSync(path, 'utf8');
+    const document = JSON.parse(current);
+    align(document);
+    const aligned = `${JSON.stringify(document, null, 2)}\n`;
+    if (aligned === current) continue;
+    changed.push(file);
+    if (!dryRun) fs.writeFileSync(path, aligned);
+  }
+  const problems = dryRun ? [] : releaseSetProblems(root);
+  if (problems.length > 0) throw new Error(`[release] the release set is not ${version}: ${problems.join('; ')}`);
+  return changed;
 };
 
 /**
@@ -251,20 +323,51 @@ const repositoryProjections = (id) =>
   PACKAGE_PROJECTIONS.filter(({ repository }) => repository === packageProjection(id).repository);
 
 /**
- * Writes the preview of a product repository: every file of its workspaces (committed, or changed and not ignored)
- * at the directory each one has in the engine, a private root manifest whose workspaces are those directories, its
- * `export.json`, and a Git repository with no remote and no commit, into a directory outside the checkout. The
- * preview is for review; the engine stays the source.
+ * The README of a repository of packages: what each one is and how to install it.
+ * @param {{repository: string, manifests: Array<object>}} params
+ * @returns {string}
+ * @memberof PackageProjection
+ */
+const repositoryReadme = ({ repository, manifests }) =>
+  [
+    `# ${repository.split('/')[1]}`,
+    '',
+    '| Package | Directory | Install | Content |',
+    '| --- | --- | --- | --- |',
+    ...manifests.map(
+      ({ name, description = '', repository: { directory } = {}, bin }) =>
+        `| \`${name}\` | \`${directory}\` | \`npm install ${bin ? '-g ' : ''}${name}\` | ${description} |`,
+    ),
+    '',
+    'Each file here is a copy: the source is `underpostnet/engine`, and `export.json` names its commit. Send a change to',
+    'that repository.',
+    '',
+  ].join('\n');
+
+/**
+ * Writes the tree of a product repository into a directory outside the checkout: every file of its workspaces
+ * (committed, or changed and not ignored) at the directory each one has in the engine, the {@link REPOSITORY_FILES} of
+ * the repository, a private root manifest whose workspaces are those directories, their lockfile, a README, its
+ * `export.json`, and a Git repository with no remote and no commit. The engine stays the source. Without the run that
+ * publishes it, the tree is a preview for review.
  * @param {object} params
  * @param {string} params.root - The engine checkout.
  * @param {string} params.out - An absent or empty directory outside the checkout.
  * @param {string} [params.id] - A projection id: the preview holds its repository.
  * @param {object[]} [params.projections] - The projections of one repository; those of `id` otherwise.
  * @param {string} [params.toolVersion] - The version of the tool that exports.
+ * @param {{id: string, url: string}} [params.run] - The workflow run that publishes the tree.
  * @returns {{out: string, files: number, export: object}}
  * @memberof PackageProjection
  */
-const exportPackageProjection = ({ root, out, id, projections = repositoryProjections(id), toolVersion = '' }) => {
+const exportPackageProjection = ({
+  root,
+  out,
+  id,
+  projections = repositoryProjections(id),
+  toolVersion = '',
+  run = { id: '', url: '' },
+}) => {
   const stop = (message) => Object.assign(new Error(`[package] ${message}`), { expected: true });
   const checkout = fs.realpathSync(root);
   const [{ repository }] = projections;
@@ -283,31 +386,35 @@ const exportPackageProjection = ({ root, out, id, projections = repositoryProjec
 
   fs.mkdirSync(target, { recursive: true, mode: 0o700 });
   const paths = projections.map(({ path }) => path);
-  const listed = runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...paths], {
+  const sources = [...paths, ...(REPOSITORY_FILES[repository] ?? [])];
+  const listed = runGit(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...sources], {
     cwd: checkout,
   })
     .stdout.split('\0')
     .filter((file) => file && fs.existsSync(nodePath.join(checkout, file)));
-  const changed = runGit(['status', '--porcelain', '--', ...paths], { cwd: checkout }).stdout.trim() !== '';
+  const changed = runGit(['status', '--porcelain', '--', ...sources], { cwd: checkout }).stdout.trim() !== '';
   const rootManifest = {
     name: repository.replace('/', '-'),
     private: true,
     workspaces: paths,
     repository: { type: 'git', url: `git+https://github.com/${repository}.git` },
+    scripts: { test: 'npm test --workspaces --if-present' },
   };
-  fs.outputFileSync(nodePath.join(target, 'package.json'), `${JSON.stringify(rootManifest, null, 2)}\n`);
-  const files = [
-    ...listed.sort().map((file) => {
-      fs.copySync(nodePath.join(checkout, file), nodePath.join(target, file));
-      return file;
-    }),
-    'package.json',
-  ]
+  for (const file of listed) fs.copySync(nodePath.join(checkout, file), nodePath.join(target, file));
+  const manifests = paths.map((path) => fs.readJsonSync(nodePath.join(checkout, path, 'package.json')));
+  const generated = {
+    '.gitignore': 'node_modules\n',
+    'README.md': repositoryReadme({ repository, manifests }),
+    'package.json': `${JSON.stringify(rootManifest, null, 2)}\n`,
+  };
+  for (const [file, text] of Object.entries(generated)) fs.outputFileSync(nodePath.join(target, file), text);
+  lockDeployManifest({ manifestPath: nodePath.join(target, 'package.json'), root: checkout });
+  const files = [...listed, ...Object.keys(generated), 'package-lock.json']
     .sort()
     .map((file) => ({ path: file, sha256: sha256(nodePath.join(target, file)) }));
-  const packages = projections.map(({ path }) => {
+  const packages = projections.map(({ path }, index) => {
     const directory = nodePath.join(checkout, path);
-    const manifest = fs.readJsonSync(nodePath.join(directory, 'package.json'));
+    const manifest = manifests[index];
     const [pack] = JSON.parse(
       runCommandSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: directory }).stdout,
     );
@@ -326,7 +433,7 @@ const exportPackageProjection = ({ root, out, id, projections = repositoryProjec
   });
   const record = {
     schemaVersion: EXPORT_SCHEMA_VERSION,
-    preview: true,
+    preview: !run.id,
     source: {
       repository: githubSlug(remoteUrl(checkout)) || '',
       commit: headRevision(checkout),
@@ -339,12 +446,12 @@ const exportPackageProjection = ({ root, out, id, projections = repositoryProjec
     repository: { public: repository, private: channelRepository(repository, 'private') },
     packages,
     exportTool: { name: 'underpost', version: toolVersion },
-    run: { id: '', url: '' },
+    run,
     files,
   };
   fs.outputFileSync(nodePath.join(target, 'export.json'), `${JSON.stringify(record, null, 2)}\n`);
   runGit(['init', '--quiet', '--initial-branch=main', target]);
-  runGit(['config', 'underpost.projection', `preview of ${repository} at ${record.source.commit}`], { cwd: target });
+  runGit(['config', 'underpost.projection', `${repository} at ${record.source.commit}`], { cwd: target });
   return { out: target, files: files.length, export: record };
 };
 
@@ -360,9 +467,8 @@ const exportPackageProjection = ({ root, out, id, projections = repositoryProjec
 const lockPackageProjection = ({ root, id, env = process.env }) => {
   const workspace = nodePath.join(root, packageProjection(id).path);
   const manifest = fs.readJsonSync(nodePath.join(workspace, 'package.json'));
-  const names = new Set(PACKAGE_PROJECTIONS.map(({ name }) => name));
   const needsChannel = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies }).some((name) =>
-    names.has(name),
+    PROJECTED_NAMES.has(name),
   );
   const channel = needsChannel ? packageChannelFactory(env) : null;
   const { lock, text } = resolveLockfile({ packageJson: manifest, channel, env });
@@ -380,6 +486,8 @@ export {
   EXPORT_SCHEMA_VERSION,
   lockPackageProjection,
   PACKAGE_PROJECTIONS,
+  REPOSITORY_FILES,
+  alignReleaseSet,
   exportPackageProjection,
   packageProjection,
   projectionBoundaryFactory,

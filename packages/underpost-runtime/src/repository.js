@@ -14,7 +14,8 @@ import { assertSourceChannel } from './release.js';
 export const REPOSITORY_ROLES = Object.freeze({
   'canonical-monorepo': 'The engine: the canonical development source of the platform packages and the products.',
   'product-projection': 'A deterministic export of engine workspaces at one engine revision, with export.json.',
-  'organization-mirror': 'A one-way copy of a source repository under the organization. It never publishes.',
+  'organization-mirror':
+    'A one-way copy of a source repository under the organization. It publishes the scope of the organization only.',
   'private-source-channel': 'The private counterpart of a source repository: production deploys from it.',
   'workload-source': 'The public engine source of one PWA workload, assembled from the engine.',
   'workload-config': 'Private deploy configuration: the shared engine-private, or the configuration of one workload.',

@@ -136,9 +136,11 @@ audit` reports a private file there that another user can read.
    in the LAMP workload or in the Cyberia repositories.
 
    Every Core subpath imports with no provider installed. A feature loads its provider through
-   `server/runtime/provider.js` and, without it, stops with `ERR_UNDERPOST_PROVIDER`: the feature, the package,
-   the range of the Core `peerDependencies` and the install command. The live client build, the documentation
-   index (`marked`) and the development proxy (`express`) load their providers this way (2026-12-03).
+   `@underpostnet/runtime/provider`, which reads the ranges of the `peerDependencies` of the package that asks. It takes
+   the package from the installation of the CLI, else from the global npm root, and checks the range in both. Without
+   it, the command stops with `ERR_UNDERPOST_PROVIDER`: the feature, every missing package with its
+   range, the installed version if one is out of range, and the `npm install -g` command. It installs nothing. After
+   that command, the same operation runs, also for a CLI installed as a project dependency (2026-12-29).
 
 6. **The builder is an extension and a tool.** `@underpost/pwa-builder` has a programmatic API, a
    `pwa-builder` binary that works without Core, and an extension entry that adds `underpost pwa build`,

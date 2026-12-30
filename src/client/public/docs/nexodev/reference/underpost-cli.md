@@ -83,7 +83,7 @@
 | [`package`](#underpost-package) | Generates the package manifests a deploy id owns, from the engine manifest and the deploy's product catalog, and installs the dependencies that catalog pins. |
 | [`socketsecurity`](#underpost-socketsecurity) | Security audit through the Socket.dev free plan: dependency security (advisories, supply chain alerts, free security patches in .socket/manifest.json) and source code risk (alerts on this project's own code). |
 | [`graphify`](#underpost-graphify) | Builds the code graph of a checkout with the pinned Graphify release, code only, and stamps it. The graph directory is --out, else ENGINE_GRAPH of the workspace catalog. |
-| [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle. |
+| [`release`](#underpost-release) | Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is the release and deployment lifecycle. |
 | [`source-release`](#underpost-source-release) | Source channels, the Release Job and the release store. |
 | [`deployment`](#underpost-deployment) | The deployment descriptors of every environment and the release groups of production deployments, in the lifecycle store. No operation writes to GitHub. |
 | [`private-release`](#underpost-private-release) | A private production release: signed plan, private source acquisition, pinned public dependency reads, local build, private transfer and evidence. It never reads a public source repository, pushes, dispatches a workflow or publishes a package or image. |
@@ -2329,7 +2329,7 @@ Runs one operation of the deployment lifecycle. Each runner takes the options of
 | `--disable-http3` | Omits the QUIC/HTTP3 listener config and the Alt-Svc advertisement from Gateway API manifests. |
 | `--quic-port <port>` | UDP port advertised for QUIC/HTTP3 in generated Gateway API manifests (default 443). |
 | `--repo-engine-private <repo>` | Private configuration repository the pull runner checks out, as owner/repo or a clone URL. Defaults to the private repo derived from the engine source. |
-| `--branch <branch>` | For pull: the branch both checkouts land on. Defaults to the default branch of each repository. |
+| `--branch <branch>` | For pull: the branch both checkouts land on. Defaults to the default branch of each repository. For ssh-deploy and template-deploy --cd: the release channel the plan pins (default: main). |
 | `--deployment <deployment-id>` | For sync, instance, promote and instance-promote: the deployment descriptor the workload or instance family runs, with its image digest, immutable configuration and colours. A production target needs one. |
 | `--logs` | Streams logs during the runner execution. |
 | `--monitor-status <status>` | Sets the status to monitor for pod/resource (default: "Running"). |
@@ -2347,10 +2347,9 @@ Runs one operation of the deployment lifecycle. Each runner takes the options of
 | `--host-aliases <host-aliases>` | Adds entries to the Pod /etc/hosts via hostAliases. Format: semicolon-separated entries of "ip=hostname1,hostname2" (e.g., "127.0.0.1=foo.local,bar.local;10.1.2.3=foo.remote,bar.remote"). |
 | `--skip-full-build` | For sync: the container restores the client bundle of the release and builds no client. |
 | `--pull-bundle` | Explicitly download the pre-built client bundle from Cloudinary inside the container (supported by: sync). Use together with --skip-full-build. |
-| `--cd` | For template-deploy: after the build pipeline, the engine CI of --deploy-id dispatches its CD with --sync or --init. Without it the pipeline requests no CD. |
-| `--sync` | For template-deploy --cd, ssh-deploy and deploy-state: the sync-and-deploy operation. It pins the approved source and configuration, reconciles them on the target, then deploys. Not with --init. |
-| `--init` | For template-deploy --cd, ssh-deploy and deploy-state: the init operation, the first deployment of a target that has none. Not with --sync. Without --sync and --init the operation is deploy: the published state, deployed again. |
-| `--build-bundle` | For template-deploy --cd: builds the client bundle of --deploy-id on this host and publishes it before the dispatch. |
+| `--cd` | For template-deploy: after the build of its engine, the CD of --deploy-id asks the control node for the plan of a private release. Without it the pipeline requests no CD. |
+| `--sync` | For deploy-state: checks the target for the sync-and-deploy operation, which pins the approved source and configuration, reconciles them on the target, then deploys. Not with --init. |
+| `--init` | For sync and deploy-state: the init operation, the first deployment of a target that has none. Not with --sync. Without --sync and --init, deploy-state checks the deploy operation. |
 | `--pr` | For template-deploy: publishes the checked out development branch and opens or updates its pull request into the default branch, and dispatches no workflow. Needs --issue; --force replaces a diverged branch with a lease. |
 | `--issue <reference>` | For template-deploy --pr: the open Issue the development records: 123, owner/repo#123 or its URL. |
 | `--keep-issue-open` | For template-deploy --pr: the pull request references the Issue (Refs) instead of closing it at the merge (Closes). |
@@ -2665,11 +2664,11 @@ Generates the package manifests a deploy id owns, from the engine manifest and t
 | `--dry-run` | For --sync: resolves the manifests without writing them. |
 | `--dependency-inventory` | Prints the ownership evidence of every dependency: the import groups that reach it (cli-startup, cli-command, client-build, app-runtime, browser, service-worker, product), its importers, the client configurations that copy it, and how the CLI loads it at startup. Reads only. |
 | `--plan` | Prints the exact dependency plan of one deploy id: what its entry points and configuration load, what its client configuration copies, its system tools, and the difference from its generated manifest. Reads only. |
-| `--lock` | With --plan: writes the image manifest and lockfile of the product (src/projects/<id>/image/) from its complete plan. npm resolves the lockfile without install scripts; nothing else changes. |
+| `--lock` | With --plan: writes the image manifest and lockfile of each named product (src/projects/<id>/image/) from its complete plan; with no deploy id, of every product whose image has a lockfile. npm resolves the lockfiles without install scripts; nothing else changes. |
 | `--image-context <dir>` | With --plan: writes the build context of the product image into an empty directory: the modules of the plan, the Dockerfile, the locked manifest and image-manifest.json. Refuses a manifest that does not match the plan. An image that serves its routes takes the checkout commit and the repositories of its conf.server.json instead. |
 | `--boundary <package>` | Lists the imports that leave the sources of a package projection (underpost or pwa-builder): what must move with it, become a dependency or load through a workspace contract before the sources move. Reads only. |
 | `--edges` | Lists the import edges between the owners of the checkout (each workspace package, each product, the application and the engine): direction, phase, kind and policy, with the totals by direction. Reads only. |
-| `--export <package>` | Writes the preview of a package projection outside the checkout: the workspace files, export.json and a Git repository with no remote and no commit. |
+| `--export <package>` | Writes the tree of the repository of a package projection outside the checkout: its packages, a root manifest with its lockfile, export.json and a Git repository with no remote and no commit. |
 | `--out <dir>` | For --export: an absent or empty directory outside the checkout. |
 | `--lock-package <package>` | Writes the lockfile of a package projection (underpost-runtime, underpost or pwa-builder): npm resolves its manifest alone, with no install script. |
 | `--application-template <dir>` | Writes the application template archive and its manifest (version, digest, project schema, file digests) into a directory: the base application by its allowlist, with no secret, private tree or dependency. |
@@ -2734,7 +2733,7 @@ Builds the code graph of a checkout with the pinned Graphify release, code only,
 
 ## underpost release
 
-Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build and --deploy are a deprecated legacy flow; `underpost run template-deploy` is the release and deployment lifecycle.
+Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, the changelog and change summaries. --build sets the version of the engine and its npm packages; `underpost run template-deploy` is the release and deployment lifecycle.
 
 **Usage:** `underpost release [options] [version]`
 
@@ -2748,9 +2747,8 @@ Release helpers of the Underpost CLI: CI pushes, PWA builds, the CLI reference, 
 
 | Option | Description |
 | --- | --- |
-| `--build` | Deprecated legacy flow: tests the template, bumps versions, rebuilds manifests and configs. The release authority is `underpost run template-deploy`. |
-| `--deploy` | Deprecated legacy flow: syncs secrets, commits and pushes to remote repositories. It is not the release authority: use `underpost run template-deploy`, whose publication and production stages are gated. |
-| `--ci-push <deploy-id>` | Local equivalent of engine-*.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop". |
+| `--build` | Sets the version: tests the template, raises the engine, its npm packages and the ranges between them, the image lockfiles and every versioned file, then rebuilds manifests, configs and references. It discards uncommitted changes first; it commits nothing. |
+| `--ci-push <deploy-id>` | Local equivalent of engine.ci.yml: builds dd-{deploy-id} and pushes to the engine-{deploy-id} repository. Accepts the suffix (e.g., "shop"), "dd-shop", or "engine-shop". |
 | `--message <message>` | Commit message for --ci-push or --pwa-build (defaults to last commit of the engine repository). |
 | `--pwa-build` | Runs the pwa-microservices-template update flow: always re-clones, syncs engine sources, installs, builds, and pushes. |
 | `--dry-run` | For --build: previews version-bump changes (per-file substitution counts) without writing files or running downstream commands. For --generic-target: prints the plan and writes nothing. |

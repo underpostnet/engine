@@ -247,8 +247,8 @@ nothing in the deploy writes the lock. To ship a change, run `cyberia release lo
 publish the deployment. A content release id is the same from either channel, so the same revision
 is one release.
 
-The CD workflow `engine-cyberia.cd.yml` takes the channel and `REPLICAS` as inputs and runs in the
-`production` environment, one run at a time. Set its protection rules in the repository settings.
+The CD workflow `engine-cyberia.cd.yml` is optional. It asks the control node for the plan of a private
+release; the operator approves the plan and continues from there.
 
 ## Release commands on the live deployment
 

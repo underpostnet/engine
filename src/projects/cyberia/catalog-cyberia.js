@@ -308,7 +308,6 @@ export default {
       ...Object.fromEntries(Object.keys(PACKAGE_SCRIPTS).map((name) => [`run-workflow ${name}`, 'docker-compose.run'])),
       'run-workflow setup-workspace': 'repository.clone',
       'run-workflow cluster': 'run.cluster',
-      'run-workflow deploy': 'github.dispatch',
       'release list': 'product.local',
       'release build': 'product.local',
       'release build --cycle': 'db.change',
@@ -341,8 +340,6 @@ export default {
     '/.github/workflows/docker-image.cyberia-client.dev.ci.yml',
     '/.github/workflows/docker-image.cyberia-server.ci.yml',
     '/.github/workflows/docker-image.cyberia-server.dev.ci.yml',
-    '/.github/workflows/cyberia-client.cd.yml',
-    '/.github/workflows/cyberia-server.cd.yml',
     '/.github/workflows/coverall.cyberia.ci.yml',
     '/bin/cyberia.js',
     // The deploy scripts `release build` mirrors into each generated instance

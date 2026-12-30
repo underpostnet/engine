@@ -72,17 +72,16 @@ import {
 } from '../server/git/git.js';
 import { COMMIT_TYPES, commitMessageFactory } from '../server/release/commit-message.js';
 import { issueReference } from '../server/github/development-lifecycle.js';
+import { WORKFLOW_DIRECTORY } from '../server/release/deployment-target.js';
+import { GENERIC_WORKFLOW_TEMPLATE, cdWorkflowFactory } from '../server/release/generic-target.js';
 import { requireWorkspaceModule } from '../server/runtime/workspace-contract.js';
 import { readClusterConf } from './namespace.js';
 import Underpost from '../index.js';
 
 const logger = loggerFactory(import.meta);
 
-/** The CI and CD workflows of a deploy ID, by kind. */
-const deployWorkflowPaths = (deployId) =>
-  Object.fromEntries(
-    ['cd', 'ci'].map((kind) => [kind, `./.github/workflows/engine-${deployId.slice('dd-'.length)}.${kind}.yml`]),
-  );
+/** The CD workflow of a deploy ID: the public chain builds each engine that has one. */
+const deployWorkflowPath = (deployId) => `./${WORKFLOW_DIRECTORY}/${engineSourceRepoFactory(deployId)}.cd.yml`;
 
 /** The word diff a developer runs to read a commit, as `status --log` and `status --diff` print it. */
 const WORD_DIFF = `-U0 -w --word-diff=color --word-diff-regex='[^[:space:]]' --color=always`;
@@ -380,15 +379,12 @@ class UnderpostRepository {
       if (!routesExists) created.push(routesPath);
 
       if (hasDeployId) {
-        const confId = deployId.slice('dd-'.length);
-        for (const [kind, workflowPath] of Object.entries(deployWorkflowPaths(deployId))) {
-          if (fs.existsSync(workflowPath)) {
-            kept.push(workflowPath);
-            continue;
-          }
-          // The word `test` in the dd-test workflow is its conf id.
-          const template = fs.readFileSync(`./.github/workflows/engine-test.${kind}.yml`, 'utf8');
-          fs.writeFileSync(workflowPath, template.replace(/\btest\b/g, confId), 'utf8');
+        const workflowPath = deployWorkflowPath(deployId);
+        if (fs.existsSync(workflowPath)) kept.push(workflowPath);
+        else {
+          const template = fs.readFileSync(GENERIC_WORKFLOW_TEMPLATE, 'utf8');
+          const deployConfId = engineSourceRepoFactory(deployId);
+          fs.outputFileSync(workflowPath, cdWorkflowFactory({ deployId, deployConfId, template }), 'utf8');
           created.push(workflowPath);
         }
         UnderpostRepository.API.writeConfManifest({ deployId });
@@ -401,7 +397,7 @@ class UnderpostRepository {
 
     /**
      * Removes what {@link UnderpostRepository.new} and {@link UnderpostRepository.clusterDeployFactory} write for a
-     * deploy ID: its route, its conf folder and conf manifest, its CI and CD workflows, and its repositories beside
+     * deploy ID: its route, its conf folder and conf manifest, its CD workflow, and its repositories beside
      * the engine. The route goes first, so no `--all` command reads a route with no conf. It reads no cluster.
      *
      * Idempotent: a rerun removes what is left.
@@ -416,7 +412,7 @@ class UnderpostRepository {
       const removed = [
         `./engine-private/conf/${deployId}`,
         confManifestPath(deployId),
-        ...Object.values(deployWorkflowPaths(deployId)),
+        deployWorkflowPath(deployId),
         `../${Underpost.repo.engineSourceRepoFactory(deployId)}`,
         `../${Underpost.repo.configRepoFactory(deployId)}`,
       ].filter((path) => fs.existsSync(path));
